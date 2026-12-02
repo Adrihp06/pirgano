@@ -88,15 +88,29 @@ pub fn route_providers(
     let wanted: Vec<&str> = match category {
         SearchCategory::All => available.to_vec(),
         SearchCategory::General => {
-            vec!["ourrs", "wikidata", "wikipedia", "marginalia", "wikinews", "rss"]
+            vec![
+                "ourrs",
+                "wikidata",
+                "wikipedia",
+                "lemmy",
+                "bluesky",
+                "archive_org",
+                "marginalia",
+                "wikinews",
+                "rss",
+            ]
         }
-        SearchCategory::News => vec!["rss", "gdelt", "ourrs", "hackernews", "wikipedia"],
-        SearchCategory::Academic => vec!["openalex", "ourrs", "wikidata", "wikipedia", "marginalia"],
+        SearchCategory::News => vec!["rss", "gdelt", "bluesky", "ourrs", "hackernews", "lemmy", "wikipedia"],
+        SearchCategory::Academic => vec!["openalex", "archive_org", "ourrs", "wikidata", "wikipedia", "marginalia"],
         SearchCategory::Tech => {
             let mut p = vec![
                 "github",
                 "hackernews",
                 "stackexchange",
+                "discourse",
+                "devto",
+                "lemmy",
+                "bluesky",
                 "ourrs",
                 "ourrs_conversations",
                 "openalex",
@@ -115,7 +129,13 @@ pub fn route_providers(
             "osm",
             "wikidata",
             "stackexchange",
+            "lemmy",
+            "bluesky",
+            "discourse",
             "ourrs_conversations",
+            "archive_org",
+            "japan_search",
+            "hotpepper",
             "wikipedia",
             "marginalia",
         ],
@@ -125,6 +145,9 @@ pub fn route_providers(
             "wikidata",
             "wikivoyage",
             "wikipedia",
+            "japan_search",
+            "hotpepper",
+            "bluesky",
             "marginalia",
         ],
         SearchCategory::Auto => {
@@ -143,12 +166,15 @@ pub fn route_providers(
             picks.push("ourrs");
             if is_place {
                 picks.push("osm");
+                picks.push("japan_search");
+                picks.push("hotpepper");
             }
             if is_travel || is_place {
                 picks.push("wikivoyage");
             }
             picks.push("wikidata");
             picks.push("wikipedia");
+            picks.push("bluesky");
             picks.push("marginalia");
 
             if is_web_dev {
@@ -158,6 +184,8 @@ pub fn route_providers(
                 picks.push("stackexchange");
             }
             if (is_discussion || is_tech || is_travel) && !is_place {
+                picks.push("lemmy");
+                picks.push("discourse");
                 picks.push("ourrs_conversations");
             }
             if is_news && !is_place {
@@ -166,16 +194,20 @@ pub fn route_providers(
             }
             if is_academic && !is_place {
                 picks.push("openalex");
+                picks.push("archive_org");
             }
             if is_tech && !is_place {
                 picks.push("github");
                 picks.push("hackernews");
+                picks.push("devto");
                 picks.push("openalex");
                 picks.push("rss");
             }
 
-            // If no specialized signal triggered, include openalex + rss for breadth
+            // If no specialized signal triggered, include openalex + archive_org + lemmy + rss for breadth
             if !is_place && !is_travel && !is_news && !is_academic && !is_tech {
+                picks.push("lemmy");
+                picks.push("archive_org");
                 picks.push("openalex");
                 picks.push("rss");
             }
@@ -183,9 +215,43 @@ pub fn route_providers(
         }
     };
 
+    const BUILTIN_PROVIDERS: &[&str] = &[
+        "ourrs",
+        "ourrs_conversations",
+        "marginalia",
+        "wikidata",
+        "wikipedia",
+        "wikivoyage",
+        "wikinews",
+        "osm",
+        "stackexchange",
+        "mdn",
+        "github",
+        "gdelt",
+        "openalex",
+        "hackernews",
+        "rss",
+        "lemmy",
+        "discourse",
+        "bluesky",
+        "devto",
+        "archive_org",
+        "japan_search",
+        "hotpepper",
+    ];
+
     let mut out = Vec::new();
     for p in wanted {
         if available.contains(&p)
+            && !excluded.contains(p)
+            && !out.iter().any(|x| x == p)
+        {
+            out.push(p.to_string());
+        }
+    }
+    // Always include user-configured HTTP plugins (they filter themselves by category).
+    for &p in available {
+        if !BUILTIN_PROVIDERS.contains(&p)
             && !excluded.contains(p)
             && !out.iter().any(|x| x == p)
         {

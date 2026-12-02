@@ -69,10 +69,7 @@ impl SearchProvider for StackExchangeProvider {
             });
         }
 
-        let site = match q.category {
-            SearchCategory::Travel => "travel",
-            _ => "stackoverflow",
-        };
+        let site = select_stackexchange_site(q.category, &q.query);
         let pagesize = q.limit.clamp(1, 8).to_string();
         let mut params: Vec<(&str, String)> = vec![
             ("order", "desc".into()),
@@ -164,6 +161,39 @@ impl SearchProvider for StackExchangeProvider {
                 }
             })
             .collect())
+    }
+}
+
+fn select_stackexchange_site(category: SearchCategory, query: &str) -> &'static str {
+    let ql = query.to_ascii_lowercase();
+    if ["hiking", "hike", "trail", "sendero", "mountain", "mount ", "pico ", "camping", "trek", "summit", "climbing", "backpack"]
+        .iter()
+        .any(|w| ql.contains(w))
+    {
+        return "outdoors";
+    }
+    if ["visa", "residency", "expat", "moving to", "living in", "emigrar"]
+        .iter()
+        .any(|w| ql.contains(w))
+    {
+        return "expatriates";
+    }
+    if ["recipe", "cooking", "roast", "espresso extraction", "sourdough", "ferment"]
+        .iter()
+        .any(|w| ql.contains(w))
+    {
+        return "cooking";
+    }
+    match category {
+        SearchCategory::Travel | SearchCategory::Places => "travel",
+        SearchCategory::Tech
+            if ["systemd", "ubuntu", "debian", "arch linux", "ssh", "nginx", "iptables", "bash", "tmux"]
+                .iter()
+                .any(|w| ql.contains(w)) =>
+        {
+            "superuser"
+        }
+        _ => "stackoverflow",
     }
 }
 

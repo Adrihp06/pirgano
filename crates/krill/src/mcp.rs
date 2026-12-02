@@ -25,7 +25,7 @@ impl KrillMcp {
 
     #[tool(
         name = "web_search",
-        description = "AI-first federated search across open web providers: ourrs (European Open Web Index 1.4B+ pages), ourrs_conversations (forums/reviews/Q&A), wikidata (text + Geo-SPARQL within 450m returning P856 official websites & sitelinks), osm (Photon fuzzy OSM + live opening_hours/address/website/Wikipedia tags), stackexchange (Stack Overflow & Travel SE), mdn (Web APIs/JS/HTTP), wikivoyage, wikipedia (text + geosearch), openalex, github, hackernews, rss, gdelt, and optional marginalia. Set `category` ('places'|'travel'|'tech'|'academic'|'news'|'general') and `near: {lat, lon, radius_km}` for places. Optional `fetch_top: 1..=5` + `follow_place_links: true` fetches and extracts top matching pages (with images & opening_hours_hints) in one call."
+        description = "AI-first federated search across 20+ 100% legal, 0 EUR open providers: ourrs (European Open Web Index 1.4B+ pages), ourrs_conversations, wikidata (text + Geo-SPARQL within 450m), osm (Photon + OSM 0.6 tag hydration + ±60m tiny-bbox), wikipedia (text + parallel geosearch), wikivoyage, lemmy (federated Reddit alternative), discourse (public Discourse forums + configurable hosts), bluesky (real-time social search when configured), stackexchange (SO/Travel/Outdoors/Expatriates/Cooking/SuperUser), devto, mdn, github, hackernews, archive_org, japan_search (JP cultural heritage SPARQL), hotpepper (JP dining with hours when configured), openalex, rss, gdelt, optional marginalia, and declarative http_plugins. Set `category` and `near: {lat, lon, radius_km}` for places. Optional `fetch_top: 1..=5` + `follow_place_links: true` fetches & extracts top matching pages in one call."
     )]
     async fn web_search(
         &self,

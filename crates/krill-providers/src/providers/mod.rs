@@ -1,6 +1,14 @@
+pub mod archive_org;
+pub mod bluesky;
+pub mod devto;
+pub mod discourse;
 pub mod gdelt;
 pub mod github;
 pub mod hackernews;
+pub mod hotpepper;
+pub mod http_plugin;
+pub mod japan_search;
+pub mod lemmy;
 pub mod marginalia;
 pub mod mdn;
 pub mod openalex;

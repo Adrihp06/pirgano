@@ -102,6 +102,151 @@ pub struct ProvidersConfig {
     pub openalex: OpenAlexConfig,
     pub hackernews: SimpleProviderConfig,
     pub rss: RssProviderConfig,
+    pub lemmy: LemmyConfig,
+    pub discourse: DiscourseConfig,
+    pub bluesky: BlueskyConfig,
+    pub devto: SimpleProviderConfig,
+    pub archive_org: SimpleProviderConfig,
+    pub japan_search: SimpleProviderConfig,
+    pub hotpepper: HotPepperConfig,
+    /// Declarative local or remote HTTP plugin providers (e.g. DuckDB Plane 1 / WDC / HES).
+    pub http_plugins: Vec<HttpPluginConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LemmyConfig {
+    pub enabled: bool,
+    pub base_url: String,
+}
+
+impl Default for LemmyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            base_url: "https://lemmy.world".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiscourseConfig {
+    pub enabled: bool,
+    /// Extra public Discourse forum hostnames (e.g. `["forum.example.org"]`) added alongside
+    /// the category-routed defaults (`community.openstreetmap.org`, `users.rust-lang.org`, etc.).
+    pub extra_hosts: Vec<String>,
+}
+
+impl Default for DiscourseConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            extra_hosts: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlueskyConfig {
+    pub enabled: bool,
+    pub service_url: String,
+    pub handle: Option<String>,
+    #[serde(skip_serializing)]
+    pub app_password: Option<String>,
+}
+
+impl std::fmt::Debug for BlueskyConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BlueskyConfig")
+            .field("enabled", &self.enabled)
+            .field("service_url", &self.service_url)
+            .field("handle", &self.handle)
+            .field(
+                "app_password",
+                &self.app_password.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
+impl BlueskyConfig {
+    pub fn has_credentials(&self) -> bool {
+        self.handle.as_deref().is_some_and(|h| !h.trim().is_empty())
+            && self
+                .app_password
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty())
+    }
+}
+
+impl Default for BlueskyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            service_url: "https://bsky.social".to_string(),
+            handle: None,
+            app_password: None,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HotPepperConfig {
+    pub enabled: bool,
+    #[serde(skip_serializing)]
+    pub api_key: Option<String>,
+}
+
+impl std::fmt::Debug for HotPepperConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HotPepperConfig")
+            .field("enabled", &self.enabled)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+impl HotPepperConfig {
+    pub fn has_api_key(&self) -> bool {
+        self.api_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty())
+    }
+}
+
+impl Default for HotPepperConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            api_key: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HttpPluginConfig {
+    pub name: String,
+    pub url: String,
+    /// Categories where this plugin runs (`["places", "travel"]`, or empty = all categories).
+    pub categories: Vec<String>,
+    pub timeout_ms: u64,
+    pub enabled: bool,
+}
+
+impl Default for HttpPluginConfig {
+    fn default() -> Self {
+        Self {
+            name: "http_plugin".to_string(),
+            url: String::new(),
+            categories: Vec::new(),
+            timeout_ms: 1_500,
+            enabled: true,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -411,6 +556,72 @@ impl KrillConfig {
             .filter(|s| !s.is_empty())
         {
             cfg.providers.stackexchange.api_key = Some(se_key);
+        }
+
+        // Optional free Bluesky credentials (`BLUESKY_HANDLE` + `BLUESKY_APP_PASSWORD`, or
+        // `~/.config/krill/secrets/bluesky.key` containing `handle:app-password` or 2 lines).
+        if let Some(raw_bsky) = read_secret_file("bluesky.key") {
+            let trimmed = raw_bsky.trim();
+            if let Some((h, p)) = trimmed
+                .split_once('\n')
+                .or_else(|| trimmed.split_once(':'))
+            {
+                let h = h.trim();
+                let p = p.trim();
+                if !h.is_empty() && !p.is_empty() {
+                    cfg.providers.bluesky.handle = Some(h.to_string());
+                    cfg.providers.bluesky.app_password = Some(p.to_string());
+                }
+            }
+        }
+        if let Some(h) = std::env::var("BLUESKY_HANDLE")
+            .ok()
+            .or_else(|| std::env::var("KRILL_BLUESKY_HANDLE").ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            cfg.providers.bluesky.handle = Some(h);
+        }
+        if let Some(p) = std::env::var("BLUESKY_APP_PASSWORD")
+            .ok()
+            .or_else(|| std::env::var("KRILL_BLUESKY_APP_PASSWORD").ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            cfg.providers.bluesky.app_password = Some(p);
+        }
+
+        // Optional free Recruit HotPepper Gourmet API key (Japan dining/cafes/izakayas with hours)
+        if let Some(hp_key) = std::env::var("HOTPEPPER_API_KEY")
+            .ok()
+            .or_else(|| std::env::var("KRILL_HOTPEPPER_KEY").ok())
+            .or_else(|| read_secret_file("hotpepper.key"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            cfg.providers.hotpepper.api_key = Some(hp_key);
+        }
+
+        // Quick 1-line env plugin: `KRILL_PLUGIN_URL=http://127.0.0.1:9001/search`
+        if let Some(plugin_url) = std::env::var("KRILL_PLUGIN_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            if !cfg
+                .providers
+                .http_plugins
+                .iter()
+                .any(|p| p.url == plugin_url)
+            {
+                cfg.providers.http_plugins.push(HttpPluginConfig {
+                    name: "local_plugin".to_string(),
+                    url: plugin_url,
+                    categories: Vec::new(),
+                    timeout_ms: 1_500,
+                    enabled: true,
+                });
+            }
         }
 
         Ok(cfg)

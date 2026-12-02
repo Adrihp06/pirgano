@@ -1,7 +1,15 @@
 use crate::circuit::CircuitBreaker;
+use crate::providers::archive_org::ArchiveOrgProvider;
+use crate::providers::bluesky::BlueskyProvider;
+use crate::providers::devto::DevToProvider;
+use crate::providers::discourse::DiscourseProvider;
 use crate::providers::gdelt::GdeltProvider;
 use crate::providers::github::GitHubProvider;
 use crate::providers::hackernews::HackerNewsProvider;
+use crate::providers::hotpepper::HotPepperProvider;
+use crate::providers::http_plugin::HttpPluginProvider;
+use crate::providers::japan_search::JapanSearchProvider;
+use crate::providers::lemmy::LemmyProvider;
 use crate::providers::marginalia::MarginaliaProvider;
 use crate::providers::mdn::MdnProvider;
 use crate::providers::openalex::OpenAlexProvider;
@@ -122,6 +130,47 @@ impl SearchEngine {
                 cache.clone(),
             )));
         }
+        if cfg.providers.lemmy.enabled {
+            providers.push(Arc::new(LemmyProvider::new(
+                client.clone(),
+                cfg.providers.lemmy.clone(),
+            )));
+        }
+        if cfg.providers.discourse.enabled {
+            providers.push(Arc::new(DiscourseProvider::new(
+                client.clone(),
+                cfg.providers.discourse.clone(),
+            )));
+        }
+        if cfg.providers.bluesky.enabled && cfg.providers.bluesky.has_credentials() {
+            providers.push(Arc::new(BlueskyProvider::new(
+                client.clone(),
+                cfg.providers.bluesky.clone(),
+            )));
+        }
+        if cfg.providers.devto.enabled {
+            providers.push(Arc::new(DevToProvider::new(client.clone())));
+        }
+        if cfg.providers.archive_org.enabled {
+            providers.push(Arc::new(ArchiveOrgProvider::new(client.clone())));
+        }
+        if cfg.providers.japan_search.enabled {
+            providers.push(Arc::new(JapanSearchProvider::new(client.clone())));
+        }
+        if cfg.providers.hotpepper.enabled && cfg.providers.hotpepper.has_api_key() {
+            providers.push(Arc::new(HotPepperProvider::new(
+                client.clone(),
+                cfg.providers.hotpepper.clone(),
+            )));
+        }
+        for plugin in &cfg.providers.http_plugins {
+            if plugin.enabled && !plugin.url.trim().is_empty() {
+                providers.push(Arc::new(HttpPluginProvider::new(
+                    client.clone(),
+                    plugin.clone(),
+                )));
+            }
+        }
 
         let breaker = Arc::new(CircuitBreaker::new(
             cfg.search.circuit_breaker_failures,
@@ -158,11 +207,18 @@ impl SearchEngine {
                     "ourrs" => "European Open Web Index (1.4B+ web pages via /api/public/v1/search). Native syntax: \"exact phrase\", +required (extra unmatched words are dropped unless prefixed with +), -excluded, title:value, host:domain.tld (unknown fields return 0 hits), singular != plural.",
                     "ourrs_conversations" => "Forums, Q&A, reviews, and community threads indexed in the European Open Web Index (/api/public/v1/conversations, shares OURRS free key)",
                     "wikidata" => "CC0 structured entity graph: verified official websites (P856), coordinates (P625), and multilingual Wikipedia sitelinks for municipalities, museums, monuments, and organizations",
-                    "stackexchange" => "Stack Overflow (tech) and Travel StackExchange (travel) Q&A with accepted answers (300/day free keyless with auto-pacing, 10k/day with free StackApps key)",
+                    "stackexchange" => "Stack Exchange Q&A across Stack Overflow, Travel, Outdoors, Expatriates, Cooking, and SuperUser (300/day free keyless with auto-pacing, 10k/day with free StackApps key)",
                     "mdn" => "Official MDN Web Docs reference for JavaScript, TypeScript, Web APIs, HTTP, CSS, HTML, WASM",
+                    "lemmy" => "Open-source federated Reddit alternative (ActivityPub / Lemmy v3 API, 0 EUR, zero key): community posts & discussions",
+                    "discourse" => "Generic public Discourse forums (/search.json, 0 EUR, zero key): OSM community, Rust, Python + configurable extra_hosts",
+                    "bluesky" => "Bluesky AT Protocol real-time social search (0 EUR with free account App Password): strong coverage in Japan, UK, Europe & live local tips",
+                    "devto" => "DEV.to developer community articles & tutorials (0 EUR, zero key)",
+                    "archive_org" => "Internet Archive 100M+ books, travel guides, local histories & cultural archives (0 EUR, zero key)",
+                    "japan_search" => "Japan Search official SPARQL heritage aggregator (30M+ Japanese shrines, temples, gardens & cultural properties, 0 EUR, zero key)",
+                    "hotpepper" => "Recruit HotPepper Gourmet official API for Japan dining/cafes/izakayas with lat/lng, opening hours & URLs (0 EUR with free Recruit key)",
                     "marginalia" => "Independent non-commercial text web & technical blogs (requires personal free API key)",
                     "wikinews" => "Open multilingual news archive",
-                    _ => "Open search provider",
+                    _ => "Custom HTTP plugin or open search provider",
                 };
                 let health = if self.breaker.allow(name) {
                     "ok"
