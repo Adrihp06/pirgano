@@ -83,22 +83,38 @@ impl SearchProvider for WikipediaProvider {
         // Memorial, local churches, shrines) rank ahead of distant homonyms!
         let (text_res, geo_hits) = if let Some(near) = q.near {
             let (t, g) = tokio::join!(
-                self.query_once(&url, lang, &cleaned, limit),
+                tokio::time::timeout(
+                    std::time::Duration::from_millis(1_400),
+                    self.query_once(&url, lang, &cleaned, limit),
+                ),
                 self.query_geosearch_multilang(lang, near, &query_terms)
             );
-            (t, g)
+            (t.ok().and_then(|r| r.ok()).unwrap_or_default(), g)
         } else {
-            (self.query_once(&url, lang, &cleaned, limit).await, Vec::new())
+            let t = tokio::time::timeout(
+                std::time::Duration::from_millis(1_600),
+                self.query_once(&url, lang, &cleaned, limit),
+            )
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default();
+            (t, Vec::new())
         };
 
-        let mut text_hits = text_res.unwrap_or_default();
+        let mut text_hits = text_res;
 
         // Only relax long conversational queries (>4 words). Never relax short POI/entity names
         // like "Hola Coffee Roastery" or "Small Caffe", which would drop the brand and match Starbucks!
         if text_hits.len() < 3 && word_count > 4 && geo_hits.is_empty() {
             let focused = extract_focused_terms(&q.query, 3).join(" ");
             if !focused.is_empty() && focused != cleaned {
-                if let Ok(extra) = self.query_once(&url, lang, &focused, limit).await {
+                if let Ok(Ok(extra)) = tokio::time::timeout(
+                    std::time::Duration::from_millis(1_000),
+                    self.query_once(&url, lang, &focused, limit),
+                )
+                .await
+                {
                     let mut seen: HashSet<String> =
                         text_hits.iter().map(|h| h.url.clone()).collect();
                     for h in extra {
@@ -178,9 +194,20 @@ impl WikipediaProvider {
         langs_to_query.truncate(2);
 
         let mut raw = Vec::new();
-        for wlang in &langs_to_query {
+        let futs = langs_to_query.iter().map(|wlang| {
             let url = format!("https://{wlang}.wikipedia.org/w/api.php");
-            raw.extend(self.query_geosearch(&url, wlang, near).await);
+            let wl = wlang.clone();
+            async move {
+                tokio::time::timeout(
+                    std::time::Duration::from_millis(1_400),
+                    self.query_geosearch(&url, &wl, near),
+                )
+                .await
+                .unwrap_or_default()
+            }
+        });
+        for batch in futures::future::join_all(futs).await {
+            raw.extend(batch);
         }
 
         let query_has_cjk = query_terms

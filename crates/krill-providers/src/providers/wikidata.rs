@@ -581,12 +581,17 @@ fn parse_geo_sparql_response(
         }
 
         let rounded_dist = (cand.dist_km * 100.0).round() / 100.0;
+        // Avoid attaching generic town-hall/municipality homepages (e.g. comune.*.it/it-it/home)
+        // to specific venues/churches/clubs unless the query asks for the town hall itself.
+        let cleaned_web = cand
+            .web
+            .filter(|w| !is_generic_municipal_homepage(w, query));
         push_entity_hits(
             &mut hits,
             &cand.qid,
             &cand.label,
             cand.desc.as_deref(),
-            cand.web,
+            cleaned_web,
             cand.wiki,
             cand.coords,
             Some(rounded_dist),
@@ -602,6 +607,40 @@ fn parse_geo_sparql_response(
 
 fn sparql_str<'a>(row: &'a Value, key: &str) -> Option<&'a str> {
     row.get(key)?.get("value")?.as_str()
+}
+
+/// Returns true when `url` is a shallow municipal/city-hall root homepage (e.g.
+/// `https://www.comune.fontaneto.no.it/it-it/home` or `http://www.comune.noale.ve.it`)
+/// while the query is asking for a specific venue rather than the municipality itself.
+/// Keeps deep venue-specific municipal pages (e.g. `.../mantokuji.html`).
+fn is_generic_municipal_homepage(url: &str, query: &str) -> bool {
+    let ql = query.to_lowercase();
+    if ["comune", "ayuntamiento", "city hall", "town hall", "municipio", "câmara municipal", "mairie"]
+        .iter()
+        .any(|w| ql.contains(w))
+    {
+        return false;
+    }
+    let u = url.to_ascii_lowercase();
+    let is_muni_host = u.contains("://comune.")
+        || u.contains("://www.comune.")
+        || u.contains("ayuntamiento")
+        || u.contains("munimadrid");
+    if !is_muni_host {
+        return false;
+    }
+    let path = u
+        .split("://")
+        .nth(1)
+        .and_then(|rest| rest.split_once('/').map(|(_, p)| p))
+        .unwrap_or("")
+        .trim_matches('/');
+    path.is_empty()
+        || path == "home"
+        || path == "it-it/home"
+        || path == "index.html"
+        || path == "index.php"
+        || path.contains("el-ayuntamiento/")
 }
 
 /// Parses GeoSPARQL WKT `"Point(lon lat)"` into `(lat, lon)`.

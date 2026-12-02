@@ -110,6 +110,28 @@ struct OsmElement {
 }
 
 #[derive(Deserialize)]
+struct OsmMapResp {
+    #[serde(default)]
+    elements: Vec<OsmMapElement>,
+}
+
+#[derive(Deserialize)]
+struct OsmMapElement {
+    #[serde(rename = "type", default)]
+    elem_type: String,
+    #[serde(default)]
+    id: u64,
+    #[serde(default)]
+    lat: Option<f64>,
+    #[serde(default)]
+    lon: Option<f64>,
+    #[serde(default)]
+    nodes: Vec<u64>,
+    #[serde(default)]
+    tags: HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
 struct NominatimPlace {
     #[serde(default)]
     osm_type: Option<String>,
@@ -178,13 +200,41 @@ impl SearchProvider for OsmNominatimProvider {
                 .collect()
                 .await;
 
-            let hits: Vec<RawHit> = hydrated.into_iter().flatten().take(limit + 2).collect();
+            let mut hits: Vec<RawHit> = hydrated.into_iter().flatten().take(limit + 2).collect();
+            // Even if Photon returned hits, if none carries a website or opening_hours and `near`
+            // is set, supplement with exact OSM 0.6 tiny-bbox (±60 m) lookup to catch name variants
+            // (e.g. "Chiesa di Zianigo" for "Parrocchia di Zianigo", "George Hotel" for "The George").
+            let has_rich_tag = hits.iter().any(|h| {
+                h.place
+                    .as_ref()
+                    .is_some_and(|p| p.website.is_some() || p.opening_hours.is_some())
+            });
+            if !has_rich_tag {
+                if let Some(n) = near {
+                    let bbox_hits = self.query_osm_bbox(&q.query, n).await;
+                    let mut seen_urls: std::collections::HashSet<String> =
+                        hits.iter().map(|h| h.url.clone()).collect();
+                    for bh in bbox_hits {
+                        if seen_urls.insert(bh.url.clone()) {
+                            hits.push(bh);
+                        }
+                    }
+                }
+            }
             if !hits.is_empty() {
                 return Ok(hits);
             }
         }
 
-        // 2. Non-blocking, time-bounded fallback to Nominatim (if Photon missed)
+        // 1b. Exact OSM 0.6 tiny-bbox (±60 m) spatial lookup when Photon returned 0 hits
+        if let Some(n) = near {
+            let bbox_hits = self.query_osm_bbox(&q.query, n).await;
+            if !bbox_hits.is_empty() {
+                return Ok(bbox_hits);
+            }
+        }
+
+        // 2. Non-blocking, time-bounded fallback to Nominatim (if Photon & bbox missed)
         if self.nominatim_limiter.check().is_err() {
             return Ok(Vec::new());
         }
@@ -266,6 +316,33 @@ impl OsmNominatimProvider {
             .await
             .ok()
             .flatten()
+    }
+
+    /// Official OSM 0.6 tiny-bbox (`±0.00055°`, ~60 m) spatial lookup returning nodes/ways with
+    /// full tags (`website`, `opening_hours`, `phone`, `wikipedia`, `wikidata`) whose `name` matches
+    /// at least one distinctive token (or CJK 2-char stem) of `query`. Always non-fatal.
+    async fn query_osm_bbox(&self, query: &str, near: GeoNear) -> Vec<RawHit> {
+        let d = 0.00055_f64;
+        let url = format!(
+            "https://api.openstreetmap.org/api/0.6/map.json?bbox={:.6},{:.6},{:.6},{:.6}",
+            near.lon - d,
+            near.lat - d,
+            near.lon + d,
+            near.lat + d
+        );
+        let fut = async {
+            let resp = self.client.get(&url).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let body: OsmMapResp = resp.json().await.ok()?;
+            Some(parse_osm_bbox_elements(query, near, body.elements))
+        };
+        tokio::time::timeout(Duration::from_millis(1_400), fut)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
     }
 
     async fn query_nominatim(
@@ -855,6 +932,213 @@ fn normalize_web_tag(raw: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Strictly filters OSM 0.6 tiny-bbox (`±60 m`) elements so only elements matching at least one
+/// distinctive entity token (or 2-char CJK stem) of `query` are emitted, preserving verified
+/// `website`, `opening_hours`, `phone`, `wikidata`, and `wikipedia` tags.
+fn parse_osm_bbox_elements(
+    query: &str,
+    near: GeoNear,
+    elements: Vec<OsmMapElement>,
+) -> Vec<RawHit> {
+    let mut node_coords: HashMap<u64, (f64, f64)> = HashMap::new();
+    for el in &elements {
+        if el.elem_type == "node" {
+            if let (Some(la), Some(lo)) = (el.lat, el.lon) {
+                node_coords.insert(el.id, (la, lo));
+            }
+        }
+    }
+
+    const GENERIC_BBOX_WORDS: &[&str] = &[
+        "casa", "palacio", "palazzo", "calle", "via", "plaza", "piazza", "parque", "parco",
+        "park", "church", "iglesia", "chiesa", "esglesia", "igreja", "parrocchia", "parroquia",
+        "cafe", "caffe", "coffee", "bar", "pub", "hotel", "hostal", "hostel", "praia", "playa",
+        "beach", "mount", "pico", "torre", "rocca", "santa", "san", "santo", "saint", "the",
+        "del", "las", "los", "una", "della", "espana", "spain", "italia", "italy", "portugal",
+        "scotland", "united", "kingdom", "japan", "japon", "roastery", "old", "town", "memorial",
+    ];
+
+    let q_low = query.to_lowercase();
+    let mut tok_counts: HashMap<String, usize> = HashMap::new();
+    let mut ordered_tokens: Vec<String> = Vec::new();
+    for tok in fold_osm(&q_low).split(|c: char| !c.is_alphanumeric()) {
+        let non_latin = tok.chars().any(|c| c as u32 > 0x024F);
+        if tok.chars().count() < if non_latin { 2 } else { 3 } {
+            continue;
+        }
+        *tok_counts.entry(tok.to_string()).or_insert(0) += 1;
+        if !ordered_tokens.iter().any(|t| t == tok) {
+            ordered_tokens.push(tok.to_string());
+        }
+    }
+    let last_tok = (ordered_tokens.len() >= 2).then(|| ordered_tokens.last().cloned()).flatten();
+    let mut dist_tokens: Vec<String> = ordered_tokens
+        .iter()
+        .filter(|t| {
+            !GENERIC_BBOX_WORDS.contains(&t.as_str())
+                && last_tok.as_deref() != Some(t.as_str())
+                && tok_counts.get(*t).copied().unwrap_or(0) < 2
+        })
+        .cloned()
+        .collect();
+    if dist_tokens.is_empty() {
+        dist_tokens = ordered_tokens
+            .iter()
+            .filter(|t| !GENERIC_BBOX_WORDS.contains(&t.as_str()))
+            .cloned()
+            .collect();
+    }
+    if dist_tokens.is_empty() {
+        return Vec::new();
+    }
+
+    let wants_lodging = ["hotel", "hostel", "hostal", "albergue", "ryokan", "b&b", "apartamento", "inn"]
+        .iter()
+        .any(|w| q_low.contains(w));
+
+    let mut scored: Vec<(i32, Vec<RawHit>)> = Vec::new();
+    for el in elements {
+        if !matches!(el.elem_type.as_str(), "node" | "way") || el.tags.is_empty() {
+            continue;
+        }
+        let Some(name) = el
+            .tags
+            .get("name")
+            .or_else(|| el.tags.get("official_name"))
+            .or_else(|| el.tags.get("name:en"))
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+
+        // Exclude fire stations and unrelated vacation rentals/hostels
+        if el.tags.get("amenity").map(String::as_str) == Some("fire_station") {
+            continue;
+        }
+        if !wants_lodging
+            && matches!(
+                el.tags.get("tourism").map(String::as_str),
+                Some("apartment" | "guest_house" | "hostel" | "motel")
+            )
+        {
+            continue;
+        }
+
+        let name_hay = fold_osm(&format!(
+            "{} {} {}",
+            name,
+            el.tags.get("alt_name").map(String::as_str).unwrap_or(""),
+            el.tags.get("name:en").map(String::as_str).unwrap_or("")
+        ));
+        let matched = dist_tokens
+            .iter()
+            .filter(|t| {
+                if name_hay.contains(t.as_str()) {
+                    return true;
+                }
+                let chars: Vec<char> = t.chars().collect();
+                if chars.len() >= 3 && chars[0] as u32 > 0x024F && chars[1] as u32 > 0x024F {
+                    let stem: String = chars[..2].iter().collect();
+                    return name_hay.contains(&stem);
+                }
+                false
+            })
+            .count();
+        if matched == 0 {
+            continue;
+        }
+
+        let coords = match (el.lat, el.lon) {
+            (Some(la), Some(lo)) => Some((la, lo)),
+            _ => el
+                .nodes
+                .iter()
+                .find_map(|nid| node_coords.get(nid).copied()),
+        };
+        let dist_km = coords.map(|(la, lo)| (near.distance_km(la, lo) * 100.0).round() / 100.0);
+        let osm_url = format!("https://www.openstreetmap.org/{}/{}", el.elem_type, el.id);
+        let official_web = extract_website(&el.tags);
+        let wiki_url = extract_wikipedia_url(&el.tags);
+        let addr_parts: Vec<&str> = [
+            el.tags.get("addr:street").map(String::as_str),
+            el.tags.get("addr:housenumber").map(String::as_str),
+            el.tags.get("addr:city").map(String::as_str),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let address = (!addr_parts.is_empty()).then(|| addr_parts.join(", "));
+
+        let mut details = Vec::new();
+        if let Some(a) = &address {
+            details.push(format!("Address: {a}"));
+        }
+        if let Some(oh) = el.tags.get("opening_hours") {
+            details.push(format!("Hours: {oh}"));
+        }
+        if let Some(ph) = el.tags.get("phone").or_else(|| el.tags.get("contact:phone")) {
+            details.push(format!("Phone: {ph}"));
+        }
+        if let Some(w) = &official_web {
+            details.push(format!("Official website: {w}"));
+        }
+        if let Some(wd) = el.tags.get("wikidata") {
+            details.push(format!("Wikidata: {wd}"));
+        }
+        if let Some((la, lo)) = coords {
+            details.push(format!("Coords: {la:.6}, {lo:.6}"));
+        }
+
+        let place_meta = build_place_metadata(
+            &el.tags,
+            official_web.clone(),
+            address,
+            wiki_url,
+            osm_url.clone(),
+            coords.map(|(la, _)| la),
+            coords.map(|(_, lo)| lo),
+            dist_km,
+        );
+        let snippet = details.join(" | ");
+        let mut group = vec![RawHit {
+            url: official_web.clone().unwrap_or(osm_url),
+            title: name.to_string(),
+            snippet: snippet.clone(),
+            published_at: None,
+            place: Some(place_meta.clone()),
+        }];
+        if let Some(wh) = maybe_wikipedia_hit(&el.tags, name, &snippet, Some(place_meta)) {
+            group.push(wh);
+        }
+
+        let richness = (matched as i32) * 10
+            + if official_web.is_some() { 8 } else { 0 }
+            + if el.tags.contains_key("opening_hours") { 8 } else { 0 }
+            + if el.tags.contains_key("wikidata") || el.tags.contains_key("wikipedia") { 4 } else { 0 };
+        scored.push((richness, group));
+    }
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.into_iter().take(3).flat_map(|(_, g)| g).collect()
+}
+
+fn fold_osm(s: &str) -> String {
+    s.chars()
+        .map(|c| match c.to_lowercase().next().unwrap_or(c) {
+            'á' | 'à' | 'ä' | 'â' | 'ã' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            other => other,
+        })
+        .collect()
 }
 
 #[cfg(test)]

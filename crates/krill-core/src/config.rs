@@ -77,10 +77,10 @@ pub struct SearchConfig {
 impl Default for SearchConfig {
     fn default() -> Self {
         Self {
-            provider_timeout_ms: 2_000,
+            provider_timeout_ms: 2_800,
             cache_ttl_secs: 600,
-            circuit_breaker_failures: 2,
-            circuit_breaker_cooldown_secs: 60,
+            circuit_breaker_failures: 5,
+            circuit_breaker_cooldown_secs: 30,
         }
     }
 }

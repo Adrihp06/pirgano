@@ -393,6 +393,8 @@ impl SearchEngine {
                         let effective_timeout_ms =
                             if matches!(name, "ourrs" | "ourrs_conversations") {
                                 timeout_ms.max(3_500)
+                            } else if matches!(name, "wikipedia" | "wikidata" | "osm") {
+                                timeout_ms.max(3_200)
                             } else {
                                 timeout_ms
                             };
@@ -729,7 +731,7 @@ const GENERIC_PLACE_TOKENS: &[&str] = &[
     "igreja", "parrocchia", "parroquia", "paroquial", "cafe", "caffe", "coffee", "bar", "pub",
     "hotel", "hostal", "hostel", "praia", "playa", "spiaggia", "beach", "mount", "pico", "lago",
     "ponte", "torre", "rocca", "fundacion", "pintor", "santa", "san", "santo", "saint", "old",
-    "town", "roastery", "abrigo", "panoramica", "storia", "tutte", "guerre", "baia", "circolo",
+    "town", "roastery", "abrigo", "panoramica", "storia", "tutte", "guerre", "baia",
     "atrio", "chafariz", "arvore", "isolada", "cruzamento", "museo", "museum", "villa",
     "monastero", "romana", "medieval", "jardim", "jardin", "garden", "station",
 ];
@@ -748,6 +750,8 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
     );
 
     let mut first_query_tokens: Vec<String> = Vec::new();
+    let mut first_query_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     for (qi, q) in queries.iter().enumerate() {
         if q.chars().any(|c| {
             matches!(
@@ -773,8 +777,11 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
             ) {
                 continue;
             }
-            if qi == 0 && !first_query_tokens.iter().any(|t| t == tok) {
-                first_query_tokens.push(tok.to_string());
+            if qi == 0 {
+                *first_query_counts.entry(tok.to_string()).or_insert(0) += 1;
+                if !first_query_tokens.iter().any(|t| t == tok) {
+                    first_query_tokens.push(tok.to_string());
+                }
             }
             if seen.insert(tok.to_string()) {
                 all_terms.push(tok.to_string());
@@ -789,17 +796,30 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
         None
     };
 
+    // Tokens repeated >= 2 times in the primary query (e.g. "Fontaneto" and "Agogna" in
+    // "Circolo di Fontaneto d Agogna Fontaneto d'Agogna") belong to the municipality name,
+    // NOT the distinctive entity name, preventing civic libraries/town halls from scoring 1.0!
+    let repeated_locality_tokens: std::collections::HashSet<String> = if is_places {
+        first_query_counts
+            .into_iter()
+            .filter_map(|(tok, cnt)| (cnt >= 2).then_some(tok))
+            .collect()
+    } else {
+        std::collections::HashSet::new()
+    };
+
     let distinctive_terms: Vec<String> = if is_places {
         let filtered: Vec<String> = all_terms
             .iter()
             .filter(|t| {
                 locality_term.as_deref() != Some(t.as_str())
+                    && !repeated_locality_tokens.contains(t.as_str())
                     && !GENERIC_PLACE_TOKENS.contains(&t.as_str())
             })
             .cloned()
             .collect();
         if filtered.is_empty() {
-            // If all non-locality words were generic (e.g. "Parque de Baena"), use all terms
+            // If all non-locality words were generic or repeated (e.g. "Parque de Baena"), use all terms
             all_terms.clone()
         } else {
             filtered
