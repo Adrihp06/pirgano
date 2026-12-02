@@ -184,6 +184,7 @@ impl ResearchEngine {
                 allow_domains: req.allow_domains.clone(),
                 deny_domains: req.deny_domains.clone(),
                 providers: req.providers.clone(),
+                exclude_providers: req.exclude_providers.clone(),
             };
 
             let (mut batch_rx, lang, q_norm) = self.search.search_streaming(&search_req);

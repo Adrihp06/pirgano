@@ -1,18 +1,39 @@
 use crate::providers::{ProviderQuery, RawHit, SearchProvider};
 use async_trait::async_trait;
+use governor::clock::DefaultClock;
+use governor::state::{InMemoryState, NotKeyed};
+use governor::{Quota, RateLimiter};
 use krill_core::config::MarginaliaConfig;
 use krill_core::{KrillError, Result};
 use reqwest::Client;
 use serde::Deserialize;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::Duration;
 
 pub struct MarginaliaProvider {
     client: Client,
     cfg: MarginaliaConfig,
+    limiter: Arc<RateLimiter<NotKeyed, InMemoryState, DefaultClock>>,
 }
 
 impl MarginaliaProvider {
     pub fn new(client: Client, cfg: MarginaliaConfig) -> Self {
-        Self { client, cfg }
+        // Polite pacing: shared "public" key gets ~1 req / 2.2s to avoid immediate 429 bursts;
+        // personal API keys get a higher burst rate.
+        let period = if cfg.api_key == "public" {
+            Duration::from_millis(2_200)
+        } else {
+            Duration::from_millis(500)
+        };
+        let quota = Quota::with_period(period)
+            .expect("valid period")
+            .allow_burst(NonZeroU32::new(1).unwrap());
+        Self {
+            client,
+            cfg,
+            limiter: Arc::new(RateLimiter::direct(quota)),
+        }
     }
 }
 
@@ -39,6 +60,7 @@ impl SearchProvider for MarginaliaProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
+        self.limiter.until_ready().await;
         let base = self.cfg.base_url.trim_end_matches('/');
         let url = format!("{base}/search");
         let resp = self

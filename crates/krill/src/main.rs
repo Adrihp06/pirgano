@@ -56,6 +56,8 @@ enum Command {
         #[arg(long)]
         provider: Vec<String>,
         #[arg(long)]
+        exclude_provider: Vec<String>,
+        #[arg(long)]
         json: bool,
     },
 
@@ -111,6 +113,8 @@ enum Command {
         deny_domain: Vec<String>,
         #[arg(long)]
         provider: Vec<String>,
+        #[arg(long)]
+        exclude_provider: Vec<String>,
         #[arg(long)]
         json: bool,
     },
@@ -210,6 +214,7 @@ async fn main() -> Result<()> {
             allow_domain,
             deny_domain,
             provider,
+            exclude_provider,
             json,
         } => {
             let req = SearchRequest {
@@ -221,6 +226,7 @@ async fn main() -> Result<()> {
                 allow_domains: allow_domain,
                 deny_domains: deny_domain,
                 providers: provider,
+                exclude_providers: exclude_provider,
             };
             cli::run_search_cli(&engine, req, json).await;
         }
@@ -261,6 +267,7 @@ async fn main() -> Result<()> {
             allow_domain,
             deny_domain,
             provider,
+            exclude_provider,
             json,
         } => {
             let req = ResearchRequest {
@@ -275,6 +282,7 @@ async fn main() -> Result<()> {
                 allow_domains: allow_domain,
                 deny_domains: deny_domain,
                 providers: provider,
+                exclude_providers: exclude_provider,
             };
             cli::run_research_cli(&engine, req, json).await;
         }

@@ -4,6 +4,7 @@ pub mod hackernews;
 pub mod marginalia;
 pub mod mosaic;
 pub mod openalex;
+pub mod osm;
 pub mod rss;
 pub mod wikinews;
 pub mod wikipedia;

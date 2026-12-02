@@ -10,6 +10,7 @@ krill-fetch.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 futures.workspace = true
+governor.workspace = true
 metrics.workspace = true
 percent-encoding.workspace = true
 quick-xml.workspace = true

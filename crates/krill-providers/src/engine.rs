@@ -5,6 +5,7 @@ use crate::providers::hackernews::HackerNewsProvider;
 use crate::providers::marginalia::MarginaliaProvider;
 use crate::providers::mosaic::MosaicProvider;
 use crate::providers::openalex::OpenAlexProvider;
+use crate::providers::osm::OsmNominatimProvider;
 use crate::providers::rss::RssProvider;
 use crate::providers::wikinews::WikinewsProvider;
 use crate::providers::wikipedia::WikipediaProvider;
@@ -71,6 +72,9 @@ impl SearchEngine {
         }
         if cfg.providers.wikinews.enabled {
             providers.push(Arc::new(WikinewsProvider::new(client.clone())));
+        }
+        if cfg.providers.osm.enabled {
+            providers.push(Arc::new(OsmNominatimProvider::new(client.clone())));
         }
         if cfg.providers.github.enabled {
             providers.push(Arc::new(GitHubProvider::new(client.clone())));
@@ -231,6 +235,7 @@ impl SearchEngine {
             req.category,
             req.freshness,
             &req.providers,
+            &req.exclude_providers,
             &avail,
         );
 
@@ -375,14 +380,15 @@ fn build_cache_key(queries: &[String], req: &SearchRequest, lang: &str) -> Strin
     let mut hasher = Sha256::new();
     hasher.update(queries.join("\0").as_bytes());
     hasher.update(format!(
-        "|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}",
+        "|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}|{:?}",
         req.category,
         req.freshness,
         lang,
         req.max_results,
         req.allow_domains,
         req.deny_domains,
-        req.providers
+        req.providers,
+        req.exclude_providers
     ));
     format!("search:{}", hex::encode(hasher.finalize()))
 }

@@ -88,6 +88,7 @@ pub struct ProvidersConfig {
     pub wikipedia: SimpleProviderConfig,
     pub wikivoyage: SimpleProviderConfig,
     pub wikinews: SimpleProviderConfig,
+    pub osm: SimpleProviderConfig,
     pub github: SimpleProviderConfig,
     pub gdelt: SimpleProviderConfig,
     pub openalex: OpenAlexConfig,

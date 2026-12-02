@@ -63,10 +63,13 @@ impl SearchProvider for WikipediaProvider {
         let url = format!("https://{lang}.wikipedia.org/w/api.php");
         let limit = q.limit.clamp(1, 15);
         let cleaned = clean_query(&q.query);
+        let word_count = cleaned.split_whitespace().count();
 
         let mut hits = self.query_once(&url, lang, &cleaned, limit).await?;
-        if hits.len() < 3 {
-            let focused = extract_focused_terms(&q.query, 2).join(" ");
+        // Only relax long conversational queries (>4 words). Never relax short POI/entity names
+        // like "Hola Coffee Roastery" or "Small Caffe", which would drop the brand and match Starbucks!
+        if hits.len() < 3 && word_count > 4 {
+            let focused = extract_focused_terms(&q.query, 3).join(" ");
             if !focused.is_empty() && focused != cleaned {
                 if let Ok(extra) = self.query_once(&url, lang, &focused, limit).await {
                     let mut seen: std::collections::HashSet<String> =
@@ -79,9 +82,49 @@ impl SearchProvider for WikipediaProvider {
                 }
             }
         }
+
+        // Entity coherence guard: discard false-positive Wikipedia hits (e.g. "Starbucks" for
+        // "Hola Coffee Roastery", or generic city article "Baena" when it doesn't mention "Parque").
+        let query_terms = fold_terms(&cleaned);
+        if query_terms.len() >= 2 {
+            let min_required = 2usize;
+            hits.retain(|h| {
+                let hay = fold_str(&format!("{} {}", h.title, h.snippet));
+                let matched = query_terms.iter().filter(|t| hay.contains(t.as_str())).count();
+                let title_lc = fold_str(&h.title);
+                let title_matches_exact = query_terms.iter().all(|t| title_lc.contains(t.as_str()));
+                title_matches_exact || matched >= min_required
+            });
+        }
+
         hits.truncate(limit);
         Ok(hits)
     }
+}
+
+fn fold_str(s: &str) -> String {
+    s.chars()
+        .map(|c| match c.to_lowercase().next().unwrap_or(c) {
+            'á' | 'à' | 'ä' | 'â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
+}
+
+fn fold_terms(cleaned: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for tok in fold_str(cleaned).split(|c: char| !c.is_alphanumeric()) {
+        if tok.len() >= 3 && seen.insert(tok.to_string()) {
+            out.push(tok.to_string());
+        }
+    }
+    out
 }
 
 impl WikipediaProvider {

@@ -31,6 +31,16 @@ const TRAVEL_HINTS: &[&str] = &[
     "museo", "beach", "playa",
 ];
 
+const PLACE_HINTS: &[&str] = &[
+    "parque", "park", "monumento", "monument", "cafe", "café", "caffe", "caffè", "coffee",
+    "roastery", "plaza", "piazza", "iglesia", "chiesa", "church", "castillo", "castle",
+    "mirador", "mercado", "market", "restaurante", "restaurant", "trattoria", "pizzeria",
+    "gelateria", "bakery", "panadería", "bar ", "pub ", "taverna", "bistro", "osteria",
+    "teatro", "theater", "stadium", "estadio", "jardín", "jardin", "garden", "biblioteca",
+    "shrine", "templo", "temple", "cathedral", "catedral", "palacio", "palazzo", "museo",
+    "museum", "galería", "gallery", "horario", "opening hours", "dirección", "address",
+];
+
 /// Choose the optimal orthogonal subset of providers for a query so we stay fast and
 /// respect rate limits without duplicating coverage.
 pub fn route_providers(
@@ -38,13 +48,19 @@ pub fn route_providers(
     category: SearchCategory,
     freshness: Freshness,
     explicit: &[String],
+    exclude: &[String],
     available: &[&str],
 ) -> Vec<String> {
+    let excluded: std::collections::HashSet<String> = exclude
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+
     if !explicit.is_empty() {
         return explicit
             .iter()
             .map(|s| s.to_ascii_lowercase())
-            .filter(|s| available.contains(&s.as_str()))
+            .filter(|s| available.contains(&s.as_str()) && !excluded.contains(s))
             .collect();
     }
 
@@ -54,18 +70,23 @@ pub fn route_providers(
         SearchCategory::News => vec!["rss", "gdelt", "hackernews", "wikipedia"],
         SearchCategory::Academic => vec!["openalex", "wikipedia", "mosaic", "marginalia"],
         SearchCategory::Tech => vec!["github", "hackernews", "openalex", "rss", "marginalia", "wikipedia"],
-        SearchCategory::Travel => vec!["wikivoyage", "wikipedia", "mosaic", "marginalia"],
+        SearchCategory::Travel => vec!["wikivoyage", "osm", "wikipedia", "mosaic", "marginalia"],
+        SearchCategory::Places => vec!["osm", "wikivoyage", "wikipedia", "mosaic", "marginalia"],
         SearchCategory::Auto => {
             let joined = queries.join(" ").to_ascii_lowercase();
             let mut picks: Vec<&str> = Vec::new();
 
+            let is_place = PLACE_HINTS.iter().any(|h| joined.contains(h));
             let is_travel = TRAVEL_HINTS.iter().any(|h| joined.contains(h));
             let is_news = freshness != Freshness::Any
                 || NEWS_HINTS.iter().any(|h| joined.contains(h));
             let is_academic = ACADEMIC_HINTS.iter().any(|h| joined.contains(h));
             let is_tech = TECH_HINTS.iter().any(|h| joined.contains(h));
 
-            if is_travel {
+            if is_place {
+                picks.push("osm");
+            }
+            if is_travel || is_place {
                 picks.push("wikivoyage");
             }
             // Always include strong general encyclopedic + open web backbone
@@ -73,14 +94,14 @@ pub fn route_providers(
             picks.push("mosaic");
             picks.push("marginalia");
 
-            if is_news {
+            if is_news && !is_place {
                 picks.push("rss");
                 picks.push("gdelt");
             }
-            if is_academic {
+            if is_academic && !is_place {
                 picks.push("openalex");
             }
-            if is_tech {
+            if is_tech && !is_place {
                 picks.push("github");
                 picks.push("hackernews");
                 picks.push("openalex");
@@ -88,7 +109,7 @@ pub fn route_providers(
             }
 
             // If no specialized signal triggered, include openalex + rss for breadth
-            if !is_travel && !is_news && !is_academic && !is_tech {
+            if !is_place && !is_travel && !is_news && !is_academic && !is_tech {
                 picks.push("openalex");
                 picks.push("rss");
             }
@@ -98,7 +119,10 @@ pub fn route_providers(
 
     let mut out = Vec::new();
     for p in wanted {
-        if available.contains(&p) && !out.iter().any(|x| x == p) {
+        if available.contains(&p)
+            && !excluded.contains(p)
+            && !out.iter().any(|x| x == p)
+        {
             out.push(p.to_string());
         }
     }
@@ -111,11 +135,15 @@ mod tests {
 
     #[test]
     fn routes_news_and_academic_appropriately() {
-        let avail = ["mosaic", "marginalia", "wikipedia", "gdelt", "rss", "openalex", "hackernews"];
+        let avail = [
+            "mosaic", "marginalia", "wikipedia", "wikivoyage", "osm", "gdelt", "rss", "openalex",
+            "hackernews",
+        ];
         let news = route_providers(
             &["noticias hoy economía europea".into()],
             SearchCategory::Auto,
             Freshness::Any,
+            &[],
             &[],
             &avail,
         );
@@ -127,8 +155,21 @@ mod tests {
             SearchCategory::Auto,
             Freshness::Any,
             &[],
+            &[],
             &avail,
         );
         assert!(acad.contains(&"openalex".to_string()));
+
+        let place = route_providers(
+            &["Hola Coffee Roastery Madrid".into()],
+            SearchCategory::Auto,
+            Freshness::Any,
+            &[],
+            &["openalex".into(), "rss".into()],
+            &avail,
+        );
+        assert!(place.contains(&"osm".to_string()));
+        assert!(!place.contains(&"openalex".to_string()));
+        assert!(!place.contains(&"rss".to_string()));
     }
 }

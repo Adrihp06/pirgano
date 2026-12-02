@@ -12,6 +12,7 @@ pub enum SearchCategory {
     Academic,
     Tech,
     Travel,
+    Places,
     All,
 }
 
@@ -99,6 +100,9 @@ pub struct SearchRequest {
     /// Explicitly select provider names (overrides automatic router if non-empty).
     #[serde(default)]
     pub providers: Vec<String>,
+    /// Explicitly exclude provider names (e.g. ["openalex", "rss"] for local place queries).
+    #[serde(default)]
+    pub exclude_providers: Vec<String>,
 }
 
 fn default_max_results() -> usize {
@@ -248,6 +252,9 @@ pub struct ResearchRequest {
     pub deny_domains: Vec<String>,
     #[serde(default)]
     pub providers: Vec<String>,
+    /// Explicitly exclude provider names (e.g. ["openalex", "rss"]).
+    #[serde(default)]
+    pub exclude_providers: Vec<String>,
 }
 
 fn default_research_tokens() -> usize {

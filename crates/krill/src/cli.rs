@@ -11,6 +11,7 @@ pub fn parse_category(s: &str) -> SearchCategory {
         "academic" => SearchCategory::Academic,
         "tech" => SearchCategory::Tech,
         "travel" => SearchCategory::Travel,
+        "places" => SearchCategory::Places,
         "all" => SearchCategory::All,
         _ => SearchCategory::Auto,
     }

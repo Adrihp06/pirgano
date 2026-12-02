@@ -141,6 +141,7 @@ async fn api_research_stream(
             allow_domains: req.allow_domains.clone(),
             deny_domains: req.deny_domains.clone(),
             providers: req.providers.clone(),
+            exclude_providers: req.exclude_providers.clone(),
         };
 
         let (mut batch_rx, _, _) = engine.search_engine().search_streaming(&search_req);
