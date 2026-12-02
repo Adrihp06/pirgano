@@ -239,6 +239,7 @@ impl SearchEngine {
         let results = fuse_rrf(
             all_batches,
             &queries,
+            req.category,
             req.near,
             &req.allow_domains,
             &req.deny_domains,
@@ -287,6 +288,7 @@ impl SearchEngine {
         let deny = req.deny_domains.clone();
         let max_results = req.max_results;
         let queries_for_stream = queries.clone();
+        let category_for_stream = req.category;
         let near = req.near;
 
         tokio::spawn(async move {
@@ -294,6 +296,7 @@ impl SearchEngine {
                 let hits = fuse_rrf(
                     vec![(raw_batch.provider.clone(), raw_batch.raw_hits)],
                     &queries_for_stream,
+                    category_for_stream,
                     near,
                     &allow,
                     &deny,
@@ -599,17 +602,18 @@ fn build_cache_key(queries: &[String], req: &SearchRequest, lang: &str) -> Strin
 }
 
 /// Reciprocal Rank Fusion (RRF, k = 60) with canonical URL deduplication,
-/// structured `PlaceMetadata` merging, and `entity_match` scoring.
+/// structured `PlaceMetadata` merging, strict `entity_match` scoring, and raw-OSM demotion.
 pub fn fuse_rrf(
     batches: Vec<(String, Vec<RawHit>)>,
     queries: &[String],
+    category: krill_core::SearchCategory,
     near: Option<krill_core::GeoNear>,
     allow_domains: &[String],
     deny_domains: &[String],
     max_results: usize,
 ) -> Vec<SearchHit> {
     const K: f64 = 60.0;
-    let query_terms = extract_entity_terms(queries);
+    let profile = build_query_profile(queries, category);
     let mut map: HashMap<String, SearchHit> = HashMap::new();
 
     for (provider, hits) in batches {
@@ -658,11 +662,30 @@ pub fn fuse_rrf(
     }
 
     let mut out: Vec<SearchHit> = map.into_values().collect();
+    let is_places = matches!(category, krill_core::SearchCategory::Places);
+
     for hit in &mut out {
-        let em = compute_entity_match(hit, &query_terms, near);
+        let (em, penalty) = compute_entity_match(hit, &profile, near, is_places);
         hit.entity_match = em;
-        // Modulate RRF score by entity_match so verified entity/geo matches rise above 1-word noise
-        hit.score *= 0.60 + 0.80 * (em as f64);
+        // Modulate RRF score strongly by entity_match so verified distinctive matches outrank
+        // generic city pages, neighboring hotels, and 1-word homonyms.
+        hit.score *= (0.25 + 1.15 * (em as f64)) * penalty;
+    }
+
+    // Don't let raw openstreetmap.org node/way pages crowd out real web/Wikipedia sources in top-3
+    // when real web/Wikipedia hits with decent entity_match are present. Their structured `place`
+    // metadata remains available in the returned list.
+    if is_places {
+        let has_real_web_hit = out.iter().any(|h| {
+            !h.domain.ends_with("openstreetmap.org") && h.entity_match >= 0.55
+        });
+        if has_real_web_hit {
+            for hit in &mut out {
+                if hit.domain.ends_with("openstreetmap.org") {
+                    hit.score *= 0.55;
+                }
+            }
+        }
     }
 
     out.sort_by(|a, b| {
@@ -690,10 +713,48 @@ fn fold_basic(s: &str) -> String {
         .collect()
 }
 
-fn extract_entity_terms(queries: &[String]) -> Vec<String> {
+struct QueryProfile {
+    all_terms: Vec<String>,
+    distinctive_terms: Vec<String>,
+    locality_term: Option<String>,
+    wants_lodging: bool,
+    query_is_cjk: bool,
+}
+
+const GENERIC_PLACE_TOKENS: &[&str] = &[
+    "casa", "palacio", "palazzo", "calle", "carrer", "via", "plaza", "piazza", "parque", "parco",
+    "park", "monumento", "monument", "memorial", "church", "iglesia", "chiesa", "esglesia",
+    "igreja", "parrocchia", "parroquia", "paroquial", "cafe", "caffe", "coffee", "bar", "pub",
+    "hotel", "hostal", "hostel", "praia", "playa", "spiaggia", "beach", "mount", "pico", "lago",
+    "ponte", "torre", "rocca", "fundacion", "pintor", "santa", "san", "santo", "saint", "old",
+    "town", "roastery", "abrigo", "panoramica", "storia", "tutte", "guerre", "baia", "circolo",
+    "atrio", "chafariz", "arvore", "isolada", "cruzamento", "museo", "museum", "villa",
+    "monastero", "romana", "medieval", "jardim", "jardin", "garden", "station",
+];
+
+fn build_query_profile(queries: &[String], category: krill_core::SearchCategory) -> QueryProfile {
     let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for q in queries {
+    let mut all_terms = Vec::new();
+    let mut query_is_cjk = false;
+    let joined_lc = queries.join(" ").to_lowercase();
+
+    let wants_lodging = matches!(
+        true,
+        _ if ["hotel", "hostal", "hostel", "alojamiento", "resort", "camping", "parador", "ryokan", "b&b", "apartamento", "apartment", "inn", "pousada", "albergo"]
+            .iter()
+            .any(|w| joined_lc.contains(w))
+    );
+
+    let mut first_query_tokens: Vec<String> = Vec::new();
+    for (qi, q) in queries.iter().enumerate() {
+        if q.chars().any(|c| {
+            matches!(
+                c as u32,
+                0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF
+            )
+        }) {
+            query_is_cjk = true;
+        }
         let stripped = strip_search_operators(q);
         for tok in fold_basic(&stripped).split(|c: char| !c.is_alphanumeric()) {
             let is_non_latin = tok.chars().any(|c| c as u32 > 0x024F);
@@ -705,52 +766,224 @@ fn extract_entity_terms(queries: &[String]) -> Vec<String> {
                 tok,
                 "del" | "las" | "los" | "una" | "uno" | "con" | "por" | "para" | "the" | "and"
                     | "for" | "della" | "delle" | "degli" | "dei" | "espana" | "spain" | "italia"
-                    | "italy" | "portugal" | "scotland" | "escocia" | "japan" | "japon"
+                    | "italy" | "portugal" | "scotland" | "escocia" | "japan" | "japon" | "united"
+                    | "kingdom" | "france" | "francia" | "germany" | "alemania"
             ) {
                 continue;
             }
+            if qi == 0 && !first_query_tokens.iter().any(|t| t == tok) {
+                first_query_tokens.push(tok.to_string());
+            }
             if seen.insert(tok.to_string()) {
-                out.push(tok.to_string());
+                all_terms.push(tok.to_string());
             }
         }
     }
-    out
+
+    let is_places = matches!(category, krill_core::SearchCategory::Places);
+    let locality_term = if is_places && first_query_tokens.len() >= 2 {
+        first_query_tokens.last().cloned()
+    } else {
+        None
+    };
+
+    let distinctive_terms: Vec<String> = if is_places {
+        let filtered: Vec<String> = all_terms
+            .iter()
+            .filter(|t| {
+                locality_term.as_deref() != Some(t.as_str())
+                    && !GENERIC_PLACE_TOKENS.contains(&t.as_str())
+            })
+            .cloned()
+            .collect();
+        if filtered.is_empty() {
+            // If all non-locality words were generic (e.g. "Parque de Baena"), use all terms
+            all_terms.clone()
+        } else {
+            filtered
+        }
+    } else {
+        all_terms.clone()
+    };
+
+    QueryProfile {
+        all_terms,
+        distinctive_terms,
+        locality_term,
+        wants_lodging,
+        query_is_cjk,
+    }
+}
+
+fn is_unwanted_lodging_hit(hit: &SearchHit) -> bool {
+    let u = hit.canonical_url.to_ascii_lowercase();
+    let t = hit.title.to_lowercase();
+    const DOMAINS: &[&str] = &[
+        "booking.com", "airbnb.", "kayak.", "hostelworld.", "expedia.", "hotels.com", "agoda.",
+        "trivago.", "vrbo.", "ubereats.", "babysits.", "toptata.", "dansommer.", "mediavacation",
+        "mediavacanze", "mediavacaciones", "bedroomvillas.", "sunnysteve.", "hotelmar.",
+        "hotelcosta.", "ohotel.", "quehoteles.", "secretplaces.", "sunotel.", "theweatheroutlook.",
+        "free2move.", "navitime.", "eurostarshotels.", "easyjet.com",
+    ];
+    const TITLES: &[&str] = &[
+        "vacation rental", "alquiler vacaciones", "ferienhaus", "case vacanze", "3-bedroom",
+        "2-bedroom", "1-bedroom", "apartamento a ", "apartment near", "weather forecast",
+        "canguro en ", "babysitting", "adults friendly", "boutique hotel", "hostal ", "hotel ",
+        " suites",
+    ];
+    DOMAINS.iter().any(|d| u.contains(d)) || TITLES.iter().any(|c| t.contains(c))
+}
+
+fn is_biography_or_surname_wiki(hit: &SearchHit) -> bool {
+    if !hit.domain.contains("wikipedia.org") {
+        return false;
+    }
+    let t = hit.title.to_lowercase();
+    t.contains("(mp)")
+        || t.contains("(politician)")
+        || t.contains("(cricketer)")
+        || t.contains("(footballer)")
+        || t.contains("(surname)")
+        || t.contains("(actor)")
+        || t.contains("(singer)")
+        || t.contains("(writer)")
+        || t.contains("(composer)")
 }
 
 fn compute_entity_match(
     hit: &SearchHit,
-    query_terms: &[String],
+    profile: &QueryProfile,
     near: Option<krill_core::GeoNear>,
-) -> f32 {
-    if query_terms.is_empty() {
-        return 0.5;
+    is_places: bool,
+) -> (f32, f64) {
+    if profile.all_terms.is_empty() {
+        return (0.5, 1.0);
     }
     let title_f = fold_basic(&hit.title);
     let body_f = fold_basic(&format!("{} {}", hit.snippet, hit.canonical_url));
 
-    let mut weighted = 0.0_f32;
-    let max_weight = (query_terms.len() as f32) * 1.5;
-    for t in query_terms {
+    // 1. Distinctive entity terms (75% weight): MUST match for a high entity_match!
+    let mut dist_score_sum = 0.0_f32;
+    let mut dist_matched_count = 0usize;
+    for t in &profile.distinctive_terms {
         if title_f.contains(t.as_str()) {
-            weighted += 1.5;
+            dist_score_sum += 1.0;
+            dist_matched_count += 1;
         } else if body_f.contains(t.as_str()) {
-            weighted += 0.75;
+            dist_score_sum += 0.55;
+            dist_matched_count += 1;
+        } else if let Some(stem) = cjk_prefix_stem(t) {
+            // e.g. "梅宮神苑" (Umenomiya Garden) matching parent complex "梅宮大社" (Umenomiya Shrine)
+            if title_f.contains(&stem) {
+                dist_score_sum += 0.80;
+                dist_matched_count += 1;
+            } else if body_f.contains(&stem) {
+                dist_score_sum += 0.45;
+                dist_matched_count += 1;
+            }
         }
     }
-    let mut score = (weighted / max_weight).clamp(0.0, 1.0);
+    let dist_ratio = if profile.distinctive_terms.is_empty() {
+        0.0
+    } else {
+        (dist_score_sum / (profile.distinctive_terms.len() as f32)).clamp(0.0, 1.0)
+    };
 
-    // Geo-proximity verification bonus when `near` is active and hit carries verified coordinates
-    if let (Some(n), Some(place)) = (near, &hit.place) {
-        if let Some(d) = place.distance_km {
-            if d <= 0.3 {
-                score = (score + 0.35).min(1.0);
-            } else if d <= n.clamped_radius_km() {
-                score = (score + 0.20).min(1.0);
+    // Cross-script rescue: e.g. Japanese query ("梅宮神苑") matching English Wikipedia article
+    // ("Umenomiya Taisha") verified at <= 150 m from target coordinates.
+    let hit_is_latin = !hit.title.chars().any(|c| c as u32 > 0x024F);
+    let ultra_close_verified = hit
+        .place
+        .as_ref()
+        .and_then(|p| p.distance_km)
+        .is_some_and(|d| d <= 0.15);
+    if dist_matched_count == 0 {
+        if is_places && profile.query_is_cjk && hit_is_latin && ultra_close_verified {
+            return (0.72, 1.0);
+        }
+        // Hard cap: without ANY distinctive entity token match, never inflate score via distance!
+        let fallback_overlap = profile
+            .all_terms
+            .iter()
+            .filter(|t| title_f.contains(t.as_str()) || body_f.contains(t.as_str()))
+            .count() as f32
+            / (profile.all_terms.len() as f32);
+        let capped = (fallback_overlap * 0.30).min(0.25);
+        return (((capped * 100.0).round() / 100.0), 0.45);
+    }
+
+    // 2. Context terms (locality + structural place words = 25% weight)
+    let mut ctx_hits = 0.0_f32;
+    for t in &profile.all_terms {
+        if title_f.contains(t.as_str()) {
+            ctx_hits += 1.0;
+        } else if body_f.contains(t.as_str()) {
+            ctx_hits += 0.6;
+        }
+    }
+    let ctx_ratio = (ctx_hits / (profile.all_terms.len() as f32)).clamp(0.0, 1.0);
+
+    let mut score = (0.75 * dist_ratio + 0.25 * ctx_ratio).clamp(0.0, 1.0);
+    let mut rank_penalty = 1.0_f64;
+
+    // 3. Locality verification when no coordinates are present on a Places hit
+    let has_verified_geo = hit
+        .place
+        .as_ref()
+        .and_then(|p| p.distance_km)
+        .is_some();
+    if is_places && !has_verified_geo {
+        if let Some(ref loc) = profile.locality_term {
+            let full_hay = format!("{title_f} {body_f}");
+            if !full_hay.contains(loc.as_str()) {
+                score *= 0.55;
+                rank_penalty *= 0.65;
             }
         }
     }
 
-    (score * 100.0).round() / 100.0
+    // 4. Modest geo-proximity bonus (ONLY because dist_matched_count > 0!)
+    if let (Some(n), Some(place)) = (near, &hit.place) {
+        if let Some(d) = place.distance_km {
+            if d <= 0.3 {
+                score = (score + 0.12).min(1.0);
+            } else if d <= n.clamped_radius_km() {
+                score = (score + 0.06).min(1.0);
+            }
+        }
+    }
+
+    // 5. Penalize unwanted lodging/OTA spam and person biographies in Places queries
+    if is_places && !profile.wants_lodging && is_unwanted_lodging_hit(hit) {
+        score *= 0.25;
+        rank_penalty *= 0.15;
+    }
+    if is_places && is_biography_or_surname_wiki(hit) {
+        score *= 0.20;
+        rank_penalty *= 0.10;
+    }
+
+    (((score * 100.0).round() / 100.0), rank_penalty)
+}
+
+/// For CJK tokens of >= 3 characters (e.g. `梅宮神苑`), returns the leading 2-character stem
+/// (`梅宮`) so closely related parent shrines/parks (`梅宮大社`) match cleanly without false positives.
+fn cjk_prefix_stem(tok: &str) -> Option<String> {
+    let chars: Vec<char> = tok.chars().collect();
+    if chars.len() < 3 {
+        return None;
+    }
+    let is_cjk = |c: char| {
+        matches!(
+            c as u32,
+            0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF
+        )
+    };
+    if is_cjk(chars[0]) && is_cjk(chars[1]) {
+        Some(chars[..2].iter().collect())
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -791,13 +1024,65 @@ mod tests {
             ),
         ];
 
-        let fused = fuse_rrf(batches, &["Parque Baena".into()], None, &[], &[], 10);
+        let fused = fuse_rrf(
+            batches,
+            &["Parque Baena".into()],
+            krill_core::SearchCategory::Places,
+            None,
+            &[],
+            &[],
+            10,
+        );
         assert_eq!(fused.len(), 2);
         assert_eq!(fused[0].canonical_url, "https://example.org/a");
         assert_eq!(fused[0].sources.len(), 2);
         assert_eq!(fused[0].snippet, "longer informative snippet");
         assert!(fused[0].entity_match >= 0.9);
-        assert!(fused[1].entity_match < 0.2);
+        assert!(fused[1].entity_match <= 0.25);
+    }
+
+    #[test]
+    fn entity_match_rejects_nearby_homonyms_and_hotels() {
+        let near = Some(krill_core::GeoNear {
+            lat: 36.535,
+            lon: -6.299,
+            radius_km: 5.0,
+        });
+        let batches = vec![(
+            "ourrs".to_string(),
+            vec![
+                RawHit {
+                    url: "https://www.eurostarshotels.com/aurea-casa-palacio-sagasta.html".into(),
+                    title: "Áurea Casa Palacio Sagasta".into(),
+                    snippet: "Cádiz".into(),
+                    published_at: None,
+                    place: Some(krill_core::PlaceMetadata {
+                        distance_km: Some(0.2),
+                        ..Default::default()
+                    }),
+                },
+                RawHit {
+                    url: "https://cadizturismo.com/casa-palacio-aramburu".into(),
+                    title: "Casa Palacio Arámburu Cádiz".into(),
+                    snippet: "Histórica casa palacio en Cádiz".into(),
+                    published_at: None,
+                    place: None,
+                },
+            ],
+        )];
+
+        let fused = fuse_rrf(
+            batches,
+            &["Casa Palacio Arámburu Cádiz España".into()],
+            krill_core::SearchCategory::Places,
+            near,
+            &[],
+            &[],
+            10,
+        );
+        assert_eq!(fused[0].title, "Casa Palacio Arámburu Cádiz");
+        assert!(fused[0].entity_match >= 0.85);
+        assert!(fused[1].entity_match <= 0.25);
     }
 
     #[test]

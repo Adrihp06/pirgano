@@ -766,9 +766,23 @@ fn filter_and_rank_photon(
             .count();
 
         // Must match at least one distinctive POI name token UNLESS coordinates are virtually
-        // on top of the exact POI (<150 m), which handles transliteration/local-script names.
-        let ultra_close = dist_km.is_some_and(|d| d <= 0.15);
+        // on top of the exact POI (<80 m), which handles transliteration/local-script names.
+        let ultra_close = dist_km.is_some_and(|d| d <= 0.08);
         if !name_tokens.is_empty() && name_hits == 0 && !ultra_close {
+            continue;
+        }
+        // Reject obvious OSM type mismatches when query does not ask for them (e.g. fire_station
+        // "Parque de Bomberos" for "Parque de Baena", or hotel/hostel for a restaurant/palace).
+        let q_lc = raw_query.to_lowercase();
+        let osm_val = feat.properties.osm_value.as_deref().unwrap_or("");
+        if osm_val == "fire_station" && !q_lc.contains("bombero") && !q_lc.contains("fire") {
+            continue;
+        }
+        if matches!(osm_val, "hotel" | "hostel" | "motel" | "guest_house" | "apartment")
+            && !["hotel", "hostal", "hostel", "inn", "resort", "alojamiento", "apartamento"]
+                .iter()
+                .any(|w| q_lc.contains(w))
+        {
             continue;
         }
 

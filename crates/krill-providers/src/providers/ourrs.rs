@@ -8,7 +8,6 @@ use krill_core::config::OurrsConfig;
 use krill_core::{Freshness, GeoNear, KrillError, PlaceMetadata, Result, SearchCategory};
 use reqwest::Client;
 use serde_json::{Value, json};
-use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
@@ -157,37 +156,8 @@ impl SearchProvider for OurrsProvider {
             });
         }
 
-        // When exact `near` coordinates are provided on a Places query, query authoritative
-        // geo-filtered `/api/public/v1/places` in parallel with web `/api/public/v1/search`!
-        if q.category == SearchCategory::Places {
-            if let Some(near) = q.near {
-                let (web_res, geo_places) = tokio::join!(
-                    self.search_documents(q, api_key),
-                    self.search_places_near(q, api_key, near)
-                );
-                let mut combined = Vec::new();
-                let mut seen = HashSet::new();
-                // Geo-verified local places first, then web search results
-                for h in geo_places {
-                    if seen.insert(h.url.clone()) {
-                        combined.push(h);
-                    }
-                }
-                match web_res {
-                    Ok(web_hits) => {
-                        for h in web_hits {
-                            if seen.insert(h.url.clone()) {
-                                combined.push(h);
-                            }
-                        }
-                    }
-                    Err(e) if combined.is_empty() => return Err(e),
-                    Err(_) => {}
-                }
-                return Ok(combined);
-            }
-        }
-
+        // Always query the clean web index (`/api/public/v1/search`) rather than `/places`
+        // (which is heavily skewed toward Schema.org hotel/rental/classifieds aggregators).
         self.search_documents(q, api_key).await
     }
 }
@@ -204,7 +174,7 @@ impl OurrsProvider {
         };
 
         // For Places queries without explicit OURRS operators, apply the OURRS Search Guide:
-        // strip redundant trailing country names, deduplicate slash tokens ("l'Alguer/Alghero"),
+        // strip redundant trailing country names, deduplicate slash/sub-ward tokens,
         // and prefix the locality token with `+` so OURRS never silently drops the target city.
         let effective_query = if q.category == SearchCategory::Places
             && !has_explicit_ourrs_ops(&q.query)
@@ -272,53 +242,108 @@ impl OurrsProvider {
             message: format!("decode json: {e}"),
         })?;
 
-        Ok(parse_ourrs_hits(&body, q.near))
-    }
-
-    async fn search_places_near(
-        &self,
-        q: &ProviderQuery,
-        api_key: &str,
-        near: GeoNear,
-    ) -> Vec<RawHit> {
-        let base = self.cfg.base_url.trim_end_matches('/');
-        let url = format!("{base}/api/public/v1/places");
-        let (clean_q, country_iso) = extract_country_filter(&q.query);
-        let mut payload = json!({
-            "query": clean_q,
-            "corpus": self.cfg.corpus,
-            "latitude": near.lat,
-            "longitude": near.lon,
-            "radius_km": near.clamped_radius_km(),
-            "sort_by_distance": true,
-            "include_guessed": false,
-            "limit": q.limit.clamp(1, 8),
-            "result_fields": "short",
-        });
-        if let Some(cc) = country_iso {
-            payload["country"] = json!(cc);
+        let mut hits = parse_ourrs_hits(&body, q.near);
+        if q.category == SearchCategory::Places {
+            hits = filter_places_web_hits(&q.query, q.near.is_some(), hits);
         }
-        let fut = async {
-            let resp = self
-                .client
-                .post(&url)
-                .bearer_auth(api_key)
-                .json(&payload)
-                .send()
-                .await
-                .ok()?;
-            if !resp.status().is_success() {
-                return None;
-            }
-            let body: Value = resp.json().await.ok()?;
-            Some(parse_ourrs_hits(&body, Some(near)))
-        };
-        tokio::time::timeout(Duration::from_millis(1_200), fut)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+        Ok(hits)
     }
+}
+
+const LODGING_QUERY_CUES: &[&str] = &[
+    "hotel", "hostal", "hostel", "alojamiento", "resort", "camping", "parador", "ryokan",
+    "b&b", "bed and breakfast", "motel", "inn", "guest house", "guesthouse", "pousada",
+    "albergo", "pension", "pensión", "apartamento", "apartment", "villa ",
+];
+
+const LODGING_SPAM_DOMAINS: &[&str] = &[
+    "booking.com", "airbnb.", "kayak.", "hostelworld.", "expedia.", "hotels.com", "agoda.",
+    "trivago.", "vrbo.", "ubereats.", "babysits.", "toptata.", "dansommer.", "mediavacation",
+    "mediavacanze", "mediavacaciones", "bedroomvillas.", "sunnysteve.", "hotelmar.",
+    "hotelcosta.", "ohotel.", "quehoteles.", "secretplaces.", "sunotel.", "theweatheroutlook.",
+    "free2move.", "navitime.", "trip.com", "hoteles.com", "logitravel.", "destinia.",
+];
+
+const LODGING_SPAM_TITLE_CUES: &[&str] = &[
+    "vacation rental", "alquiler vacaciones", "ferienhaus", "case vacanze", "3-bedroom",
+    "2-bedroom", "1-bedroom", "apartamento a ", "apartment near", "weather forecast",
+    "canguro en ", "babysitting", "adults friendly", "boutique hotel", "hostal ",
+];
+
+/// Filter OURRS web hits for `category == Places`:
+/// 1. Drop hotel/rental/OTA/classifieds spam unless the query itself asks for lodging.
+/// 2. When `near` is set and a web hit carries no coordinates, verify it mentions the
+///    query's locality (when Latin script with >=2 words) so pages from distant cities
+///    (e.g. Berga/Coriano/El Papiol) don't pollute local POI lookups.
+fn filter_places_web_hits(raw_query: &str, has_near: bool, hits: Vec<RawHit>) -> Vec<RawHit> {
+    let q_lower = raw_query.to_lowercase();
+    let wants_lodging = LODGING_QUERY_CUES.iter().any(|c| q_lower.contains(c));
+
+    let locality_hint: Option<String> = if has_near && !contains_cjk(raw_query) {
+        let (stripped, _) = extract_country_filter(raw_query);
+        let parts: Vec<&str> = stripped.split_whitespace().collect();
+        if parts.len() >= 2 {
+            let last = parts.last().unwrap().split('/').last().unwrap_or("");
+            let folded = fold_ascii_simple(last);
+            (folded.len() >= 3).then_some(folded)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    hits.into_iter()
+        .filter(|h| {
+            if !wants_lodging {
+                let u_lc = h.url.to_ascii_lowercase();
+                let t_lc = h.title.to_lowercase();
+                if LODGING_SPAM_DOMAINS.iter().any(|d| u_lc.contains(d))
+                    || LODGING_SPAM_TITLE_CUES.iter().any(|c| t_lc.contains(c))
+                {
+                    return false;
+                }
+            }
+            if let Some(ref loc) = locality_hint {
+                let has_verified_coords = h
+                    .place
+                    .as_ref()
+                    .and_then(|p| p.distance_km)
+                    .is_some();
+                if !has_verified_coords {
+                    let hay = fold_ascii_simple(&format!("{} {} {}", h.title, h.snippet, h.url));
+                    if !hay.contains(loc.as_str()) {
+                        return false;
+                    }
+                }
+            }
+            true
+        })
+        .collect()
+}
+
+fn contains_cjk(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF
+        )
+    })
+}
+
+fn fold_ascii_simple(s: &str) -> String {
+    s.chars()
+        .map(|c| match c.to_lowercase().next().unwrap_or(c) {
+            'á' | 'à' | 'ä' | 'â' | 'ã' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            other => other,
+        })
+        .collect()
 }
 
 /// Detect OURRS `languages` filter for non-Latin scripts (Japanese, Korean, Cyrillic, Greek,
@@ -403,12 +428,19 @@ fn format_ourrs_places_query(raw: &str) -> String {
             tokens.push(clean.to_string());
         }
     }
+    // For Japanese/CJK queries like "一富士 名古屋市中区 名古屋市", drop a ward token
+    // that already contains the city token (e.g. "名古屋市中区" contains "名古屋市") so
+    // Vespa doesn't drop recall on overly specific ward names.
+    if contains_cjk(&stripped) && tokens.len() >= 3 {
+        let last = tokens.last().cloned().unwrap_or_default();
+        tokens.retain(|t| t == &last || !t.contains(&last));
+    }
     if tokens.len() == 2 {
         return format!("+{} +{}", tokens[0], tokens[1]);
     }
     if tokens.len() >= 3 {
         if let Some(last) = tokens.last_mut() {
-            if last.chars().count() >= 3 {
+            if last.chars().count() >= 3 || contains_cjk(last) {
                 *last = format!("+{last}");
             }
         }

@@ -112,10 +112,13 @@ impl SearchProvider for WikipediaProvider {
 
         // Strict entity coherence guard for text-search hits:
         // Reject noise articles sharing only 1 generic token (e.g. "Campari", "Iturbide",
-        // "Palacio Valdés"). For >=3 query terms, require >=2 matched terms AND at least 1
-        // distinctive term in the article title (or all query terms in title).
+        // "Palacio Valdés") and person/surname biographies on Places queries.
+        let is_places = matches!(q.category, krill_core::SearchCategory::Places);
         if query_terms.len() >= 2 {
             text_hits.retain(|h| {
+                if is_places && is_person_or_surname_title(&h.title) {
+                    return false;
+                }
                 let title_lc = fold_str(&h.title);
                 let hay = fold_str(&format!("{} {}", h.title, h.snippet));
                 let title_matches = query_terms
@@ -163,26 +166,45 @@ impl WikipediaProvider {
         near: GeoNear,
         query_terms: &[String],
     ) -> Vec<RawHit> {
-        let primary_url = format!("https://{lang}.wikipedia.org/w/api.php");
-        let mut raw = self.query_geosearch(&primary_url, lang, near).await;
-        if lang != "en" {
-            let en_url = "https://en.wikipedia.org/w/api.php";
-            let en_raw = self.query_geosearch(en_url, "en", near).await;
-            raw.extend(en_raw);
+        let mut langs_to_query = vec![lang.to_string()];
+        if let Some(local) = coarse_local_wiki_lang(near) {
+            if !langs_to_query.iter().any(|l| l == local) {
+                langs_to_query.push(local.to_string());
+            }
+        }
+        if !langs_to_query.iter().any(|l| l == "en") {
+            langs_to_query.push("en".to_string());
+        }
+        langs_to_query.truncate(2);
+
+        let mut raw = Vec::new();
+        for wlang in &langs_to_query {
+            let url = format!("https://{wlang}.wikipedia.org/w/api.php");
+            raw.extend(self.query_geosearch(&url, wlang, near).await);
         }
 
-        // Score nearby Wikipedia articles by overlap with the query's entity terms and distance.
-        // Keep only articles whose title shares at least 1 term with the query (or is within 150m
-        // of exact POI coordinates, which often catches renamed/local-script articles!).
+        let query_has_cjk = query_terms
+            .iter()
+            .any(|t| t.chars().any(|c| c as u32 > 0x024F));
+
+        // Score nearby Wikipedia articles by overlap with query entity terms and distance.
+        // Require >=1 title match in the same script (eliminates random neighboring buildings
+        // like Quaker Meeting House / The Hub / Lucero Metro at <150m). Only allow a 0-term
+        // ultra-close match (<=100m) across scripts (e.g. kanji query -> English Wikipedia title).
         let mut scored: Vec<(i32, f64, RawHit)> = Vec::new();
         for (item, wiki_lang) in raw {
+            if is_person_or_surname_title(&item.title) {
+                continue;
+            }
             let title_f = fold_str(&item.title);
             let matched = query_terms
                 .iter()
                 .filter(|t| title_f.contains(t.as_str()))
                 .count();
             let dist_km = item.dist / 1000.0;
-            if matched == 0 && item.dist > 150.0 {
+            let title_is_latin = !item.title.chars().any(|c| c as u32 > 0x024F);
+            let cross_script_exact = query_has_cjk && title_is_latin && item.dist <= 100.0;
+            if matched == 0 && !cross_script_exact {
                 continue;
             }
             let slug =
@@ -325,6 +347,49 @@ impl WikipediaProvider {
             })
             .collect())
     }
+}
+
+fn is_person_or_surname_title(title: &str) -> bool {
+    let t = title.to_lowercase();
+    t.contains("(mp)")
+        || t.contains("(politician)")
+        || t.contains("(cricketer)")
+        || t.contains("(footballer)")
+        || t.contains("(surname)")
+        || t.contains("(actor)")
+        || t.contains("(singer)")
+        || t.contains("(writer)")
+        || t.contains("(composer)")
+}
+
+/// Infer likely local Wikipedia edition from coarse geographic bounding boxes so `geosearch`
+/// queries both the local language Wikipedia (e.g. `ja`, `es`, `it`, `pt`, `fr`, `de`) and `en`.
+fn coarse_local_wiki_lang(near: GeoNear) -> Option<&'static str> {
+    let (lat, lon) = (near.lat, near.lon);
+    if (24.0..=46.0).contains(&lat) && (122.0..=146.0).contains(&lon) {
+        return Some("ja");
+    }
+    if (36.8..=42.2).contains(&lat) && (-9.6..=-6.2).contains(&lon)
+        || (32.3..=33.2).contains(&lat) && (-17.4..=-16.2).contains(&lon)
+    {
+        return Some("pt");
+    }
+    if (35.5..=43.8).contains(&lat) && (-9.5..=4.5).contains(&lon) {
+        return Some("es");
+    }
+    if (36.5..=47.1).contains(&lat) && (6.6..=18.6).contains(&lon) {
+        return Some("it");
+    }
+    if (41.3..=51.1).contains(&lat) && (-5.2..=9.6).contains(&lon) {
+        return Some("fr");
+    }
+    if (47.2..=55.1).contains(&lat) && (5.8..=15.1).contains(&lon) {
+        return Some("de");
+    }
+    if (49.8..=61.0).contains(&lat) && (-8.6..=2.0).contains(&lon) {
+        return Some("en");
+    }
+    None
 }
 
 fn fold_str(s: &str) -> String {

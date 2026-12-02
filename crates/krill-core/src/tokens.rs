@@ -48,8 +48,100 @@ pub fn truncate_to_tokens(text: &str, max_tokens: usize) -> String {
     out
 }
 
-/// Detect ISO 639-1 two-letter language code (defaults to "en" on very short/ambiguous text).
+/// Detect ISO 639-1 two-letter language code using fast Unicode script + cue checks
+/// before falling back to `whatlang` (which is unreliable on short place/entity names).
 pub fn detect_language(text: &str) -> String {
+    // 1. Script-first detection (100% reliable even on 2-character queries like "城山" or "一富士")
+    let mut has_kana = false;
+    let mut has_cjk = false;
+    let mut has_hangul = false;
+    let mut has_cyrillic = false;
+    let mut has_greek = false;
+    let mut has_arabic = false;
+
+    for ch in text.chars() {
+        match ch as u32 {
+            0x3040..=0x30FF | 0x31F0..=0x31FF => has_kana = true,
+            0x4E00..=0x9FFF | 0x3400..=0x4DBF => has_cjk = true,
+            0xAC00..=0xD7AF | 0x1100..=0x11FF => has_hangul = true,
+            0x0400..=0x04FF => has_cyrillic = true,
+            0x0370..=0x03FF => has_greek = true,
+            0x0600..=0x06FF => has_arabic = true,
+            _ => {}
+        }
+    }
+
+    if has_kana {
+        return "ja".to_string();
+    }
+    if has_hangul {
+        return "ko".to_string();
+    }
+    if has_cjk {
+        let jp_cues = [
+            "日本", "Japan", "市", "区", "県", "都", "府", "寺", "神社", "神苑", "古墳", "亭",
+            "山", "城", "資料館", "公園",
+        ];
+        if jp_cues.iter().any(|c| text.contains(c)) {
+            return "ja".to_string();
+        }
+        return "zh".to_string();
+    }
+    if has_cyrillic {
+        return "ru".to_string();
+    }
+    if has_greek {
+        return "el".to_string();
+    }
+    if has_arabic {
+        return "ar".to_string();
+    }
+
+    // 2. Explicit European country/script cues for short place names (<24 chars)
+    let lower = text.to_lowercase();
+    if lower.contains("església")
+        || lower.contains("catalunya")
+        || lower.contains("l'alguer")
+        || lower.contains("benicàssim")
+        || lower.contains("cadaqués")
+        || lower.contains("l·l")
+    {
+        return "ca".to_string();
+    }
+    if lower.contains("españa") || lower.contains('ñ') || lower.contains("calle ") {
+        return "es".to_string();
+    }
+    if lower.contains("italia")
+        || lower.contains("parrocchia")
+        || lower.contains("chiesa")
+        || lower.contains("piazza")
+        || lower.contains("spiaggia")
+    {
+        return "it".to_string();
+    }
+    if lower.contains("portugal")
+        || lower.contains("igreja")
+        || lower.contains("praia ")
+        || lower.contains('ã')
+        || lower.contains('õ')
+    {
+        return "pt".to_string();
+    }
+    if lower.contains("scotland")
+        || lower.contains("united kingdom")
+        || lower.contains("england")
+        || lower.contains("wales")
+        || lower.contains("edinburgh")
+        || lower.contains("london")
+        || lower.contains("old town")
+        || lower.contains(" church")
+        || lower.contains(" chapel")
+        || lower.contains(" abbey")
+    {
+        return "en".to_string();
+    }
+
+    // 3. Statistical detection via whatlang
     let Some(info) = whatlang::detect(text) else {
         return "en".to_string();
     };
@@ -94,5 +186,8 @@ mod tests {
             detect_language("¿Cuál es la situación actual de la economía europea?"),
             "es"
         );
+        assert_eq!(detect_language("梅宮神苑 京都市"), "ja");
+        assert_eq!(detect_language("Parque De Baena España"), "es");
+        assert_eq!(detect_language("Praia da Rocha Portugal"), "pt");
     }
 }

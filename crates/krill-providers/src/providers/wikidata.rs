@@ -1,11 +1,16 @@
 use crate::providers::{ProviderQuery, RawHit, SearchProvider};
 use async_trait::async_trait;
-use krill_core::{KrillError, PlaceMetadata, Result};
+use governor::clock::DefaultClock;
+use governor::state::{InMemoryState, NotKeyed};
+use governor::{Quota, RateLimiter};
+use krill_core::{GeoNear, KrillError, PlaceMetadata, Result, SearchCategory};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::time::Duration;
 
 const PATH_SET: &AsciiSet = &CONTROLS
@@ -29,11 +34,19 @@ const COUNTRY_SUFFIXES: &[&str] = &[
 /// and exact Wikipedia sitelinks for municipalities, museums, monuments, companies, and projects.
 pub struct WikidataProvider {
     client: Client,
+    limiter: Arc<RateLimiter<NotKeyed, InMemoryState, DefaultClock>>,
 }
 
 impl WikidataProvider {
     pub fn new(client: Client) -> Self {
-        Self { client }
+        // Polite pacing (~2 req/s, burst 4) so batch runs never trigger Wikimedia HTTP 429.
+        let quota = Quota::with_period(Duration::from_millis(500))
+            .expect("valid period")
+            .allow_burst(NonZeroU32::new(4).unwrap());
+        Self {
+            client,
+            limiter: Arc::new(RateLimiter::direct(quota)),
+        }
     }
 }
 
@@ -65,106 +78,118 @@ impl SearchProvider for WikidataProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
+        if self.limiter.check().is_err() {
+            return Err(KrillError::Provider {
+                provider: "wikidata".into(),
+                message: "paced: skipped non-blocking to avoid Wikimedia 429".into(),
+            });
+        }
         let cleaned = strip_trailing_country(&q.query);
         if cleaned.is_empty() {
             return Ok(Vec::new());
         }
 
         let lang = normalize_lang(&q.lang);
-        let mut items = self.wb_search(&cleaned, &lang, 5).await?;
-        if items.is_empty() && lang != "en" {
-            items = self.wb_search(&cleaned, "en", 5).await?;
-        }
-        if items.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        // Filter out obvious disambiguation/surname/unrelated noise unless explicitly requested
-        let filtered: Vec<WbSearchItem> = items
-            .into_iter()
-            .filter(|item| {
-                let desc = item
-                    .description
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                !desc.contains("wikimedia disambiguation")
-                    && !desc.contains("página de desambiguación")
-                    && !desc.contains("family name")
-                    && !desc.contains("apellido")
-            })
-            .take(q.limit.clamp(1, 4))
-            .collect();
-
-        if filtered.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let ids: Vec<String> = filtered.iter().map(|i| i.id.clone()).collect();
-        let entities = self
-            .wb_get_entities(&ids, &lang)
-            .await
-            .unwrap_or_default();
-
-        let mut hits = Vec::new();
-        for item in filtered {
-            let entity = entities.get(&item.id);
-            let title = item.label.unwrap_or_else(|| item.id.clone());
-            let mut details = Vec::new();
-            if let Some(desc) = &item.description {
-                if !desc.trim().is_empty() {
-                    details.push(desc.trim().to_string());
-                }
-            }
-            details.push(format!("Wikidata: {}", item.id));
-
-            let official_web = entity.and_then(extract_p856);
-            let coords = entity.and_then(extract_p625);
-            let mut dist_km = None;
-            if let (Some(near), Some((lat, lon))) = (q.near, coords) {
-                let d = near.distance_km(lat, lon);
-                if d > near.clamped_radius_km() {
-                    continue;
-                }
-                dist_km = Some((d * 100.0).round() / 100.0);
-            }
-            if let Some((lat, lon)) = coords {
-                details.push(format!("Coords: {lat:.6}, {lon:.6}"));
-            }
-            let wiki_url = entity.and_then(|e| extract_sitelink_url(e, &lang));
-
-            let place_meta = PlaceMetadata {
-                website: official_web.clone(),
-                opening_hours: None,
-                phone: None,
-                address: None,
-                wikidata: Some(item.id.clone()),
-                wikipedia: wiki_url.clone(),
-                osm_url: None,
-                lat: coords.map(|(la, _)| la),
-                lon: coords.map(|(_, lo)| lo),
-                distance_km: dist_km,
-            };
-
-            let target_url = if let Some(web) = &official_web {
-                details.push(format!("Official website: {web}"));
-                web.clone()
-            } else if let Some(wurl) = &wiki_url {
-                wurl.clone()
+        let geo_fut = async {
+            if let Some(near) = q.near {
+                self.query_geo_sparql(near, &cleaned, &lang, q.category)
+                    .await
             } else {
-                format!("https://www.wikidata.org/wiki/{}", item.id)
-            };
+                Vec::new()
+            }
+        };
 
-            hits.push(RawHit {
-                url: target_url,
-                title: title.clone(),
-                snippet: details.join(" | "),
-                published_at: None,
-                place: (!place_meta.is_empty()).then_some(place_meta),
-            });
+        let text_fut = async {
+            let mut items = self.wb_search(&cleaned, &lang, 5).await?;
+            if items.is_empty() && lang != "en" {
+                items = self.wb_search(&cleaned, "en", 5).await?;
+            }
+            if items.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            // Filter out obvious disambiguation/surname/unrelated noise unless explicitly requested
+            let filtered: Vec<WbSearchItem> = items
+                .into_iter()
+                .filter(|item| {
+                    let desc = item
+                        .description
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    !is_noisy_wikidata_desc(&desc, q.category)
+                })
+                .take(q.limit.clamp(1, 4))
+                .collect();
+
+            if filtered.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            let ids: Vec<String> = filtered.iter().map(|i| i.id.clone()).collect();
+            let entities = self
+                .wb_get_entities(&ids, &lang)
+                .await
+                .unwrap_or_default();
+
+            let mut hits = Vec::new();
+            for item in filtered {
+                let entity = entities.get(&item.id);
+                let title = item.label.unwrap_or_else(|| item.id.clone());
+                let official_web = entity.and_then(extract_p856);
+                let coords = entity.and_then(extract_p625);
+                let mut dist_km = None;
+                if let (Some(near), Some((lat, lon))) = (q.near, coords) {
+                    let d = near.distance_km(lat, lon);
+                    if d > near.clamped_radius_km() {
+                        continue;
+                    }
+                    dist_km = Some((d * 100.0).round() / 100.0);
+                }
+                let wiki_url = entity.and_then(|e| extract_sitelink_url(e, &lang));
+                push_entity_hits(
+                    &mut hits,
+                    &item.id,
+                    &title,
+                    item.description.as_deref(),
+                    official_web,
+                    wiki_url,
+                    coords,
+                    dist_km,
+                );
+            }
+            Ok(hits)
+        };
+
+        let (text_res, geo_hits) = tokio::join!(text_fut, geo_fut);
+
+        let mut combined = Vec::new();
+        let mut seen_urls: HashSet<String> = HashSet::new();
+
+        // Geo-SPARQL hits (physically verified within ~450m) go first when present
+        for h in geo_hits {
+            if seen_urls.insert(h.url.clone()) {
+                combined.push(h);
+            }
         }
 
-        Ok(hits)
+        match text_res {
+            Ok(text_hits) => {
+                for h in text_hits {
+                    if seen_urls.insert(h.url.clone()) {
+                        combined.push(h);
+                    }
+                }
+                Ok(combined)
+            }
+            Err(e) => {
+                if !combined.is_empty() {
+                    Ok(combined)
+                } else {
+                    Err(e)
+                }
+            }
+        }
     }
 }
 
@@ -242,6 +267,417 @@ impl WikidataProvider {
             .ok()
             .flatten()
     }
+
+    /// Spatial lookup via Wikidata Query Service (`SERVICE wikibase:around`, CC0, zero API key).
+    /// Finds entities physically within <= 450 m of `(lat, lon)` regardless of name spelling or script,
+    /// returning official website (`P856`), local/English Wikipedia sitelinks, and exact distance.
+    /// Always non-fatal so Blazegraph slowness never breaks or trips the circuit breaker.
+    async fn query_geo_sparql(
+        &self,
+        near: GeoNear,
+        query: &str,
+        lang: &str,
+        category: SearchCategory,
+    ) -> Vec<RawHit> {
+        let radius_km = near.clamped_radius_km().min(0.45).max(0.15);
+        let local_lang = coarse_local_lang(near, lang);
+        let lang_list = build_label_lang_list(&local_lang);
+        let extra_ca = is_catalonia_area(near) && local_lang != "ca";
+
+        let wiki_local_clause = if local_lang != "en" {
+            format!(
+                "OPTIONAL {{ ?wikiLocal schema:about ?item ; schema:isPartOf <https://{local_lang}.wikipedia.org/> . }}"
+            )
+        } else {
+            String::new()
+        };
+        let wiki_ca_clause = if extra_ca {
+            "OPTIONAL { ?wikiCa schema:about ?item ; schema:isPartOf <https://ca.wikipedia.org/> . }"
+        } else {
+            ""
+        };
+        let select_ca = if extra_ca { " ?wikiCa" } else { "" };
+
+        let sparql = format!(
+            "SELECT ?item ?itemLabel ?itemDesc ?dist ?loc ?web ?wikiLocal{select_ca} ?wikiEn WHERE {{ \
+               SERVICE wikibase:around {{ \
+                 ?item wdt:P625 ?loc . \
+                 bd:serviceParam wikibase:center \"Point({lon:.6} {lat:.6})\"^^geo:wktLiteral . \
+                 bd:serviceParam wikibase:radius \"{radius_km:.2}\" . \
+                 bd:serviceParam wikibase:distance ?dist . \
+               }} \
+               OPTIONAL {{ ?item wdt:P856 ?web . }} \
+               {wiki_local_clause} \
+               {wiki_ca_clause} \
+               OPTIONAL {{ ?wikiEn schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> . }} \
+               SERVICE wikibase:label {{ \
+                 bd:serviceParam wikibase:language \"{lang_list}\" . \
+                 ?item rdfs:label ?itemLabel . \
+                 ?item schema:description ?itemDesc . \
+               }} \
+             }} ORDER BY ?dist LIMIT 10",
+            lon = near.lon,
+            lat = near.lat,
+            radius_km = radius_km,
+            wiki_local_clause = wiki_local_clause,
+            wiki_ca_clause = wiki_ca_clause,
+            select_ca = select_ca,
+            lang_list = lang_list,
+        );
+
+        let fut = async {
+            let resp = self
+                .client
+                .get("https://query.wikidata.org/sparql")
+                .header("Accept", "application/sparql-results+json")
+                .query(&[("query", sparql.as_str())])
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let val: Value = resp.json().await.ok()?;
+            Some(parse_geo_sparql_response(&val, near, query, category))
+        };
+
+        tokio::time::timeout(Duration::from_millis(1_900), fut)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_entity_hits(
+    hits: &mut Vec<RawHit>,
+    qid: &str,
+    title: &str,
+    description: Option<&str>,
+    official_web: Option<String>,
+    wiki_url: Option<String>,
+    coords: Option<(f64, f64)>,
+    dist_km: Option<f64>,
+) {
+    let mut details = Vec::new();
+    if let Some(desc) = description {
+        let trimmed = desc.trim();
+        if !trimmed.is_empty() {
+            details.push(trimmed.to_string());
+        }
+    }
+    details.push(format!("Wikidata: {qid}"));
+    if let Some((lat, lon)) = coords {
+        details.push(format!("Coords: {lat:.6}, {lon:.6}"));
+    }
+    if let Some(web) = &official_web {
+        details.push(format!("Official website: {web}"));
+    }
+    let snippet = details.join(" | ");
+
+    let place_meta = PlaceMetadata {
+        website: official_web.clone(),
+        opening_hours: None,
+        phone: None,
+        address: None,
+        wikidata: Some(qid.to_string()),
+        wikipedia: wiki_url.clone(),
+        osm_url: None,
+        lat: coords.map(|(la, _)| la),
+        lon: coords.map(|(_, lo)| lo),
+        distance_km: dist_km,
+    };
+    let meta_opt = (!place_meta.is_empty()).then_some(place_meta);
+
+    match (official_web, wiki_url) {
+        (Some(web), Some(wiki)) => {
+            hits.push(RawHit {
+                url: web,
+                title: title.to_string(),
+                snippet: snippet.clone(),
+                published_at: None,
+                place: meta_opt.clone(),
+            });
+            hits.push(RawHit {
+                url: wiki,
+                title: title.to_string(),
+                snippet,
+                published_at: None,
+                place: meta_opt,
+            });
+        }
+        (Some(web), None) => {
+            hits.push(RawHit {
+                url: web,
+                title: title.to_string(),
+                snippet,
+                published_at: None,
+                place: meta_opt,
+            });
+        }
+        (None, Some(wiki)) => {
+            hits.push(RawHit {
+                url: wiki,
+                title: title.to_string(),
+                snippet,
+                published_at: None,
+                place: meta_opt,
+            });
+        }
+        (None, None) => {
+            hits.push(RawHit {
+                url: format!("https://www.wikidata.org/wiki/{qid}"),
+                title: title.to_string(),
+                snippet,
+                published_at: None,
+                place: meta_opt,
+            });
+        }
+    }
+}
+
+struct GeoCandidate {
+    qid: String,
+    label: String,
+    desc: Option<String>,
+    dist_km: f64,
+    coords: Option<(f64, f64)>,
+    web: Option<String>,
+    wiki: Option<String>,
+}
+
+fn parse_geo_sparql_response(
+    val: &Value,
+    near: GeoNear,
+    query: &str,
+    category: SearchCategory,
+) -> Vec<RawHit> {
+    let Some(bindings) = val
+        .get("results")
+        .and_then(|r| r.get("bindings"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+
+    let mut order: Vec<String> = Vec::new();
+    let mut by_qid: HashMap<String, GeoCandidate> = HashMap::new();
+
+    for row in bindings {
+        let Some(item_uri) = sparql_str(row, "item") else {
+            continue;
+        };
+        let Some(qid) = item_uri.rsplit('/').next().filter(|s| s.starts_with('Q')) else {
+            continue;
+        };
+        let label = sparql_str(row, "itemLabel")
+            .unwrap_or(qid)
+            .trim()
+            .to_string();
+        if label.is_empty() || label == qid {
+            continue;
+        }
+        let desc = sparql_str(row, "itemDesc").map(|s| s.trim().to_string());
+        let coords = sparql_str(row, "loc").and_then(parse_wkt_point);
+        let dist_km = sparql_str(row, "dist")
+            .and_then(|s| s.parse::<f64>().ok())
+            .or_else(|| coords.map(|(la, lo)| near.distance_km(la, lo)))
+            .unwrap_or(0.5);
+        let web = sparql_str(row, "web")
+            .map(str::trim)
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+            .map(ToString::to_string);
+        let wiki = sparql_str(row, "wikiLocal")
+            .or_else(|| sparql_str(row, "wikiCa"))
+            .or_else(|| sparql_str(row, "wikiEn"))
+            .map(ToString::to_string);
+
+        let entry = by_qid.entry(qid.to_string()).or_insert_with(|| {
+            order.push(qid.to_string());
+            GeoCandidate {
+                qid: qid.to_string(),
+                label: label.clone(),
+                desc: desc.clone(),
+                dist_km,
+                coords,
+                web: None,
+                wiki: None,
+            }
+        });
+        if entry.web.is_none() {
+            entry.web = web;
+        }
+        if entry.wiki.is_none() {
+            entry.wiki = wiki;
+        }
+        if entry.coords.is_none() {
+            entry.coords = coords;
+        }
+        if dist_km < entry.dist_km {
+            entry.dist_km = dist_km;
+        }
+    }
+
+    let q_low = query.to_lowercase();
+    let wants_lodging = ["hotel", "hostel", "hostal", "albergue", "ryokan", "inn", "resort", "lodge"]
+        .iter()
+        .any(|w| q_low.contains(w));
+    let q_tokens: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .map(|t| t.to_lowercase())
+        .filter(|t| {
+            let is_non_latin = t.chars().any(|c| c as u32 > 0x024F);
+            t.chars().count() >= if is_non_latin { 2 } else { 3 }
+        })
+        .collect();
+
+    let mut hits = Vec::new();
+    let mut emitted = 0usize;
+
+    for qid in order {
+        let Some(cand) = by_qid.remove(&qid) else {
+            continue;
+        };
+        let desc_low = cand.desc.as_deref().unwrap_or("").to_ascii_lowercase();
+        if is_noisy_wikidata_desc(&desc_low, category) {
+            continue;
+        }
+        if matches!(category, SearchCategory::Places)
+            && !wants_lodging
+            && (desc_low.contains("hotel") || desc_low.contains("hostel") || desc_low.contains("lodging"))
+        {
+            continue;
+        }
+
+        // Only emit entities that either sit right on top of the coordinates (<= 80 m)
+        // OR share a query token/CJK stem within 450 m.
+        let hay = format!(
+            "{} {} {}",
+            cand.label.to_lowercase(),
+            desc_low,
+            cand.wiki.as_deref().unwrap_or("").to_lowercase()
+        );
+        let token_matches = q_tokens.iter().any(|t| {
+            if hay.contains(t.as_str()) {
+                return true;
+            }
+            let chars: Vec<char> = t.chars().collect();
+            if chars.len() >= 3 && chars[0] as u32 > 0x024F && chars[1] as u32 > 0x024F {
+                let stem: String = chars[..2].iter().collect();
+                return hay.contains(&stem);
+            }
+            false
+        });
+
+        let ultra_close = cand.dist_km <= 0.08;
+        if !ultra_close && !token_matches {
+            continue;
+        }
+        // Require at least a website, a Wikipedia article, or a clear title/token match
+        // so empty stub QIDs without links don't pollute top results.
+        if cand.web.is_none() && cand.wiki.is_none() && !token_matches {
+            continue;
+        }
+
+        let rounded_dist = (cand.dist_km * 100.0).round() / 100.0;
+        push_entity_hits(
+            &mut hits,
+            &cand.qid,
+            &cand.label,
+            cand.desc.as_deref(),
+            cand.web,
+            cand.wiki,
+            cand.coords,
+            Some(rounded_dist),
+        );
+        emitted += 1;
+        if emitted >= 4 {
+            break;
+        }
+    }
+
+    hits
+}
+
+fn sparql_str<'a>(row: &'a Value, key: &str) -> Option<&'a str> {
+    row.get(key)?.get("value")?.as_str()
+}
+
+/// Parses GeoSPARQL WKT `"Point(lon lat)"` into `(lat, lon)`.
+fn parse_wkt_point(wkt: &str) -> Option<(f64, f64)> {
+    let trimmed = wkt.trim();
+    let inner = trimmed
+        .strip_prefix("Point(")
+        .or_else(|| trimmed.strip_prefix("POINT("))?
+        .strip_suffix(')')?;
+    let mut parts = inner.split_whitespace();
+    let lon: f64 = parts.next()?.parse().ok()?;
+    let lat: f64 = parts.next()?.parse().ok()?;
+    if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
+        Some((lat, lon))
+    } else {
+        None
+    }
+}
+
+fn is_noisy_wikidata_desc(desc_low: &str, category: SearchCategory) -> bool {
+    if desc_low.contains("wikimedia disambiguation")
+        || desc_low.contains("página de desambiguación")
+        || desc_low.contains("family name")
+        || desc_low.contains("apellido")
+        || desc_low.contains("given name")
+    {
+        return true;
+    }
+    if matches!(category, SearchCategory::Places)
+        && (desc_low == "human"
+            || desc_low.starts_with("human ")
+            || desc_low.contains("british politician")
+            || desc_low.contains("english cricketer")
+            || desc_low.contains("footballer"))
+    {
+        return true;
+    }
+    false
+}
+
+fn is_catalonia_area(near: GeoNear) -> bool {
+    (40.5..=42.9).contains(&near.lat) && (0.1..=3.4).contains(&near.lon)
+}
+
+fn coarse_local_lang(near: GeoNear, detected_lang: &str) -> String {
+    if detected_lang != "en" {
+        return detected_lang.to_string();
+    }
+    let (lat, lon) = (near.lat, near.lon);
+    if (24.0..=46.0).contains(&lat) && (122.0..=146.0).contains(&lon) {
+        "ja".to_string()
+    } else if (36.8..=42.2).contains(&lat) && (-9.6..=-6.1).contains(&lon)
+        || (32.4..=33.2).contains(&lat) && (-17.4..=-16.2).contains(&lon)
+    {
+        "pt".to_string()
+    } else if (35.5..=47.1).contains(&lat) && (6.6..=18.6).contains(&lon) {
+        "it".to_string()
+    } else if (35.9..=43.8).contains(&lat) && (-9.3..=4.4).contains(&lon) {
+        "es".to_string()
+    } else if (42.3..=51.1).contains(&lat) && (-4.8..=8.2).contains(&lon) {
+        "fr".to_string()
+    } else if (47.2..=55.1).contains(&lat) && (5.8..=15.1).contains(&lon) {
+        "de".to_string()
+    } else {
+        "en".to_string()
+    }
+}
+
+fn build_label_lang_list(local: &str) -> String {
+    let mut langs = vec![local];
+    for fallback in ["en", "es", "it", "pt", "ja", "ca", "fr", "de"] {
+        if !langs.contains(&fallback) {
+            langs.push(fallback);
+        }
+    }
+    langs.join(",")
 }
 
 fn normalize_lang(lang: &str) -> String {
@@ -336,5 +772,48 @@ mod tests {
             extract_sitelink_url(&entity, "es").as_deref(),
             Some("https://es.wikipedia.org/wiki/Museo_del_Prado")
         );
+    }
+
+    #[test]
+    fn parses_wkt_and_geo_sparql_response() {
+        assert_eq!(
+            parse_wkt_point("Point(135.695278 35.004111)"),
+            Some((35.004111, 135.695278))
+        );
+        let resp = json!({
+            "results": {
+                "bindings": [
+                    {
+                        "item": {"type": "uri", "value": "http://www.wikidata.org/entity/Q11538641"},
+                        "itemLabel": {"type": "literal", "value": "梅宮大社"},
+                        "itemDesc": {"type": "literal", "value": "Shinto shrine in Kyoto Prefecture, Japan"},
+                        "dist": {"type": "literal", "value": "0.041"},
+                        "loc": {"type": "literal", "value": "Point(135.695278 35.004111)"},
+                        "web": {"type": "uri", "value": "http://www.umenomiya.or.jp/"},
+                        "wikiLocal": {"type": "uri", "value": "https://ja.wikipedia.org/wiki/%E6%A2%85%E5%AE%AE%E5%A4%A7%E7%A4%BE"}
+                    },
+                    {
+                        "item": {"type": "uri", "value": "http://www.wikidata.org/entity/Q999999"},
+                        "itemLabel": {"type": "literal", "value": "Random Distant Station"},
+                        "itemDesc": {"type": "literal", "value": "railway station"},
+                        "dist": {"type": "literal", "value": "0.35"},
+                        "loc": {"type": "literal", "value": "Point(135.699 35.004)"}
+                    }
+                ]
+            }
+        });
+        let near = GeoNear {
+            lat: 35.00374,
+            lon: 135.69508,
+            radius_km: 5.0,
+        };
+        let hits = parse_geo_sparql_response(&resp, near, "梅宮神苑 京都市右京区", SearchCategory::Places);
+        assert_eq!(hits.len(), 2, "should emit both official web and Wikipedia sitelink");
+        assert_eq!(hits[0].url, "http://www.umenomiya.or.jp/");
+        assert_eq!(
+            hits[0].place.as_ref().and_then(|p| p.website.as_deref()),
+            Some("http://www.umenomiya.or.jp/")
+        );
+        assert!(hits[1].url.contains("ja.wikipedia.org"));
     }
 }
