@@ -43,6 +43,10 @@ pub struct FetchConfig {
     pub per_domain_rps: u32,
     pub cache_ttl_secs: u64,
     pub allow_private_ips: bool,
+    /// Optional local Playwright microservice endpoint (e.g. `http://127.0.0.1:3000/scrape` or
+    /// `KRILL_PLAYWRIGHT_URL`) used ONLY as automatic fallback when static HTTP returns an empty
+    /// JS/SPA shell.
+    pub playwright_url: Option<String>,
 }
 
 impl Default for FetchConfig {
@@ -56,6 +60,7 @@ impl Default for FetchConfig {
             per_domain_rps: 2,
             cache_ttl_secs: 3_600,
             allow_private_ips: false,
+            playwright_url: None,
         }
     }
 }
@@ -359,6 +364,14 @@ impl KrillConfig {
 
         if let Ok(cache_dir) = std::env::var("KRILL_CACHE_DIR") {
             cfg.general.cache_dir = Some(PathBuf::from(cache_dir));
+        }
+
+        if let Some(pw_url) = std::env::var("KRILL_PLAYWRIGHT_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            cfg.fetch.playwright_url = Some(pw_url);
         }
 
         // Load OURRS key from env var or secure 0600 file (~/.config/krill/secrets/ourrs.key)

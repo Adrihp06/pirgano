@@ -67,6 +67,12 @@ enum Command {
         /// Radius in km for `near` geo-filtering (default: 10.0)
         #[arg(long, default_value_t = 10.0)]
         radius_km: f64,
+        /// Optional 1-call search+fetch: fetch top N matching pages (0..=5)
+        #[arg(long, default_value_t = 0)]
+        fetch_top: usize,
+        /// When --fetch-top > 0, follow 1-hop internal place subpages for opening hours/visit info
+        #[arg(long)]
+        follow_place_links: bool,
         #[arg(long)]
         json: bool,
     },
@@ -90,6 +96,9 @@ enum Command {
         selector: Option<String>,
         #[arg(long)]
         links: bool,
+        /// Follow up to 3 internal place subpages (hours, visit, access, contact) in parallel
+        #[arg(long)]
+        follow_place_links: bool,
         #[arg(long)]
         force_refresh: bool,
         /// Skip robots.txt check for an explicit user-supplied URL (SSRF still enforced)
@@ -243,6 +252,8 @@ async fn main() -> Result<()> {
             lat,
             lon,
             radius_km,
+            fetch_top,
+            follow_place_links,
             json,
         } => {
             let near = match (lat, lon) {
@@ -264,6 +275,8 @@ async fn main() -> Result<()> {
                 providers: provider,
                 exclude_providers: exclude_provider,
                 near,
+                fetch_top,
+                follow_place_links,
             };
             cli::run_search_cli(&engine, req, json).await;
         }
@@ -275,6 +288,7 @@ async fn main() -> Result<()> {
             rerank,
             selector,
             links,
+            follow_place_links,
             force_refresh,
             ignore_robots,
             json,
@@ -287,6 +301,9 @@ async fn main() -> Result<()> {
                 rerank: cli::parse_rerank(&rerank),
                 selector,
                 extract_links: links,
+                extract_images: true,
+                follow_place_links,
+                js_fallback: true,
                 force_refresh,
                 ignore_robots,
             };

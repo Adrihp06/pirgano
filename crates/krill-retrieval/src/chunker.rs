@@ -298,6 +298,10 @@ mod tests {
             cached: false,
             latency_ms: 10,
             links: vec![],
+            images: vec![],
+            opening_hours_hints: vec![],
+            subpages_fetched: vec![],
+            render_engine: None,
             error: None,
             source_trust: SourceTrust::UntrustedWeb,
         };

@@ -92,7 +92,7 @@ async fn api_search(
     State(st): State<AppState>,
     Json(req): Json<SearchRequest>,
 ) -> Json<SearchResponse> {
-    Json(st.engine.search_engine().search(&req).await)
+    Json(st.engine.search_with_fetch(&req).await)
 }
 
 async fn api_fetch(
@@ -148,6 +148,8 @@ async fn api_research_stream(
             providers: req.providers.clone(),
             exclude_providers: req.exclude_providers.clone(),
             near: req.near,
+            fetch_top: 0,
+            follow_place_links: false,
         };
 
         let (mut batch_rx, _, _) = engine.search_engine().search_streaming(&search_req);

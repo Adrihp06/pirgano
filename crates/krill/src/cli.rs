@@ -52,7 +52,7 @@ pub fn parse_orientation(s: &str) -> Option<ImageOrientation> {
 }
 
 pub async fn run_search_cli(engine: &ResearchEngine, req: SearchRequest, json: bool) {
-    let resp = engine.search_engine().search(&req).await;
+    let resp = engine.search_with_fetch(&req).await;
     if json {
         println!("{}", serde_json::to_string_pretty(&resp).unwrap_or_default());
         return;

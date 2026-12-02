@@ -1,18 +1,21 @@
 use crate::cache::CacheStore;
-use crate::extract::{extract_html_with_selector, extract_pdf_bytes, extract_plain_or_json};
+use crate::extract::{
+    extract_html_full, extract_pdf_bytes, extract_plain_or_json, rank_place_subpage_links,
+};
 use crate::robots::{RobotsCache, RobotsRules};
 use crate::ssrf::SsrfGuard;
 use chrono::Utc;
 use futures::stream::{self, StreamExt};
 use governor::{Quota, RateLimiter};
-use krill_core::tokens::{estimate_tokens, truncate_to_tokens};
+use krill_core::tokens::{detect_language, estimate_tokens, truncate_to_tokens};
 use krill_core::url_norm::{extract_domain, normalize_url};
 use krill_core::{
     FetchFormat, FetchRequest, FetchResponse, FetchStatus, FetchedPage, KrillConfig, KrillError,
-    MapRequest, MapResponse, Result, SourceTrust,
+    MapRequest, MapResponse, PageImage, Result, SourceTrust,
 };
 use reqwest::header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED};
 use reqwest::redirect::Policy;
+use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -36,14 +39,33 @@ pub struct Fetcher {
     semaphore: Arc<Semaphore>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct FetchOptions {
     pub format: FetchFormat,
     pub max_tokens: Option<usize>,
     pub selector: Option<String>,
     pub extract_links: bool,
+    pub extract_images: bool,
+    pub follow_place_links: bool,
+    pub js_fallback: bool,
     pub force_refresh: bool,
     pub ignore_robots: bool,
+}
+
+impl Default for FetchOptions {
+    fn default() -> Self {
+        Self {
+            format: FetchFormat::default(),
+            max_tokens: None,
+            selector: None,
+            extract_links: false,
+            extract_images: true,
+            follow_place_links: false,
+            js_fallback: true,
+            force_refresh: false,
+            ignore_robots: false,
+        }
+    }
 }
 
 impl Fetcher {
@@ -75,6 +97,9 @@ impl Fetcher {
             max_tokens: req.max_tokens,
             selector: req.selector.clone(),
             extract_links: req.extract_links,
+            extract_images: req.extract_images,
+            follow_place_links: req.follow_place_links,
+            js_fallback: req.js_fallback,
             force_refresh: req.force_refresh,
             ignore_robots: req.ignore_robots,
         };
@@ -107,20 +132,31 @@ impl Fetcher {
             max_tokens,
             selector: None,
             extract_links,
+            extract_images: true,
+            follow_place_links: false,
+            js_fallback: true,
             force_refresh,
             ignore_robots: false,
         };
         self.fetch_one_with_options(raw_url, &opts).await
     }
 
-    pub async fn fetch_one_with_options(&self, raw_url: &str, opts: &FetchOptions) -> FetchedPage {
+    pub fn fetch_one_with_options<'a>(
+        &'a self,
+        raw_url: &'a str,
+        opts: &'a FetchOptions,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = FetchedPage> + Send + 'a>> {
+        Box::pin(self.fetch_one_with_options_inner(raw_url, opts))
+    }
+
+    async fn fetch_one_with_options_inner(&self, raw_url: &str, opts: &FetchOptions) -> FetchedPage {
         let start = Instant::now();
         let canonical = normalize_url(raw_url).unwrap_or_else(|| raw_url.to_string());
         let domain = extract_domain(&canonical);
         let has_selector = opts.selector.as_deref().is_some_and(|s| !s.trim().is_empty());
 
-        // 1. Check L1/L2 cache (skip cache hit when custom CSS selector is requested)
-        let cached_entry = if has_selector {
+        // 1. Check L1/L2 cache (skip cache hit when custom CSS selector or 1-hop place crawl requested)
+        let cached_entry = if has_selector || opts.follow_place_links {
             None
         } else {
             self.cache.get_page(&canonical).await
@@ -169,7 +205,24 @@ impl Fetcher {
             }
         };
 
-        // 2. Clean site-aware shortcuts (arXiv HTML5, GitHub repo README.md)
+        // 2a. Wikipedia clean Action API shortcut (avoids heavy HTML tables/infoboxes/citations)
+        if !has_selector {
+            if let Some(mut wiki_page) = self
+                .try_fetch_wikipedia_api(&parsed, raw_url, opts, start)
+                .await
+            {
+                self.cache
+                    .put_page(&canonical, &wiki_page, None, None, self.cfg.fetch.cache_ttl_secs)
+                    .await;
+                if let Some(limit) = opts.max_tokens {
+                    wiki_page.content = truncate_to_tokens(&wiki_page.content, limit);
+                    wiki_page.token_count = estimate_tokens(&wiki_page.content);
+                }
+                return wiki_page;
+            }
+        }
+
+        // 2b. Clean site-aware shortcuts (arXiv HTML5, GitHub repo README.md)
         if !has_selector {
             if let Some(shortcut_url) = suggest_clean_shortcut(&parsed) {
                 if let Ok(sc_parsed) = Url::parse(&shortcut_url) {
@@ -189,6 +242,7 @@ impl Fetcher {
                                 &final_url,
                                 opts.format,
                                 opts.extract_links,
+                                opts.extract_images,
                                 None,
                             )
                             .await;
@@ -210,6 +264,10 @@ impl Fetcher {
                                     cached: false,
                                     latency_ms: start.elapsed().as_millis() as u64,
                                     links: extracted.links,
+                                    images: extracted.images,
+                                    opening_hours_hints: extracted.opening_hours_hints,
+                                    subpages_fetched: Vec::new(),
+                                    render_engine: Some("http".to_string()),
                                     error: None,
                                     source_trust: SourceTrust::UntrustedWeb,
                                 };
@@ -315,6 +373,10 @@ impl Fetcher {
                         cached: false,
                         latency_ms: start.elapsed().as_millis() as u64,
                         links: Vec::new(),
+                        images: Vec::new(),
+                        opening_hours_hints: Vec::new(),
+                        subpages_fetched: Vec::new(),
+                        render_engine: Some("http".to_string()),
                         error: Some(format!("HTTP {status_code}")),
                         source_trust: SourceTrust::UntrustedWeb,
                     };
@@ -330,12 +392,13 @@ impl Fetcher {
                     );
                 }
 
-                let extracted = extract_response_bytes(
+                let mut extracted = extract_response_bytes(
                     &body_bytes,
                     &content_type,
                     &final_url,
                     opts.format,
                     opts.extract_links,
+                    opts.extract_images,
                     opts.selector.as_deref(),
                 )
                 .await;
@@ -350,9 +413,41 @@ impl Fetcher {
                     );
                 }
 
+                let mut render_engine = "http".to_string();
+                let ct_lower = content_type.to_ascii_lowercase();
+                let is_html =
+                    ct_lower.contains("html") || ct_lower.contains("xhtml") || ct_lower.is_empty();
+                let mut html_for_subpages = if is_html {
+                    Some(String::from_utf8_lossy(&body_bytes).into_owned())
+                } else {
+                    None
+                };
+
+                // 6. Optional HTTP -> Playwright waterfall fallback ONLY on empty JS/SPA shells
+                if is_html
+                    && opts.js_fallback
+                    && (extracted.status == FetchStatus::JsRequired || extracted.content.len() < 120)
+                {
+                    if let Some(pw_html) = self.try_playwright_render(&final_url).await {
+                        let pw_doc = extract_html_full(
+                            &pw_html,
+                            &final_url,
+                            opts.format,
+                            opts.extract_links,
+                            opts.extract_images,
+                            opts.selector.as_deref(),
+                        );
+                        if pw_doc.content.len() > extracted.content.len() {
+                            extracted = pw_doc;
+                            render_engine = "playwright".to_string();
+                            html_for_subpages = Some(pw_html);
+                        }
+                    }
+                }
+
                 let mut page = FetchedPage {
                     url: raw_url.to_string(),
-                    final_url,
+                    final_url: final_url.clone(),
                     domain: final_domain,
                     status: extracted.status,
                     http_status: Some(status_code),
@@ -367,11 +462,27 @@ impl Fetcher {
                     cached: false,
                     latency_ms: start.elapsed().as_millis() as u64,
                     links: extracted.links,
+                    images: extracted.images,
+                    opening_hours_hints: extracted.opening_hours_hints,
+                    subpages_fetched: Vec::new(),
+                    render_engine: Some(render_engine),
                     error: None,
                     source_trust: SourceTrust::UntrustedWeb,
                 };
 
-                if page.status == FetchStatus::Ok && !has_selector {
+                // Release concurrency permit before 1-hop subpage fetches so subpages never deadlock
+                drop(_permit);
+
+                // 7. 1-hop place subpage crawl (hours/visit/access/about/contact)
+                if opts.follow_place_links && page.status == FetchStatus::Ok {
+                    if let Some(raw_html) = html_for_subpages.as_deref() {
+                        self.enrich_with_place_subpages(&mut page, raw_html, &final_url, opts)
+                            .await;
+                        page.latency_ms = start.elapsed().as_millis() as u64;
+                    }
+                }
+
+                if page.status == FetchStatus::Ok && !has_selector && !opts.follow_place_links {
                     self.cache
                         .put_page(
                             &canonical,
@@ -443,6 +554,214 @@ impl Fetcher {
         crate::map::map_domain(self, req).await
     }
 
+    /// Clean Wikipedia Action API shortcut: fetches plain structured article text + original hero
+    /// image via `/w/api.php?action=query&prop=extracts|pageimages|info` instead of scraping heavy
+    /// Wikipedia HTML tables/infoboxes. Returns `None` if the URL isn't a Wikipedia article or API fails.
+    async fn try_fetch_wikipedia_api(
+        &self,
+        url: &Url,
+        raw_url: &str,
+        opts: &FetchOptions,
+        start: Instant,
+    ) -> Option<FetchedPage> {
+        let (lang, encoded_title) = parse_wikipedia_article_url(url)?;
+        let api_url = format!(
+            "https://{lang}.wikipedia.org/w/api.php?action=query&prop=extracts|pageimages|info&explaintext=1&exsectionformat=plain&piprop=original&inprop=url&redirects=1&format=json&titles={encoded_title}"
+        );
+        let parsed_api = Url::parse(&api_url).ok()?;
+        let domain = extract_domain(url.as_str());
+        self.limiter.until_key_ready(&domain).await;
+
+        let SafeHttpResponse::Body {
+            status_code,
+            body_bytes,
+            ..
+        } = self.safe_http_get(&parsed_api, None, None, None).await.ok()?
+        else {
+            return None;
+        };
+        if status_code >= 400 || body_bytes.is_empty() {
+            return None;
+        }
+        let val: serde_json::Value = serde_json::from_slice(&body_bytes).ok()?;
+        let pages = val.get("query")?.get("pages")?.as_object()?;
+        let page_obj = pages.values().next()?;
+        if page_obj.get("missing").is_some() {
+            return None;
+        }
+        let extract = page_obj.get("extract")?.as_str()?.trim();
+        if extract.len() < 80 {
+            return None;
+        }
+        let title = page_obj
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let full_url = page_obj
+            .get("fullurl")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .unwrap_or_else(|| url.to_string());
+
+        let mut images = Vec::new();
+        if opts.extract_images {
+            if let Some(orig) = page_obj.get("original") {
+                if let Some(src) = orig.get("source").and_then(|v| v.as_str()) {
+                    images.push(PageImage {
+                        url: src.to_string(),
+                        alt: title.clone(),
+                        source: "wikipedia".to_string(),
+                        width: orig.get("width").and_then(|v| v.as_u64()).map(|n| n as u32),
+                        height: orig.get("height").and_then(|v| v.as_u64()).map(|n| n as u32),
+                    });
+                }
+            }
+        }
+
+        let content = extract.to_string();
+        let token_count = estimate_tokens(&content);
+        let detected = detect_language(&content);
+
+        Some(FetchedPage {
+            url: raw_url.to_string(),
+            final_url: full_url,
+            domain,
+            status: FetchStatus::Ok,
+            http_status: Some(status_code),
+            title,
+            author: None,
+            published_at: None,
+            language: Some(if lang.len() == 2 { lang } else { detected }),
+            page_type: Some("wikipedia".to_string()),
+            extraction_quality: 0.98,
+            content,
+            token_count,
+            cached: false,
+            latency_ms: start.elapsed().as_millis() as u64,
+            links: Vec::new(),
+            images,
+            opening_hours_hints: Vec::new(),
+            subpages_fetched: Vec::new(),
+            render_engine: Some("wikipedia_api".to_string()),
+            error: None,
+            source_trust: SourceTrust::UntrustedWeb,
+        })
+    }
+
+    /// Optional Playwright renderer fallback (`KRILL_PLAYWRIGHT_URL`), invoked ONLY when static HTTP
+    /// returns an empty JS/SPA shell. Expects a local service accepting `POST {url, block_media}`
+    /// and returning JSON `{"html": "..."}` / `{"content": "..."}` or raw HTML.
+    async fn try_playwright_render(&self, target_url: &str) -> Option<String> {
+        let endpoint = self.cfg.fetch.playwright_url.as_deref()?.trim();
+        if endpoint.is_empty() {
+            return None;
+        }
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(10_000))
+            .user_agent(&self.cfg.general.user_agent)
+            .build()
+            .ok()?;
+
+        let resp = client
+            .post(endpoint)
+            .json(&serde_json::json!({
+                "url": target_url,
+                "block_media": true,
+                "timeout_ms": 9_000,
+            }))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let body = resp.text().await.ok()?;
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
+            val.get("html")
+                .or_else(|| val.get("content"))
+                .or_else(|| val.get("data").and_then(|d| d.get("html")))
+                .and_then(|v| v.as_str())
+                .map(String::from)
+        } else if body.len() >= 100 {
+            Some(body)
+        } else {
+            None
+        }
+    }
+
+    /// 1-hop place subpage enrichment: scores internal links on the homepage for opening hours,
+    /// visit info, access, contact, and about pages, fetches up to 3 concurrently, and merges
+    /// clean text, `opening_hours_hints`, and candidate `images` back into `page`.
+    async fn enrich_with_place_subpages(
+        &self,
+        page: &mut FetchedPage,
+        raw_html: &str,
+        base_url: &str,
+        opts: &FetchOptions,
+    ) {
+        let sub_urls = rank_place_subpage_links(raw_html, base_url, 3);
+        if sub_urls.is_empty() {
+            return;
+        }
+        let sub_opts = FetchOptions {
+            format: opts.format,
+            max_tokens: Some(900),
+            selector: None,
+            extract_links: false,
+            extract_images: opts.extract_images,
+            follow_place_links: false, // strictly 1-hop: never recurse
+            js_fallback: opts.js_fallback,
+            force_refresh: opts.force_refresh,
+            ignore_robots: opts.ignore_robots,
+        };
+
+        let sub_pages: Vec<FetchedPage> = stream::iter(sub_urls)
+            .map(|u| {
+                let sub_opts = sub_opts.clone();
+                async move { self.fetch_one_with_options(&u, &sub_opts).await }
+            })
+            .buffer_unordered(3)
+            .collect()
+            .await;
+
+        let mut seen_hours: HashSet<String> = page
+            .opening_hours_hints
+            .iter()
+            .map(|h| h.to_lowercase())
+            .collect();
+        let mut seen_imgs: HashSet<String> = page.images.iter().map(|i| i.url.clone()).collect();
+
+        for sp in sub_pages {
+            if !matches!(
+                sp.status,
+                FetchStatus::Ok | FetchStatus::Cached | FetchStatus::NotModified
+            ) {
+                continue;
+            }
+            page.subpages_fetched.push(sp.final_url.clone());
+
+            for h in sp.opening_hours_hints {
+                if page.opening_hours_hints.len() < 12 && seen_hours.insert(h.to_lowercase()) {
+                    page.opening_hours_hints.push(h);
+                }
+            }
+            for img in sp.images {
+                if page.images.len() < 12 && seen_imgs.insert(img.url.clone()) {
+                    page.images.push(img);
+                }
+            }
+            if !sp.content.trim().is_empty() {
+                let sub_title = sp.title.as_deref().unwrap_or("Subpage");
+                page.content.push_str(&format!(
+                    "\n\n---\n### {sub_title} ({})\n{}",
+                    sp.final_url,
+                    sp.content.trim()
+                ));
+            }
+        }
+        page.token_count = estimate_tokens(&page.content);
+    }
+
     async fn check_robots(&self, url: &Url) -> bool {
         let origin = format!(
             "{}://{}{}",
@@ -460,8 +779,13 @@ impl Fetcher {
         }
 
         let robots_url = format!("{origin}/robots.txt");
-        let rules = match self.fetch_raw_text(&robots_url).await {
-            Ok(Some(body)) => RobotsRules::parse(&body, "krill"),
+        let rules = match tokio::time::timeout(
+            Duration::from_millis(2_500),
+            self.fetch_raw_text(&robots_url),
+        )
+        .await
+        {
+            Ok(Ok(Some(body))) => RobotsRules::parse(&body, "krill"),
             _ => RobotsRules::default(),
         };
         let allowed = rules.is_allowed(&path_q);
@@ -606,6 +930,7 @@ async fn extract_response_bytes(
     final_url: &str,
     format: FetchFormat,
     extract_links: bool,
+    extract_images: bool,
     selector: Option<&str>,
 ) -> crate::extract::ExtractedDocument {
     let ct_lower = content_type.to_ascii_lowercase();
@@ -629,6 +954,8 @@ async fn extract_response_bytes(
                 content: String::new(),
                 token_count: 0,
                 links: Vec::new(),
+                images: Vec::new(),
+                opening_hours_hints: Vec::new(),
             });
     }
 
@@ -637,7 +964,14 @@ async fn extract_response_bytes(
         return extract_plain_or_json(&body, "text/markdown", final_url);
     }
     if ct_lower.contains("html") || ct_lower.contains("xhtml") || ct_lower.is_empty() {
-        return extract_html_with_selector(&body, final_url, format, extract_links, selector);
+        return extract_html_full(
+            &body,
+            final_url,
+            format,
+            extract_links,
+            extract_images,
+            selector,
+        );
     }
     if ct_lower.contains("text/") || ct_lower.contains("json") || ct_lower.contains("xml") {
         return extract_plain_or_json(&body, &ct_lower, final_url);
@@ -654,7 +988,46 @@ async fn extract_response_bytes(
         content: String::new(),
         token_count: 0,
         links: Vec::new(),
+        images: Vec::new(),
+        opening_hours_hints: Vec::new(),
     }
+}
+
+/// Detects standard Wikipedia article URLs (`https://<lang>.wikipedia.org/wiki/<Title>`) and
+/// returns `(lang, raw_encoded_title)` while skipping special/edit/category namespaces.
+pub fn parse_wikipedia_article_url(url: &Url) -> Option<(String, String)> {
+    if url.query().is_some() {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    let lang = host.strip_suffix(".wikipedia.org")?;
+    if lang.is_empty() || lang.contains('.') || lang == "www" || lang == "m" {
+        return None;
+    }
+    let raw_title = url.path().strip_prefix("/wiki/")?;
+    if raw_title.is_empty() || raw_title.contains('/') {
+        return None;
+    }
+    let low = raw_title.to_ascii_lowercase();
+    if [
+        "special:",
+        "especial:",
+        "category:",
+        "categor%c3%ada:",
+        "file:",
+        "archivo:",
+        "template:",
+        "help:",
+        "talk:",
+        "wikipedia:",
+        "portal:",
+    ]
+    .iter()
+    .any(|ns| low.starts_with(ns))
+    {
+        return None;
+    }
+    Some((lang.to_string(), raw_title.to_string()))
 }
 
 /// Suggest an official, clean, low-overhead representation for well-known public sites:
@@ -719,6 +1092,10 @@ fn error_page(
         cached: false,
         latency_ms: start.elapsed().as_millis() as u64,
         links: Vec::new(),
+        images: Vec::new(),
+        opening_hours_hints: Vec::new(),
+        subpages_fetched: Vec::new(),
+        render_engine: None,
         error: Some(msg.to_string()),
         source_trust: SourceTrust::UntrustedWeb,
     }
@@ -750,5 +1127,18 @@ mod tests {
 
         let gh_issue = Url::parse("https://github.com/modelcontextprotocol/rust-sdk/issues/1203").unwrap();
         assert!(suggest_clean_shortcut(&gh_issue).is_none());
+    }
+
+    #[test]
+    fn detects_wikipedia_article_urls_for_api_shortcut() {
+        let ja = Url::parse("https://ja.wikipedia.org/wiki/%E6%A2%85%E5%AE%AE%E5%A4%A7%E7%A4%BE").unwrap();
+        assert_eq!(
+            parse_wikipedia_article_url(&ja),
+            Some(("ja".into(), "%E6%A2%85%E5%AE%AE%E5%A4%A7%E7%A4%BE".into()))
+        );
+        let edit = Url::parse("https://en.wikipedia.org/wiki/Foo?action=edit").unwrap();
+        assert!(parse_wikipedia_article_url(&edit).is_none());
+        let special = Url::parse("https://en.wikipedia.org/wiki/Special:Search").unwrap();
+        assert!(parse_wikipedia_article_url(&special).is_none());
     }
 }

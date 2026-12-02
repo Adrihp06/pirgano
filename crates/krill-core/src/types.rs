@@ -221,10 +221,19 @@ pub struct SearchRequest {
     #[serde(default)]
     pub exclude_providers: Vec<String>,
     /// Optional geographic anchor `{lat, lon, radius_km}`. Biases and filters OSM Photon,
-    /// invokes Wikipedia `geosearch` around these coordinates, and activates geo-filtered OURRS
-    /// Places so distant homonyms in other cities/countries are rejected automatically.
+    /// invokes Wikipedia `geosearch` and Wikidata Geo-SPARQL around these coordinates, so
+    /// distant homonyms in other cities/countries are rejected automatically.
     #[serde(default)]
     pub near: Option<GeoNear>,
+    /// Optional 1-call Search+Fetch fusion (`0..=5`, default `0`). When `> 0`, fetches and cleans
+    /// the top `fetch_top` non-OSM hits with `entity_match >= 0.55` in parallel and returns them
+    /// in `fetched_pages` (with Markdown, candidate `images`, and `opening_hours_hints`).
+    #[serde(default)]
+    pub fetch_top: usize,
+    /// When `fetch_top > 0`, also follow 1-hop internal place subpages (hours/visit/access/about)
+    /// to extract opening hours and descriptions buried off the homepage.
+    #[serde(default)]
+    pub follow_place_links: bool,
 }
 
 fn default_max_results() -> usize {
@@ -271,6 +280,9 @@ pub struct SearchResponse {
     /// Actionable AI-first hints (e.g. degraded providers, retry suggestions, entity tips).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agent_hints: Vec<String>,
+    /// Clean fetched pages populated when `fetch_top > 0` in the request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fetched_pages: Vec<FetchedPage>,
     pub latency_ms: u64,
     pub source_trust: SourceTrust,
 }
@@ -317,6 +329,19 @@ pub struct FetchRequest {
     /// Include discovered outgoing links for agent drill-down.
     #[serde(default)]
     pub extract_links: bool,
+    /// Extract clean candidate page images (`og:image`, `twitter:image`, JSON-LD, `<img>`/`srcset`)
+    /// while filtering icons, logos, SVGs, and base64 blobs (default: true).
+    #[serde(default = "default_true_flag")]
+    pub extract_images: bool,
+    /// Place-site 1-hop crawl: score internal links for opening hours / visit / access / contact
+    /// pages (`horarios`, `hours`, `visit`, `orari`, `営業時間`, `アクセス`, etc.) and fetch up to
+    /// 3 key subpages in parallel, merging text, `opening_hours_hints`, and candidate `images`.
+    #[serde(default)]
+    pub follow_place_links: bool,
+    /// Allow automatic fallback to optional Playwright renderer (`KRILL_PLAYWRIGHT_URL`) ONLY when
+    /// static HTTP extraction returns an empty JS/SPA shell (default: true).
+    #[serde(default = "default_true_flag")]
+    pub js_fallback: bool,
     /// Bypass local cache and revalidate against origin.
     #[serde(default)]
     pub force_refresh: bool,
@@ -325,11 +350,30 @@ pub struct FetchRequest {
     pub ignore_robots: bool,
 }
 
+fn default_true_flag() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ExtractedLink {
     pub url: String,
     pub text: String,
     pub internal: bool,
+}
+
+/// Candidate image extracted cleanly from a fetched page (`og:image`, `twitter:image`, JSON-LD,
+/// or high-signal `<img>`/`srcset`), with relative URLs resolved and icons/pixels filtered out.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PageImage {
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alt: Option<String>,
+    /// Origin tag: `"og_image"`, `"twitter_image"`, `"jsonld"`, `"wikipedia"`, or `"img"`.
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -357,6 +401,19 @@ pub struct FetchedPage {
     pub latency_ms: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<ExtractedLink>,
+    /// Candidate photos/images extracted from the page (OG, Twitter, JSON-LD, main images).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<PageImage>,
+    /// Opening hours extracted from JSON-LD (`openingHours` / `openingHoursSpecification`) or
+    /// multilingual text patterns across the homepage and any followed place subpages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opening_hours_hints: Vec<String>,
+    /// Internal subpage URLs fetched when `follow_place_links = true`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subpages_fetched: Vec<String>,
+    /// Extraction engine used (`"http"`, `"wikipedia_api"`, `"playwright"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render_engine: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub source_trust: SourceTrust,

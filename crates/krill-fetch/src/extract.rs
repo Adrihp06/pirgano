@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use krill_core::tokens::{detect_language, estimate_tokens};
 use krill_core::url_norm::extract_domain;
-use krill_core::{ExtractedLink, FetchFormat, FetchStatus};
+use krill_core::{ExtractedLink, FetchFormat, FetchStatus, PageImage};
 use regex::Regex;
 use scraper::{Html, Selector};
 use std::collections::HashSet;
@@ -19,6 +19,23 @@ static HIDDEN_TAG_RES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
             .unwrap()
         })
         .collect()
+});
+static UNWANTED_NOISE_RES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    ["div", "section", "aside", "nav", "footer", "header"]
+        .into_iter()
+        .map(|tag| {
+            Regex::new(&format!(
+                r#"(?is)<{tag}\b[^>]*?(?:(?:id|class)\s*=\s*["'][^"']*(?:\bcookie[-_]?(?:banner|consent|notice|bar|modal|popup)\b|\bgdpr[-_]?(?:banner|consent|notice|modal)\b|\b(?:lang|language)[-_]?(?:selector|switcher|picker)\b|\b(?:social[-_]?(?:share|links|icons|buttons))\b|\bbreadcrumbs?\b|\bnewsletter[-_]?(?:popup|modal|overlay)\b|\bcmp[-_]?banner\b|\bonetrust\b|\bcybotcookiebot\b)[^"']*["']|role\s*=\s*["']dialog["']|aria-modal\s*=\s*["']true["'])[^>]*>.*?</{tag}>"#
+            ))
+            .unwrap()
+        })
+        .collect()
+});
+static BASE64_MD_IMG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"!\[[^\]]*\]\(data:image/[^)]+\)").unwrap()
+});
+static TIME_PATTERN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:[01]?\d|2[0-3])(?:[:h\.][0-5]\d|\s*(?:am|pm)|時)\b").unwrap()
 });
 static MULTI_NL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
 static WIKI_EDIT_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -39,12 +56,17 @@ pub struct ExtractedDocument {
     pub content: String,
     pub token_count: usize,
     pub links: Vec<ExtractedLink>,
+    pub images: Vec<PageImage>,
+    pub opening_hours_hints: Vec<String>,
 }
 
-/// Strip hidden elements and HTML comments to mitigate hidden prompt-injection text.
+/// Strip hidden elements, HTML comments, and cookie/modal/language-selector noise.
 pub fn sanitize_hidden_html(html: &str) -> String {
     let mut cleaned = HTML_COMMENT_RE.replace_all(html, "").into_owned();
     for re in HIDDEN_TAG_RES.iter() {
+        cleaned = re.replace_all(&cleaned, "").into_owned();
+    }
+    for re in UNWANTED_NOISE_RES.iter() {
         cleaned = re.replace_all(&cleaned, "").into_owned();
     }
     cleaned
@@ -56,7 +78,7 @@ pub fn extract_html(
     format: FetchFormat,
     want_links: bool,
 ) -> ExtractedDocument {
-    extract_html_with_selector(raw_html, final_url, format, want_links, None)
+    extract_html_full(raw_html, final_url, format, want_links, true, None)
 }
 
 pub fn extract_html_with_selector(
@@ -66,10 +88,26 @@ pub fn extract_html_with_selector(
     want_links: bool,
     css_selector: Option<&str>,
 ) -> ExtractedDocument {
-    // Extract data islands BEFORE sanitization strips scripts if needed
+    extract_html_full(raw_html, final_url, format, want_links, true, css_selector)
+}
+
+pub fn extract_html_full(
+    raw_html: &str,
+    final_url: &str,
+    format: FetchFormat,
+    want_links: bool,
+    want_images: bool,
+    css_selector: Option<&str>,
+) -> ExtractedDocument {
+    // Extract data islands, images, and links BEFORE sanitization strips tags
     let data_island = extract_data_island(raw_html);
     let links = if want_links {
         extract_links_from_html(raw_html, final_url)
+    } else {
+        Vec::new()
+    };
+    let images = if want_images {
+        extract_images_from_html(raw_html, final_url, data_island.as_ref())
     } else {
         Vec::new()
     };
@@ -78,9 +116,12 @@ pub fn extract_html_with_selector(
 
     // If caller asked for a specific CSS selector, extract matching DOM regions directly
     if let Some(sel_str) = css_selector.filter(|s| !s.trim().is_empty()) {
-        if let Some(sel_doc) =
+        if let Some(mut sel_doc) =
             extract_by_css_selector(&cleaned_html, sel_str, final_url, format, links.clone())
         {
+            sel_doc.images = images;
+            sel_doc.opening_hours_hints =
+                extract_opening_hours(data_island.as_ref(), &sel_doc.content);
             return sel_doc;
         }
     }
@@ -125,23 +166,24 @@ pub fn extract_html_with_selector(
         };
 
     // Data Island rescue (Nivel 1 SPA / JSON-LD / __NEXT_DATA__)
-    if let Some(island) = data_island {
+    if let Some(ref island) = data_island {
         if title.is_none() {
-            title = island.title;
+            title = island.title.clone();
         }
         if author.is_none() {
-            author = island.author;
+            author = island.author.clone();
         }
         if published_at.is_none() {
             published_at = island.published_at;
         }
         if content.trim().len() < 160 && island.body.len() > content.trim().len() {
-            content = island.body;
+            content = island.body.clone();
             quality = quality.max(0.75);
         }
     }
 
     content = normalize_whitespace(&content);
+    let opening_hours_hints = extract_opening_hours(data_island.as_ref(), &content);
 
     // Detect JS-only shells or anti-bot block pages cleanly
     let status = if content.len() < 100 {
@@ -167,6 +209,8 @@ pub fn extract_html_with_selector(
         content,
         token_count,
         links,
+        images,
+        opening_hours_hints,
     }
 }
 
@@ -208,6 +252,8 @@ pub fn extract_plain_or_json(
         content,
         token_count,
         links: Vec::new(),
+        images: Vec::new(),
+        opening_hours_hints: Vec::new(),
     }
 }
 
@@ -221,6 +267,7 @@ pub fn extract_pdf_bytes(bytes: &[u8], final_url: &str) -> ExtractedDocument {
         _ => String::new(),
     };
     let content = normalize_whitespace(&raw_text);
+    let opening_hours_hints = extract_opening_hours(None, &content);
     let token_count = estimate_tokens(&content);
     let lang = if content.is_empty() {
         None
@@ -249,6 +296,8 @@ pub fn extract_pdf_bytes(bytes: &[u8], final_url: &str) -> ExtractedDocument {
         content,
         token_count,
         links: Vec::new(),
+        images: Vec::new(),
+        opening_hours_hints,
     }
 }
 
@@ -265,6 +314,8 @@ pub fn extract_pdf_bytes(_bytes: &[u8], final_url: &str) -> ExtractedDocument {
         content: String::new(),
         token_count: 0,
         links: Vec::new(),
+        images: Vec::new(),
+        opening_hours_hints: Vec::new(),
     }
 }
 
@@ -334,11 +385,14 @@ fn extract_by_css_selector(
         content,
         token_count,
         links,
+        images: Vec::new(),
+        opening_hours_hints: Vec::new(),
     })
 }
 
 fn normalize_whitespace(s: &str) -> String {
-    let no_edit = WIKI_EDIT_RE.replace_all(s, "");
+    let no_b64 = BASE64_MD_IMG_RE.replace_all(s, "");
+    let no_edit = WIKI_EDIT_RE.replace_all(&no_b64, "");
     let no_cite = WIKI_CITE_RE.replace_all(&no_edit, "");
     let trimmed = no_cite.trim();
     MULTI_NL_RE.replace_all(trimmed, "\n\n").into_owned()
@@ -358,6 +412,8 @@ fn detect_empty_reason(raw_html: &str) -> FetchStatus {
         || lower.contains("__next_data__")
         || lower.contains("id=\"root\"")
         || lower.contains("id=\"app\"")
+        || lower.contains("wix-thunderbolt")
+        || lower.contains("squarespace-cdn")
     {
         return FetchStatus::JsRequired;
     }
@@ -370,6 +426,8 @@ struct DataIsland {
     author: Option<String>,
     published_at: Option<DateTime<Utc>>,
     body: String,
+    images: Vec<String>,
+    opening_hours: Vec<String>,
 }
 
 fn extract_data_island(raw_html: &str) -> Option<DataIsland> {
@@ -402,7 +460,12 @@ fn extract_data_island(raw_html: &str) -> Option<DataIsland> {
         }
     }
 
-    if island.title.is_some() || island.published_at.is_some() || !island.body.is_empty() {
+    if island.title.is_some()
+        || island.published_at.is_some()
+        || !island.body.is_empty()
+        || !island.images.is_empty()
+        || !island.opening_hours.is_empty()
+    {
         Some(island)
     } else {
         None
@@ -462,9 +525,104 @@ fn collect_jsonld(val: &serde_json::Value, out: &mut DataIsland) {
                     }
                 }
             }
+            // Extract JSON-LD images (`image` / `photo`)
+            for key in ["image", "photo"] {
+                if let Some(img_v) = map.get(key) {
+                    collect_jsonld_image_urls(img_v, &mut out.images);
+                }
+            }
+            // Extract JSON-LD openingHours & openingHoursSpecification
+            if let Some(oh) = map.get("openingHours") {
+                match oh {
+                    serde_json::Value::String(s) if !s.trim().is_empty() => {
+                        out.opening_hours.push(s.trim().to_string());
+                    }
+                    serde_json::Value::Array(arr) => {
+                        for item in arr {
+                            if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                                out.opening_hours.push(s.to_string());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(spec) = map.get("openingHoursSpecification") {
+                collect_opening_hours_spec(spec, &mut out.opening_hours);
+            }
         }
         _ => {}
     }
+}
+
+fn collect_jsonld_image_urls(val: &serde_json::Value, out: &mut Vec<String>) {
+    match val {
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_string());
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for v in arr {
+                collect_jsonld_image_urls(v, out);
+            }
+        }
+        serde_json::Value::Object(obj) => {
+            if let Some(u) = obj
+                .get("url")
+                .or_else(|| obj.get("contentUrl"))
+                .and_then(|v| v.as_str())
+            {
+                let trimmed = u.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_string());
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_opening_hours_spec(val: &serde_json::Value, out: &mut Vec<String>) {
+    match val {
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                collect_opening_hours_spec(item, out);
+            }
+        }
+        serde_json::Value::Object(obj) => {
+            let opens = obj.get("opens").and_then(|v| v.as_str()).map(str::trim);
+            let closes = obj.get("closes").and_then(|v| v.as_str()).map(str::trim);
+            let days = match obj.get("dayOfWeek") {
+                Some(serde_json::Value::String(s)) => vec![clean_schema_day(s)],
+                Some(serde_json::Value::Array(arr)) => arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(clean_schema_day))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if let (Some(o), Some(c)) = (opens, closes) {
+                if !o.is_empty() && !c.is_empty() {
+                    if days.is_empty() {
+                        out.push(format!("{o}-{c}"));
+                    } else {
+                        out.push(format!("{}: {o}-{c}", days.join(", ")));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn clean_schema_day(raw: &str) -> String {
+    raw.trim()
+        .rsplit('/')
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .to_string()
 }
 
 fn collect_long_strings(val: &serde_json::Value, out: &mut Vec<String>, depth: usize) {
@@ -565,6 +723,477 @@ fn extract_links_from_html(raw_html: &str, base_url: &str) -> Vec<ExtractedLink>
     out
 }
 
+/// Extract high-signal candidate images (`og:image`, `twitter:image`, JSON-LD, `<img>`/`srcset`)
+/// with `<base href>` & protocol-relative resolution and aggressive filtering of icons/logos/pixels.
+fn extract_images_from_html(
+    raw_html: &str,
+    base_url: &str,
+    island: Option<&DataIsland>,
+) -> Vec<PageImage> {
+    let Ok(parsed_base) = Url::parse(base_url) else {
+        return Vec::new();
+    };
+    let doc = Html::parse_document(raw_html);
+    let resolution_base = Selector::parse("base[href]")
+        .ok()
+        .and_then(|sel| doc.select(&sel).next())
+        .and_then(|el| el.value().attr("href"))
+        .and_then(|href| parsed_base.join(href.trim()).ok())
+        .unwrap_or(parsed_base);
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<PageImage> = Vec::new();
+
+    let mut push_img = |raw_src: &str,
+                        alt: Option<String>,
+                        source: &str,
+                        width: Option<u32>,
+                        height: Option<u32>| {
+        if out.len() >= 12 {
+            return;
+        }
+        let Some(resolved) = resolve_clean_image_url(raw_src, &resolution_base) else {
+            return;
+        };
+        // Reject tiny icon dimensions when explicitly declared
+        if width.is_some_and(|w| w > 0 && w < 120) || height.is_some_and(|h| h > 0 && h < 80) {
+            return;
+        }
+        if is_noisy_image_url(&resolved, alt.as_deref()) {
+            return;
+        }
+        if seen.insert(resolved.clone()) {
+            out.push(PageImage {
+                url: resolved,
+                alt: alt.filter(|a| !a.is_empty()),
+                source: source.to_string(),
+                width,
+                height,
+            });
+        }
+    };
+
+    // 1. OpenGraph og:image / og:image:secure_url
+    if let Ok(sel) = Selector::parse(
+        r#"meta[property="og:image"], meta[property="og:image:secure_url"], meta[name="og:image"]"#,
+    ) {
+        for el in doc.select(&sel) {
+            if let Some(c) = el.value().attr("content") {
+                push_img(c, None, "og_image", None, None);
+            }
+        }
+    }
+
+    // 2. Twitter card image
+    if let Ok(sel) = Selector::parse(r#"meta[name="twitter:image"], meta[property="twitter:image"]"#) {
+        for el in doc.select(&sel) {
+            if let Some(c) = el.value().attr("content") {
+                push_img(c, None, "twitter_image", None, None);
+            }
+        }
+    }
+
+    // 3. JSON-LD image / photo URLs
+    if let Some(isl) = island {
+        for u in &isl.images {
+            push_img(u, isl.title.clone(), "jsonld", None, None);
+        }
+    }
+
+    // 4. <picture><source srcset> and <img> (src, data-src, data-lazy-src, srcset)
+    if let Ok(sel) = Selector::parse("img") {
+        for el in doc.select(&sel) {
+            let v = el.value();
+            let width = v.attr("width").and_then(|s| s.trim().parse::<u32>().ok());
+            let height = v.attr("height").and_then(|s| s.trim().parse::<u32>().ok());
+            let alt = v
+                .attr("alt")
+                .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|s| !s.is_empty());
+
+            let best = v
+                .attr("srcset")
+                .or_else(|| v.attr("data-srcset"))
+                .and_then(pick_largest_srcset_url)
+                .or_else(|| {
+                    v.attr("data-src")
+                        .or_else(|| v.attr("data-lazy-src"))
+                        .or_else(|| v.attr("data-original"))
+                        .or_else(|| v.attr("src"))
+                        .map(str::to_string)
+                });
+            if let Some(src) = best {
+                push_img(&src, alt, "img", width, height);
+            }
+        }
+    }
+
+    out
+}
+
+fn resolve_clean_image_url(raw: &str, base: &Url) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("data:")
+        || trimmed.starts_with("blob:")
+        || trimmed.starts_with("javascript:")
+    {
+        return None;
+    }
+    let resolved = if trimmed.starts_with("//") {
+        Url::parse(&format!("{}:{trimmed}", base.scheme())).ok()?
+    } else {
+        base.join(trimmed).ok()?
+    };
+    if !matches!(resolved.scheme(), "http" | "https") {
+        return None;
+    }
+    Some(resolved.to_string())
+}
+
+fn pick_largest_srcset_url(srcset: &str) -> Option<String> {
+    let mut best_url: Option<String> = None;
+    let mut best_score: f32 = -1.0;
+    for part in srcset.split(',') {
+        let mut tokens = part.trim().split_whitespace();
+        let Some(url) = tokens.next() else {
+            continue;
+        };
+        let score = match tokens.next() {
+            Some(desc) if desc.ends_with('w') => desc
+                .trim_end_matches('w')
+                .parse::<f32>()
+                .unwrap_or(100.0),
+            Some(desc) if desc.ends_with('x') => {
+                desc.trim_end_matches('x').parse::<f32>().unwrap_or(1.0) * 500.0
+            }
+            _ => 100.0,
+        };
+        if score > best_score {
+            best_score = score;
+            best_url = Some(url.to_string());
+        }
+    }
+    best_url
+}
+
+fn is_noisy_image_url(url: &str, alt: Option<&str>) -> bool {
+    let u = url.to_ascii_lowercase();
+    let path_only = u.split('?').next().unwrap_or(&u);
+    if path_only.ends_with(".svg") || path_only.ends_with(".ico") || path_only.ends_with(".cur") {
+        return true;
+    }
+    const BAD_PATTERNS: &[&str] = &[
+        "favicon",
+        "/logo",
+        "logo.",
+        "logo-",
+        "logo_",
+        "sprite",
+        "spacer",
+        "1x1",
+        "pixel.",
+        "gravatar.com",
+        "doubleclick.net",
+        "facebook.com/tr",
+        "google-analytics",
+        "/icons/",
+        "/icon-",
+        "emoji",
+        "avatar",
+        "badge",
+        "spinner",
+        "loader",
+        "placeholder",
+        "blank.gif",
+    ];
+    if BAD_PATTERNS.iter().any(|p| u.contains(p)) {
+        return true;
+    }
+    if let Some(a) = alt {
+        let al = a.to_ascii_lowercase();
+        if al == "logo" || al.ends_with(" logo") || al.starts_with("logo ") || al == "icon" {
+            return true;
+        }
+    }
+    false
+}
+
+/// Extracts opening hours from JSON-LD (`openingHours` / `openingHoursSpecification`) AND
+/// multilingual text lines containing both hours/day cues and concrete times.
+fn extract_opening_hours(island: Option<&DataIsland>, content: &str) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<String> = Vec::new();
+
+    if let Some(isl) = island {
+        for h in &isl.opening_hours {
+            let clean = h.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !clean.is_empty() && seen.insert(clean.to_lowercase()) {
+                out.push(clean);
+            }
+        }
+    }
+
+    const HOUR_CUES: &[&str] = &[
+        "horario",
+        "horarios",
+        "horário",
+        "abierto",
+        "aberto",
+        "apertura",
+        "cierre",
+        "opening hours",
+        "open daily",
+        "open ",
+        "hours:",
+        "visiting hours",
+        "orari",
+        "orario",
+        "aperto",
+        "chiuso",
+        "horaires",
+        "ouvert",
+        "öffnungszeiten",
+        "営業時間",
+        "開館時間",
+        "開園時間",
+        "拝観時間",
+        "定休日",
+        "lunes",
+        "martes",
+        "miércoles",
+        "miercoles",
+        "jueves",
+        "viernes",
+        "sábado",
+        "sabado",
+        "domingo",
+        "lun-vie",
+        "lun - vie",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "mon-fri",
+        "mon–fri",
+        "mon - fri",
+        "tue-sun",
+        "lunedì",
+        "martedì",
+        "domenica",
+        "segunda",
+        "terça",
+        "sábado",
+    ];
+
+    for line in content.lines() {
+        if out.len() >= 8 {
+            break;
+        }
+        let clean = line
+            .trim()
+            .trim_start_matches(['-', '*', '•', '#', '|', ' '])
+            .trim();
+        if clean.len() < 8 || clean.len() > 220 {
+            continue;
+        }
+        if !TIME_PATTERN_RE.is_match(clean) {
+            continue;
+        }
+        let low = clean.to_lowercase();
+        if HOUR_CUES.iter().any(|c| low.contains(c)) {
+            let norm = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+            if seen.insert(norm.to_lowercase()) {
+                out.push(norm);
+            }
+        }
+    }
+
+    out
+}
+
+/// Scores same-site links on a place's homepage to discover up to `max_links` high-value
+/// internal subpages (opening hours, visit info, access/directions, about/history, contact, menu).
+pub fn rank_place_subpage_links(raw_html: &str, base_url: &str, max_links: usize) -> Vec<String> {
+    if max_links == 0 {
+        return Vec::new();
+    }
+    let Ok(base) = Url::parse(base_url) else {
+        return Vec::new();
+    };
+    let base_domain = extract_domain(base_url);
+    let base_path = base.path().trim_end_matches('/');
+
+    let doc = Html::parse_document(raw_html);
+    let Ok(sel) = Selector::parse("a[href]") else {
+        return Vec::new();
+    };
+
+    const HIGH_CUES: &[&str] = &[
+        "horario",
+        "horarios",
+        "horário",
+        "hours",
+        "opening",
+        "orari",
+        "orario",
+        "horaires",
+        "öffnungszeiten",
+        "visitar",
+        "visita",
+        "visit",
+        "営業時間",
+        "開館",
+        "開園",
+        "拝観",
+        "ご案内",
+    ];
+    const MED_CUES: &[&str] = &[
+        "acceso",
+        "access",
+        "como-llegar",
+        "cómo llegar",
+        "ubicacion",
+        "ubicación",
+        "location",
+        "locations",
+        "directions",
+        "dove-siamo",
+        "dove siamo",
+        "como-chegar",
+        "cafeteria",
+        "cafeterias",
+        "coffee-shop",
+        "coffee-shops",
+        "locales",
+        "tiendas",
+        "stores",
+        "venues",
+        "entradas",
+        "tickets",
+        "tarifas",
+        "アクセス",
+        "交通",
+        "地図",
+        "店舗情報",
+        "施設案内",
+    ];
+    const INFO_CUES: &[&str] = &[
+        "about",
+        "nosotros",
+        "quienes-somos",
+        "historia",
+        "history",
+        "storia",
+        "contacto",
+        "contact",
+        "contatti",
+        "contato",
+        "menu",
+        "carta",
+        "メニュー",
+        "概要",
+        "english",
+    ];
+    const SKIP_PATHS: &[&str] = &[
+        "privacy",
+        "privacidad",
+        "cookie",
+        "terms",
+        "aviso-legal",
+        "legal",
+        "login",
+        "signin",
+        "cart",
+        "checkout",
+        "account",
+        "wp-admin",
+        "wp-content",
+        "/feed",
+        ".pdf",
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".webp",
+        ".zip",
+        "mailto:",
+        "tel:",
+    ];
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut scored: Vec<(i32, String)> = Vec::new();
+
+    for el in doc.select(&sel) {
+        let Some(href) = el.value().attr("href") else {
+            continue;
+        };
+        let href_t = href.trim();
+        if href_t.is_empty() || href_t.starts_with('#') {
+            continue;
+        }
+        let Ok(mut resolved) = base.join(href_t) else {
+            continue;
+        };
+        if !matches!(resolved.scheme(), "http" | "https") {
+            continue;
+        }
+        resolved.set_fragment(None);
+        if extract_domain(resolved.as_str()) != base_domain {
+            continue;
+        }
+        if resolved.path().trim_end_matches('/') == base_path && resolved.query().is_none() {
+            continue;
+        }
+
+        let url_str = resolved.to_string();
+        let url_low = url_str.to_ascii_lowercase();
+        if SKIP_PATHS.iter().any(|s| url_low.contains(s)) {
+            continue;
+        }
+        if !seen.insert(url_str.clone()) {
+            continue;
+        }
+
+        let anchor_text = el
+            .text()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        let hay = format!("{anchor_text} {}", resolved.path().to_lowercase());
+
+        let mut score = 0i32;
+        if HIGH_CUES.iter().any(|c| hay.contains(c)) {
+            score += 6;
+        }
+        if MED_CUES.iter().any(|c| hay.contains(c)) {
+            score += 4;
+        }
+        if INFO_CUES.iter().any(|c| hay.contains(c)) {
+            score += 2;
+        }
+        if score > 0 {
+            // Prefer shorter, cleaner top-level paths (e.g. /horarios over /blog/2021/horarios-verano)
+            let depth = resolved
+                .path_segments()
+                .map(|s| s.filter(|p| !p.is_empty()).count())
+                .unwrap_or(0);
+            if depth <= 2 {
+                score += 1;
+            }
+            scored.push((score, url_str));
+        }
+    }
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.len().cmp(&b.1.len())));
+    scored.into_iter().take(max_links).map(|(_, u)| u).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -630,5 +1259,65 @@ mod tests {
         assert!(doc.content.contains("OSS"));
         assert!(!doc.content.contains("Menu stuff"));
         assert!(!doc.content.contains("PROMPT INJECTION"));
+    }
+
+    #[test]
+    fn extracts_images_hours_strips_base64_and_ranks_subpages() {
+        let html = r#"<html><head>
+            <base href="https://holacafe.example/">
+            <meta property="og:image" content="/photos/hero.jpg">
+            <script type="application/ld+json">
+            {
+              "@type": "CafeOrCoffeeShop",
+              "name": "Hola Café",
+              "image": "https://holacafe.example/photos/espresso.jpg",
+              "openingHoursSpecification": [
+                {"dayOfWeek": ["https://schema.org/Monday", "Friday"], "opens": "08:30", "closes": "19:30"}
+              ]
+            }
+            </script>
+        </head><body>
+            <div class="cookie-banner">Accept all cookies now!</div>
+            <nav>
+                <a href="/horarios-y-visita">Horarios y Visita</a>
+                <a href="/contacto">Contacto</a>
+                <a href="/privacy-policy">Privacy Policy</a>
+                <a href="https://external.example/hours">External</a>
+            </nav>
+            <article>
+                <h1>Hola Café Roastery</h1>
+                <p>Specialty coffee roastery in Madrid serving single-origin espresso and filter brews every morning.</p>
+                <p>Horario habitual: Lunes a Viernes 08:30 - 19:30, Sábado 09:30 - 15:00.</p>
+                <img src="/assets/logo.png" alt="Hola Café logo" width="60" height="60">
+                <img src="/photos/interior.jpg" alt="Coffee bar interior" width="1200" height="800">
+                <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB" alt="inline">
+            </article>
+        </body></html>"#;
+
+        let doc = extract_html(html, "https://holacafe.example/", FetchFormat::Markdown, true);
+        assert!(!doc.content.contains("Accept all cookies"));
+        assert!(!doc.content.contains("data:image/png;base64"));
+
+        let urls: Vec<&str> = doc.images.iter().map(|i| i.url.as_str()).collect();
+        assert!(urls.contains(&"https://holacafe.example/photos/hero.jpg"));
+        assert!(urls.contains(&"https://holacafe.example/photos/espresso.jpg"));
+        assert!(urls.contains(&"https://holacafe.example/photos/interior.jpg"));
+        assert!(!urls.iter().any(|u| u.contains("logo.png")));
+
+        assert!(
+            doc.opening_hours_hints.iter().any(|h| h.contains("08:30-19:30")),
+            "expected JSON-LD hours, got {:?}",
+            doc.opening_hours_hints
+        );
+        assert!(
+            doc.opening_hours_hints.iter().any(|h| h.contains("Sábado 09:30")),
+            "expected text hours, got {:?}",
+            doc.opening_hours_hints
+        );
+
+        let subpages = rank_place_subpage_links(html, "https://holacafe.example/", 3);
+        assert_eq!(subpages.first().map(String::as_str), Some("https://holacafe.example/horarios-y-visita"));
+        assert!(subpages.contains(&"https://holacafe.example/contacto".to_string()));
+        assert!(!subpages.iter().any(|u| u.contains("privacy-policy") || u.contains("external.example")));
     }
 }

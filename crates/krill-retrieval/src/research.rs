@@ -60,6 +60,75 @@ impl ResearchEngine {
         &self.fetcher
     }
 
+    /// Federated search with optional 1-call Search+Fetch fusion (`req.fetch_top > 0`).
+    /// When enabled, fetches up to `fetch_top` (clamped `1..=5`) top non-OSM/non-stub URLs
+    /// in parallel (requiring `entity_match >= 0.55` on `Places` queries) and returns clean
+    /// Markdown, `images`, and `opening_hours_hints` inside `SearchResponse::fetched_pages`.
+    pub async fn search_with_fetch(&self, req: &SearchRequest) -> krill_core::SearchResponse {
+        let start = Instant::now();
+        let mut resp = self.search.search(req).await;
+        let cap = req.fetch_top.min(5);
+        if cap == 0 || resp.results.is_empty() {
+            return resp;
+        }
+
+        let is_places = matches!(req.category, krill_core::SearchCategory::Places);
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut urls: Vec<String> = Vec::new();
+
+        for hit in &resp.results {
+            if urls.len() >= cap {
+                break;
+            }
+            if is_places && hit.entity_match < 0.55 {
+                continue;
+            }
+            // Prefer verified official website first if attached in `place.website`
+            if let Some(web) = hit.place.as_ref().and_then(|p| p.website.as_deref()) {
+                if !web.is_empty() && seen.insert(web.to_string()) {
+                    urls.push(web.to_string());
+                    if urls.len() >= cap {
+                        break;
+                    }
+                }
+            }
+            // Skip raw openstreetmap.org node/way pages and wikidata.org QID stubs
+            if hit.domain.ends_with("openstreetmap.org") || hit.domain.ends_with("wikidata.org") {
+                if let Some(wiki) = hit.place.as_ref().and_then(|p| p.wikipedia.as_deref()) {
+                    if !wiki.is_empty() && seen.insert(wiki.to_string()) {
+                        urls.push(wiki.to_string());
+                    }
+                }
+                continue;
+            }
+            if seen.insert(hit.canonical_url.clone()) {
+                urls.push(hit.canonical_url.clone());
+            }
+        }
+
+        if !urls.is_empty() {
+            let fetch_req = FetchRequest {
+                urls,
+                format: FetchFormat::Markdown,
+                max_tokens: Some(1_800),
+                query: None,
+                rerank: RerankMode::Fast,
+                selector: None,
+                extract_links: false,
+                extract_images: true,
+                follow_place_links: req.follow_place_links,
+                js_fallback: true,
+                force_refresh: false,
+                ignore_robots: false,
+            };
+            let fetched = self.fetcher.fetch_many(&fetch_req).await;
+            resp.fetched_pages = fetched.pages;
+            resp.latency_ms = start.elapsed().as_millis() as u64;
+        }
+
+        resp
+    }
+
     /// Fetch one or more URLs; when `req.query` is provided, chunks and reranks each
     /// page with BM25F / model2vec-rs instead of truncating blindly from the top!
     pub async fn fetch(&self, req: &FetchRequest) -> FetchResponse {
@@ -188,6 +257,8 @@ impl ResearchEngine {
                 providers: req.providers.clone(),
                 exclude_providers: req.exclude_providers.clone(),
                 near: req.near,
+                fetch_top: 0,
+                follow_place_links: false,
             };
 
             let (mut batch_rx, lang, q_norm) = self.search.search_streaming(&search_req);

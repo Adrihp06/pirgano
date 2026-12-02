@@ -210,6 +210,7 @@ impl SearchEngine {
                 results: Vec::new(),
                 provider_stats: Vec::new(),
                 agent_hints: vec!["Provide at least one non-empty query in `queries`.".into()],
+                fetched_pages: Vec::new(),
                 latency_ms: 0,
                 source_trust: SourceTrust::UntrustedWeb,
             };
@@ -254,6 +255,7 @@ impl SearchEngine {
             results,
             provider_stats: stats,
             agent_hints,
+            fetched_pages: Vec::new(),
             latency_ms: start.elapsed().as_millis() as u64,
             source_trust: SourceTrust::UntrustedWeb,
         };
@@ -1098,6 +1100,8 @@ mod tests {
             providers: vec![],
             exclude_providers: vec![],
             near: None,
+            fetch_top: 0,
+            follow_place_links: false,
         };
         let weak_hits = vec![SearchHit {
             url: "https://example.org/random".into(),
