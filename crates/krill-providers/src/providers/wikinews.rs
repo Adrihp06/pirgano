@@ -108,6 +108,7 @@ impl SearchProvider for WikinewsProvider {
                     title: item.title,
                     snippet: strip_html(&item.snippet),
                     published_at,
+                    place: None,
                 }
             })
             .collect())

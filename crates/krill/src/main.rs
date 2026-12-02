@@ -5,7 +5,8 @@ mod mcp;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use krill_core::{
-    FetchRequest, ImageSearchRequest, KrillConfig, MapRequest, ResearchRequest, SearchRequest,
+    FetchRequest, GeoNear, ImageSearchRequest, KrillConfig, MapRequest, ResearchRequest,
+    SearchRequest,
 };
 use krill_fetch::{CacheStore, Fetcher};
 use krill_providers::{ImageSearchEngine, SearchEngine};
@@ -57,6 +58,15 @@ enum Command {
         provider: Vec<String>,
         #[arg(long)]
         exclude_provider: Vec<String>,
+        /// Optional geographic latitude for `near` geo-filtering
+        #[arg(long)]
+        lat: Option<f64>,
+        /// Optional geographic longitude for `near` geo-filtering
+        #[arg(long)]
+        lon: Option<f64>,
+        /// Radius in km for `near` geo-filtering (default: 10.0)
+        #[arg(long, default_value_t = 10.0)]
+        radius_km: f64,
         #[arg(long)]
         json: bool,
     },
@@ -115,6 +125,15 @@ enum Command {
         provider: Vec<String>,
         #[arg(long)]
         exclude_provider: Vec<String>,
+        /// Optional geographic latitude for `near` geo-filtering
+        #[arg(long)]
+        lat: Option<f64>,
+        /// Optional geographic longitude for `near` geo-filtering
+        #[arg(long)]
+        lon: Option<f64>,
+        /// Radius in km for `near` geo-filtering (default: 10.0)
+        #[arg(long, default_value_t = 10.0)]
+        radius_km: f64,
         #[arg(long)]
         json: bool,
     },
@@ -221,8 +240,19 @@ async fn main() -> Result<()> {
             deny_domain,
             provider,
             exclude_provider,
+            lat,
+            lon,
+            radius_km,
             json,
         } => {
+            let near = match (lat, lon) {
+                (Some(la), Some(lo)) => Some(GeoNear {
+                    lat: la,
+                    lon: lo,
+                    radius_km,
+                }),
+                _ => None,
+            };
             let req = SearchRequest {
                 queries,
                 category: cli::parse_category(&category),
@@ -233,6 +263,7 @@ async fn main() -> Result<()> {
                 deny_domains: deny_domain,
                 providers: provider,
                 exclude_providers: exclude_provider,
+                near,
             };
             cli::run_search_cli(&engine, req, json).await;
         }
@@ -274,8 +305,19 @@ async fn main() -> Result<()> {
             deny_domain,
             provider,
             exclude_provider,
+            lat,
+            lon,
+            radius_km,
             json,
         } => {
+            let near = match (lat, lon) {
+                (Some(la), Some(lo)) => Some(GeoNear {
+                    lat: la,
+                    lon: lo,
+                    radius_km,
+                }),
+                _ => None,
+            };
             let req = ResearchRequest {
                 queries,
                 category: cli::parse_category(&category),
@@ -289,6 +331,7 @@ async fn main() -> Result<()> {
                 deny_domains: deny_domain,
                 providers: provider,
                 exclude_providers: exclude_provider,
+                near,
             };
             cli::run_research_cli(&engine, req, json).await;
         }

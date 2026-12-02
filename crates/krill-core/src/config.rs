@@ -85,15 +85,44 @@ impl Default for SearchConfig {
 pub struct ProvidersConfig {
     pub ourrs: OurrsConfig,
     pub marginalia: MarginaliaConfig,
+    pub wikidata: SimpleProviderConfig,
     pub wikipedia: SimpleProviderConfig,
     pub wikivoyage: SimpleProviderConfig,
     pub wikinews: SimpleProviderConfig,
     pub osm: SimpleProviderConfig,
+    pub stackexchange: StackExchangeConfig,
+    pub mdn: SimpleProviderConfig,
     pub github: SimpleProviderConfig,
     pub gdelt: SimpleProviderConfig,
     pub openalex: OpenAlexConfig,
     pub hackernews: SimpleProviderConfig,
     pub rss: RssProviderConfig,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StackExchangeConfig {
+    pub enabled: bool,
+    #[serde(skip_serializing)]
+    pub api_key: Option<String>,
+}
+
+impl std::fmt::Debug for StackExchangeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StackExchangeConfig")
+            .field("enabled", &self.enabled)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+impl Default for StackExchangeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            api_key: None,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -358,6 +387,17 @@ impl KrillConfig {
             if cfg.providers.marginalia.has_personal_key() {
                 cfg.providers.marginalia.enabled = true;
             }
+        }
+
+        // Optional free StackApps key (raises Stack Exchange daily quota from 300 to 10,000/day)
+        if let Some(se_key) = std::env::var("STACKEXCHANGE_API_KEY")
+            .ok()
+            .or_else(|| std::env::var("KRILL_STACKEXCHANGE_KEY").ok())
+            .or_else(|| read_secret_file("stackexchange.key"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            cfg.providers.stackexchange.api_key = Some(se_key);
         }
 
         Ok(cfg)

@@ -162,6 +162,8 @@ impl ResearchEngine {
                     sources: vec!["direct_url".to_string()],
                     published_at: None,
                     score: 1.0,
+                    entity_match: 1.0,
+                    place: None,
                 };
                 fetch_futs.push(fetch_hit(fetcher, dummy_hit));
             }
@@ -185,6 +187,7 @@ impl ResearchEngine {
                 deny_domains: req.deny_domains.clone(),
                 providers: req.providers.clone(),
                 exclude_providers: req.exclude_providers.clone(),
+                near: req.near,
             };
 
             let (mut batch_rx, lang, q_norm) = self.search.search_streaming(&search_req);

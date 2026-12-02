@@ -2,8 +2,11 @@ use crate::providers::{ProviderQuery, RawHit, SearchProvider};
 use crate::query_utils::{clean_query, extract_focused_terms};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use krill_core::{KrillError, Result};
+use krill_core::{GeoNear, KrillError, PlaceMetadata, Result};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
+use reqwest::Client;
+use serde::Deserialize;
+use std::collections::HashSet;
 
 const WIKI_PATH_SET: &AsciiSet = &CONTROLS
     .add(b' ')
@@ -15,8 +18,6 @@ const WIKI_PATH_SET: &AsciiSet = &CONTROLS
     .add(b'`')
     .add(b'{')
     .add(b'}');
-use reqwest::Client;
-use serde::Deserialize;
 
 pub struct WikipediaProvider {
     client: Client,
@@ -37,6 +38,8 @@ struct WikiResp {
 struct WikiQuery {
     #[serde(default)]
     search: Vec<WikiItem>,
+    #[serde(default)]
+    geosearch: Vec<WikiGeoItem>,
 }
 
 #[derive(Deserialize)]
@@ -46,6 +49,15 @@ struct WikiItem {
     snippet: String,
     #[serde(default)]
     timestamp: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WikiGeoItem {
+    title: String,
+    lat: f64,
+    lon: f64,
+    #[serde(default)]
+    dist: f64,
 }
 
 #[async_trait]
@@ -64,70 +76,191 @@ impl SearchProvider for WikipediaProvider {
         let limit = q.limit.clamp(1, 15);
         let cleaned = clean_query(&q.query);
         let word_count = cleaned.split_whitespace().count();
+        let query_terms = fold_terms(&cleaned);
 
-        let mut hits = self.query_once(&url, lang, &cleaned, limit).await?;
+        // When `near` coordinates are supplied, run MediaWiki `list=geosearch` in parallel
+        // with standard full-text search so nearby articles (e.g. Edinburgh's Covenanters'
+        // Memorial, local churches, shrines) rank ahead of distant homonyms!
+        let (text_res, geo_hits) = if let Some(near) = q.near {
+            let (t, g) = tokio::join!(
+                self.query_once(&url, lang, &cleaned, limit),
+                self.query_geosearch_multilang(lang, near, &query_terms)
+            );
+            (t, g)
+        } else {
+            (self.query_once(&url, lang, &cleaned, limit).await, Vec::new())
+        };
+
+        let mut text_hits = text_res.unwrap_or_default();
+
         // Only relax long conversational queries (>4 words). Never relax short POI/entity names
         // like "Hola Coffee Roastery" or "Small Caffe", which would drop the brand and match Starbucks!
-        if hits.len() < 3 && word_count > 4 {
+        if text_hits.len() < 3 && word_count > 4 && geo_hits.is_empty() {
             let focused = extract_focused_terms(&q.query, 3).join(" ");
             if !focused.is_empty() && focused != cleaned {
                 if let Ok(extra) = self.query_once(&url, lang, &focused, limit).await {
-                    let mut seen: std::collections::HashSet<String> =
-                        hits.iter().map(|h| h.url.clone()).collect();
+                    let mut seen: HashSet<String> =
+                        text_hits.iter().map(|h| h.url.clone()).collect();
                     for h in extra {
                         if seen.insert(h.url.clone()) {
-                            hits.push(h);
+                            text_hits.push(h);
                         }
                     }
                 }
             }
         }
 
-        // Entity coherence guard: discard false-positive Wikipedia hits (e.g. "Starbucks" for
-        // "Hola Coffee Roastery", or generic city article "Baena" when it doesn't mention "Parque").
-        let query_terms = fold_terms(&cleaned);
+        // Strict entity coherence guard for text-search hits:
+        // Reject noise articles sharing only 1 generic token (e.g. "Campari", "Iturbide",
+        // "Palacio Valdés"). For >=3 query terms, require >=2 matched terms AND at least 1
+        // distinctive term in the article title (or all query terms in title).
         if query_terms.len() >= 2 {
-            let min_required = 2usize;
-            hits.retain(|h| {
-                let hay = fold_str(&format!("{} {}", h.title, h.snippet));
-                let matched = query_terms.iter().filter(|t| hay.contains(t.as_str())).count();
+            text_hits.retain(|h| {
                 let title_lc = fold_str(&h.title);
-                let title_matches_exact = query_terms.iter().all(|t| title_lc.contains(t.as_str()));
-                title_matches_exact || matched >= min_required
+                let hay = fold_str(&format!("{} {}", h.title, h.snippet));
+                let title_matches = query_terms
+                    .iter()
+                    .filter(|t| title_lc.contains(t.as_str()))
+                    .count();
+                let hay_matches = query_terms
+                    .iter()
+                    .filter(|t| hay.contains(t.as_str()))
+                    .count();
+                if title_matches == query_terms.len() {
+                    return true;
+                }
+                if query_terms.len() >= 3 {
+                    hay_matches >= 2 && title_matches >= 1
+                } else {
+                    hay_matches >= 2
+                }
             });
         }
 
-        hits.truncate(limit);
-        Ok(hits)
-    }
-}
-
-fn fold_str(s: &str) -> String {
-    s.chars()
-        .map(|c| match c.to_lowercase().next().unwrap_or(c) {
-            'á' | 'à' | 'ä' | 'â' => 'a',
-            'é' | 'è' | 'ë' | 'ê' => 'e',
-            'í' | 'ì' | 'ï' | 'î' => 'i',
-            'ó' | 'ò' | 'ö' | 'ô' => 'o',
-            'ú' | 'ù' | 'ü' | 'û' => 'u',
-            'ñ' => 'n',
-            other => other,
-        })
-        .collect()
-}
-
-fn fold_terms(cleaned: &str) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for tok in fold_str(cleaned).split(|c: char| !c.is_alphanumeric()) {
-        if tok.len() >= 3 && seen.insert(tok.to_string()) {
-            out.push(tok.to_string());
+        // Merge: verified geo-matched hits first, then filtered text hits (deduplicated by URL).
+        let mut combined = Vec::new();
+        let mut seen = HashSet::new();
+        for h in geo_hits {
+            if seen.insert(h.url.clone()) {
+                combined.push(h);
+            }
         }
+        for h in text_hits {
+            if seen.insert(h.url.clone()) {
+                combined.push(h);
+            }
+        }
+
+        combined.truncate(limit);
+        Ok(combined)
     }
-    out
 }
 
 impl WikipediaProvider {
+    async fn query_geosearch_multilang(
+        &self,
+        lang: &str,
+        near: GeoNear,
+        query_terms: &[String],
+    ) -> Vec<RawHit> {
+        let primary_url = format!("https://{lang}.wikipedia.org/w/api.php");
+        let mut raw = self.query_geosearch(&primary_url, lang, near).await;
+        if lang != "en" {
+            let en_url = "https://en.wikipedia.org/w/api.php";
+            let en_raw = self.query_geosearch(en_url, "en", near).await;
+            raw.extend(en_raw);
+        }
+
+        // Score nearby Wikipedia articles by overlap with the query's entity terms and distance.
+        // Keep only articles whose title shares at least 1 term with the query (or is within 150m
+        // of exact POI coordinates, which often catches renamed/local-script articles!).
+        let mut scored: Vec<(i32, f64, RawHit)> = Vec::new();
+        for (item, wiki_lang) in raw {
+            let title_f = fold_str(&item.title);
+            let matched = query_terms
+                .iter()
+                .filter(|t| title_f.contains(t.as_str()))
+                .count();
+            let dist_km = item.dist / 1000.0;
+            if matched == 0 && item.dist > 150.0 {
+                continue;
+            }
+            let slug =
+                utf8_percent_encode(&item.title.replace(' ', "_"), WIKI_PATH_SET).to_string();
+            let wiki_url = format!("https://{wiki_lang}.wikipedia.org/wiki/{slug}");
+            let dist_rounded = (dist_km * 100.0).round() / 100.0;
+            let hit = RawHit {
+                url: wiki_url.clone(),
+                title: item.title.clone(),
+                snippet: format!(
+                    "Wikipedia geosearch match ({:.2} km from target) | Coords: {:.6}, {:.6}",
+                    dist_km, item.lat, item.lon
+                ),
+                published_at: None,
+                place: Some(PlaceMetadata {
+                    wikipedia: Some(wiki_url),
+                    lat: Some(item.lat),
+                    lon: Some(item.lon),
+                    distance_km: Some(dist_rounded),
+                    ..Default::default()
+                }),
+            };
+            let score = (matched as i32) * 100 + if item.dist <= 150.0 { 40 } else { 0 };
+            scored.push((score, dist_km, hit));
+        }
+
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        });
+        scored.into_iter().take(5).map(|(_, _, h)| h).collect()
+    }
+
+    async fn query_geosearch(
+        &self,
+        url: &str,
+        lang: &str,
+        near: GeoNear,
+    ) -> Vec<(WikiGeoItem, String)> {
+        // MediaWiki geosearch supports gsradius between 10 and 10000 meters.
+        let radius_m = ((near.clamped_radius_km() * 1000.0) as u32).clamp(100, 10_000);
+        let coord = format!("{:.6}|{:.6}", near.lat, near.lon);
+        let radius_s = radius_m.to_string();
+        let fut = async {
+            let resp = self
+                .client
+                .get(url)
+                .query(&[
+                    ("action", "query"),
+                    ("list", "geosearch"),
+                    ("format", "json"),
+                    ("gscoord", coord.as_str()),
+                    ("gsradius", radius_s.as_str()),
+                    ("gslimit", "15"),
+                ])
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let body: WikiResp = resp.json().await.ok()?;
+            Some(
+                body.query
+                    .map(|q| q.geosearch)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|g| (g, lang.to_string()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        tokio::time::timeout(std::time::Duration::from_millis(900), fut)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
     async fn query_once(
         &self,
         url: &str,
@@ -178,29 +311,65 @@ impl WikipediaProvider {
                     .as_deref()
                     .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
                     .map(|dt| dt.with_timezone(&Utc));
+                let wiki_url = format!("https://{lang}.wikipedia.org/wiki/{slug}");
                 RawHit {
-                    url: format!("https://{lang}.wikipedia.org/wiki/{slug}"),
+                    url: wiki_url.clone(),
                     title: item.title,
                     snippet: clean_snippet,
                     published_at,
+                    place: Some(PlaceMetadata {
+                        wikipedia: Some(wiki_url),
+                        ..Default::default()
+                    }),
                 }
             })
             .collect())
     }
 }
 
-fn strip_html_tags(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+fn fold_str(s: &str) -> String {
+    s.chars()
+        .map(|c| match c.to_lowercase().next().unwrap_or(c) {
+            'á' | 'à' | 'ä' | 'â' | 'ã' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            other => other,
+        })
+        .collect()
+}
+
+fn fold_terms(cleaned: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for tok in fold_str(cleaned).split(|c: char| !c.is_alphanumeric()) {
+        // Keep >=3 char Latin terms OR >=2 char CJK/non-ASCII script tokens (e.g. Japanese kanji)
+        let is_non_latin = tok.chars().any(|c| c as u32 > 0x024F);
+        let min_len = if is_non_latin { 2 } else { 3 };
+        if tok.chars().count() >= min_len && seen.insert(tok.to_string()) {
+            out.push(tok.to_string());
+        }
+    }
+    out
+}
+
+fn strip_html_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
     let mut in_tag = false;
-    for ch in input.chars() {
-        match ch {
+    for c in s.chars() {
+        match c {
             '<' => in_tag = true,
             '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
+            _ if !in_tag => out.push(c),
             _ => {}
         }
     }
     out.replace("&quot;", "\"")
         .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
         .replace("&#039;", "'")
 }

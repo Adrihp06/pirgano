@@ -71,6 +71,115 @@ pub enum SourceTrust {
     UntrustedWeb,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+pub struct GeoNear {
+    /// Latitude in decimal degrees (-90..=90)
+    pub lat: f64,
+    /// Longitude in decimal degrees (-180..=180)
+    pub lon: f64,
+    /// Search radius in kilometers (default: 10.0 km, clamped to 0.1..=100.0 km)
+    #[serde(default = "default_radius_km")]
+    pub radius_km: f64,
+}
+
+fn default_radius_km() -> f64 {
+    10.0
+}
+
+impl GeoNear {
+    pub fn clamped_radius_km(&self) -> f64 {
+        if self.radius_km.is_finite() {
+            self.radius_km.clamp(0.1, 100.0)
+        } else {
+            10.0
+        }
+    }
+
+    /// Great-circle Haversine distance in kilometers from `(self.lat, self.lon)` to `(lat, lon)`.
+    pub fn distance_km(&self, lat: f64, lon: f64) -> f64 {
+        const EARTH_RADIUS_KM: f64 = 6_371.0088;
+        let d_lat = (lat - self.lat).to_radians();
+        let d_lon = (lon - self.lon).to_radians();
+        let a = (d_lat / 2.0).sin().powi(2)
+            + self.lat.to_radians().cos() * lat.to_radians().cos() * (d_lon / 2.0).sin().powi(2);
+        let c = 2.0 * a.sqrt().atan2((1.0 - a).max(0.0).sqrt());
+        EARTH_RADIUS_KM * c
+    }
+
+    pub fn contains(&self, lat: f64, lon: f64) -> bool {
+        self.distance_km(lat, lon) <= self.clamped_radius_km()
+    }
+}
+
+/// Structured place facts extracted directly from OpenStreetMap, Wikidata, or OURRS Places.
+/// Allows downstream pipelines to persist verified websites, opening hours, phones, and IDs
+/// without brittle snippet regexes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct PlaceMetadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub website: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opening_hours: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wikidata: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wikipedia: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub osm_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lat: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lon: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distance_km: Option<f64>,
+}
+
+impl PlaceMetadata {
+    pub fn is_empty(&self) -> bool {
+        self.website.is_none()
+            && self.opening_hours.is_none()
+            && self.phone.is_none()
+            && self.address.is_none()
+            && self.wikidata.is_none()
+            && self.wikipedia.is_none()
+            && self.osm_url.is_none()
+            && self.lat.is_none()
+    }
+
+    pub fn merge_from(&mut self, other: &PlaceMetadata) {
+        if self.website.is_none() {
+            self.website = other.website.clone();
+        }
+        if self.opening_hours.is_none() {
+            self.opening_hours = other.opening_hours.clone();
+        }
+        if self.phone.is_none() {
+            self.phone = other.phone.clone();
+        }
+        if self.address.is_none() {
+            self.address = other.address.clone();
+        }
+        if self.wikidata.is_none() {
+            self.wikidata = other.wikidata.clone();
+        }
+        if self.wikipedia.is_none() {
+            self.wikipedia = other.wikipedia.clone();
+        }
+        if self.osm_url.is_none() {
+            self.osm_url = other.osm_url.clone();
+        }
+        if self.lat.is_none() {
+            self.lat = other.lat;
+            self.lon = other.lon;
+            self.distance_km = other.distance_km;
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // web_search
 // ---------------------------------------------------------------------------
@@ -111,6 +220,11 @@ pub struct SearchRequest {
     /// Explicitly exclude provider names (e.g. ["openalex", "rss"] for local place enrichment).
     #[serde(default)]
     pub exclude_providers: Vec<String>,
+    /// Optional geographic anchor `{lat, lon, radius_km}`. Biases and filters OSM Photon,
+    /// invokes Wikipedia `geosearch` around these coordinates, and activates geo-filtered OURRS
+    /// Places so distant homonyms in other cities/countries are rejected automatically.
+    #[serde(default)]
+    pub near: Option<GeoNear>,
 }
 
 fn default_max_results() -> usize {
@@ -128,6 +242,14 @@ pub struct SearchHit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub published_at: Option<DateTime<Utc>>,
     pub score: f64,
+    /// Entity match confidence in `0.0..=1.0` measuring how well title/snippet/URL (and geo
+    /// proximity when `near` is set) match the distinctive terms of the query.
+    #[serde(default)]
+    pub entity_match: f32,
+    /// Structured place facts (website, opening_hours, phone, address, wikidata, wikipedia,
+    /// coordinates, distance_km) when provided by OSM, Wikidata, or OURRS Places.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<PlaceMetadata>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -282,6 +404,9 @@ pub struct ResearchRequest {
     /// Explicitly exclude provider names (e.g. ["openalex", "rss"]).
     #[serde(default)]
     pub exclude_providers: Vec<String>,
+    /// Optional geographic anchor `{lat, lon, radius_km}` for place/local queries.
+    #[serde(default)]
+    pub near: Option<GeoNear>,
 }
 
 fn default_research_tokens() -> usize {

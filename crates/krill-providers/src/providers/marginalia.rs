@@ -111,6 +111,7 @@ impl SearchProvider for MarginaliaProvider {
                 title: i.title,
                 snippet: i.description,
                 published_at: None,
+                place: None,
             })
             .collect())
     }

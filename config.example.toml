@@ -39,6 +39,17 @@ latency_mode = "adaptive"
 enabled = false
 base_url = "https://api2.marginalia-search.com"
 
+[providers.wikidata]
+enabled = true
+
+[providers.stackexchange]
+# Free keyless (300 req/day with auto-pacing). Optional free StackApps key via
+# ~/.config/krill/secrets/stackexchange.key or STACKEXCHANGE_API_KEY raises limit to 10k/day.
+enabled = true
+
+[providers.mdn]
+enabled = true
+
 [providers.wikipedia]
 enabled = true
 

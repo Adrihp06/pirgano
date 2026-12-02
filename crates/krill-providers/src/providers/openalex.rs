@@ -152,6 +152,7 @@ impl OpenAlexProvider {
                     title,
                     snippet,
                     published_at,
+                    place: None,
                 })
             })
             .collect())

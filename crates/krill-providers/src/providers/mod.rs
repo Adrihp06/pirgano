@@ -2,25 +2,57 @@ pub mod gdelt;
 pub mod github;
 pub mod hackernews;
 pub mod marginalia;
+pub mod mdn;
 pub mod openalex;
 pub mod osm;
 pub mod ourrs;
 pub mod rss;
+pub mod stackexchange;
+pub mod wikidata;
 pub mod wikinews;
 pub mod wikipedia;
 pub mod wikivoyage;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use krill_core::{Freshness, Result, SearchCategory};
+use krill_core::{Freshness, GeoNear, PlaceMetadata, Result, SearchCategory};
 
 #[derive(Debug, Clone)]
 pub struct ProviderQuery {
     pub query: String,
     pub lang: String,
+    /// True when the caller explicitly passed `lang`; false when auto-detected.
+    pub lang_explicit: bool,
     pub freshness: Freshness,
     pub category: SearchCategory,
+    pub near: Option<GeoNear>,
     pub limit: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawHit {
+    pub url: String,
+    pub title: String,
+    pub snippet: String,
+    pub published_at: Option<DateTime<Utc>>,
+    pub place: Option<PlaceMetadata>,
+}
+
+impl RawHit {
+    pub fn simple(
+        url: String,
+        title: String,
+        snippet: String,
+        published_at: Option<DateTime<Utc>>,
+    ) -> Self {
+        Self {
+            url,
+            title,
+            snippet,
+            published_at,
+            place: None,
+        }
+    }
 }
 
 /// Strip OURRS-style search operators (`"`, leading `+`/`-`, `title:`, `host:`) for
@@ -41,14 +73,6 @@ pub fn strip_search_operators(raw: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-#[derive(Debug, Clone)]
-pub struct RawHit {
-    pub url: String,
-    pub title: String,
-    pub snippet: String,
-    pub published_at: Option<DateTime<Utc>>,
 }
 
 #[async_trait]

@@ -147,6 +147,7 @@ impl GitHubProvider {
                     title: r.full_name,
                     snippet,
                     published_at,
+                    place: None,
                 }
             })
             .collect())

@@ -46,6 +46,19 @@ const PLACE_HINTS: &[&str] = &[
     "switzerland", "austria",
 ];
 
+const WEB_DEV_HINTS: &[&str] = &[
+    "javascript", "typescript", "css", "html", "dom", "fetch", "http", "cors", "websocket",
+    "webgpu", "wasm", "webassembly", "browser", "cookie", "headers", "csp", "service worker",
+    "abortsignal", "promise", "async", "svg", "canvas", "aria", "flexbox", "grid", "mdn",
+    "react", "nextjs", "svelte", "vue",
+];
+
+const DISCUSSION_HINTS: &[&str] = &[
+    "review", "reviews", "opinion", "opinions", "opinión", "opiniones", "foro", "forum",
+    "worth it", "merece la pena", "recomiendan", "recommend", "alternatives", "alternativas",
+    "experience", "experiencia", "vs ", "compare", "comparativa", "issue", "error", "bug",
+];
+
 /// Choose the optimal orthogonal subset of providers for a query so we stay fast and
 /// respect rate limits without duplicating coverage.
 pub fn route_providers(
@@ -69,16 +82,53 @@ pub fn route_providers(
             .collect();
     }
 
+    let joined_all = queries.join(" ").to_ascii_lowercase();
+    let is_web_dev = WEB_DEV_HINTS.iter().any(|h| joined_all.contains(h));
+
     let wanted: Vec<&str> = match category {
         SearchCategory::All => available.to_vec(),
-        SearchCategory::General => vec!["ourrs", "wikipedia", "marginalia", "wikinews", "rss"],
+        SearchCategory::General => {
+            vec!["ourrs", "wikidata", "wikipedia", "marginalia", "wikinews", "rss"]
+        }
         SearchCategory::News => vec!["rss", "gdelt", "ourrs", "hackernews", "wikipedia"],
-        SearchCategory::Academic => vec!["openalex", "ourrs", "wikipedia", "marginalia"],
-        SearchCategory::Tech => vec!["github", "hackernews", "ourrs", "openalex", "rss", "marginalia", "wikipedia"],
-        SearchCategory::Travel => vec!["ourrs", "wikivoyage", "osm", "wikipedia", "marginalia"],
-        SearchCategory::Places => vec!["ourrs", "osm", "wikivoyage", "wikipedia", "marginalia"],
+        SearchCategory::Academic => vec!["openalex", "ourrs", "wikidata", "wikipedia", "marginalia"],
+        SearchCategory::Tech => {
+            let mut p = vec![
+                "github",
+                "hackernews",
+                "stackexchange",
+                "ourrs",
+                "ourrs_conversations",
+                "openalex",
+                "rss",
+                "marginalia",
+                "wikipedia",
+            ];
+            if is_web_dev {
+                p.insert(0, "mdn");
+            }
+            p
+        }
+        SearchCategory::Travel => vec![
+            "ourrs",
+            "wikivoyage",
+            "osm",
+            "wikidata",
+            "stackexchange",
+            "ourrs_conversations",
+            "wikipedia",
+            "marginalia",
+        ],
+        SearchCategory::Places => vec![
+            "ourrs",
+            "osm",
+            "wikidata",
+            "wikivoyage",
+            "wikipedia",
+            "marginalia",
+        ],
         SearchCategory::Auto => {
-            let joined = queries.join(" ").to_ascii_lowercase();
+            let joined = &joined_all;
             let mut picks: Vec<&str> = Vec::new();
 
             let is_place = PLACE_HINTS.iter().any(|h| joined.contains(h));
@@ -86,9 +136,10 @@ pub fn route_providers(
             let is_news = freshness != Freshness::Any
                 || NEWS_HINTS.iter().any(|h| joined.contains(h));
             let is_academic = ACADEMIC_HINTS.iter().any(|h| joined.contains(h));
-            let is_tech = TECH_HINTS.iter().any(|h| joined.contains(h));
+            let is_tech = TECH_HINTS.iter().any(|h| joined.contains(h)) || is_web_dev;
+            let is_discussion = DISCUSSION_HINTS.iter().any(|h| joined.contains(h));
 
-            // Always include the open web index (OURRS) + encyclopedic backbone when available
+            // Always include the open web index (OURRS) + encyclopedic/entity backbone
             picks.push("ourrs");
             if is_place {
                 picks.push("osm");
@@ -96,9 +147,19 @@ pub fn route_providers(
             if is_travel || is_place {
                 picks.push("wikivoyage");
             }
+            picks.push("wikidata");
             picks.push("wikipedia");
             picks.push("marginalia");
 
+            if is_web_dev {
+                picks.push("mdn");
+            }
+            if (is_travel || is_tech) && !is_place {
+                picks.push("stackexchange");
+            }
+            if (is_discussion || is_tech || is_travel) && !is_place {
+                picks.push("ourrs_conversations");
+            }
             if is_news && !is_place {
                 picks.push("rss");
                 picks.push("gdelt");

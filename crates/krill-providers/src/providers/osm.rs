@@ -4,7 +4,7 @@ use futures::stream::{self, StreamExt};
 use governor::clock::DefaultClock;
 use governor::state::{InMemoryState, NotKeyed};
 use governor::{Quota, RateLimiter};
-use krill_core::{KrillError, Result};
+use krill_core::{GeoNear, KrillError, PlaceMetadata, Result};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use reqwest::Client;
 use serde::Deserialize;
@@ -142,13 +142,13 @@ impl SearchProvider for OsmNominatimProvider {
         let variants = build_poi_query_variants(&q.query);
 
         // 1. Fast fuzzy search via Photon (open-source OSM geocoder, zero keys).
-        // Query up to 2 cleaned variants in parallel (bounded 650 ms each) and filter/rank
-        // candidates by name + locality overlap so geocoder drift is rejected cleanly.
+        // When `near` is supplied, bias Photon to `(lat, lon)` and reject anything outside `radius_km`.
+        let near = q.near;
         let variant_results: Vec<Vec<PhotonFeature>> = stream::iter(variants.iter().take(2).cloned())
             .map(|v| async move {
-                self.query_photon(&v, 10)
+                self.query_photon(&v, 10, near)
                     .await
-                    .map(|found| filter_and_rank_photon(&q.query, found))
+                    .map(|found| filter_and_rank_photon(&q.query, found, near))
                     .unwrap_or_default()
             })
             .buffered(2)
@@ -172,7 +172,7 @@ impl SearchProvider for OsmNominatimProvider {
                     } else {
                         HashMap::new()
                     };
-                    photon_feature_to_hits(feat, tags)
+                    photon_feature_to_hits(feat, tags, near)
                 })
                 .buffered(3)
                 .collect()
@@ -190,19 +190,33 @@ impl SearchProvider for OsmNominatimProvider {
         }
         let nom_q = variants.first().map(String::as_str).unwrap_or(&q.query);
         Ok(self
-            .query_nominatim(nom_q, &q.lang, limit)
+            .query_nominatim(nom_q, &q.lang, limit, near)
             .await
             .unwrap_or_default())
     }
 }
 
 impl OsmNominatimProvider {
-    async fn query_photon(&self, query: &str, limit: usize) -> Result<Vec<PhotonFeature>> {
+    async fn query_photon(
+        &self,
+        query: &str,
+        limit: usize,
+        near: Option<GeoNear>,
+    ) -> Result<Vec<PhotonFeature>> {
         let fut = async {
+            let mut params: Vec<(&str, String)> = vec![
+                ("q", query.to_string()),
+                ("limit", limit.to_string()),
+            ];
+            if let Some(n) = near {
+                params.push(("lat", format!("{:.6}", n.lat)));
+                params.push(("lon", format!("{:.6}", n.lon)));
+                params.push(("location_bias_scale", "0.5".to_string()));
+            }
             let resp = self
                 .client
                 .get("https://photon.komoot.io/api/")
-                .query(&[("q", query), ("limit", &limit.to_string())])
+                .query(&params)
                 .send()
                 .await
                 .map_err(|e| KrillError::Provider {
@@ -259,20 +273,37 @@ impl OsmNominatimProvider {
         query: &str,
         lang: &str,
         limit: usize,
+        near: Option<GeoNear>,
     ) -> Result<Vec<RawHit>> {
         let limit_s = limit.to_string();
         let fut = async {
+            let mut params: Vec<(&str, String)> = vec![
+                ("q", query.to_string()),
+                ("format", "jsonv2".into()),
+                ("extratags", "1".into()),
+                ("addressdetails", "1".into()),
+                ("limit", limit_s),
+            ];
+            if let Some(n) = near {
+                // Bounded viewbox around `near` so Nominatim focuses strictly on the target area
+                let d_lat = (n.clamped_radius_km() / 111.0).max(0.02);
+                let cos_lat = n.lat.to_radians().cos().abs().max(0.2);
+                let d_lon = d_lat / cos_lat;
+                let viewbox = format!(
+                    "{:.5},{:.5},{:.5},{:.5}",
+                    n.lon - d_lon,
+                    n.lat + d_lat,
+                    n.lon + d_lon,
+                    n.lat - d_lat
+                );
+                params.push(("viewbox", viewbox));
+                params.push(("bounded", "1".into()));
+            }
             let resp = self
                 .client
                 .get("https://nominatim.openstreetmap.org/search")
                 .header("Accept-Language", lang)
-                .query(&[
-                    ("q", query),
-                    ("format", "jsonv2"),
-                    ("extratags", "1"),
-                    ("addressdetails", "1"),
-                    ("limit", limit_s.as_str()),
-                ])
+                .query(&params)
                 .send()
                 .await
                 .map_err(|e| KrillError::Provider {
@@ -318,6 +349,18 @@ impl OsmNominatimProvider {
                     .trim()
                     .to_string()
             });
+            let lat_f = p.lat.as_deref().and_then(|s| s.parse::<f64>().ok());
+            let lon_f = p.lon.as_deref().and_then(|s| s.parse::<f64>().ok());
+            let mut dist_km = None;
+            if let (Some(n), Some(la), Some(lo)) = (near, lat_f, lon_f) {
+                let d = n.distance_km(la, lo);
+                if d > n.clamped_radius_km() {
+                    continue;
+                }
+                dist_km = Some((d * 100.0).round() / 100.0);
+            }
+
+            let addr_str = p.display_name.clone();
             let mut details = vec![p.display_name];
             append_tag_details(&tags, &mut details);
             if let (Some(cat), Some(pt)) = (&p.category, &p.place_type) {
@@ -326,14 +369,26 @@ impl OsmNominatimProvider {
             if let (Some(lat), Some(lon)) = (&p.lat, &p.lon) {
                 details.push(format!("Coords: {lat}, {lon}"));
             }
+            let wiki_url = extract_wikipedia_url(&tags);
+            let place_meta = build_place_metadata(
+                &tags,
+                official_web.clone(),
+                Some(addr_str),
+                wiki_url.clone(),
+                osm_url.clone(),
+                lat_f,
+                lon_f,
+                dist_km,
+            );
             let snippet = details.join(" | ");
             hits.push(RawHit {
                 url: official_web.unwrap_or(osm_url),
                 title: title.clone(),
                 snippet: snippet.clone(),
                 published_at: None,
+                place: Some(place_meta.clone()),
             });
-            if let Some(wiki_hit) = maybe_wikipedia_hit(&tags, &title, &snippet) {
+            if let Some(wiki_hit) = maybe_wikipedia_hit(&tags, &title, &snippet, Some(place_meta)) {
                 hits.push(wiki_hit);
             }
         }
@@ -341,7 +396,11 @@ impl OsmNominatimProvider {
     }
 }
 
-fn photon_feature_to_hits(feat: PhotonFeature, tags: HashMap<String, String>) -> Vec<RawHit> {
+fn photon_feature_to_hits(
+    feat: PhotonFeature,
+    tags: HashMap<String, String>,
+    near: Option<GeoNear>,
+) -> Vec<RawHit> {
     let p = feat.properties;
     let osm_type_full = match p.osm_type.as_deref() {
         Some("N") | Some("node") => Some("node"),
@@ -382,27 +441,49 @@ fn photon_feature_to_hits(feat: PhotonFeature, tags: HashMap<String, String>) ->
         addr_parts.push(country);
     }
 
+    let address = (!addr_parts.is_empty()).then(|| addr_parts.join(", "));
     let mut details = Vec::new();
-    if !addr_parts.is_empty() {
-        details.push(addr_parts.join(", "));
+    if let Some(a) = &address {
+        details.push(a.clone());
     }
     if let (Some(k), Some(v)) = (&p.osm_key, &p.osm_value) {
         details.push(format!("Type: {k}/{v}"));
     }
     append_tag_details(&tags, &mut details);
-    if let Some(geom) = &feat.geometry {
-        if geom.coordinates.len() >= 2 {
-            details.push(format!(
-                "Coords: {:.6}, {:.6}",
-                geom.coordinates[1], geom.coordinates[0]
-            ));
-        }
+    let (lat_f, lon_f) = feat
+        .geometry
+        .as_ref()
+        .and_then(|g| {
+            if g.coordinates.len() >= 2 {
+                Some((Some(g.coordinates[1]), Some(g.coordinates[0])))
+            } else {
+                None
+            }
+        })
+        .unwrap_or((None, None));
+    let dist_km = match (near, lat_f, lon_f) {
+        (Some(n), Some(la), Some(lo)) => Some((n.distance_km(la, lo) * 100.0).round() / 100.0),
+        _ => None,
+    };
+    if let (Some(la), Some(lo)) = (lat_f, lon_f) {
+        details.push(format!("Coords: {la:.6}, {lo:.6}"));
     }
 
     let official_web = extract_website(&tags);
     if let Some(web) = &official_web {
         details.push(format!("Official website: {web}"));
     }
+    let wiki_url = extract_wikipedia_url(&tags);
+    let place_meta = build_place_metadata(
+        &tags,
+        official_web.clone(),
+        address,
+        wiki_url,
+        osm_url.clone(),
+        lat_f,
+        lon_f,
+        dist_km,
+    );
 
     let snippet = details.join(" | ");
     let mut out = vec![RawHit {
@@ -410,20 +491,45 @@ fn photon_feature_to_hits(feat: PhotonFeature, tags: HashMap<String, String>) ->
         title: title.clone(),
         snippet: snippet.clone(),
         published_at: None,
+        place: Some(place_meta.clone()),
     }];
 
-    if let Some(wiki_hit) = maybe_wikipedia_hit(&tags, &title, &snippet) {
+    if let Some(wiki_hit) = maybe_wikipedia_hit(&tags, &title, &snippet, Some(place_meta)) {
         out.push(wiki_hit);
     }
 
     out
 }
 
-fn maybe_wikipedia_hit(
+#[allow(clippy::too_many_arguments)]
+fn build_place_metadata(
     tags: &HashMap<String, String>,
-    title: &str,
-    snippet: &str,
-) -> Option<RawHit> {
+    website: Option<String>,
+    address: Option<String>,
+    wikipedia: Option<String>,
+    osm_url: String,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    distance_km: Option<f64>,
+) -> PlaceMetadata {
+    PlaceMetadata {
+        website,
+        opening_hours: tags.get("opening_hours").cloned(),
+        phone: tags
+            .get("phone")
+            .or_else(|| tags.get("contact:phone"))
+            .cloned(),
+        address,
+        wikidata: tags.get("wikidata").cloned(),
+        wikipedia,
+        osm_url: Some(osm_url),
+        lat,
+        lon,
+        distance_km,
+    }
+}
+
+fn extract_wikipedia_url(tags: &HashMap<String, String>) -> Option<String> {
     let wiki_tag = tags.get("wikipedia")?;
     let (wlang, wtitle) = wiki_tag.split_once(':')?;
     let wlang = wlang.trim().to_ascii_lowercase();
@@ -432,11 +538,25 @@ fn maybe_wikipedia_hit(
         return None;
     }
     let slug = utf8_percent_encode(&wtitle.replace(' ', "_"), PATH_SET).to_string();
+    Some(format!("https://{wlang}.wikipedia.org/wiki/{slug}"))
+}
+
+fn maybe_wikipedia_hit(
+    tags: &HashMap<String, String>,
+    title: &str,
+    snippet: &str,
+    place: Option<PlaceMetadata>,
+) -> Option<RawHit> {
+    let wiki_tag = tags.get("wikipedia")?;
+    let (_, wtitle) = wiki_tag.split_once(':')?;
+    let wtitle = wtitle.trim();
+    let url = extract_wikipedia_url(tags)?;
     Some(RawHit {
-        url: format!("https://{wlang}.wikipedia.org/wiki/{slug}"),
+        url,
         title: wtitle.to_string(),
         snippet: format!("OSM-verified Wikipedia link for {title} | {snippet}"),
         published_at: None,
+        place,
     })
 }
 
@@ -566,9 +686,13 @@ fn tokenize_folded(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// Filter and rank Photon geocoder candidates by POI name + locality coherence so
+/// Filter and rank Photon geocoder candidates by POI name + locality/geo coherence so
 /// fuzzy geocoder drift (wrong city or unrelated landmark in the right city) is dropped.
-fn filter_and_rank_photon(raw_query: &str, features: Vec<PhotonFeature>) -> Vec<PhotonFeature> {
+fn filter_and_rank_photon(
+    raw_query: &str,
+    features: Vec<PhotonFeature>,
+    near: Option<GeoNear>,
+) -> Vec<PhotonFeature> {
     let words: Vec<&str> = raw_query.split_whitespace().collect();
     if words.is_empty() || features.is_empty() {
         return features;
@@ -609,7 +733,9 @@ fn filter_and_rank_photon(raw_query: &str, features: Vec<PhotonFeature>) -> Vec<
             loc_text.contains(loc)
         })
     });
-    let enforce_locality = has_country_suffix || any_matches_locality;
+    // When `near` is given, Haversine distance is an authoritative geo check (stronger than
+    // string matching city names across scripts like Japanese/Scottish Gaelic!).
+    let enforce_locality = near.is_none() && (has_country_suffix || any_matches_locality);
 
     let name_query_str = if enforce_locality && without_country.len() >= 2 {
         without_country[..without_country.len() - 1].join(" ")
@@ -620,6 +746,17 @@ fn filter_and_rank_photon(raw_query: &str, features: Vec<PhotonFeature>) -> Vec<
 
     let mut scored: Vec<(i32, usize, PhotonFeature)> = Vec::new();
     for (orig_idx, feat) in features.into_iter().enumerate() {
+        let dist_km: Option<f64> = match (near, &feat.geometry) {
+            (Some(n), Some(g)) if g.coordinates.len() >= 2 => {
+                let d = n.distance_km(g.coordinates[1], g.coordinates[0]);
+                if d > n.clamped_radius_km() {
+                    continue;
+                }
+                Some(d)
+            }
+            _ => None,
+        };
+
         let name_text = feature_name_text(&feat.properties);
         let loc_text = feature_loc_text(&feat.properties);
 
@@ -628,9 +765,10 @@ fn filter_and_rank_photon(raw_query: &str, features: Vec<PhotonFeature>) -> Vec<
             .filter(|t| name_text.contains(t.as_str()))
             .count();
 
-        // Must match at least one distinctive POI name token (prevents unrelated landmarks
-        // in the same city, e.g. "Duomo di Milano" for "Small Caffe Milano").
-        if !name_tokens.is_empty() && name_hits == 0 {
+        // Must match at least one distinctive POI name token UNLESS coordinates are virtually
+        // on top of the exact POI (<150 m), which handles transliteration/local-script names.
+        let ultra_close = dist_km.is_some_and(|d| d <= 0.15);
+        if !name_tokens.is_empty() && name_hits == 0 && !ultra_close {
             continue;
         }
 
@@ -639,28 +777,30 @@ fn filter_and_rank_photon(raw_query: &str, features: Vec<PhotonFeature>) -> Vec<
             .map(|loc| loc_text.contains(loc) || name_text.contains(loc))
             .unwrap_or(true);
 
-        // When the query explicitly names a city+country (e.g. "... Bellagio Italia" or
-        // "... Madrid España"), reject candidates from completely different cities/countries.
         if enforce_locality && !loc_match {
             continue;
         }
 
-        // Also reject explicit country mismatch when country was specified.
-        if let Some(ref c) = country_folded {
-            if let Some(fc) = feat.properties.country.as_deref() {
-                let fc_f = fold_ascii(fc);
-                let same_country = fc_f.contains(c)
-                    || (c == "espana" && fc_f.contains("spain"))
-                    || (c == "spain" && fc_f.contains("espana"))
-                    || (c == "italia" && fc_f.contains("italy"))
-                    || (c == "italy" && fc_f.contains("italia"));
-                if !same_country && !loc_match {
-                    continue;
+        if near.is_none() {
+            if let Some(ref c) = country_folded {
+                if let Some(fc) = feat.properties.country.as_deref() {
+                    let fc_f = fold_ascii(fc);
+                    let same_country = fc_f.contains(c)
+                        || (c == "espana" && fc_f.contains("spain"))
+                        || (c == "spain" && fc_f.contains("espana"))
+                        || (c == "italia" && fc_f.contains("italy"))
+                        || (c == "italy" && fc_f.contains("italia"));
+                    if !same_country && !loc_match {
+                        continue;
+                    }
                 }
             }
         }
 
-        let score = (name_hits as i32) * 10 + if loc_match { 5 } else { 0 };
+        let dist_bonus = dist_km
+            .map(|d| (30.0 / (1.0 + d)).round() as i32)
+            .unwrap_or(0);
+        let score = (name_hits as i32) * 10 + if loc_match { 5 } else { 0 } + dist_bonus;
         scored.push((score, orig_idx, feat));
     }
 
@@ -732,6 +872,7 @@ mod tests {
                 make("Mr. Hoban's Coffee Roastery", "Hamburg", "Deutschland"),
                 make("Hola Coffee", "Madrid", "España"),
             ],
+            None,
         );
         assert_eq!(madrid.len(), 1);
         assert_eq!(madrid[0].properties.name.as_deref(), Some("Hola Coffee"));
@@ -739,6 +880,7 @@ mod tests {
         let milano = filter_and_rank_photon(
             "Small Caffe Milano Italia",
             vec![make("Grande Museo del Duomo di Milano", "Milano", "Italia")],
+            None,
         );
         assert!(milano.is_empty());
 
@@ -748,10 +890,46 @@ mod tests {
                 make("Parco Giochi Parrocchiale", "Mirano", "Italia"),
                 make("Parrocchia di Zianigo", "Mirano", "Italia"),
             ],
+            None,
         );
         assert_eq!(
             mirano[0].properties.name.as_deref(),
             Some("Parrocchia di Zianigo")
         );
+
+        // Geo `near` rejects distant homonyms (e.g. Orkney vs Edinburgh Grassmarket)
+        let edinburgh_near = Some(GeoNear {
+            lat: 55.9475,
+            lon: -3.1960,
+            radius_km: 5.0,
+        });
+        let scotland = filter_and_rank_photon(
+            "Covenanters Memorial Edinburgh",
+            vec![
+                PhotonFeature {
+                    geometry: Some(PhotonGeom {
+                        coordinates: vec![-2.74, 58.95], // Orkney (~335 km away)
+                    }),
+                    properties: PhotonProps {
+                        name: Some("Covenanters' Memorial".into()),
+                        city: Some("Deerness".into()),
+                        ..Default::default()
+                    },
+                },
+                PhotonFeature {
+                    geometry: Some(PhotonGeom {
+                        coordinates: vec![-3.1961, 55.9476], // Grassmarket Edinburgh
+                    }),
+                    properties: PhotonProps {
+                        name: Some("Covenanters' Memorial".into()),
+                        city: Some("Edinburgh".into()),
+                        ..Default::default()
+                    },
+                },
+            ],
+            edinburgh_near,
+        );
+        assert_eq!(scotland.len(), 1);
+        assert_eq!(scotland[0].properties.city.as_deref(), Some("Edinburgh"));
     }
 }

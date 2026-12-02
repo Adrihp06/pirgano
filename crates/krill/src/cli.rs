@@ -68,13 +68,35 @@ pub async fn run_search_cli(engine: &ResearchEngine, req: SearchRequest, json: b
         println!("{}. **{}**", i + 1, hit.title);
         println!("   URL: {}", hit.url);
         println!(
-            "   Sources: [{}] | Score: {:.4}{}",
+            "   Sources: [{}] | Score: {:.4} | EntityMatch: {:.2}{}",
             hit.sources.join(", "),
             hit.score,
+            hit.entity_match,
             hit.published_at
                 .map(|d| format!(" | Date: {}", d.format("%Y-%m-%d")))
                 .unwrap_or_default()
         );
+        if let Some(p) = &hit.place {
+            let mut fields = Vec::new();
+            if let Some(w) = &p.website {
+                fields.push(format!("website={w}"));
+            }
+            if let Some(h) = &p.opening_hours {
+                fields.push(format!("hours={h}"));
+            }
+            if let Some(ph) = &p.phone {
+                fields.push(format!("phone={ph}"));
+            }
+            if let Some(wd) = &p.wikidata {
+                fields.push(format!("wikidata={wd}"));
+            }
+            if let Some(d) = p.distance_km {
+                fields.push(format!("dist={d:.2}km"));
+            }
+            if !fields.is_empty() {
+                println!("   Place: {}", fields.join(" | "));
+            }
+        }
         if !hit.snippet.is_empty() {
             println!("   {}\n", hit.snippet);
         } else {
