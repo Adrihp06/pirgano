@@ -81,6 +81,12 @@ pub async fn run_search_cli(engine: &ResearchEngine, req: SearchRequest, json: b
             println!();
         }
     }
+    if !resp.agent_hints.is_empty() {
+        println!("## Agent Hints");
+        for hint in &resp.agent_hints {
+            println!("- {hint}");
+        }
+    }
 }
 
 pub async fn run_fetch_cli(engine: &ResearchEngine, req: FetchRequest, json: bool) {
@@ -208,4 +214,21 @@ pub async fn run_images_cli(engine: &ResearchEngine, req: ImageSearchRequest, js
             img.license.commercial_ok
         );
     }
+}
+
+pub fn run_capabilities_cli(engine: &ResearchEngine, json: bool) {
+    let caps = engine.search_engine().capabilities();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&caps).unwrap_or_default());
+        return;
+    }
+
+    println!("# Krill v{} Capabilities\n", caps.version);
+    println!("Categories: {}", caps.categories.join(", "));
+    println!("Rerank modes: {}\n", caps.rerank_modes.join(", "));
+    println!("## Providers ({})", caps.providers.len());
+    for p in &caps.providers {
+        println!("- **{}** ({}) — {}", p.name, p.health, p.specialty);
+    }
+    println!("\n## Agent Guidance\n{}", caps.agent_guidance);
 }

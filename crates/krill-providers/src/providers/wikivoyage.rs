@@ -104,16 +104,18 @@ impl SearchProvider for WikivoyageProvider {
             }
         }
 
-        // Entity coherence guard for short/specific POI queries (<=4 words)
-        if word_count <= 4 {
-            let q_terms = fold_terms(&cleaned);
-            if q_terms.len() >= 2 {
-                hits.retain(|h| {
-                    let hay = fold_str(&format!("{} {}", h.title, h.snippet));
-                    let matched = q_terms.iter().filter(|t| hay.contains(t.as_str())).count();
-                    matched >= 2
-                });
-            }
+        // Entity coherence guard ALWAYS applied so Wikivoyage never returns unrelated destinations
+        // (e.g. Washington, Mariana Islands, Tokyo) when only one generic word like "coffee" matches.
+        let q_terms = fold_terms(&cleaned);
+        if q_terms.len() >= 2 {
+            let min_required = 2usize;
+            hits.retain(|h| {
+                let hay = fold_str(&format!("{} {}", h.title, h.snippet));
+                let matched = q_terms.iter().filter(|t| hay.contains(t.as_str())).count();
+                let title_lc = fold_str(&h.title);
+                let title_is_place = q_terms.iter().any(|t| t.len() >= 4 && title_lc == *t);
+                title_is_place || matched >= min_required
+            });
         }
 
         hits.truncate(limit);

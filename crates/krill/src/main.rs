@@ -155,6 +155,12 @@ enum Command {
         json: bool,
     },
 
+    /// List live provider health, specialties, and AI-agent search strategies
+    Capabilities {
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Run Model Context Protocol (MCP) server (stdio by default, or Streamable HTTP with --http)
     Mcp {
         /// Optional bind address (e.g. 127.0.0.1:8080) to serve Streamable HTTP instead of stdio
@@ -323,6 +329,9 @@ async fn main() -> Result<()> {
                 sources: source,
             };
             cli::run_images_cli(&engine, req, json).await;
+        }
+        Command::Capabilities { json } => {
+            cli::run_capabilities_cli(&engine, json);
         }
         Command::Mcp { http: Some(bind) } => {
             http::serve_http(engine, &bind, cfg.server.enable_metrics).await?;

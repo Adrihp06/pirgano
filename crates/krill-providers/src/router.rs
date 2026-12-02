@@ -32,13 +32,18 @@ const TRAVEL_HINTS: &[&str] = &[
 ];
 
 const PLACE_HINTS: &[&str] = &[
-    "parque", "park", "monumento", "monument", "cafe", "café", "caffe", "caffè", "coffee",
-    "roastery", "plaza", "piazza", "iglesia", "chiesa", "church", "castillo", "castle",
-    "mirador", "mercado", "market", "restaurante", "restaurant", "trattoria", "pizzeria",
-    "gelateria", "bakery", "panadería", "bar ", "pub ", "taverna", "bistro", "osteria",
-    "teatro", "theater", "stadium", "estadio", "jardín", "jardin", "garden", "biblioteca",
-    "shrine", "templo", "temple", "cathedral", "catedral", "palacio", "palazzo", "museo",
-    "museum", "galería", "gallery", "horario", "opening hours", "dirección", "address",
+    "parque", "parco", "park", "monumento", "monument", "cafe", "café", "caffe", "caffè", "coffee",
+    "roastery", "plaza", "piazza", "iglesia", "església", "esglesia", "chiesa", "church",
+    "parrocchia", "parroquia", "castillo", "castle", "rocca", "torre", "mirador", "mercado",
+    "market", "restaurante", "restaurant", "trattoria", "pizzeria", "gelateria", "bakery",
+    "panadería", "bar ", "pub ", "taverna", "bistro", "osteria", "teatro", "theater", "stadium",
+    "estadio", "jardín", "jardin", "garden", "biblioteca", "shrine", "templo", "temple",
+    "cathedral", "catedral", "basilica", "basílica", "santuario", "palacio", "palazzo", "casa ",
+    "villa ", "calle ", "carrer ", "via ", "avenida ", "spiaggia", "playa", "museo", "museum",
+    "galería", "gallery", "horario", "opening hours", "dirección", "address", "españa", "espana",
+    "spain", "italia", "italy", "france", "francia", "portugal", "germany", "alemania", "greece",
+    "grecia", "japan", "japón", "mexico", "méxico", "argentina", "colombia", "netherlands",
+    "switzerland", "austria",
 ];
 
 /// Choose the optimal orthogonal subset of providers for a query so we stay fast and

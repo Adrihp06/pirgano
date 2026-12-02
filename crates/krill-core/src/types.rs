@@ -77,18 +77,22 @@ pub enum SourceTrust {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SearchRequest {
-    /// One or more search queries executed in parallel and fused via RRF.
+    /// One or more short, focused search queries executed in parallel and fused via RRF.
+    /// Tip for AI agents: send 2-3 concise sub-queries (e.g. ["Hola Coffee Madrid", "Hola Coffee"])
+    /// rather than one long sentence with redundant country names.
     pub queries: Vec<String>,
-    /// Target vertical or "auto" to let the query router choose orthogonal providers.
+    /// Target vertical: "places" (local POIs/businesses via OSM+Wikivoyage+Wikipedia, excludes academic/RSS),
+    /// "travel" (city guides + OSM), "tech" (GitHub+HN+OpenAlex), "academic" (OpenAlex+Wikipedia),
+    /// "news" (RSS+GDELT+HN), "general", "all", or "auto".
     #[serde(default)]
     pub category: SearchCategory,
-    /// Optional ISO 639-1 language code (e.g. "es", "en"). Auto-detected if omitted.
+    /// Optional ISO 639-1 language code (e.g. "es", "en", "it", "ca"). Auto-detected if omitted.
     #[serde(default)]
     pub lang: Option<String>,
     /// Maximum number of deduplicated results to return (default: 10).
     #[serde(default = "default_max_results")]
     pub max_results: usize,
-    /// Recency filter for news/time-sensitive queries.
+    /// Recency filter for news/time-sensitive queries ("day", "week", "month", "any").
     #[serde(default)]
     pub freshness: Freshness,
     /// Restrict results to these domains (e.g. ["wikipedia.org", "docs.rs"]).
@@ -97,10 +101,11 @@ pub struct SearchRequest {
     /// Exclude results from these domains.
     #[serde(default)]
     pub deny_domains: Vec<String>,
-    /// Explicitly select provider names (overrides automatic router if non-empty).
+    /// Explicitly select provider names (e.g. ["osm", "wikipedia"], ["github", "hackernews"], ["openalex"]).
+    /// Overrides automatic router when non-empty.
     #[serde(default)]
     pub providers: Vec<String>,
-    /// Explicitly exclude provider names (e.g. ["openalex", "rss"] for local place queries).
+    /// Explicitly exclude provider names (e.g. ["openalex", "rss"] for local place enrichment).
     #[serde(default)]
     pub exclude_providers: Vec<String>,
 }
@@ -138,8 +143,27 @@ pub struct SearchResponse {
     pub detected_lang: String,
     pub results: Vec<SearchHit>,
     pub provider_stats: Vec<ProviderStat>,
+    /// Actionable AI-first hints (e.g. degraded providers, retry suggestions, entity tips).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_hints: Vec<String>,
     pub latency_ms: u64,
     pub source_trust: SourceTrust,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProviderCapability {
+    pub name: String,
+    pub specialty: String,
+    pub health: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CapabilitiesResponse {
+    pub version: String,
+    pub categories: Vec<String>,
+    pub rerank_modes: Vec<String>,
+    pub providers: Vec<ProviderCapability>,
+    pub agent_guidance: String,
 }
 
 // ---------------------------------------------------------------------------

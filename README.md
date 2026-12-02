@@ -6,8 +6,9 @@ Zero API keys. Zero search-engine scraping. Zero external containers.
 
 ## Why krill?
 
-- **100% legal & zero API keys:** Federates 6 orthogonal open sources (`MOSAIC / OpenWebSearch.eu`, `Marginalia`, `Wikipedia`, `GDELT + RSS`, `OpenAlex`, `Hacker News`) plus direct site mapping (`llms.txt`, `sitemap.xml`, optional Common Crawl CDX).
-- **Single Rust binary (~12–18 MB):** Pure Rust TLS (`rustls`), embedded L1 (`moka`) + L2 (`SQLite` WAL) cache with `ETag`/`304` revalidation.
+- **100% legal & zero API keys:** Federates 11 orthogonal open sources (`OSM Photon + OSM 0.6 tags`, `Wikipedia`, `Wikivoyage`, `Wikinews`, `MOSAIC / OpenWebSearch.eu`, `Marginalia`, `GitHub`, `Hacker News`, `OpenAlex`, `GDELT`, `RSS`), typed open-licensed image search (`Openverse`, `Wikimedia Commons`, `NASA`), plus direct site mapping (`llms.txt`, `sitemap.xml`, optional Common Crawl CDX).
+- **AI-first control:** Exposes `web_capabilities` (`/v1/capabilities`, `krill capabilities`) for live provider health & routing guidance, explicit `category` (`places`, `travel`, `tech`, `academic`, `news`, `general`, `auto`), `providers` / `exclude_providers`, multi-query fan-out, and structured `agent_hints` on every response.
+- **Single Rust binary (~21 MB with `static-embed`):** Pure Rust TLS (`rustls`), embedded L1 (`moka`) + L2 (`SQLite` WAL) cache with `ETag`/`304` revalidation, pure-Rust PDF extraction, and query-focused `web_fetch`.
 - **SOTA 2026 extraction & reranking:**
   - `rs-trafilatura` HTML→Markdown + JSON-LD / `__NEXT_DATA__` Data Island rescue + hidden-HTML prompt-injection sanitization.
   - Speculative Pipelined Fetch (starts fetching as soon as fast providers respond).
@@ -35,14 +36,20 @@ cargo build --release --features full
 ### CLI
 
 ```bash
-# Federated search
-krill search "open web index europe" --json
+# Inspect live provider health & AI-first strategies
+krill capabilities
 
-# Clean Markdown extraction
-krill fetch https://en.wikipedia.org/wiki/Rust_(programming_language) --max-tokens 1500
+# Federated search (with explicit AI-first category)
+krill search "Hola Coffee Madrid" --category places --json
+
+# Clean Markdown / PDF extraction (with optional query-focused reranking)
+krill fetch https://en.wikipedia.org/wiki/Rust_(programming_language) --query "ownership model" --max-tokens 1500
 
 # Full AI research pipeline (search + speculative fetch + rerank + token packing)
-krill research "quantum error correction breakthroughs" --max-tokens 4000 --rerank fast
+krill research "quantum error correction breakthroughs" --max-tokens 4000 --rerank balanced
+
+# Open-licensed web image search (Openverse + Wikimedia Commons + NASA)
+krill images "Kyoto temple autumn" --orientation landscape --commercial-only
 
 # Map a domain via llms.txt & sitemap.xml
 krill map docs.rs --limit 30
@@ -66,11 +73,13 @@ krill map docs.rs --limit 30
 ```bash
 krill serve --bind 127.0.0.1:8080
 # Endpoints:
+#   GET  /v1/capabilities
 #   POST /v1/search
 #   POST /v1/fetch
 #   POST /v1/research
 #   POST /v1/research/stream  (SSE)
 #   POST /v1/map
+#   POST /v1/images
 #   POST /mcp                 (MCP Streamable HTTP)
 #   GET  /metrics             (Prometheus)
 #   GET  /health

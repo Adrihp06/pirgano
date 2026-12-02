@@ -16,8 +16,8 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use krill_core::tokens::detect_language;
 use krill_core::url_norm::{domain_matches_filter, extract_domain, normalize_url};
 use krill_core::{
-    KrillConfig, KrillError, ProviderStat, Result, SearchHit, SearchRequest, SearchResponse,
-    SourceTrust,
+    CapabilitiesResponse, KrillConfig, KrillError, ProviderCapability, ProviderStat, Result,
+    SearchHit, SearchRequest, SearchResponse, SourceTrust,
 };
 use krill_fetch::CacheStore;
 use reqwest::Client;
@@ -116,6 +116,57 @@ impl SearchEngine {
         self.providers.iter().map(|p| p.name()).collect()
     }
 
+    pub fn capabilities(&self) -> CapabilitiesResponse {
+        let providers = self
+            .providers
+            .iter()
+            .map(|p| {
+                let name = p.name();
+                let specialty = match name {
+                    "osm" => "Local POIs, businesses, parks, monuments via Photon fuzzy OSM + OSM 0.6 tags (address, opening_hours, phone, official website, verified Wikipedia link)",
+                    "wikivoyage" => "Multilingual city & region travel guides (transport, districts, sights, food)",
+                    "wikipedia" => "Multilingual encyclopedic reference & entities",
+                    "openalex" => "Scientific & medical papers (aggregates arXiv, PubMed, Crossref, journals)",
+                    "github" => "Open-source repositories, SDKs, code frameworks",
+                    "hackernews" => "Live tech, AI, and engineering discussions",
+                    "rss" => "Curated real-time news, science, and AI blog feeds (Euronews, BBC, El Pais, Guardian, Nature, MIT AI, HF Blog)",
+                    "gdelt" => "Global real-time news index",
+                    "mosaic" => "OpenWebSearch.eu open web index",
+                    "marginalia" => "Independent non-commercial text web & technical blogs",
+                    "wikinews" => "Open multilingual news archive",
+                    _ => "Open search provider",
+                };
+                let health = if self.breaker.allow(name) {
+                    "ok"
+                } else {
+                    "circuit_open"
+                };
+                ProviderCapability {
+                    name: name.to_string(),
+                    specialty: specialty.to_string(),
+                    health: health.to_string(),
+                }
+            })
+            .collect();
+
+        CapabilitiesResponse {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            categories: vec![
+                "auto".into(),
+                "places".into(),
+                "travel".into(),
+                "general".into(),
+                "tech".into(),
+                "academic".into(),
+                "news".into(),
+                "all".into(),
+            ],
+            rerank_modes: vec!["fast".into(), "balanced".into(), "precision".into(), "auto".into()],
+            providers,
+            agent_guidance: "AI-first usage: set `category` explicitly (e.g. 'places' for local POIs/businesses, 'travel' for cities, 'tech' for dev/AI, 'academic' for papers, 'news' for current events), pass 2-3 short focused sub-queries in `queries[]` without redundant country suffixes, use `exclude_providers` to avoid off-vertical noise, and chain `web_fetch(query=...)` or `web_map` on discovered official URLs.".to_string(),
+        }
+    }
+
     pub async fn search(&self, req: &SearchRequest) -> SearchResponse {
         let start = Instant::now();
         let queries = normalize_queries(&req.queries);
@@ -130,6 +181,7 @@ impl SearchEngine {
                 detected_lang: lang,
                 results: Vec::new(),
                 provider_stats: Vec::new(),
+                agent_hints: vec!["Provide at least one non-empty query in `queries`.".into()],
                 latency_ms: 0,
                 source_trust: SourceTrust::UntrustedWeb,
             };
@@ -163,11 +215,14 @@ impl SearchEngine {
             req.max_results,
         );
 
+        let agent_hints = build_agent_hints(req, &results, &stats);
+
         let resp = SearchResponse {
             queries,
             detected_lang: lang,
             results,
             provider_stats: stats,
+            agent_hints,
             latency_ms: start.elapsed().as_millis() as u64,
             source_trust: SourceTrust::UntrustedWeb,
         };
@@ -376,6 +431,40 @@ struct RawBatch {
     provider: String,
     raw_hits: Vec<RawHit>,
     stat: ProviderStat,
+}
+
+fn build_agent_hints(
+    req: &SearchRequest,
+    results: &[SearchHit],
+    stats: &[ProviderStat],
+) -> Vec<String> {
+    let mut hints = Vec::new();
+    let degraded: Vec<&str> = stats
+        .iter()
+        .filter(|s| matches!(s.status.as_str(), "error" | "timeout" | "circuit_open"))
+        .map(|s| s.provider.as_str())
+        .collect();
+    if !degraded.is_empty() {
+        hints.push(format!(
+            "Unavailable providers on this call: [{}].",
+            degraded.join(", ")
+        ));
+    }
+    if results.is_empty() {
+        hints.push(
+            "No verified hits matched. Retry with shorter entity terms (drop country suffix/filler words), specify `category` ('places'|'travel'|'tech'|'academic'|'news'), or pass `providers: [\"osm\", \"wikipedia\"]` directly."
+                .to_string(),
+        );
+    } else if matches!(req.category, krill_core::SearchCategory::Auto)
+        && stats.iter().any(|s| s.provider == "openalex" && s.hits > 0)
+        && stats.iter().any(|s| s.provider == "osm")
+    {
+        hints.push(
+            "For local places/businesses, pass `category: \"places\"` or `exclude_providers: [\"openalex\", \"rss\"]` for cleaner results."
+                .to_string(),
+        );
+    }
+    hints
 }
 
 fn normalize_queries(raw: &[String]) -> Vec<String> {
