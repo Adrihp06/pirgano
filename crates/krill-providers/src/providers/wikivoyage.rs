@@ -65,21 +65,27 @@ impl SearchProvider for WikivoyageProvider {
         let url = format!("https://{lang}.wikivoyage.org/w/api.php");
         let limit = q.limit.clamp(1, 12);
 
-        // Travel queries are often conversational ("qué ver en Kioto en 3 días...").
-        // Search the primary destination proper noun first so the canonical city guide
-        // (e.g. Kioto, Hakone) always ranks #1, plus cleaned query for detail matches!
-        let mut search_variants: Vec<String> = Vec::new();
-        let proper = extract_proper_nouns(&q.query);
-        if let Some(first_place) = proper.first() {
-            search_variants.push(first_place.clone());
-        }
-        let focused = extract_focused_terms(&q.query, 3).join(" ");
-        if !focused.is_empty() && !search_variants.iter().any(|v| v.eq_ignore_ascii_case(&focused)) {
-            search_variants.push(focused);
-        }
+        // Only relax long conversational travel queries (>4 words, e.g. "qué ver en Kioto en 3 días...").
+        // Never relax short specific POI names like "Hola Coffee Roastery" or "Small Caffe Milan",
+        // otherwise MediaWiki matches generic "Coffee" pages (Coffee Bay, Boquete, etc.).
         let cleaned = clean_query(&q.query);
-        if !cleaned.is_empty() && !search_variants.iter().any(|v| v.eq_ignore_ascii_case(&cleaned)) {
-            search_variants.push(cleaned);
+        let word_count = cleaned.split_whitespace().count();
+        let mut search_variants: Vec<String> = Vec::new();
+        if word_count > 4 {
+            let proper = extract_proper_nouns(&q.query);
+            if let Some(first_place) = proper.first() {
+                search_variants.push(first_place.clone());
+            }
+            let focused = extract_focused_terms(&q.query, 3).join(" ");
+            if !focused.is_empty()
+                && !search_variants.iter().any(|v| v.eq_ignore_ascii_case(&focused))
+            {
+                search_variants.push(focused);
+            }
+        } else if !cleaned.is_empty() {
+            search_variants.push(cleaned.clone());
+        } else {
+            search_variants.push(q.query.clone());
         }
 
         let mut hits = Vec::new();
@@ -97,9 +103,47 @@ impl SearchProvider for WikivoyageProvider {
                 break;
             }
         }
+
+        // Entity coherence guard for short/specific POI queries (<=4 words)
+        if word_count <= 4 {
+            let q_terms = fold_terms(&cleaned);
+            if q_terms.len() >= 2 {
+                hits.retain(|h| {
+                    let hay = fold_str(&format!("{} {}", h.title, h.snippet));
+                    let matched = q_terms.iter().filter(|t| hay.contains(t.as_str())).count();
+                    matched >= 2
+                });
+            }
+        }
+
         hits.truncate(limit);
         Ok(hits)
     }
+}
+
+fn fold_str(s: &str) -> String {
+    s.chars()
+        .map(|c| match c.to_lowercase().next().unwrap_or(c) {
+            'á' | 'à' | 'ä' | 'â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
+}
+
+fn fold_terms(cleaned: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for tok in fold_str(cleaned).split(|c: char| !c.is_alphanumeric()) {
+        if tok.len() >= 3 && seen.insert(tok.to_string()) {
+            out.push(tok.to_string());
+        }
+    }
+    out
 }
 
 impl WikivoyageProvider {
