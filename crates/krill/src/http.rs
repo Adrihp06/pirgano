@@ -97,7 +97,7 @@ async fn api_fetch(
     State(st): State<AppState>,
     Json(req): Json<FetchRequest>,
 ) -> Json<FetchResponse> {
-    Json(st.engine.fetcher().fetch_many(&req).await)
+    Json(st.engine.fetch(&req).await)
 }
 
 async fn api_research(

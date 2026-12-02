@@ -36,10 +36,10 @@ impl KrillMcp {
 
     #[tool(
         name = "web_fetch",
-        description = "Fetch one or more HTTP(S) URLs in parallel with strict SSRF protection, robots.txt compliance, ETag/304 caching, hidden-text prompt-injection sanitization, rs-trafilatura extraction, and JSON-LD/Next.js Data Island rescue. Returns clean Markdown, metadata, token counts, and optional outgoing links."
+        description = "Fetch one or more HTTP(S) URLs (HTML, Markdown, JSON, Text, or PDF) in parallel with strict SSRF protection, Accept: text/markdown negotiation, arXiv HTML5 & GitHub README shortcuts, optional CSS selector, optional query-focused reranking (instead of top truncation), ETag/304 caching, and hidden-text prompt-injection sanitization."
     )]
     async fn web_fetch(&self, Parameters(req): Parameters<FetchRequest>) -> Json<FetchResponse> {
-        Json(self.engine.fetcher().fetch_many(&req).await)
+        Json(self.engine.fetch(&req).await)
     }
 
     #[tool(

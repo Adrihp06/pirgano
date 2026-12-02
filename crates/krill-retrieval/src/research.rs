@@ -2,9 +2,12 @@ use crate::chunker::{CandidateChunk, chunk_page, snippet_chunk};
 use crate::rerank::rerank_and_pack;
 use crate::synthesize::{OpenAiSynthesizer, Synthesizer};
 use futures::stream::{FuturesUnordered, StreamExt};
+use krill_core::tokens::{detect_language, estimate_tokens};
+use krill_core::url_norm::normalize_url;
 use krill_core::{
-    FetchFormat, FetchStatus, FetchedPage, KrillConfig, ProviderStat, RerankMode, ResearchRequest,
-    ResearchResponse, ResearchTimings, SearchHit, SearchRequest, SkippedUrl, SourceTrust,
+    FetchFormat, FetchRequest, FetchResponse, FetchStatus, FetchedPage, Freshness, KrillConfig,
+    ProviderStat, RerankMode, ResearchRequest, ResearchResponse, ResearchTimings, SearchHit,
+    SearchRequest, SkippedUrl, SourceTrust,
 };
 use krill_fetch::Fetcher;
 use krill_providers::SearchEngine;
@@ -41,28 +44,84 @@ impl ResearchEngine {
         &self.fetcher
     }
 
-    /// Full AI-first research pipeline with **Speculative Pipelined Fetch**:
-    /// Starts fetching top URLs as soon as the fastest search providers return,
-    /// without blocking on slower providers!
+    /// Fetch one or more URLs; when `req.query` is provided, chunks and reranks each
+    /// page with BM25F / model2vec-rs instead of truncating blindly from the top!
+    pub async fn fetch(&self, req: &FetchRequest) -> FetchResponse {
+        let focus = req
+            .query
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty());
+
+        let Some(focus_q) = focus else {
+            return self.fetcher.fetch_many(req).await;
+        };
+
+        let start = Instant::now();
+        // Fetch full pages without premature top-truncation
+        let mut raw_req = req.clone();
+        raw_req.max_tokens = None;
+        let mut resp = self.fetcher.fetch_many(&raw_req).await;
+
+        let budget = req.max_tokens.unwrap_or(2_500).clamp(128, 32_000);
+        let effective_mode = match req.rerank {
+            RerankMode::Auto => self.cfg.retrieval.default_rerank,
+            other => other,
+        };
+        let queries = vec![focus_q.to_string()];
+
+        for page in &mut resp.pages {
+            if !matches!(
+                page.status,
+                FetchStatus::Ok | FetchStatus::Cached | FetchStatus::NotModified
+            ) || page.content.is_empty()
+                || page.token_count <= budget
+            {
+                continue;
+            }
+            let candidates = chunk_page(
+                page,
+                self.cfg.retrieval.chunk_target_tokens,
+                self.cfg.retrieval.chunk_overlap_tokens,
+            );
+            if candidates.is_empty() {
+                continue;
+            }
+            // Allow all chunks from this single explicit page to compete fairly
+            let mut single_cfg = self.cfg.retrieval.clone();
+            single_cfg.max_chunks_per_domain = 64;
+            let outcome = rerank_and_pack(
+                &queries,
+                candidates,
+                Freshness::Any,
+                effective_mode,
+                budget,
+                &single_cfg,
+            );
+            if !outcome.chunks.is_empty() {
+                page.content = outcome
+                    .chunks
+                    .into_iter()
+                    .map(|c| c.content)
+                    .collect::<Vec<_>>()
+                    .join("\n\n---\n\n");
+                page.token_count = estimate_tokens(&page.content);
+            }
+        }
+
+        resp.latency_ms = start.elapsed().as_millis() as u64;
+        resp
+    }
+
+    /// Full AI-first research pipeline with:
+    /// - Automatic direct fetch for any URLs embedded in `req.queries`
+    /// - Speculative Pipelined Fetch across federated search providers
     pub async fn research(&self, req: &ResearchRequest) -> ResearchResponse {
         let total_start = Instant::now();
         let max_pages = req.max_pages.clamp(1, 15);
         let speculative_cap = (max_pages + 3).min(18);
 
-        let search_req = SearchRequest {
-            queries: req.queries.clone(),
-            category: req.category,
-            lang: req.lang.clone(),
-            max_results: speculative_cap * 2,
-            freshness: req.freshness,
-            allow_domains: req.allow_domains.clone(),
-            deny_domains: req.deny_domains.clone(),
-            providers: req.providers.clone(),
-        };
-
-        let search_start = Instant::now();
-        let (mut batch_rx, detected_lang, queries) = self.search.search_streaming(&search_req);
-
+        let parsed_input = split_urls_and_queries(&req.queries);
         let mut provider_stats: Vec<ProviderStat> = Vec::new();
         let mut scheduled_urls: HashSet<String> = HashSet::new();
         let mut provider_fetch_counts: std::collections::HashMap<String, usize> =
@@ -72,65 +131,127 @@ impl ResearchEngine {
         let mut fetched_pages: Vec<FetchedPage> = Vec::new();
         let mut fallback_hits: Vec<SearchHit> = Vec::new();
 
-        // Pipeline: receive provider batches AND drive fair speculative fetches concurrently
-        // (capped per provider so a 0ms cached feed never starves slower high-signal providers!).
-        let mut search_done = false;
-        let mut search_ms = 0u64;
-        let fetch_start = Instant::now();
+        // Schedule direct fetches for any explicit URLs passed inside queries!
+        for raw_url in &parsed_input.explicit_urls {
+            let canonical = normalize_url(raw_url).unwrap_or_else(|| raw_url.clone());
+            if scheduled_urls.insert(canonical.clone()) {
+                let fetcher = self.fetcher.clone();
+                let u = raw_url.clone();
+                let dummy_hit = SearchHit {
+                    url: u.clone(),
+                    canonical_url: canonical,
+                    domain: krill_core::url_norm::extract_domain(&u),
+                    title: u.clone(),
+                    snippet: String::new(),
+                    sources: vec!["direct_url".to_string()],
+                    published_at: None,
+                    score: 1.0,
+                };
+                fetch_futs.push(fetch_hit(fetcher, dummy_hit));
+            }
+        }
 
-        while !search_done || !fetch_futs.is_empty() {
-            tokio::select! {
-                maybe_batch = batch_rx.recv(), if !search_done => {
-                    match maybe_batch {
-                        Some(batch) => {
-                            let pname = batch.provider.clone();
-                            provider_stats.push(batch.stat);
-                            for hit in batch.hits {
-                                let lower_url = hit.canonical_url.to_ascii_lowercase();
-                                let looks_binary = lower_url.ends_with(".pdf")
-                                    || lower_url.contains("/pdf/")
-                                    || lower_url.ends_with(".zip")
-                                    || lower_url.ends_with(".tar.gz");
-                                let pcount = *provider_fetch_counts.get(&pname).unwrap_or(&0);
-                                if !looks_binary
-                                    && pcount < per_provider_spec_cap
-                                    && scheduled_urls.len() < speculative_cap
-                                    && scheduled_urls.insert(hit.canonical_url.clone())
-                                {
-                                    *provider_fetch_counts.entry(pname.clone()).or_insert(0) += 1;
-                                    let fetcher = self.fetcher.clone();
-                                    let hit_clone = hit.clone();
-                                    fetch_futs.push(async move {
-                                        let page = fetcher
-                                            .fetch_one(&hit_clone.url, FetchFormat::Markdown, None, false, false)
-                                            .await;
-                                        (hit_clone, page)
-                                    });
-                                } else {
-                                    fallback_hits.push(hit);
+        let search_start = Instant::now();
+        let fetch_start = Instant::now();
+        let detected_lang;
+        let rerank_queries: Vec<String>;
+        let mut search_ms = 0u64;
+
+        // Run federated search only when there are pure search queries (or no explicit URLs)
+        if !parsed_input.search_queries.is_empty() {
+            let search_req = SearchRequest {
+                queries: parsed_input.search_queries.clone(),
+                category: req.category,
+                lang: req.lang.clone(),
+                max_results: speculative_cap * 2,
+                freshness: req.freshness,
+                allow_domains: req.allow_domains.clone(),
+                deny_domains: req.deny_domains.clone(),
+                providers: req.providers.clone(),
+            };
+
+            let (mut batch_rx, lang, q_norm) = self.search.search_streaming(&search_req);
+            detected_lang = lang;
+            rerank_queries = if parsed_input.focus_queries.is_empty() {
+                q_norm
+            } else {
+                parsed_input.focus_queries.clone()
+            };
+
+            let mut search_done = false;
+            while !search_done || !fetch_futs.is_empty() {
+                tokio::select! {
+                    maybe_batch = batch_rx.recv(), if !search_done => {
+                        match maybe_batch {
+                            Some(batch) => {
+                                let pname = batch.provider.clone();
+                                provider_stats.push(batch.stat);
+                                for hit in batch.hits {
+                                    let lower_url = hit.canonical_url.to_ascii_lowercase();
+                                    let looks_heavy_archive = lower_url.ends_with(".zip")
+                                        || lower_url.ends_with(".tar.gz");
+                                    let non_arxiv_pdf = (lower_url.ends_with(".pdf")
+                                        || lower_url.contains("/pdf/"))
+                                        && !lower_url.contains("arxiv.org");
+                                    let pcount = *provider_fetch_counts.get(&pname).unwrap_or(&0);
+                                    if !looks_heavy_archive
+                                        && !non_arxiv_pdf
+                                        && pcount < per_provider_spec_cap
+                                        && scheduled_urls.len() < speculative_cap
+                                        && scheduled_urls.insert(hit.canonical_url.clone())
+                                    {
+                                        *provider_fetch_counts.entry(pname.clone()).or_insert(0) += 1;
+                                        let fetcher = self.fetcher.clone();
+                                        let hit_clone = hit.clone();
+                                        fetch_futs.push(fetch_hit(fetcher, hit_clone));
+                                    } else {
+                                        fallback_hits.push(hit);
+                                    }
                                 }
                             }
+                            None => {
+                                search_done = true;
+                                search_ms = search_start.elapsed().as_millis() as u64;
+                            }
                         }
-                        None => {
-                            search_done = true;
-                            search_ms = search_start.elapsed().as_millis() as u64;
+                    }
+                    Some((hit, page)) = fetch_futs.next(), if !fetch_futs.is_empty() => {
+                        if matches!(page.status, FetchStatus::Ok | FetchStatus::Cached | FetchStatus::NotModified)
+                            && !page.content.is_empty()
+                        {
+                            fetched_pages.push(page);
+                        } else {
+                            fallback_hits.push(hit);
+                            fetched_pages.push(page);
                         }
                     }
                 }
-                Some((hit, page)) = fetch_futs.next(), if !fetch_futs.is_empty() => {
-                    if matches!(page.status, FetchStatus::Ok | FetchStatus::Cached | FetchStatus::NotModified)
-                        && !page.content.is_empty()
-                    {
-                        fetched_pages.push(page);
-                    } else {
-                        // Keep track of skipped URL and preserve search snippet as fallback lead
-                        fallback_hits.push(hit);
-                        fetched_pages.push(page);
-                    }
+            }
+        } else {
+            // Direct-URL mode: user passed explicit URL(s) + optional focus question
+            rerank_queries = parsed_input.focus_queries.clone();
+            detected_lang = req.lang.clone().unwrap_or_else(|| {
+                if rerank_queries.is_empty() {
+                    "en".to_string()
+                } else {
+                    detect_language(&rerank_queries.join(" "))
+                }
+            });
+            while let Some((hit, page)) = fetch_futs.next().await {
+                if matches!(
+                    page.status,
+                    FetchStatus::Ok | FetchStatus::Cached | FetchStatus::NotModified
+                ) && !page.content.is_empty()
+                {
+                    fetched_pages.push(page);
+                } else {
+                    fallback_hits.push(hit);
+                    fetched_pages.push(page);
                 }
             }
         }
         let fetch_ms = fetch_start.elapsed().as_millis() as u64;
+        let queries = rerank_queries;
 
         // Partition fetched pages into chunks vs skipped_urls
         let rerank_start = Instant::now();
@@ -188,13 +309,19 @@ impl ResearchEngine {
             other => other,
         };
 
+        // If user passed explicit URLs only, allow more chunks from those domains
+        let mut r_cfg = self.cfg.retrieval.clone();
+        if !parsed_input.explicit_urls.is_empty() && parsed_input.search_queries.is_empty() {
+            r_cfg.max_chunks_per_domain = 64;
+        }
+
         let outcome = rerank_and_pack(
             &queries,
             candidates,
             req.freshness,
             effective_mode,
             req.max_tokens.clamp(256, 32_000),
-            &self.cfg.retrieval,
+            &r_cfg,
         );
         let rerank_ms = rerank_start.elapsed().as_millis() as u64;
 
@@ -238,5 +365,82 @@ impl ResearchEngine {
             },
             source_trust: SourceTrust::UntrustedWeb,
         }
+    }
+}
+
+async fn fetch_hit(fetcher: Fetcher, hit: SearchHit) -> (SearchHit, FetchedPage) {
+    let page = fetcher
+        .fetch_one(&hit.url, FetchFormat::Markdown, None, false, false)
+        .await;
+    (hit, page)
+}
+
+#[derive(Debug, Default)]
+struct ParsedResearchInput {
+    explicit_urls: Vec<String>,
+    /// Pure search queries (items that did not contain an embedded URL).
+    search_queries: Vec<String>,
+    /// Text used to rerank chunks (includes focus questions paired with URLs).
+    focus_queries: Vec<String>,
+}
+
+fn split_urls_and_queries(raw_queries: &[String]) -> ParsedResearchInput {
+    let mut out = ParsedResearchInput::default();
+    for item in raw_queries {
+        let mut item_urls = Vec::new();
+        let mut text_parts = Vec::new();
+
+        for tok in item.split_whitespace() {
+            let trimmed = tok.trim_matches(|c: char| {
+                matches!(c, ',' | ';' | ')' | ']' | '>' | '"' | '\'' | '(' | '[' | '<')
+            });
+            if (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+                && normalize_url(trimmed).is_some()
+            {
+                item_urls.push(trimmed.to_string());
+            } else {
+                text_parts.push(tok);
+            }
+        }
+
+        let remaining_text = text_parts.join(" ").trim().to_string();
+        if item_urls.is_empty() {
+            if !remaining_text.is_empty() {
+                out.search_queries.push(remaining_text.clone());
+                out.focus_queries.push(remaining_text);
+            }
+        } else {
+            out.explicit_urls.extend(item_urls);
+            if !remaining_text.is_empty() {
+                out.focus_queries.push(remaining_text);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_embedded_urls_and_focus_question() {
+        let parsed = split_urls_and_queries(&[
+            "https://docs.rs/rmcp/latest/rmcp/ cómo configurar Streamable HTTP".into(),
+        ]);
+        assert_eq!(parsed.explicit_urls, vec!["https://docs.rs/rmcp/latest/rmcp/"]);
+        assert!(parsed.search_queries.is_empty());
+        assert_eq!(parsed.focus_queries, vec!["cómo configurar Streamable HTTP"]);
+    }
+
+    #[test]
+    fn mixes_explicit_url_and_separate_search_query() {
+        let parsed = split_urls_and_queries(&[
+            "https://example.org/spec".into(),
+            "open web index".into(),
+        ]);
+        assert_eq!(parsed.explicit_urls, vec!["https://example.org/spec"]);
+        assert_eq!(parsed.search_queries, vec!["open web index"]);
+        assert_eq!(parsed.focus_queries, vec!["open web index"]);
     }
 }

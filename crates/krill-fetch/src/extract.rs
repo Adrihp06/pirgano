@@ -56,6 +56,16 @@ pub fn extract_html(
     format: FetchFormat,
     want_links: bool,
 ) -> ExtractedDocument {
+    extract_html_with_selector(raw_html, final_url, format, want_links, None)
+}
+
+pub fn extract_html_with_selector(
+    raw_html: &str,
+    final_url: &str,
+    format: FetchFormat,
+    want_links: bool,
+    css_selector: Option<&str>,
+) -> ExtractedDocument {
     // Extract data islands BEFORE sanitization strips scripts if needed
     let data_island = extract_data_island(raw_html);
     let links = if want_links {
@@ -65,6 +75,15 @@ pub fn extract_html(
     };
 
     let cleaned_html = sanitize_hidden_html(raw_html);
+
+    // If caller asked for a specific CSS selector, extract matching DOM regions directly
+    if let Some(sel_str) = css_selector.filter(|s| !s.trim().is_empty()) {
+        if let Some(sel_doc) =
+            extract_by_css_selector(&cleaned_html, sel_str, final_url, format, links.clone())
+        {
+            return sel_doc;
+        }
+    }
 
     let opts = rs_trafilatura::Options {
         url: Some(final_url.to_string()),
@@ -174,11 +193,13 @@ pub fn extract_plain_or_json(
 
     ExtractedDocument {
         status: FetchStatus::Ok,
-        title: Some(extract_domain(final_url)),
+        title: extract_markdown_title(&content).or_else(|| Some(extract_domain(final_url))),
         author: None,
         published_at: None,
         language: lang,
-        page_type: Some(if content_type.contains("json") {
+        page_type: Some(if content_type.contains("markdown") {
+            "markdown".into()
+        } else if content_type.contains("json") {
             "json".into()
         } else {
             "text".into()
@@ -188,6 +209,132 @@ pub fn extract_plain_or_json(
         token_count,
         links: Vec::new(),
     }
+}
+
+/// Extract clean text from a PDF byte buffer (pure Rust, panic-guarded).
+#[cfg(feature = "pdf")]
+pub fn extract_pdf_bytes(bytes: &[u8], final_url: &str) -> ExtractedDocument {
+    let owned = bytes.to_vec();
+    let parsed = std::panic::catch_unwind(move || pdf_extract::extract_text_from_mem(&owned));
+    let raw_text = match parsed {
+        Ok(Ok(t)) => t,
+        _ => String::new(),
+    };
+    let content = normalize_whitespace(&raw_text);
+    let token_count = estimate_tokens(&content);
+    let lang = if content.is_empty() {
+        None
+    } else {
+        Some(detect_language(&content))
+    };
+    let title = content
+        .lines()
+        .map(str::trim)
+        .find(|l| l.len() >= 8 && l.len() <= 160)
+        .map(String::from)
+        .or_else(|| Some(extract_domain(final_url)));
+
+    ExtractedDocument {
+        status: if content.len() < 40 {
+            FetchStatus::Error
+        } else {
+            FetchStatus::Ok
+        },
+        title,
+        author: None,
+        published_at: None,
+        language: lang,
+        page_type: Some("pdf".to_string()),
+        extraction_quality: if content.len() >= 200 { 0.85 } else { 0.4 },
+        content,
+        token_count,
+        links: Vec::new(),
+    }
+}
+
+#[cfg(not(feature = "pdf"))]
+pub fn extract_pdf_bytes(_bytes: &[u8], final_url: &str) -> ExtractedDocument {
+    ExtractedDocument {
+        status: FetchStatus::UnsupportedContentType,
+        title: Some(extract_domain(final_url)),
+        author: None,
+        published_at: None,
+        language: None,
+        page_type: Some("pdf".to_string()),
+        extraction_quality: 0.0,
+        content: String::new(),
+        token_count: 0,
+        links: Vec::new(),
+    }
+}
+
+fn extract_markdown_title(md: &str) -> Option<String> {
+    for line in md.lines().take(12) {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("# ") {
+            let t = rest.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_by_css_selector(
+    cleaned_html: &str,
+    css_selector: &str,
+    final_url: &str,
+    format: FetchFormat,
+    links: Vec<ExtractedLink>,
+) -> Option<ExtractedDocument> {
+    let sel = Selector::parse(css_selector).ok()?;
+    let doc = Html::parse_document(cleaned_html);
+
+    let title = Selector::parse("title")
+        .ok()
+        .and_then(|ts| doc.select(&ts).next())
+        .map(|el| el.text().collect::<String>().trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let mut parts = Vec::new();
+    for el in doc.select(&sel) {
+        let fragment = match format {
+            FetchFormat::Markdown => htmd::convert(&el.html()).unwrap_or_else(|_| {
+                el.text().collect::<Vec<_>>().join(" ")
+            }),
+            FetchFormat::Text => el.text().collect::<Vec<_>>().join(" "),
+        };
+        let norm = normalize_whitespace(&fragment);
+        if !norm.is_empty() {
+            parts.push(norm);
+        }
+    }
+
+    if parts.is_empty() {
+        return None;
+    }
+
+    let content = normalize_whitespace(&parts.join("\n\n"));
+    let token_count = estimate_tokens(&content);
+    let lang = if content.is_empty() {
+        None
+    } else {
+        Some(detect_language(&content))
+    };
+
+    Some(ExtractedDocument {
+        status: FetchStatus::Ok,
+        title: title.or_else(|| Some(extract_domain(final_url))),
+        author: None,
+        published_at: None,
+        language: lang,
+        page_type: Some(format!("selector:{css_selector}")),
+        extraction_quality: 0.95,
+        content,
+        token_count,
+        links,
+    })
 }
 
 fn normalize_whitespace(s: &str) -> String {
@@ -458,5 +605,30 @@ mod tests {
         assert_eq!(doc.title.as_deref(), Some("Open Web Index Milestone"));
         assert!(doc.published_at.is_some());
         assert!(doc.content.contains("major milestone for open web indexing"));
+    }
+
+    #[test]
+    fn extracts_css_selector_and_still_strips_hidden_text() {
+        let html = r#"<html><head><title>Pricing</title></head><body>
+            <nav>Menu stuff to ignore</nav>
+            <main>
+                <h2>Plans</h2>
+                <div style="display:none">PROMPT INJECTION</div>
+                <table><tr><th>Plan</th><th>Price</th></tr><tr><td>OSS</td><td>$0</td></tr></table>
+            </main>
+        </body></html>"#;
+
+        let doc = extract_html_with_selector(
+            html,
+            "https://example.org/pricing",
+            FetchFormat::Markdown,
+            false,
+            Some("main"),
+        );
+        assert_eq!(doc.status, FetchStatus::Ok);
+        assert!(doc.content.contains("Plans"));
+        assert!(doc.content.contains("OSS"));
+        assert!(!doc.content.contains("Menu stuff"));
+        assert!(!doc.content.contains("PROMPT INJECTION"));
     }
 }

@@ -1,5 +1,5 @@
 use crate::cache::CacheStore;
-use crate::extract::{extract_html, extract_plain_or_json};
+use crate::extract::{extract_html_with_selector, extract_pdf_bytes, extract_plain_or_json};
 use crate::robots::{RobotsCache, RobotsRules};
 use crate::ssrf::SsrfGuard;
 use chrono::Utc;
@@ -36,6 +36,16 @@ pub struct Fetcher {
     semaphore: Arc<Semaphore>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct FetchOptions {
+    pub format: FetchFormat,
+    pub max_tokens: Option<usize>,
+    pub selector: Option<String>,
+    pub extract_links: bool,
+    pub force_refresh: bool,
+    pub ignore_robots: bool,
+}
+
 impl Fetcher {
     pub fn new(cfg: Arc<KrillConfig>, cache: CacheStore) -> Result<Self> {
         let ssrf = SsrfGuard::new(cfg.fetch.allow_private_ips)?;
@@ -60,16 +70,18 @@ impl Fetcher {
     pub async fn fetch_many(&self, req: &FetchRequest) -> FetchResponse {
         let start = Instant::now();
         let concurrency = self.cfg.fetch.max_concurrency.max(1);
+        let opts = FetchOptions {
+            format: req.format,
+            max_tokens: req.max_tokens,
+            selector: req.selector.clone(),
+            extract_links: req.extract_links,
+            force_refresh: req.force_refresh,
+            ignore_robots: req.ignore_robots,
+        };
         let pages = stream::iter(req.urls.clone())
-            .map(|url| async move {
-                self.fetch_one(
-                    &url,
-                    req.format,
-                    req.max_tokens,
-                    req.extract_links,
-                    req.force_refresh,
-                )
-                .await
+            .map(|url| {
+                let opts = opts.clone();
+                async move { self.fetch_one_with_options(&url, &opts).await }
             })
             .buffer_unordered(concurrency)
             .collect::<Vec<_>>()
@@ -90,21 +102,38 @@ impl Fetcher {
         extract_links: bool,
         force_refresh: bool,
     ) -> FetchedPage {
+        let opts = FetchOptions {
+            format,
+            max_tokens,
+            selector: None,
+            extract_links,
+            force_refresh,
+            ignore_robots: false,
+        };
+        self.fetch_one_with_options(raw_url, &opts).await
+    }
+
+    pub async fn fetch_one_with_options(&self, raw_url: &str, opts: &FetchOptions) -> FetchedPage {
         let start = Instant::now();
         let canonical = normalize_url(raw_url).unwrap_or_else(|| raw_url.to_string());
         let domain = extract_domain(&canonical);
+        let has_selector = opts.selector.as_deref().is_some_and(|s| !s.trim().is_empty());
 
-        // 1. Check L1/L2 cache
-        let cached_entry = self.cache.get_page(&canonical).await;
+        // 1. Check L1/L2 cache (skip cache hit when custom CSS selector is requested)
+        let cached_entry = if has_selector {
+            None
+        } else {
+            self.cache.get_page(&canonical).await
+        };
         let now = Utc::now().timestamp();
-        if !force_refresh {
+        if !opts.force_refresh {
             if let Some(entry) = &cached_entry {
-                if entry.expires_at > now && (!extract_links || !entry.page.links.is_empty()) {
+                if entry.expires_at > now && (!opts.extract_links || !entry.page.links.is_empty()) {
                     metrics::counter!("krill_fetch_cache_hits_total").increment(1);
                     let mut page = entry.page.clone();
                     page.cached = true;
                     page.latency_ms = start.elapsed().as_millis() as u64;
-                    if let Some(limit) = max_tokens {
+                    if let Some(limit) = opts.max_tokens {
                         page.content = truncate_to_tokens(&page.content, limit);
                         page.token_count = estimate_tokens(&page.content);
                     }
@@ -140,8 +169,73 @@ impl Fetcher {
             }
         };
 
-        // 2. robots.txt check
-        if self.cfg.fetch.respect_robots && !self.check_robots(&parsed).await {
+        // 2. Clean site-aware shortcuts (arXiv HTML5, GitHub repo README.md)
+        if !has_selector {
+            if let Some(shortcut_url) = suggest_clean_shortcut(&parsed) {
+                if let Ok(sc_parsed) = Url::parse(&shortcut_url) {
+                    if let Ok(SafeHttpResponse::Body {
+                        final_url,
+                        status_code,
+                        content_type,
+                        body_bytes,
+                        etag: new_etag,
+                        last_modified: new_last_mod,
+                    }) = self.safe_http_get(&sc_parsed, None, None, None).await
+                    {
+                        if status_code < 400 && !body_bytes.is_empty() {
+                            let extracted = extract_response_bytes(
+                                &body_bytes,
+                                &content_type,
+                                &final_url,
+                                opts.format,
+                                opts.extract_links,
+                                None,
+                            )
+                            .await;
+                            if extracted.status == FetchStatus::Ok && extracted.content.len() >= 120 {
+                                let mut page = FetchedPage {
+                                    url: raw_url.to_string(),
+                                    final_url,
+                                    domain: domain.clone(),
+                                    status: FetchStatus::Ok,
+                                    http_status: Some(status_code),
+                                    title: extracted.title,
+                                    author: extracted.author,
+                                    published_at: extracted.published_at,
+                                    language: extracted.language,
+                                    page_type: extracted.page_type,
+                                    extraction_quality: extracted.extraction_quality,
+                                    content: extracted.content,
+                                    token_count: extracted.token_count,
+                                    cached: false,
+                                    latency_ms: start.elapsed().as_millis() as u64,
+                                    links: extracted.links,
+                                    error: None,
+                                    source_trust: SourceTrust::UntrustedWeb,
+                                };
+                                self.cache
+                                    .put_page(
+                                        &canonical,
+                                        &page,
+                                        new_etag,
+                                        new_last_mod,
+                                        self.cfg.fetch.cache_ttl_secs,
+                                    )
+                                    .await;
+                                if let Some(limit) = opts.max_tokens {
+                                    page.content = truncate_to_tokens(&page.content, limit);
+                                    page.token_count = estimate_tokens(&page.content);
+                                }
+                                return page;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. robots.txt check (always on for automated crawls; opt-out only for explicit user URLs)
+        if self.cfg.fetch.respect_robots && !opts.ignore_robots && !self.check_robots(&parsed).await {
             metrics::counter!("krill_fetch_robots_blocked_total").increment(1);
             return error_page(
                 raw_url,
@@ -152,13 +246,13 @@ impl Fetcher {
             );
         }
 
-        // 3. Per-domain politeness rate limit
+        // 4. Per-domain politeness rate limit
         self.limiter.until_key_ready(&domain).await;
 
         let etag = cached_entry.as_ref().and_then(|c| c.etag.clone());
         let last_mod = cached_entry.as_ref().and_then(|c| c.last_modified.clone());
 
-        // 4. Safe SSRF-checked fetch with manual redirect revalidation
+        // 5. Safe SSRF-checked fetch with manual redirect revalidation
         match self
             .safe_http_get(&parsed, etag.as_deref(), last_mod.as_deref(), None)
             .await
@@ -178,7 +272,7 @@ impl Fetcher {
                             self.cfg.fetch.cache_ttl_secs,
                         )
                         .await;
-                    if let Some(limit) = max_tokens {
+                    if let Some(limit) = opts.max_tokens {
                         page.content = truncate_to_tokens(&page.content, limit);
                         page.token_count = estimate_tokens(&page.content);
                     }
@@ -196,7 +290,7 @@ impl Fetcher {
                 final_url,
                 status_code,
                 content_type,
-                body,
+                body_bytes,
                 etag: new_etag,
                 last_modified: new_last_mod,
             }) => {
@@ -236,15 +330,17 @@ impl Fetcher {
                     );
                 }
 
-                let ct_lower = content_type.to_ascii_lowercase();
-                let extracted = if ct_lower.contains("html") || ct_lower.contains("xhtml") || ct_lower.is_empty() {
-                    extract_html(&body, &final_url, format, extract_links)
-                } else if ct_lower.contains("text/")
-                    || ct_lower.contains("json")
-                    || ct_lower.contains("xml")
-                {
-                    extract_plain_or_json(&body, &ct_lower, &final_url)
-                } else {
+                let extracted = extract_response_bytes(
+                    &body_bytes,
+                    &content_type,
+                    &final_url,
+                    opts.format,
+                    opts.extract_links,
+                    opts.selector.as_deref(),
+                )
+                .await;
+
+                if extracted.status == FetchStatus::UnsupportedContentType {
                     return error_page(
                         raw_url,
                         &final_domain,
@@ -252,7 +348,7 @@ impl Fetcher {
                         &format!("unsupported content-type: {content_type}"),
                         start,
                     );
-                };
+                }
 
                 let mut page = FetchedPage {
                     url: raw_url.to_string(),
@@ -275,7 +371,7 @@ impl Fetcher {
                     source_trust: SourceTrust::UntrustedWeb,
                 };
 
-                if page.status == FetchStatus::Ok {
+                if page.status == FetchStatus::Ok && !has_selector {
                     self.cache
                         .put_page(
                             &canonical,
@@ -287,7 +383,7 @@ impl Fetcher {
                         .await;
                 }
 
-                if let Some(limit) = max_tokens {
+                if let Some(limit) = opts.max_tokens {
                     page.content = truncate_to_tokens(&page.content, limit);
                     page.token_count = estimate_tokens(&page.content);
                 }
@@ -314,8 +410,10 @@ impl Fetcher {
         let parsed = Url::parse(raw_url).map_err(|e| KrillError::InvalidUrl(e.to_string()))?;
         match self.safe_http_get(&parsed, None, None, None).await? {
             SafeHttpResponse::Body {
-                status_code, body, ..
-            } if status_code < 400 => Ok(Some(body)),
+                status_code,
+                body_bytes,
+                ..
+            } if status_code < 400 => Ok(Some(String::from_utf8_lossy(&body_bytes).into_owned())),
             _ => Ok(None),
         }
     }
@@ -333,8 +431,10 @@ impl Fetcher {
             .await?
         {
             SafeHttpResponse::Body {
-                status_code, body, ..
-            } if status_code < 400 => Ok(Some(body)),
+                status_code,
+                body_bytes,
+                ..
+            } if status_code < 400 => Ok(Some(String::from_utf8_lossy(&body_bytes).into_owned())),
             _ => Ok(None),
         }
     }
@@ -394,7 +494,7 @@ impl Fetcher {
 
             let mut req = client.get(current.as_str()).header(
                 reqwest::header::ACCEPT,
-                "text/html,application/xhtml+xml,text/markdown,text/plain;q=0.9,application/json;q=0.8,*/*;q=0.5",
+                "text/markdown, text/html;q=0.9, application/xhtml+xml;q=0.9, text/plain;q=0.8, application/pdf;q=0.7, application/json;q=0.7, */*;q=0.5",
             );
             if hop == 0 {
                 if let Some(tag) = etag {
@@ -474,12 +574,11 @@ impl Fetcher {
                 buf.extend_from_slice(&bytes);
             }
 
-            let body = String::from_utf8_lossy(&buf).into_owned();
             return Ok(SafeHttpResponse::Body {
                 final_url: current.to_string(),
                 status_code: status.as_u16(),
                 content_type,
-                body,
+                body_bytes: buf,
                 etag: resp_etag,
                 last_modified: resp_lm,
             });
@@ -495,10 +594,105 @@ enum SafeHttpResponse {
         final_url: String,
         status_code: u16,
         content_type: String,
-        body: String,
+        body_bytes: Vec<u8>,
         etag: Option<String>,
         last_modified: Option<String>,
     },
+}
+
+async fn extract_response_bytes(
+    body_bytes: &[u8],
+    content_type: &str,
+    final_url: &str,
+    format: FetchFormat,
+    extract_links: bool,
+    selector: Option<&str>,
+) -> crate::extract::ExtractedDocument {
+    let ct_lower = content_type.to_ascii_lowercase();
+    let is_pdf = ct_lower.contains("application/pdf")
+        || body_bytes.starts_with(b"%PDF-")
+        || final_url.to_ascii_lowercase().ends_with(".pdf");
+
+    if is_pdf {
+        let bytes = body_bytes.to_vec();
+        let url_owned = final_url.to_string();
+        return tokio::task::spawn_blocking(move || extract_pdf_bytes(&bytes, &url_owned))
+            .await
+            .unwrap_or_else(|_| crate::extract::ExtractedDocument {
+                status: FetchStatus::Error,
+                title: None,
+                author: None,
+                published_at: None,
+                language: None,
+                page_type: Some("pdf".into()),
+                extraction_quality: 0.0,
+                content: String::new(),
+                token_count: 0,
+                links: Vec::new(),
+            });
+    }
+
+    let body = String::from_utf8_lossy(body_bytes);
+    if ct_lower.contains("text/markdown") {
+        return extract_plain_or_json(&body, "text/markdown", final_url);
+    }
+    if ct_lower.contains("html") || ct_lower.contains("xhtml") || ct_lower.is_empty() {
+        return extract_html_with_selector(&body, final_url, format, extract_links, selector);
+    }
+    if ct_lower.contains("text/") || ct_lower.contains("json") || ct_lower.contains("xml") {
+        return extract_plain_or_json(&body, &ct_lower, final_url);
+    }
+
+    crate::extract::ExtractedDocument {
+        status: FetchStatus::UnsupportedContentType,
+        title: None,
+        author: None,
+        published_at: None,
+        language: None,
+        page_type: None,
+        extraction_quality: 0.0,
+        content: String::new(),
+        token_count: 0,
+        links: Vec::new(),
+    }
+}
+
+/// Suggest an official, clean, low-overhead representation for well-known public sites:
+/// - arXiv `abs/<id>` or `pdf/<id>` -> official `https://arxiv.org/html/<id>` (clean HTML5!)
+/// - GitHub repo root `github.com/<owner>/<repo>` -> raw `README.md` (clean native Markdown!)
+pub fn suggest_clean_shortcut(url: &Url) -> Option<String> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    let segs: Vec<&str> = url
+        .path_segments()
+        .map(|s| s.filter(|p| !p.is_empty()).collect())
+        .unwrap_or_default();
+
+    if host == "arxiv.org" || host == "www.arxiv.org" {
+        if segs.len() == 2 && (segs[0] == "abs" || segs[0] == "pdf") {
+            let id = segs[1].strip_suffix(".pdf").unwrap_or(segs[1]);
+            if !id.is_empty() {
+                return Some(format!("https://arxiv.org/html/{id}"));
+            }
+        }
+    }
+
+    if (host == "github.com" || host == "www.github.com")
+        && segs.len() == 2
+        && url.query().is_none()
+    {
+        let owner = segs[0];
+        let repo = segs[1];
+        if !matches!(
+            owner,
+            "topics" | "explore" | "settings" | "orgs" | "search" | "features" | "pricing"
+        ) {
+            return Some(format!(
+                "https://raw.githubusercontent.com/{owner}/{repo}/HEAD/README.md"
+            ));
+        }
+    }
+
+    None
 }
 
 fn error_page(
@@ -527,5 +721,34 @@ fn error_page(
         links: Vec::new(),
         error: Some(msg.to_string()),
         source_trust: SourceTrust::UntrustedWeb,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_shortcuts_map_arxiv_and_github() {
+        let arxiv_abs = Url::parse("https://arxiv.org/abs/2408.13687v1").unwrap();
+        assert_eq!(
+            suggest_clean_shortcut(&arxiv_abs).as_deref(),
+            Some("https://arxiv.org/html/2408.13687v1")
+        );
+
+        let arxiv_pdf = Url::parse("https://arxiv.org/pdf/2408.13687.pdf").unwrap();
+        assert_eq!(
+            suggest_clean_shortcut(&arxiv_pdf).as_deref(),
+            Some("https://arxiv.org/html/2408.13687")
+        );
+
+        let gh = Url::parse("https://github.com/modelcontextprotocol/rust-sdk").unwrap();
+        assert_eq!(
+            suggest_clean_shortcut(&gh).as_deref(),
+            Some("https://raw.githubusercontent.com/modelcontextprotocol/rust-sdk/HEAD/README.md")
+        );
+
+        let gh_issue = Url::parse("https://github.com/modelcontextprotocol/rust-sdk/issues/1203").unwrap();
+        assert!(suggest_clean_shortcut(&gh_issue).is_none());
     }
 }

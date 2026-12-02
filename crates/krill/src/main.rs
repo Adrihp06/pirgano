@@ -59,7 +59,7 @@ enum Command {
         json: bool,
     },
 
-    /// Fetch and extract clean Markdown/Text from one or more URLs
+    /// Fetch and extract clean Markdown/Text/PDF from one or more URLs
     Fetch {
         #[arg(required = true)]
         urls: Vec<String>,
@@ -67,10 +67,22 @@ enum Command {
         format: String,
         #[arg(long)]
         max_tokens: Option<usize>,
+        /// Optional focus query: chunks and reranks the page instead of truncating from top
+        #[arg(long)]
+        query: Option<String>,
+        /// Reranking tier used with --query (fast|balanced|precision|auto)
+        #[arg(long, default_value = "auto")]
+        rerank: String,
+        /// Optional CSS selector (e.g. "main", "article", "table")
+        #[arg(long)]
+        selector: Option<String>,
         #[arg(long)]
         links: bool,
         #[arg(long)]
         force_refresh: bool,
+        /// Skip robots.txt check for an explicit user-supplied URL (SSRF still enforced)
+        #[arg(long)]
+        ignore_robots: bool,
         #[arg(long)]
         json: bool,
     },
@@ -192,16 +204,24 @@ async fn main() -> Result<()> {
             urls,
             format,
             max_tokens,
+            query,
+            rerank,
+            selector,
             links,
             force_refresh,
+            ignore_robots,
             json,
         } => {
             let req = FetchRequest {
                 urls,
                 format: cli::parse_format(&format),
                 max_tokens,
+                query,
+                rerank: cli::parse_rerank(&rerank),
+                selector,
                 extract_links: links,
                 force_refresh,
+                ignore_robots,
             };
             cli::run_fetch_cli(&engine, req, json).await;
         }

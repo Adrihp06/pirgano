@@ -74,7 +74,7 @@ pub async fn run_search_cli(engine: &ResearchEngine, req: SearchRequest, json: b
 }
 
 pub async fn run_fetch_cli(engine: &ResearchEngine, req: FetchRequest, json: bool) {
-    let resp = engine.fetcher().fetch_many(&req).await;
+    let resp = engine.fetch(&req).await;
     if json {
         println!("{}", serde_json::to_string_pretty(&resp).unwrap_or_default());
         return;

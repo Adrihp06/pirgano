@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["pdf"]
+pdf = ["dep:pdf-extract"]
+
 [dependencies]
 krill-core.workspace = true
 chrono.workspace = true
@@ -13,6 +17,7 @@ hickory-resolver.workspace = true
 htmd.workspace = true
 metrics.workspace = true
 moka.workspace = true
+pdf-extract = { workspace = true, optional = true }
 quick-xml.workspace = true
 regex.workspace = true
 reqwest.workspace = true

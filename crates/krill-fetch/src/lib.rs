@@ -6,5 +6,5 @@ pub mod robots;
 pub mod ssrf;
 
 pub use cache::CacheStore;
-pub use fetcher::Fetcher;
+pub use fetcher::{FetchOptions, Fetcher};
 pub use ssrf::SsrfGuard;

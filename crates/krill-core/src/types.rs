@@ -149,15 +149,27 @@ pub struct FetchRequest {
     /// Output format ("markdown" or "text").
     #[serde(default)]
     pub format: FetchFormat,
-    /// Optional token budget per page (truncates cleanly on paragraph boundaries).
+    /// Optional token budget per page (truncates cleanly, or reranks when `query` is set).
     #[serde(default)]
     pub max_tokens: Option<usize>,
+    /// Optional focus query: chunks and reranks the page to return only relevant sections.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Reranking tier used when `query` is set ("fast", "balanced", "precision", "auto").
+    #[serde(default)]
+    pub rerank: RerankMode,
+    /// Optional CSS selector (e.g. "main", "article", "table") to extract a specific region.
+    #[serde(default)]
+    pub selector: Option<String>,
     /// Include discovered outgoing links for agent drill-down.
     #[serde(default)]
     pub extract_links: bool,
     /// Bypass local cache and revalidate against origin.
     #[serde(default)]
     pub force_refresh: bool,
+    /// Skip robots.txt check ONLY for user-supplied explicit URLs (default: false; SSRF always enforced).
+    #[serde(default)]
+    pub ignore_robots: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
