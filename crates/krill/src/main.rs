@@ -1,0 +1,268 @@
+mod cli;
+mod http;
+mod mcp;
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use krill_core::{
+    FetchRequest, KrillConfig, MapRequest, ResearchRequest, SearchRequest,
+};
+use krill_fetch::{CacheStore, Fetcher};
+use krill_providers::SearchEngine;
+use krill_retrieval::ResearchEngine;
+use rmcp::ServiceExt;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Parser)]
+#[command(
+    name = "krill",
+    version,
+    about = "Hyper-lightweight, 100% open & legal AI-first federated web search, extraction, and reranking engine"
+)]
+struct Args {
+    /// Path to config.toml (defaults to $KRILL_CONFIG or OS config dir)
+    #[arg(short, long, global = true)]
+    config: Option<PathBuf>,
+
+    /// Emit structured JSON logs to stderr
+    #[arg(long, global = true)]
+    log_json: bool,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Federated search across open, zero-key providers
+    Search {
+        /// One or more search queries executed in parallel
+        #[arg(required = true)]
+        queries: Vec<String>,
+        #[arg(long, default_value = "auto")]
+        category: String,
+        #[arg(long)]
+        lang: Option<String>,
+        #[arg(long, default_value_t = 10)]
+        max_results: usize,
+        #[arg(long, default_value = "any")]
+        freshness: String,
+        #[arg(long)]
+        allow_domain: Vec<String>,
+        #[arg(long)]
+        deny_domain: Vec<String>,
+        #[arg(long)]
+        provider: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Fetch and extract clean Markdown/Text from one or more URLs
+    Fetch {
+        #[arg(required = true)]
+        urls: Vec<String>,
+        #[arg(long, default_value = "markdown")]
+        format: String,
+        #[arg(long)]
+        max_tokens: Option<usize>,
+        #[arg(long)]
+        links: bool,
+        #[arg(long)]
+        force_refresh: bool,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Full AI research pipeline: search + speculative fetch + rerank + token packing
+    Research {
+        #[arg(required = true)]
+        queries: Vec<String>,
+        #[arg(long, default_value = "auto")]
+        category: String,
+        #[arg(long)]
+        lang: Option<String>,
+        #[arg(long, default_value = "any")]
+        freshness: String,
+        #[arg(long, default_value_t = 4000)]
+        max_tokens: usize,
+        #[arg(long, default_value_t = 6)]
+        max_pages: usize,
+        #[arg(long, default_value = "auto")]
+        rerank: String,
+        #[arg(long)]
+        include_answer: bool,
+        #[arg(long)]
+        allow_domain: Vec<String>,
+        #[arg(long)]
+        deny_domain: Vec<String>,
+        #[arg(long)]
+        provider: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Discover URLs on a domain via llms.txt, sitemap.xml, and optional Common Crawl CDX
+    Map {
+        domain: String,
+        #[arg(long)]
+        filter: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long)]
+        common_crawl: bool,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Run Model Context Protocol (MCP) server (stdio by default, or Streamable HTTP with --http)
+    Mcp {
+        /// Optional bind address (e.g. 127.0.0.1:8080) to serve Streamable HTTP instead of stdio
+        #[arg(long)]
+        http: Option<String>,
+    },
+
+    /// Run HTTP REST + SSE + MCP Streamable HTTP + Prometheus /metrics server
+    Serve {
+        /// Bind address (overrides config.server.bind)
+        #[arg(long)]
+        bind: Option<String>,
+    },
+}
+
+fn init_tracing(json: bool, stderr_only: bool) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
+    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    if stderr_only {
+        if json {
+            builder.with_writer(std::io::stderr).json().init();
+        } else {
+            builder.with_writer(std::io::stderr).init();
+        }
+    } else if json {
+        builder.json().init();
+    } else {
+        builder.init();
+    }
+}
+
+fn build_engine(cfg: Arc<KrillConfig>) -> Result<ResearchEngine> {
+    let cache_dir = cfg.resolved_cache_dir();
+    let cache = CacheStore::open(&cache_dir).or_else(|_| CacheStore::open_in_memory())?;
+    let fetcher = Fetcher::new(cfg.clone(), cache.clone())?;
+    let search = SearchEngine::new(cfg.clone(), cache)?;
+    Ok(ResearchEngine::new(cfg, search, fetcher))
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    let is_stdio_mcp = matches!(&args.command, Command::Mcp { http: None });
+    init_tracing(args.log_json, is_stdio_mcp || true);
+
+    let cfg = Arc::new(KrillConfig::load(args.config.as_deref())?);
+    let engine = build_engine(cfg.clone())?;
+
+    match args.command {
+        Command::Search {
+            queries,
+            category,
+            lang,
+            max_results,
+            freshness,
+            allow_domain,
+            deny_domain,
+            provider,
+            json,
+        } => {
+            let req = SearchRequest {
+                queries,
+                category: cli::parse_category(&category),
+                lang,
+                max_results,
+                freshness: cli::parse_freshness(&freshness),
+                allow_domains: allow_domain,
+                deny_domains: deny_domain,
+                providers: provider,
+            };
+            cli::run_search_cli(&engine, req, json).await;
+        }
+        Command::Fetch {
+            urls,
+            format,
+            max_tokens,
+            links,
+            force_refresh,
+            json,
+        } => {
+            let req = FetchRequest {
+                urls,
+                format: cli::parse_format(&format),
+                max_tokens,
+                extract_links: links,
+                force_refresh,
+            };
+            cli::run_fetch_cli(&engine, req, json).await;
+        }
+        Command::Research {
+            queries,
+            category,
+            lang,
+            freshness,
+            max_tokens,
+            max_pages,
+            rerank,
+            include_answer,
+            allow_domain,
+            deny_domain,
+            provider,
+            json,
+        } => {
+            let req = ResearchRequest {
+                queries,
+                category: cli::parse_category(&category),
+                lang,
+                freshness: cli::parse_freshness(&freshness),
+                max_tokens,
+                max_pages,
+                rerank: cli::parse_rerank(&rerank),
+                include_answer,
+                allow_domains: allow_domain,
+                deny_domains: deny_domain,
+                providers: provider,
+            };
+            cli::run_research_cli(&engine, req, json).await;
+        }
+        Command::Map {
+            domain,
+            filter,
+            limit,
+            common_crawl,
+            json,
+        } => {
+            let req = MapRequest {
+                domain,
+                filter,
+                limit,
+                include_common_crawl: common_crawl,
+            };
+            cli::run_map_cli(&engine, req, json).await;
+        }
+        Command::Mcp { http: Some(bind) } => {
+            http::serve_http(engine, &bind, cfg.server.enable_metrics).await?;
+        }
+        Command::Mcp { http: None } => {
+            let service = mcp::KrillMcp::new(engine)
+                .serve(rmcp::transport::stdio())
+                .await?;
+            service.waiting().await?;
+        }
+        Command::Serve { bind } => {
+            let addr = bind.unwrap_or_else(|| cfg.server.bind.clone());
+            http::serve_http(engine, &addr, cfg.server.enable_metrics).await?;
+        }
+    }
+
+    Ok(())
+}

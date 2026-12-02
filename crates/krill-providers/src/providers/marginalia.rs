@@ -1,0 +1,90 @@
+use crate::providers::{ProviderQuery, RawHit, SearchProvider};
+use async_trait::async_trait;
+use krill_core::config::MarginaliaConfig;
+use krill_core::{KrillError, Result};
+use reqwest::Client;
+use serde::Deserialize;
+
+pub struct MarginaliaProvider {
+    client: Client,
+    cfg: MarginaliaConfig,
+}
+
+impl MarginaliaProvider {
+    pub fn new(client: Client, cfg: MarginaliaConfig) -> Self {
+        Self { client, cfg }
+    }
+}
+
+#[derive(Deserialize)]
+struct MarginaliaResp {
+    #[serde(default)]
+    results: Vec<MarginaliaItem>,
+}
+
+#[derive(Deserialize)]
+struct MarginaliaItem {
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    description: String,
+}
+
+#[async_trait]
+impl SearchProvider for MarginaliaProvider {
+    fn name(&self) -> &'static str {
+        "marginalia"
+    }
+
+    async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
+        let base = self.cfg.base_url.trim_end_matches('/');
+        let url = format!("{base}/search");
+        let resp = self
+            .client
+            .get(&url)
+            .header("API-Key", &self.cfg.api_key)
+            .query(&[
+                ("query", q.query.as_str()),
+                ("count", &q.limit.clamp(1, 20).to_string()),
+            ])
+            .send()
+            .await
+            .map_err(|e| KrillError::Provider {
+                provider: "marginalia".into(),
+                message: e.to_string(),
+            })?;
+
+        let status = resp.status();
+        if status.as_u16() == 503 || status.as_u16() == 429 {
+            return Err(KrillError::Provider {
+                provider: "marginalia".into(),
+                message: format!("rate_limited HTTP {status}"),
+            });
+        }
+        if !status.is_success() {
+            return Err(KrillError::Provider {
+                provider: "marginalia".into(),
+                message: format!("HTTP {status}"),
+            });
+        }
+
+        let body: MarginaliaResp = resp.json().await.map_err(|e| KrillError::Provider {
+            provider: "marginalia".into(),
+            message: format!("decode json: {e}"),
+        })?;
+
+        Ok(body
+            .results
+            .into_iter()
+            .filter(|i| i.url.starts_with("http"))
+            .map(|i| RawHit {
+                url: i.url,
+                title: i.title,
+                snippet: i.description,
+                published_at: None,
+            })
+            .collect())
+    }
+}

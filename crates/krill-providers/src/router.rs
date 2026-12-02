@@ -1,0 +1,112 @@
+use krill_core::{Freshness, SearchCategory};
+
+const NEWS_HINTS: &[&str] = &[
+    "news", "today", "latest", "breaking", "yesterday", "this week", "noticias", "hoy", "última hora",
+    "actualidad", "reciente", "2025", "2026", "election", "elecciones", "war", "crisis", "announcement",
+];
+
+const ACADEMIC_HINTS: &[&str] = &[
+    "paper", "study", "arxiv", "pubmed", "clinical", "trial", "theorem", "meta-analysis", "doi",
+    "journal", "estudio", "artículo científico", "investigación", "benchmark", "biology", "physics",
+    "medicine", "medicina", "tratamiento", "algorithm", "neural", "transformer",
+];
+
+const TECH_HINTS: &[&str] = &[
+    "rust", "python", "typescript", "javascript", "linux", "docker", "kubernetes", "api", "sdk",
+    "crate", "github", "compiler", "database", "sql", "postgres", "http", "mcp", "llm", "onnx",
+    "cve", "bug", "error", "framework", "library", "react", "nextjs", "wasm",
+];
+
+/// Choose the optimal orthogonal subset of providers for a query so we stay fast and
+/// respect rate limits without duplicating coverage.
+pub fn route_providers(
+    queries: &[String],
+    category: SearchCategory,
+    freshness: Freshness,
+    explicit: &[String],
+    available: &[&str],
+) -> Vec<String> {
+    if !explicit.is_empty() {
+        return explicit
+            .iter()
+            .map(|s| s.to_ascii_lowercase())
+            .filter(|s| available.contains(&s.as_str()))
+            .collect();
+    }
+
+    let wanted: Vec<&str> = match category {
+        SearchCategory::All => available.to_vec(),
+        SearchCategory::General => vec!["wikipedia", "mosaic", "marginalia", "gdelt"],
+        SearchCategory::News => vec!["gdelt", "rss", "wikipedia", "hackernews"],
+        SearchCategory::Academic => vec!["openalex", "wikipedia", "mosaic", "marginalia"],
+        SearchCategory::Tech => vec!["hackernews", "marginalia", "wikipedia", "mosaic", "openalex"],
+        SearchCategory::Auto => {
+            let joined = queries.join(" ").to_ascii_lowercase();
+            let mut picks: Vec<&str> = Vec::new();
+
+            let is_news = freshness != Freshness::Any
+                || NEWS_HINTS.iter().any(|h| joined.contains(h));
+            let is_academic = ACADEMIC_HINTS.iter().any(|h| joined.contains(h));
+            let is_tech = TECH_HINTS.iter().any(|h| joined.contains(h));
+
+            // Always include strong general encyclopedic + open web backbone
+            picks.push("wikipedia");
+            picks.push("mosaic");
+            picks.push("marginalia");
+
+            if is_news {
+                picks.push("gdelt");
+                picks.push("rss");
+            }
+            if is_academic {
+                picks.push("openalex");
+            }
+            if is_tech {
+                picks.push("hackernews");
+            }
+
+            // If no specialized signal triggered, include gdelt + openalex lightly for breadth
+            if !is_news && !is_academic && !is_tech {
+                picks.push("gdelt");
+                picks.push("openalex");
+            }
+            picks
+        }
+    };
+
+    let mut out = Vec::new();
+    for p in wanted {
+        if available.contains(&p) && !out.iter().any(|x| x == p) {
+            out.push(p.to_string());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routes_news_and_academic_appropriately() {
+        let avail = ["mosaic", "marginalia", "wikipedia", "gdelt", "rss", "openalex", "hackernews"];
+        let news = route_providers(
+            &["noticias hoy economía europea".into()],
+            SearchCategory::Auto,
+            Freshness::Any,
+            &[],
+            &avail,
+        );
+        assert!(news.contains(&"gdelt".to_string()));
+        assert!(news.contains(&"rss".to_string()));
+
+        let acad = route_providers(
+            &["clinical trial meta-analysis medicine".into()],
+            SearchCategory::Auto,
+            Freshness::Any,
+            &[],
+            &avail,
+        );
+        assert!(acad.contains(&"openalex".to_string()));
+    }
+}

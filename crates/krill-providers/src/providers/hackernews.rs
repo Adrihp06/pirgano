@@ -1,0 +1,127 @@
+use crate::providers::{ProviderQuery, RawHit, SearchProvider};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use krill_core::{Freshness, KrillError, Result};
+use reqwest::Client;
+use serde::Deserialize;
+
+pub struct HackerNewsProvider {
+    client: Client,
+}
+
+impl HackerNewsProvider {
+    pub fn new(client: Client) -> Self {
+        Self { client }
+    }
+}
+
+#[derive(Deserialize)]
+struct HnResp {
+    #[serde(default)]
+    hits: Vec<HnHit>,
+}
+
+#[derive(Deserialize)]
+struct HnHit {
+    #[serde(default)]
+    object_id: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    story_text: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    points: Option<i64>,
+    #[serde(default)]
+    num_comments: Option<i64>,
+}
+
+#[async_trait]
+impl SearchProvider for HackerNewsProvider {
+    fn name(&self) -> &'static str {
+        "hackernews"
+    }
+
+    async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
+        let endpoint = if q.freshness != Freshness::Any {
+            "https://hn.algolia.com/api/v1/search_by_date"
+        } else {
+            "https://hn.algolia.com/api/v1/search"
+        };
+        let limit = q.limit.clamp(1, 20).to_string();
+
+        let mut params = vec![
+            ("query", q.query.clone()),
+            ("tags", "story".to_string()),
+            ("hitsPerPage", limit),
+        ];
+
+        if q.freshness != Freshness::Any {
+            let secs = match q.freshness {
+                Freshness::Day => 86_400,
+                Freshness::Week => 7 * 86_400,
+                Freshness::Month => 30 * 86_400,
+                Freshness::Any => 0,
+            };
+            let since = Utc::now().timestamp() - secs;
+            params.push(("numericFilters", format!("created_at_i>{since}")));
+        }
+
+        let resp = self
+            .client
+            .get(endpoint)
+            .query(&params)
+            .send()
+            .await
+            .map_err(|e| KrillError::Provider {
+                provider: "hackernews".into(),
+                message: e.to_string(),
+            })?;
+
+        if !resp.status().is_success() {
+            return Err(KrillError::Provider {
+                provider: "hackernews".into(),
+                message: format!("HTTP {}", resp.status()),
+            });
+        }
+
+        let body: HnResp = resp.json().await.map_err(|e| KrillError::Provider {
+            provider: "hackernews".into(),
+            message: format!("decode json: {e}"),
+        })?;
+
+        Ok(body
+            .hits
+            .into_iter()
+            .filter_map(|h| {
+                let title = h.title?;
+                let url = h
+                    .url
+                    .filter(|u| u.starts_with("http"))
+                    .unwrap_or_else(|| format!("https://news.ycombinator.com/item?id={}", h.object_id));
+                let snippet = h.story_text.unwrap_or_else(|| {
+                    format!(
+                        "HN story ({} pts, {} comments): {}",
+                        h.points.unwrap_or(0),
+                        h.num_comments.unwrap_or(0),
+                        title
+                    )
+                });
+                let published_at = h
+                    .created_at
+                    .as_deref()
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                    .map(|dt| dt.with_timezone(&Utc));
+                Some(RawHit {
+                    url,
+                    title,
+                    snippet: snippet.chars().take(400).collect(),
+                    published_at,
+                })
+            })
+            .collect())
+    }
+}

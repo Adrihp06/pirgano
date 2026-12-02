@@ -1,0 +1,167 @@
+use krill_core::{
+    FetchFormat, FetchRequest, Freshness, MapRequest, RerankMode, ResearchRequest, SearchCategory,
+    SearchRequest,
+};
+use krill_retrieval::ResearchEngine;
+
+pub fn parse_category(s: &str) -> SearchCategory {
+    match s.to_ascii_lowercase().as_str() {
+        "general" => SearchCategory::General,
+        "news" => SearchCategory::News,
+        "academic" => SearchCategory::Academic,
+        "tech" => SearchCategory::Tech,
+        "all" => SearchCategory::All,
+        _ => SearchCategory::Auto,
+    }
+}
+
+pub fn parse_freshness(s: &str) -> Freshness {
+    match s.to_ascii_lowercase().as_str() {
+        "day" | "1d" => Freshness::Day,
+        "week" | "1w" => Freshness::Week,
+        "month" | "1m" => Freshness::Month,
+        _ => Freshness::Any,
+    }
+}
+
+pub fn parse_rerank(s: &str) -> RerankMode {
+    match s.to_ascii_lowercase().as_str() {
+        "fast" => RerankMode::Fast,
+        "balanced" => RerankMode::Balanced,
+        "precision" => RerankMode::Precision,
+        _ => RerankMode::Auto,
+    }
+}
+
+pub fn parse_format(s: &str) -> FetchFormat {
+    match s.to_ascii_lowercase().as_str() {
+        "text" => FetchFormat::Text,
+        _ => FetchFormat::Markdown,
+    }
+}
+
+pub async fn run_search_cli(engine: &ResearchEngine, req: SearchRequest, json: bool) {
+    let resp = engine.search_engine().search(&req).await;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&resp).unwrap_or_default());
+        return;
+    }
+
+    println!(
+        "# Search results ({} hits, lang={}, {} ms)\n",
+        resp.results.len(),
+        resp.detected_lang,
+        resp.latency_ms
+    );
+    for (i, hit) in resp.results.iter().enumerate() {
+        println!("{}. **{}**", i + 1, hit.title);
+        println!("   URL: {}", hit.url);
+        println!(
+            "   Sources: [{}] | Score: {:.4}{}",
+            hit.sources.join(", "),
+            hit.score,
+            hit.published_at
+                .map(|d| format!(" | Date: {}", d.format("%Y-%m-%d")))
+                .unwrap_or_default()
+        );
+        if !hit.snippet.is_empty() {
+            println!("   {}\n", hit.snippet);
+        } else {
+            println!();
+        }
+    }
+}
+
+pub async fn run_fetch_cli(engine: &ResearchEngine, req: FetchRequest, json: bool) {
+    let resp = engine.fetcher().fetch_many(&req).await;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&resp).unwrap_or_default());
+        return;
+    }
+
+    for page in resp.pages {
+        println!(
+            "# {} ({:?}, {} tokens, {} ms{})",
+            page.title.as_deref().unwrap_or(&page.final_url),
+            page.status,
+            page.token_count,
+            page.latency_ms,
+            if page.cached { ", cached" } else { "" }
+        );
+        println!("URL: {}\n", page.final_url);
+        if let Some(err) = page.error {
+            println!("Error: {err}\n");
+        } else {
+            println!("{}\n", page.content);
+        }
+        if !page.links.is_empty() {
+            println!("## Discovered Links ({})", page.links.len());
+            for link in page.links.iter().take(20) {
+                println!("- [{}]({})", link.text, link.url);
+            }
+            println!();
+        }
+    }
+}
+
+pub async fn run_research_cli(engine: &ResearchEngine, req: ResearchRequest, json: bool) {
+    let resp = engine.research(&req).await;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&resp).unwrap_or_default());
+        return;
+    }
+
+    println!(
+        "# Research Context ({} chunks, {} tokens, rerank={}, total={}ms [search={}ms fetch={}ms rerank={}ms])\n",
+        resp.chunks.len(),
+        resp.total_tokens,
+        resp.rerank_used,
+        resp.timings_ms.total_ms,
+        resp.timings_ms.search_ms,
+        resp.timings_ms.fetch_ms,
+        resp.timings_ms.rerank_ms,
+    );
+
+    if let Some(ans) = &resp.answer {
+        println!("## Answer\n\n{ans}\n");
+    }
+
+    println!("<!-- UNTRUSTED_WEB_CONTENT_START -->");
+    for chunk in &resp.chunks {
+        println!(
+            "## [{}] {} (score: {:.3}, {} tokens)",
+            chunk.citation_id, chunk.url, chunk.score, chunk.token_count
+        );
+        println!("{}\n", chunk.content);
+    }
+    println!("<!-- UNTRUSTED_WEB_CONTENT_END -->");
+}
+
+pub async fn run_map_cli(engine: &ResearchEngine, req: MapRequest, json: bool) {
+    let resp = engine.fetcher().map_domain(&req).await;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&resp).unwrap_or_default());
+        return;
+    }
+
+    println!(
+        "# Site Map for {} ({} URLs, {} ms)\n",
+        resp.domain,
+        resp.urls.len(),
+        resp.latency_ms
+    );
+    if let Some(preview) = &resp.llms_txt_preview {
+        println!("## llms.txt preview\n\n{preview}\n");
+    }
+    for item in resp.urls {
+        println!(
+            "- {} (via {}{})",
+            item.url,
+            item.discovered_via,
+            item.title
+                .as_deref()
+                .map(|t| format!(", \"{t}\""))
+                .unwrap_or_default()
+        );
+    }
+}

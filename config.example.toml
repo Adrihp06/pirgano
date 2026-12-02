@@ -1,0 +1,80 @@
+# krill configuration file (all values shown are defaults)
+# Save as ~/.config/krill/config.toml or pass via --config / KRILL_CONFIG
+
+[general]
+user_agent = "krill/0.1 (+https://github.com/krill-search/krill)"
+# Cache directory (defaults to OS cache dir, e.g. ~/.cache/krill)
+# cache_dir = "/var/cache/krill"
+
+[fetch]
+timeout_ms = 8000
+max_body_bytes = 5242880 # 5 MiB
+max_redirects = 5
+max_concurrency = 8
+respect_robots = true
+per_domain_rps = 2
+cache_ttl_secs = 3600
+# Allow private IPs ONLY for local testing (keep false in production!)
+allow_private_ips = false
+
+[search]
+provider_timeout_ms = 2000
+cache_ttl_secs = 600
+circuit_breaker_failures = 3
+circuit_breaker_cooldown_secs = 60
+
+[providers.mosaic]
+enabled = true
+base_url = "https://mosaic.ows.eu/service/api"
+
+[providers.marginalia]
+enabled = true
+base_url = "https://api2.marginalia-search.com"
+api_key = "public"
+
+[providers.wikipedia]
+enabled = true
+
+[providers.gdelt]
+enabled = true
+
+[providers.openalex]
+enabled = true
+# Optional polite-pool email for faster OpenAlex responses
+# mailto = "you@example.com"
+
+[providers.hackernews]
+enabled = true
+
+[providers.rss]
+enabled = true
+# Curated open RSS/Atom feeds (add your own news, science, tech, culture feeds)
+feeds = [
+  "https://feeds.bbci.co.uk/news/world/rss.xml",
+  "https://feeds.bbci.co.uk/mundo/rss.xml",
+  "https://www.sciencedaily.com/rss/all.xml",
+  "https://lobste.rs/rss",
+]
+
+[retrieval]
+# Default rerank mode: "fast" | "balanced" | "precision" | "auto"
+default_rerank = "fast"
+# Model for "balanced" mode (requires --features static-embed; lazy-downloaded to cache_dir)
+static_embed_model = "minishlab/potion-multilingual-128M"
+# Model for "precision" mode (requires --features neural; lazy-downloaded ONNX INT8)
+neural_rerank_model = "Horizon-Labs/multilingual-reranker-small"
+chunk_target_tokens = 280
+chunk_overlap_tokens = 40
+mmr_lambda = 0.72
+max_chunks_per_domain = 3
+
+[synthesizer]
+# Optional OpenAI-compatible synthesizer (OFF by default — AI-first!)
+enabled = false
+# base_url = "http://localhost:11434/v1"
+# model = "llama3.2"
+# api_key = ""
+
+[server]
+bind = "127.0.0.1:8080"
+enable_metrics = true

@@ -1,0 +1,38 @@
+[package]
+name = "krill"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "krill"
+path = "src/main.rs"
+
+[features]
+default = []
+static-embed = ["krill-retrieval/static-embed"]
+neural = ["krill-retrieval/neural"]
+full = ["static-embed", "neural"]
+
+[dependencies]
+krill-core.workspace = true
+krill-fetch.workspace = true
+krill-providers.workspace = true
+krill-retrieval.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+clap.workspace = true
+futures.workspace = true
+metrics.workspace = true
+metrics-exporter-prometheus.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

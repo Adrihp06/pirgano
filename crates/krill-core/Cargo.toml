@@ -1,0 +1,16 @@
+[package]
+name = "krill-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+directories.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+url.workspace = true
+whatlang.workspace = true
