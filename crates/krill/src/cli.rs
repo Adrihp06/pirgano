@@ -10,6 +10,7 @@ pub fn parse_category(s: &str) -> SearchCategory {
         "news" => SearchCategory::News,
         "academic" => SearchCategory::Academic,
         "tech" => SearchCategory::Tech,
+        "travel" => SearchCategory::Travel,
         "all" => SearchCategory::All,
         _ => SearchCategory::Auto,
     }

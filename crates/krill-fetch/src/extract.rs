@@ -21,6 +21,11 @@ static HIDDEN_TAG_RES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         .collect()
 });
 static MULTI_NL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
+static WIKI_EDIT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\\?\[(?:\[(?:edit|editar)\]\([^)]+\)|(?:edit|editar))\\?\]\s*").unwrap()
+});
+static WIKI_CITE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\\?\[\[\d+\]\(#cite_note-[^)]+\)\\?\]").unwrap());
 
 #[derive(Debug, Clone)]
 pub struct ExtractedDocument {
@@ -186,7 +191,9 @@ pub fn extract_plain_or_json(
 }
 
 fn normalize_whitespace(s: &str) -> String {
-    let trimmed = s.trim();
+    let no_edit = WIKI_EDIT_RE.replace_all(s, "");
+    let no_cite = WIKI_CITE_RE.replace_all(&no_edit, "");
+    let trimmed = no_cite.trim();
     MULTI_NL_RE.replace_all(trimmed, "\n\n").into_owned()
 }
 

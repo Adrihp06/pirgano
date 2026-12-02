@@ -14,7 +14,17 @@ const ACADEMIC_HINTS: &[&str] = &[
 const TECH_HINTS: &[&str] = &[
     "rust", "python", "typescript", "javascript", "linux", "docker", "kubernetes", "api", "sdk",
     "crate", "github", "compiler", "database", "sql", "postgres", "http", "mcp", "llm", "onnx",
-    "cve", "bug", "error", "framework", "library", "react", "nextjs", "wasm",
+    "cve", "bug", "error", "framework", "library", "react", "nextjs", "wasm", "agent", "agente",
+    "agentes", "protocol", "model context", "rerank", "embedding",
+];
+
+const TRAVEL_HINTS: &[&str] = &[
+    "travel", "viaje", "viajar", "trip", "itinerary", "itinerario", "ruta", "hotel", "hostel",
+    "flight", "vuelo", "train", "tren", "shinkansen", "jr pass", "rail pass", "metro", "airport",
+    "aeropuerto", "kyoto", "tokyo", "osaka", "hakone", "madrid", "barcelona", "paris", "rome",
+    "roma", "london", "londres", "lisbon", "lisboa", "onsen", "que ver", "qué ver", "things to do",
+    "visitar", "turismo", "tourism", "restaurant", "restaurante", "barrio", "district", "museum",
+    "museo", "beach", "playa",
 ];
 
 /// Choose the optimal orthogonal subset of providers for a query so we stay fast and
@@ -36,39 +46,48 @@ pub fn route_providers(
 
     let wanted: Vec<&str> = match category {
         SearchCategory::All => available.to_vec(),
-        SearchCategory::General => vec!["wikipedia", "mosaic", "marginalia", "gdelt"],
-        SearchCategory::News => vec!["gdelt", "rss", "wikipedia", "hackernews"],
+        SearchCategory::General => vec!["wikipedia", "mosaic", "marginalia", "wikinews", "rss"],
+        SearchCategory::News => vec!["rss", "wikinews", "gdelt", "hackernews", "wikipedia"],
         SearchCategory::Academic => vec!["openalex", "wikipedia", "mosaic", "marginalia"],
-        SearchCategory::Tech => vec!["hackernews", "marginalia", "wikipedia", "mosaic", "openalex"],
+        SearchCategory::Tech => vec!["hackernews", "github", "rss", "marginalia", "wikipedia"],
+        SearchCategory::Travel => vec!["wikivoyage", "wikipedia", "mosaic", "marginalia"],
         SearchCategory::Auto => {
             let joined = queries.join(" ").to_ascii_lowercase();
             let mut picks: Vec<&str> = Vec::new();
 
+            let is_travel = TRAVEL_HINTS.iter().any(|h| joined.contains(h));
             let is_news = freshness != Freshness::Any
                 || NEWS_HINTS.iter().any(|h| joined.contains(h));
             let is_academic = ACADEMIC_HINTS.iter().any(|h| joined.contains(h));
             let is_tech = TECH_HINTS.iter().any(|h| joined.contains(h));
 
+            if is_travel {
+                picks.push("wikivoyage");
+            }
             // Always include strong general encyclopedic + open web backbone
             picks.push("wikipedia");
             picks.push("mosaic");
             picks.push("marginalia");
 
             if is_news {
-                picks.push("gdelt");
                 picks.push("rss");
+                picks.push("wikinews");
+                picks.push("gdelt");
             }
             if is_academic {
                 picks.push("openalex");
             }
             if is_tech {
                 picks.push("hackernews");
+                picks.push("github");
+                picks.push("rss");
             }
 
-            // If no specialized signal triggered, include gdelt + openalex lightly for breadth
-            if !is_news && !is_academic && !is_tech {
-                picks.push("gdelt");
+            // If no specialized signal triggered, include openalex + rss for breadth
+            if !is_travel && !is_news && !is_academic && !is_tech {
                 picks.push("openalex");
+                picks.push("rss");
+                picks.push("wikinews");
             }
             picks
         }

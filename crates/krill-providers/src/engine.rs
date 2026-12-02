@@ -1,11 +1,14 @@
 use crate::circuit::CircuitBreaker;
 use crate::providers::gdelt::GdeltProvider;
+use crate::providers::github::GitHubProvider;
 use crate::providers::hackernews::HackerNewsProvider;
 use crate::providers::marginalia::MarginaliaProvider;
 use crate::providers::mosaic::MosaicProvider;
 use crate::providers::openalex::OpenAlexProvider;
 use crate::providers::rss::RssProvider;
+use crate::providers::wikinews::WikinewsProvider;
 use crate::providers::wikipedia::WikipediaProvider;
+use crate::providers::wikivoyage::WikivoyageProvider;
 use crate::providers::{ProviderQuery, RawHit, SearchProvider};
 use crate::router::route_providers;
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -62,6 +65,15 @@ impl SearchEngine {
         }
         if cfg.providers.wikipedia.enabled {
             providers.push(Arc::new(WikipediaProvider::new(client.clone())));
+        }
+        if cfg.providers.wikivoyage.enabled {
+            providers.push(Arc::new(WikivoyageProvider::new(client.clone())));
+        }
+        if cfg.providers.wikinews.enabled {
+            providers.push(Arc::new(WikinewsProvider::new(client.clone())));
+        }
+        if cfg.providers.github.enabled {
+            providers.push(Arc::new(GitHubProvider::new(client.clone())));
         }
         if cfg.providers.gdelt.enabled {
             providers.push(Arc::new(GdeltProvider::new(client.clone())));

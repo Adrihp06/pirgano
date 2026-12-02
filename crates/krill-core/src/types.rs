@@ -11,6 +11,7 @@ pub enum SearchCategory {
     News,
     Academic,
     Tech,
+    Travel,
     All,
 }
 

@@ -1,10 +1,13 @@
 pub mod gdelt;
+pub mod github;
 pub mod hackernews;
 pub mod marginalia;
 pub mod mosaic;
 pub mod openalex;
 pub mod rss;
+pub mod wikinews;
 pub mod wikipedia;
+pub mod wikivoyage;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
