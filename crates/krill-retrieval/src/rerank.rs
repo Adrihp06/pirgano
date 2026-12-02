@@ -38,6 +38,7 @@ pub fn rerank_and_pack(
 
     let combined_query = queries.join(" ");
     let mut chunk_vectors: Option<Vec<Vec<f32>>> = None;
+    let mut semantic_sims: Option<Vec<f64>> = None;
 
     // Stage B: Static multilingual embeddings (model2vec-rs)
     let want_static = matches!(
@@ -51,6 +52,7 @@ pub fn rerank_and_pack(
             .collect();
         if let Some(sem) = try_static_embed(&cfg.static_embed_model, &combined_query, &passages) {
             final_scores = fuse_ranks_rrf(&bm25_scores, &sem.query_similarities);
+            semantic_sims = Some(sem.query_similarities);
             chunk_vectors = Some(sem.chunk_vectors);
             rerank_used = "balanced (bm25f+model2vec+mmr)".to_string();
         }
@@ -86,13 +88,27 @@ pub fn rerank_and_pack(
     // Precompute SimHashes for fast lexical diversity fallback
     let simhashes: Vec<u64> = candidates.iter().map(|c| simhash64(&c.body)).collect();
 
+    // Relevance floor: drop off-topic chunks with zero lexical match AND weak semantic similarity
+    let mut remaining: Vec<usize> = (0..candidates.len())
+        .filter(|&idx| {
+            let lex_ok = bm25_scores[idx] > 0.05;
+            let sem_ok = semantic_sims
+                .as_ref()
+                .map(|s| s[idx] >= 0.30)
+                .unwrap_or(false);
+            lex_ok || sem_ok
+        })
+        .collect();
+    if remaining.is_empty() {
+        remaining = (0..candidates.len()).collect();
+    }
+
     // MMR Selection + Domain Cap + Exact `max_tokens` Budget Packing
     let lambda = cfg.mmr_lambda.clamp(0.3, 0.98);
     let max_per_domain = cfg.max_chunks_per_domain.max(1);
     let mut selected_indices: Vec<usize> = Vec::new();
     let mut domain_counts: HashMap<&str, usize> = HashMap::new();
     let mut used_tokens = 0usize;
-    let mut remaining: Vec<usize> = (0..candidates.len()).collect();
 
     while !remaining.is_empty() && used_tokens < max_tokens {
         let mut best_pos: Option<usize> = None;

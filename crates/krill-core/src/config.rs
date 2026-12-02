@@ -172,11 +172,17 @@ impl Default for RssProviderConfig {
         Self {
             enabled: true,
             feeds: vec![
+                "https://es.euronews.com/rss".to_string(),
+                "https://www.euronews.com/rss".to_string(),
                 "https://feeds.bbci.co.uk/news/world/rss.xml".to_string(),
                 "https://feeds.bbci.co.uk/mundo/rss.xml".to_string(),
                 "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/portada".to_string(),
                 "https://www.theguardian.com/world/rss".to_string(),
+                "https://feeds.arstechnica.com/arstechnica/index".to_string(),
+                "https://news.mit.edu/rss/topic/artificial-intelligence2".to_string(),
+                "https://huggingface.co/blog/feed.xml".to_string(),
                 "https://www.sciencedaily.com/rss/all.xml".to_string(),
+                "https://www.nature.com/nature.rss".to_string(),
                 "https://export.arxiv.org/rss/cs.AI".to_string(),
                 "https://lobste.rs/rss".to_string(),
             ],

@@ -1,4 +1,5 @@
 use crate::providers::{ProviderQuery, RawHit, SearchProvider};
+use crate::query_utils::extract_focused_terms;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use krill_core::{KrillError, Result};
@@ -43,13 +44,54 @@ impl SearchProvider for GitHubProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
-        let per_page = q.limit.clamp(1, 10).to_string();
+        let limit = q.limit.clamp(1, 10);
+        // GitHub Search applies strict AND across all words: try top 3 focused terms first,
+        // and automatically relax to top 2 highest-specificity tokens (e.g. "rmcp", "ModernBERT Model2Vec")
+        // if too few results match.
+        let focused3 = extract_focused_terms(&q.query, 3).join(" ");
+        let focused2 = extract_focused_terms(&q.query, 2).join(" ");
+        let first_q = if focused3.is_empty() {
+            q.query.clone()
+        } else {
+            focused3
+        };
+
+        let mut hits = self.query_once(&first_q, limit).await?;
+        if hits.len() < 2 && !focused2.is_empty() && focused2 != first_q {
+            if let Ok(extra) = self.query_once(&focused2, limit).await {
+                let mut seen: std::collections::HashSet<String> =
+                    hits.iter().map(|h| h.url.clone()).collect();
+                for h in extra {
+                    if seen.insert(h.url.clone()) {
+                        hits.push(h);
+                    }
+                }
+            }
+        }
+        // Final single-token fallback for exact crate/model names (e.g. "rmcp", "Model2Vec")
+        if hits.is_empty() {
+            if let Some(anchor) = extract_focused_terms(&q.query, 1).into_iter().next() {
+                if anchor.len() >= 4 {
+                    if let Ok(extra) = self.query_once(&anchor, limit).await {
+                        hits.extend(extra);
+                    }
+                }
+            }
+        }
+        hits.truncate(limit);
+        Ok(hits)
+    }
+}
+
+impl GitHubProvider {
+    async fn query_once(&self, query: &str, limit: usize) -> Result<Vec<RawHit>> {
+        let per_page = limit.to_string();
         let resp = self
             .client
             .get("https://api.github.com/search/repositories")
             .header("Accept", "application/vnd.github+json")
             .query(&[
-                ("q", q.query.as_str()),
+                ("q", query),
                 ("sort", "stars"),
                 ("order", "desc"),
                 ("per_page", per_page.as_str()),

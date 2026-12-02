@@ -65,11 +65,15 @@ impl ResearchEngine {
 
         let mut provider_stats: Vec<ProviderStat> = Vec::new();
         let mut scheduled_urls: HashSet<String> = HashSet::new();
+        let mut provider_fetch_counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        let per_provider_spec_cap = ((max_pages + 1) / 2).max(2);
         let mut fetch_futs = FuturesUnordered::new();
         let mut fetched_pages: Vec<FetchedPage> = Vec::new();
         let mut fallback_hits: Vec<SearchHit> = Vec::new();
 
-        // Pipeline: receive provider batches AND drive speculative fetches concurrently!
+        // Pipeline: receive provider batches AND drive fair speculative fetches concurrently
+        // (capped per provider so a 0ms cached feed never starves slower high-signal providers!).
         let mut search_done = false;
         let mut search_ms = 0u64;
         let fetch_start = Instant::now();
@@ -79,6 +83,7 @@ impl ResearchEngine {
                 maybe_batch = batch_rx.recv(), if !search_done => {
                     match maybe_batch {
                         Some(batch) => {
+                            let pname = batch.provider.clone();
                             provider_stats.push(batch.stat);
                             for hit in batch.hits {
                                 let lower_url = hit.canonical_url.to_ascii_lowercase();
@@ -86,10 +91,13 @@ impl ResearchEngine {
                                     || lower_url.contains("/pdf/")
                                     || lower_url.ends_with(".zip")
                                     || lower_url.ends_with(".tar.gz");
+                                let pcount = *provider_fetch_counts.get(&pname).unwrap_or(&0);
                                 if !looks_binary
+                                    && pcount < per_provider_spec_cap
                                     && scheduled_urls.len() < speculative_cap
                                     && scheduled_urls.insert(hit.canonical_url.clone())
                                 {
+                                    *provider_fetch_counts.entry(pname.clone()).or_insert(0) += 1;
                                     let fetcher = self.fetcher.clone();
                                     let hit_clone = hit.clone();
                                     fetch_futs.push(async move {
@@ -119,14 +127,6 @@ impl ResearchEngine {
                         fallback_hits.push(hit);
                         fetched_pages.push(page);
                     }
-                    // Early exit once we already have enough high-quality fetched pages and search finished
-                    let good_count = fetched_pages
-                        .iter()
-                        .filter(|p| matches!(p.status, FetchStatus::Ok | FetchStatus::Cached | FetchStatus::NotModified) && !p.content.is_empty())
-                        .count();
-                    if search_done && good_count >= max_pages {
-                        break;
-                    }
                 }
             }
         }
@@ -136,6 +136,7 @@ impl ResearchEngine {
         let rerank_start = Instant::now();
         let mut candidates: Vec<CandidateChunk> = Vec::new();
         let mut skipped_urls: Vec<SkippedUrl> = Vec::new();
+        let mut fetched_ok_urls: HashSet<String> = HashSet::new();
         let mut ok_pages = 0usize;
 
         for page in fetched_pages {
@@ -144,8 +145,10 @@ impl ResearchEngine {
                 FetchStatus::Ok | FetchStatus::Cached | FetchStatus::NotModified
             ) && !page.content.is_empty()
             {
-                if ok_pages < max_pages {
+                if ok_pages < speculative_cap {
                     ok_pages += 1;
+                    fetched_ok_urls.insert(page.final_url.clone());
+                    fetched_ok_urls.insert(page.url.clone());
                     let page_chunks = chunk_page(
                         &page,
                         self.cfg.retrieval.chunk_target_tokens,
@@ -162,10 +165,14 @@ impl ResearchEngine {
             }
         }
 
-        // Add snippet fallbacks for blocked/JS-only hits so agents keep signal
+        // Add snippet fallbacks ONLY for URLs that were not already extracted in full
         let mut seen_fallback = HashSet::new();
         for hit in fallback_hits {
-            if !hit.snippet.trim().is_empty() && seen_fallback.insert(hit.canonical_url) {
+            if !hit.snippet.trim().is_empty()
+                && !fetched_ok_urls.contains(&hit.url)
+                && !fetched_ok_urls.contains(&hit.canonical_url)
+                && seen_fallback.insert(hit.canonical_url)
+            {
                 candidates.push(snippet_chunk(
                     &hit.url,
                     &hit.domain,

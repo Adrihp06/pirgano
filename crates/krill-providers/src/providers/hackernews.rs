@@ -1,4 +1,5 @@
 use crate::providers::{ProviderQuery, RawHit, SearchProvider};
+use crate::query_utils::extract_focused_terms;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use krill_core::{Freshness, KrillError, Result};
@@ -51,16 +52,48 @@ impl SearchProvider for HackerNewsProvider {
         } else {
             "https://hn.algolia.com/api/v1/search"
         };
-        let limit = q.limit.clamp(1, 20).to_string();
+        let limit = q.limit.clamp(1, 20);
+        let focused3 = extract_focused_terms(&q.query, 3).join(" ");
+        let focused2 = extract_focused_terms(&q.query, 2).join(" ");
+        let first_q = if focused3.is_empty() {
+            q.query.clone()
+        } else {
+            focused3
+        };
 
+        let mut hits = self.query_once(endpoint, &first_q, q.freshness, limit).await?;
+        if hits.len() < 3 && !focused2.is_empty() && focused2 != first_q {
+            if let Ok(extra) = self.query_once(endpoint, &focused2, q.freshness, limit).await {
+                let mut seen: std::collections::HashSet<String> =
+                    hits.iter().map(|h| h.url.clone()).collect();
+                for h in extra {
+                    if seen.insert(h.url.clone()) {
+                        hits.push(h);
+                    }
+                }
+            }
+        }
+        hits.truncate(limit);
+        Ok(hits)
+    }
+}
+
+impl HackerNewsProvider {
+    async fn query_once(
+        &self,
+        endpoint: &str,
+        query: &str,
+        freshness: Freshness,
+        limit: usize,
+    ) -> Result<Vec<RawHit>> {
         let mut params = vec![
-            ("query", q.query.clone()),
+            ("query", query.to_string()),
             ("tags", "story".to_string()),
-            ("hitsPerPage", limit),
+            ("hitsPerPage", limit.to_string()),
         ];
 
-        if q.freshness != Freshness::Any {
-            let secs = match q.freshness {
+        if freshness != Freshness::Any {
+            let secs = match freshness {
                 Freshness::Day => 86_400,
                 Freshness::Week => 7 * 86_400,
                 Freshness::Month => 30 * 86_400,

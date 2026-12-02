@@ -1,4 +1,5 @@
 use crate::providers::{ProviderQuery, RawHit, SearchProvider};
+use crate::query_utils::{clean_query, extract_focused_terms, extract_proper_nouns};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use krill_core::{KrillError, Result};
@@ -62,18 +63,64 @@ impl SearchProvider for WikivoyageProvider {
             _ => "en",
         };
         let url = format!("https://{lang}.wikivoyage.org/w/api.php");
-        let limit = q.limit.clamp(1, 12).to_string();
+        let limit = q.limit.clamp(1, 12);
 
+        // Travel queries are often conversational ("qué ver en Kioto en 3 días...").
+        // Search the primary destination proper noun first so the canonical city guide
+        // (e.g. Kioto, Hakone) always ranks #1, plus cleaned query for detail matches!
+        let mut search_variants: Vec<String> = Vec::new();
+        let proper = extract_proper_nouns(&q.query);
+        if let Some(first_place) = proper.first() {
+            search_variants.push(first_place.clone());
+        }
+        let focused = extract_focused_terms(&q.query, 3).join(" ");
+        if !focused.is_empty() && !search_variants.iter().any(|v| v.eq_ignore_ascii_case(&focused)) {
+            search_variants.push(focused);
+        }
+        let cleaned = clean_query(&q.query);
+        if !cleaned.is_empty() && !search_variants.iter().any(|v| v.eq_ignore_ascii_case(&cleaned)) {
+            search_variants.push(cleaned);
+        }
+
+        let mut hits = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        for variant in search_variants.into_iter().take(2) {
+            if let Ok(batch) = self.query_once(&url, lang, &variant, limit).await {
+                for h in batch {
+                    if seen.insert(h.url.clone()) {
+                        hits.push(h);
+                    }
+                }
+            }
+            if hits.len() >= limit {
+                break;
+            }
+        }
+        hits.truncate(limit);
+        Ok(hits)
+    }
+}
+
+impl WikivoyageProvider {
+    async fn query_once(
+        &self,
+        url: &str,
+        lang: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<RawHit>> {
+        let limit_s = limit.to_string();
         let resp = self
             .client
-            .get(&url)
+            .get(url)
             .query(&[
                 ("action", "query"),
                 ("list", "search"),
                 ("format", "json"),
                 ("utf8", "1"),
-                ("srsearch", q.query.as_str()),
-                ("srlimit", limit.as_str()),
+                ("srsearch", query),
+                ("srlimit", limit_s.as_str()),
             ])
             .send()
             .await

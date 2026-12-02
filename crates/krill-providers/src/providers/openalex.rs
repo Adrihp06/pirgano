@@ -1,4 +1,5 @@
 use crate::providers::{ProviderQuery, RawHit, SearchProvider};
+use crate::query_utils::{clean_query, extract_focused_terms};
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
 use krill_core::config::OpenAlexConfig;
@@ -60,9 +61,33 @@ impl SearchProvider for OpenAlexProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
-        let per_page = q.limit.clamp(1, 15).to_string();
+        let limit = q.limit.clamp(1, 15);
+        let cleaned = clean_query(&q.query);
+        let mut hits = self.query_once(&cleaned, limit).await?;
+        if hits.len() < 3 {
+            let focused = extract_focused_terms(&q.query, 3).join(" ");
+            if !focused.is_empty() && focused != cleaned {
+                if let Ok(extra) = self.query_once(&focused, limit).await {
+                    let mut seen: std::collections::HashSet<String> =
+                        hits.iter().map(|h| h.url.clone()).collect();
+                    for h in extra {
+                        if seen.insert(h.url.clone()) {
+                            hits.push(h);
+                        }
+                    }
+                }
+            }
+        }
+        hits.truncate(limit);
+        Ok(hits)
+    }
+}
+
+impl OpenAlexProvider {
+    async fn query_once(&self, query: &str, limit: usize) -> Result<Vec<RawHit>> {
+        let per_page = limit.to_string();
         let mut params = vec![
-            ("search", q.query.as_str()),
+            ("search", query),
             ("per-page", per_page.as_str()),
             (
                 "select",

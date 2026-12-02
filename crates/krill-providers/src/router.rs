@@ -8,14 +8,18 @@ const NEWS_HINTS: &[&str] = &[
 const ACADEMIC_HINTS: &[&str] = &[
     "paper", "study", "arxiv", "pubmed", "clinical", "trial", "theorem", "meta-analysis", "doi",
     "journal", "estudio", "artículo científico", "investigación", "benchmark", "biology", "physics",
-    "medicine", "medicina", "tratamiento", "algorithm", "neural", "transformer",
+    "medicine", "medicina", "tratamiento", "algorithm", "neural", "transformer", "quantum",
+    "cuántica", "cuántico", "crispr", "genética", "genético", "terapia", "ensayo", "ensayos",
+    "clínico", "clínicos", "fusión", "fusion", "vacuna", "vaccine", "mrna", "modernbert",
+    "model2vec", "rerank", "reranking", "rag",
 ];
 
 const TECH_HINTS: &[&str] = &[
     "rust", "python", "typescript", "javascript", "linux", "docker", "kubernetes", "api", "sdk",
     "crate", "github", "compiler", "database", "sql", "postgres", "http", "mcp", "llm", "onnx",
     "cve", "bug", "error", "framework", "library", "react", "nextjs", "wasm", "agent", "agente",
-    "agentes", "protocol", "model context", "rerank", "embedding",
+    "agentes", "protocol", "model context", "rerank", "reranking", "embedding", "rmcp", "rag",
+    "modernbert", "model2vec",
 ];
 
 const TRAVEL_HINTS: &[&str] = &[
@@ -47,9 +51,9 @@ pub fn route_providers(
     let wanted: Vec<&str> = match category {
         SearchCategory::All => available.to_vec(),
         SearchCategory::General => vec!["wikipedia", "mosaic", "marginalia", "wikinews", "rss"],
-        SearchCategory::News => vec!["rss", "wikinews", "gdelt", "hackernews", "wikipedia"],
+        SearchCategory::News => vec!["rss", "gdelt", "hackernews", "wikipedia"],
         SearchCategory::Academic => vec!["openalex", "wikipedia", "mosaic", "marginalia"],
-        SearchCategory::Tech => vec!["hackernews", "github", "rss", "marginalia", "wikipedia"],
+        SearchCategory::Tech => vec!["github", "hackernews", "openalex", "rss", "marginalia", "wikipedia"],
         SearchCategory::Travel => vec!["wikivoyage", "wikipedia", "mosaic", "marginalia"],
         SearchCategory::Auto => {
             let joined = queries.join(" ").to_ascii_lowercase();
@@ -71,15 +75,15 @@ pub fn route_providers(
 
             if is_news {
                 picks.push("rss");
-                picks.push("wikinews");
                 picks.push("gdelt");
             }
             if is_academic {
                 picks.push("openalex");
             }
             if is_tech {
-                picks.push("hackernews");
                 picks.push("github");
+                picks.push("hackernews");
+                picks.push("openalex");
                 picks.push("rss");
             }
 
@@ -87,7 +91,6 @@ pub fn route_providers(
             if !is_travel && !is_news && !is_academic && !is_tech {
                 picks.push("openalex");
                 picks.push("rss");
-                picks.push("wikinews");
             }
             picks
         }

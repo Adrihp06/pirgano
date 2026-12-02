@@ -1,4 +1,5 @@
 use crate::providers::{ProviderQuery, RawHit, SearchProvider};
+use crate::query_utils::clean_query;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures::stream::{self, StreamExt};
@@ -76,25 +77,45 @@ impl SearchProvider for RssProvider {
             .flatten()
             .collect();
 
-        let terms: Vec<String> = q
-            .query
-            .to_ascii_lowercase()
+        let cleaned = clean_query(&q.query);
+        let terms: Vec<String> = fold_str(&cleaned)
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| w.len() >= 3)
             .map(String::from)
             .collect();
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Strict multi-term threshold so unrelated RSS articles never pollute niche queries.
+        let min_matches = if terms.len() >= 3 { 2 } else { 1 };
 
         let mut scored: Vec<(usize, FeedEntry)> = all_entries
             .into_iter()
             .filter_map(|entry| {
-                let hay = format!(
-                    "{} {}",
-                    entry.title.to_ascii_lowercase(),
-                    entry.summary.to_ascii_lowercase()
-                );
-                let matches = terms.iter().filter(|t| hay.contains(t.as_str())).count();
-                if matches > 0 {
-                    Some((matches, entry))
+                let title_words: std::collections::HashSet<String> = fold_str(&entry.title)
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| w.len() >= 3)
+                    .map(String::from)
+                    .collect();
+                let body_words: std::collections::HashSet<String> = fold_str(&entry.summary)
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| w.len() >= 3)
+                    .map(String::from)
+                    .collect();
+
+                let mut matched = 0usize;
+                let mut weighted = 0usize;
+                for t in &terms {
+                    let in_title = title_words.contains(t);
+                    let in_body = body_words.contains(t);
+                    if in_title || in_body {
+                        matched += 1;
+                        weighted += if in_title { 3 } else { 1 };
+                    }
+                }
+                if matched >= min_matches {
+                    Some((weighted * 10 + matched, entry))
                 } else {
                     None
                 }
@@ -114,6 +135,20 @@ impl SearchProvider for RssProvider {
             })
             .collect())
     }
+}
+
+fn fold_str(s: &str) -> String {
+    s.chars()
+        .map(|c| match c.to_lowercase().next().unwrap_or(c) {
+            'á' | 'à' | 'ä' | 'â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
 }
 
 fn parse_feed_xml(xml: &str) -> Vec<FeedEntry> {

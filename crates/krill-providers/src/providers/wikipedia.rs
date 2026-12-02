@@ -1,4 +1,5 @@
 use crate::providers::{ProviderQuery, RawHit, SearchProvider};
+use crate::query_utils::{clean_query, extract_focused_terms};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use krill_core::{KrillError, Result};
@@ -60,18 +61,48 @@ impl SearchProvider for WikipediaProvider {
             _ => "en",
         };
         let url = format!("https://{lang}.wikipedia.org/w/api.php");
-        let limit = q.limit.clamp(1, 15).to_string();
+        let limit = q.limit.clamp(1, 15);
+        let cleaned = clean_query(&q.query);
 
+        let mut hits = self.query_once(&url, lang, &cleaned, limit).await?;
+        if hits.len() < 3 {
+            let focused = extract_focused_terms(&q.query, 2).join(" ");
+            if !focused.is_empty() && focused != cleaned {
+                if let Ok(extra) = self.query_once(&url, lang, &focused, limit).await {
+                    let mut seen: std::collections::HashSet<String> =
+                        hits.iter().map(|h| h.url.clone()).collect();
+                    for h in extra {
+                        if seen.insert(h.url.clone()) {
+                            hits.push(h);
+                        }
+                    }
+                }
+            }
+        }
+        hits.truncate(limit);
+        Ok(hits)
+    }
+}
+
+impl WikipediaProvider {
+    async fn query_once(
+        &self,
+        url: &str,
+        lang: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<RawHit>> {
+        let limit_s = limit.to_string();
         let resp = self
             .client
-            .get(&url)
+            .get(url)
             .query(&[
                 ("action", "query"),
                 ("list", "search"),
                 ("format", "json"),
                 ("utf8", "1"),
-                ("srsearch", q.query.as_str()),
-                ("srlimit", limit.as_str()),
+                ("srsearch", query),
+                ("srlimit", limit_s.as_str()),
             ])
             .send()
             .await
