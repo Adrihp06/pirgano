@@ -5,8 +5,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures::stream::Stream;
 use krill_core::{
-    FetchRequest, FetchResponse, MapRequest, MapResponse, ResearchRequest, ResearchResponse,
-    SearchRequest, SearchResponse,
+    FetchRequest, FetchResponse, ImageSearchRequest, ImageSearchResponse, MapRequest, MapResponse,
+    ResearchRequest, ResearchResponse, SearchRequest, SearchResponse,
 };
 use krill_retrieval::ResearchEngine;
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
@@ -52,6 +52,7 @@ pub fn build_router(engine: ResearchEngine, enable_metrics: bool) -> Router {
         .route("/v1/research", post(api_research))
         .route("/v1/research/stream", post(api_research_stream))
         .route("/v1/map", post(api_map))
+        .route("/v1/images", post(api_images))
         .nest_service("/mcp", mcp_service)
         .layer(CompressionLayer::new())
         .layer(CorsLayer::permissive())
@@ -66,7 +67,7 @@ pub async fn serve_http(
     let app = build_router(engine, enable_metrics);
     let listener = TcpListener::bind(bind).await?;
     info!("krill HTTP + MCP Streamable HTTP server listening on http://{bind}");
-    info!("endpoints: /v1/search, /v1/fetch, /v1/research, /v1/research/stream (SSE), /v1/map, /mcp, /metrics, /health");
+    info!("endpoints: /v1/search, /v1/fetch, /v1/research, /v1/research/stream (SSE), /v1/map, /v1/images, /mcp, /metrics, /health");
     axum::serve(listener, app).await?;
     Ok(())
 }
@@ -112,6 +113,13 @@ async fn api_map(
     Json(req): Json<MapRequest>,
 ) -> Json<MapResponse> {
     Json(st.engine.fetcher().map_domain(&req).await)
+}
+
+async fn api_images(
+    State(st): State<AppState>,
+    Json(req): Json<ImageSearchRequest>,
+) -> Json<ImageSearchResponse> {
+    Json(st.engine.search_images(&req).await)
 }
 
 /// Progressive Server-Sent Events (SSE) endpoint: streams provider batches as they arrive,

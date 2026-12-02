@@ -5,12 +5,13 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use krill_core::tokens::{detect_language, estimate_tokens};
 use krill_core::url_norm::normalize_url;
 use krill_core::{
-    FetchFormat, FetchRequest, FetchResponse, FetchStatus, FetchedPage, Freshness, KrillConfig,
-    ProviderStat, RerankMode, ResearchRequest, ResearchResponse, ResearchTimings, SearchHit,
-    SearchRequest, SkippedUrl, SourceTrust,
+    FetchFormat, FetchRequest, FetchResponse, FetchStatus, FetchedPage, Freshness,
+    ImageSearchRequest, ImageSearchResponse, KrillConfig, ProviderStat, RerankMode,
+    ResearchRequest, ResearchResponse, ResearchTimings, SearchHit, SearchRequest, SkippedUrl,
+    SourceTrust,
 };
 use krill_fetch::Fetcher;
-use krill_providers::SearchEngine;
+use krill_providers::{ImageSearchEngine, SearchEngine};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
@@ -20,17 +21,24 @@ use tracing::warn;
 pub struct ResearchEngine {
     cfg: Arc<KrillConfig>,
     search: SearchEngine,
+    images: ImageSearchEngine,
     fetcher: Fetcher,
     synthesizer: Option<Arc<dyn Synthesizer>>,
 }
 
 impl ResearchEngine {
-    pub fn new(cfg: Arc<KrillConfig>, search: SearchEngine, fetcher: Fetcher) -> Self {
+    pub fn new(
+        cfg: Arc<KrillConfig>,
+        search: SearchEngine,
+        images: ImageSearchEngine,
+        fetcher: Fetcher,
+    ) -> Self {
         let synthesizer = OpenAiSynthesizer::from_config(&cfg.synthesizer)
             .map(|s| Arc::new(s) as Arc<dyn Synthesizer>);
         Self {
             cfg,
             search,
+            images,
             fetcher,
             synthesizer,
         }
@@ -38,6 +46,14 @@ impl ResearchEngine {
 
     pub fn search_engine(&self) -> &SearchEngine {
         &self.search
+    }
+
+    pub fn image_engine(&self) -> &ImageSearchEngine {
+        &self.images
+    }
+
+    pub async fn search_images(&self, req: &ImageSearchRequest) -> ImageSearchResponse {
+        self.images.search(req).await
     }
 
     pub fn fetcher(&self) -> &Fetcher {

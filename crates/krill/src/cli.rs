@@ -1,6 +1,6 @@
 use krill_core::{
-    FetchFormat, FetchRequest, Freshness, MapRequest, RerankMode, ResearchRequest, SearchCategory,
-    SearchRequest,
+    FetchFormat, FetchRequest, Freshness, ImageOrientation, ImageSearchRequest, MapRequest,
+    RerankMode, ResearchRequest, SearchCategory, SearchRequest,
 };
 use krill_retrieval::ResearchEngine;
 
@@ -38,6 +38,15 @@ pub fn parse_format(s: &str) -> FetchFormat {
     match s.to_ascii_lowercase().as_str() {
         "text" => FetchFormat::Text,
         _ => FetchFormat::Markdown,
+    }
+}
+
+pub fn parse_orientation(s: &str) -> Option<ImageOrientation> {
+    match s.to_ascii_lowercase().as_str() {
+        "landscape" => Some(ImageOrientation::Landscape),
+        "portrait" => Some(ImageOrientation::Portrait),
+        "square" => Some(ImageOrientation::Square),
+        _ => None,
     }
 }
 
@@ -163,6 +172,39 @@ pub async fn run_map_cli(engine: &ResearchEngine, req: MapRequest, json: bool) {
                 .as_deref()
                 .map(|t| format!(", \"{t}\""))
                 .unwrap_or_default()
+        );
+    }
+}
+
+pub async fn run_images_cli(engine: &ResearchEngine, req: ImageSearchRequest, json: bool) {
+    let resp = engine.search_images(&req).await;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&resp).unwrap_or_default());
+        return;
+    }
+
+    println!(
+        "# Image Results for \"{}\" ({} images, {} ms)\n",
+        resp.query, resp.total_returned, resp.latency_ms
+    );
+    for (i, img) in resp.images.iter().enumerate() {
+        let dims = match (img.width, img.height) {
+            (Some(w), Some(h)) => format!("{w}x{h}"),
+            _ => "unknown".to_string(),
+        };
+        println!("{}. **{}**", i + 1, img.title);
+        println!("   URL: {}", img.url);
+        if let Some(th) = &img.thumbnail_url {
+            println!("   Thumb: {th}");
+        }
+        println!(
+            "   Type: {} | Size: {} ({:?}) | Source: {} | License: {} (commercial_ok={})\n",
+            img.mime_type.as_deref().unwrap_or("image/*"),
+            dims,
+            img.orientation,
+            img.source,
+            img.license.code,
+            img.license.commercial_ok
         );
     }
 }

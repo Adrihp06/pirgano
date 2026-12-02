@@ -349,3 +349,126 @@ pub struct MapResponse {
     pub latency_ms: u64,
     pub source_trust: SourceTrust,
 }
+
+// ---------------------------------------------------------------------------
+// web_images (strongly typed open-licensed image search)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaType {
+    #[default]
+    Image,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageOrientation {
+    Landscape,
+    Portrait,
+    Square,
+    #[default]
+    Unknown,
+}
+
+impl ImageOrientation {
+    pub fn from_dimensions(width: Option<u32>, height: Option<u32>) -> Self {
+        match (width, height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => {
+                let ratio = w as f64 / h as f64;
+                if ratio > 1.08 {
+                    Self::Landscape
+                } else if ratio < 0.92 {
+                    Self::Portrait
+                } else {
+                    Self::Square
+                }
+            }
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ImageLicense {
+    /// Short normalized code (e.g. "cc0", "cc-by", "cc-by-sa", "cc-by-nc", "public_domain").
+    pub code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// True when the license permits commercial use (excludes NC licenses).
+    pub commercial_ok: bool,
+    /// True when crediting the creator is required.
+    pub attribution_required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creator: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attribution_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ImageSearchRequest {
+    /// Search query describing the desired image(s).
+    pub query: String,
+    /// Maximum number of deduplicated images to return (default: 10).
+    #[serde(default = "default_max_results")]
+    pub max_results: usize,
+    /// Optional orientation filter ("landscape", "portrait", "square").
+    #[serde(default)]
+    pub orientation: Option<ImageOrientation>,
+    /// Optional minimum width in pixels.
+    #[serde(default)]
+    pub min_width: Option<u32>,
+    /// Optional minimum height in pixels.
+    #[serde(default)]
+    pub min_height: Option<u32>,
+    /// Restrict results to licenses permitting commercial use (excludes CC-BY-NC / NC-ND / NC-SA).
+    #[serde(default)]
+    pub commercial_only: bool,
+    /// Optional MIME filter (e.g. ["image/jpeg", "image/png", "image/webp"]).
+    #[serde(default)]
+    pub mime_types: Vec<String>,
+    /// Optional explicit source list ("openverse", "wikimedia_commons", "nasa").
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ImageHit {
+    pub media_type: MediaType,
+    /// Direct full-resolution image URL.
+    pub url: String,
+    /// Lightweight preview/thumbnail URL if provided by the source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumbnail_url: Option<String>,
+    /// Detected or reported MIME type (e.g. "image/jpeg", "image/png", "image/webp").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aspect_ratio: Option<f64>,
+    pub orientation: ImageOrientation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub byte_size: Option<u64>,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alt: Option<String>,
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_page_url: Option<String>,
+    pub license: ImageLicense,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ImageSearchResponse {
+    pub query: String,
+    pub total_returned: usize,
+    pub images: Vec<ImageHit>,
+    pub provider_stats: Vec<ProviderStat>,
+    pub latency_ms: u64,
+    pub source_trust: SourceTrust,
+}

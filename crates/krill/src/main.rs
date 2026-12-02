@@ -5,10 +5,10 @@ mod mcp;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use krill_core::{
-    FetchRequest, KrillConfig, MapRequest, ResearchRequest, SearchRequest,
+    FetchRequest, ImageSearchRequest, KrillConfig, MapRequest, ResearchRequest, SearchRequest,
 };
 use krill_fetch::{CacheStore, Fetcher};
-use krill_providers::SearchEngine;
+use krill_providers::{ImageSearchEngine, SearchEngine};
 use krill_retrieval::ResearchEngine;
 use rmcp::ServiceExt;
 use std::path::PathBuf;
@@ -128,6 +128,29 @@ enum Command {
         json: bool,
     },
 
+    /// Search open-licensed images (Openverse, Wikimedia Commons, NASA) with typed metadata
+    Images {
+        query: String,
+        #[arg(long, default_value_t = 10)]
+        max_results: usize,
+        /// Optional orientation filter (landscape|portrait|square)
+        #[arg(long)]
+        orientation: Option<String>,
+        #[arg(long)]
+        min_width: Option<u32>,
+        #[arg(long)]
+        min_height: Option<u32>,
+        /// Only include images with licenses allowing commercial use
+        #[arg(long)]
+        commercial_only: bool,
+        #[arg(long)]
+        mime: Vec<String>,
+        #[arg(long)]
+        source: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Run Model Context Protocol (MCP) server (stdio by default, or Streamable HTTP with --http)
     Mcp {
         /// Optional bind address (e.g. 127.0.0.1:8080) to serve Streamable HTTP instead of stdio
@@ -163,8 +186,9 @@ fn build_engine(cfg: Arc<KrillConfig>) -> Result<ResearchEngine> {
     let cache_dir = cfg.resolved_cache_dir();
     let cache = CacheStore::open(&cache_dir).or_else(|_| CacheStore::open_in_memory())?;
     let fetcher = Fetcher::new(cfg.clone(), cache.clone())?;
-    let search = SearchEngine::new(cfg.clone(), cache)?;
-    Ok(ResearchEngine::new(cfg, search, fetcher))
+    let search = SearchEngine::new(cfg.clone(), cache.clone())?;
+    let images = ImageSearchEngine::new(cfg.clone(), cache)?;
+    Ok(ResearchEngine::new(cfg, search, images, fetcher))
 }
 
 #[tokio::main]
@@ -268,6 +292,29 @@ async fn main() -> Result<()> {
                 include_common_crawl: common_crawl,
             };
             cli::run_map_cli(&engine, req, json).await;
+        }
+        Command::Images {
+            query,
+            max_results,
+            orientation,
+            min_width,
+            min_height,
+            commercial_only,
+            mime,
+            source,
+            json,
+        } => {
+            let req = ImageSearchRequest {
+                query,
+                max_results,
+                orientation: orientation.as_deref().and_then(cli::parse_orientation),
+                min_width,
+                min_height,
+                commercial_only,
+                mime_types: mime,
+                sources: source,
+            };
+            cli::run_images_cli(&engine, req, json).await;
         }
         Command::Mcp { http: Some(bind) } => {
             http::serve_http(engine, &bind, cfg.server.enable_metrics).await?;

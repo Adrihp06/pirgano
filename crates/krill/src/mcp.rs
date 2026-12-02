@@ -1,6 +1,6 @@
 use krill_core::{
-    FetchRequest, FetchResponse, MapRequest, MapResponse, ResearchRequest, ResearchResponse,
-    SearchRequest, SearchResponse,
+    FetchRequest, FetchResponse, ImageSearchRequest, ImageSearchResponse, MapRequest, MapResponse,
+    ResearchRequest, ResearchResponse, SearchRequest, SearchResponse,
 };
 use krill_retrieval::ResearchEngine;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -59,6 +59,17 @@ impl KrillMcp {
     )]
     async fn web_map(&self, Parameters(req): Parameters<MapRequest>) -> Json<MapResponse> {
         Json(self.engine.fetcher().map_domain(&req).await)
+    }
+
+    #[tool(
+        name = "web_images",
+        description = "Search 100% open-licensed images (Creative Commons & Public Domain) across Openverse (800M+ images), Wikimedia Commons, and NASA. Zero API keys. Returns strongly typed image metadata (media_type, url, thumbnail_url, mime_type, width, height, aspect_ratio, orientation, license with commercial_ok & attribution)."
+    )]
+    async fn web_images(
+        &self,
+        Parameters(req): Parameters<ImageSearchRequest>,
+    ) -> Json<ImageSearchResponse> {
+        Json(self.engine.search_images(&req).await)
     }
 }
 
