@@ -23,14 +23,21 @@ cache_ttl_secs = 600
 circuit_breaker_failures = 3
 circuit_breaker_cooldown_secs = 60
 
-[providers.mosaic]
+[providers.ourrs]
+# European Open Web Index (1.4B+ web pages, 1.2B+ entities, 100 req/min free via ourrs.eu).
+# Recommended: store your key in ~/.config/krill/secrets/ourrs.key (chmod 600)
+# or export OURRS_API_KEY instead of placing secrets in config.toml.
 enabled = true
-base_url = "https://mosaic.ows.eu/service/api"
+base_url = "https://ourrs.eu"
+corpus = "owi"
+ranking = "balanced"
+latency_mode = "adaptive"
 
 [providers.marginalia]
-enabled = true
+# Disabled by default until a personal (free non-commercial) API key is configured via
+# ~/.config/krill/secrets/marginalia.key (chmod 600) or KRILL_MARGINALIA_KEY.
+enabled = false
 base_url = "https://api2.marginalia-search.com"
-api_key = "public"
 
 [providers.wikipedia]
 enabled = true

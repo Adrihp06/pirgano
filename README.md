@@ -6,7 +6,7 @@ Zero API keys. Zero search-engine scraping. Zero external containers.
 
 ## Why krill?
 
-- **100% legal & zero API keys:** Federates 11 orthogonal open sources (`OSM Photon + OSM 0.6 tags`, `Wikipedia`, `Wikivoyage`, `Wikinews`, `MOSAIC / OpenWebSearch.eu`, `Marginalia`, `GitHub`, `Hacker News`, `OpenAlex`, `GDELT`, `RSS`), typed open-licensed image search (`Openverse`, `Wikimedia Commons`, `NASA`), plus direct site mapping (`llms.txt`, `sitemap.xml`, optional Common Crawl CDX).
+- **100% legal & open:** Federates orthogonal open sources (`OURRS / European Open Web Index 1.4B+ pages`, `OSM Photon + OSM 0.6 tags`, `Wikipedia`, `Wikivoyage`, `Wikinews`, `GitHub`, `Hacker News`, `OpenAlex`, `GDELT`, `RSS`, plus optional `Marginalia` with personal free key), typed open-licensed image search (`Openverse`, `Wikimedia Commons`, `NASA`), plus direct site mapping (`llms.txt`, `sitemap.xml`, optional Common Crawl CDX).
 - **AI-first control:** Exposes `web_capabilities` (`/v1/capabilities`, `krill capabilities`) for live provider health & routing guidance, explicit `category` (`places`, `travel`, `tech`, `academic`, `news`, `general`, `auto`), `providers` / `exclude_providers`, multi-query fan-out, and structured `agent_hints` on every response.
 - **Single Rust binary (~21 MB with `static-embed`):** Pure Rust TLS (`rustls`), embedded L1 (`moka`) + L2 (`SQLite` WAL) cache with `ETag`/`304` revalidation, pure-Rust PDF extraction, and query-focused `web_fetch`.
 - **SOTA 2026 extraction & reranking:**

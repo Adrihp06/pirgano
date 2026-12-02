@@ -5,5 +5,9 @@
 *.db-shm
 *.db-wal
 .env
+.env.*
+*.key
+secrets/
+config.toml
 .DS_Store
 krill.toml

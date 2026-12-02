@@ -71,12 +71,12 @@ pub fn route_providers(
 
     let wanted: Vec<&str> = match category {
         SearchCategory::All => available.to_vec(),
-        SearchCategory::General => vec!["wikipedia", "mosaic", "marginalia", "wikinews", "rss"],
-        SearchCategory::News => vec!["rss", "gdelt", "hackernews", "wikipedia"],
-        SearchCategory::Academic => vec!["openalex", "wikipedia", "mosaic", "marginalia"],
-        SearchCategory::Tech => vec!["github", "hackernews", "openalex", "rss", "marginalia", "wikipedia"],
-        SearchCategory::Travel => vec!["wikivoyage", "osm", "wikipedia", "mosaic", "marginalia"],
-        SearchCategory::Places => vec!["osm", "wikivoyage", "wikipedia", "mosaic", "marginalia"],
+        SearchCategory::General => vec!["ourrs", "wikipedia", "marginalia", "wikinews", "rss"],
+        SearchCategory::News => vec!["rss", "gdelt", "ourrs", "hackernews", "wikipedia"],
+        SearchCategory::Academic => vec!["openalex", "ourrs", "wikipedia", "marginalia"],
+        SearchCategory::Tech => vec!["github", "hackernews", "ourrs", "openalex", "rss", "marginalia", "wikipedia"],
+        SearchCategory::Travel => vec!["ourrs", "wikivoyage", "osm", "wikipedia", "marginalia"],
+        SearchCategory::Places => vec!["ourrs", "osm", "wikivoyage", "wikipedia", "marginalia"],
         SearchCategory::Auto => {
             let joined = queries.join(" ").to_ascii_lowercase();
             let mut picks: Vec<&str> = Vec::new();
@@ -88,15 +88,15 @@ pub fn route_providers(
             let is_academic = ACADEMIC_HINTS.iter().any(|h| joined.contains(h));
             let is_tech = TECH_HINTS.iter().any(|h| joined.contains(h));
 
+            // Always include the open web index (OURRS) + encyclopedic backbone when available
+            picks.push("ourrs");
             if is_place {
                 picks.push("osm");
             }
             if is_travel || is_place {
                 picks.push("wikivoyage");
             }
-            // Always include strong general encyclopedic + open web backbone
             picks.push("wikipedia");
-            picks.push("mosaic");
             picks.push("marginalia");
 
             if is_news && !is_place {
@@ -141,7 +141,7 @@ mod tests {
     #[test]
     fn routes_news_and_academic_appropriately() {
         let avail = [
-            "mosaic", "marginalia", "wikipedia", "wikivoyage", "osm", "gdelt", "rss", "openalex",
+            "ourrs", "marginalia", "wikipedia", "wikivoyage", "osm", "gdelt", "rss", "openalex",
             "hackernews",
         ];
         let news = route_providers(

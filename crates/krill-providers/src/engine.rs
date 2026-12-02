@@ -3,14 +3,14 @@ use crate::providers::gdelt::GdeltProvider;
 use crate::providers::github::GitHubProvider;
 use crate::providers::hackernews::HackerNewsProvider;
 use crate::providers::marginalia::MarginaliaProvider;
-use crate::providers::mosaic::MosaicProvider;
 use crate::providers::openalex::OpenAlexProvider;
 use crate::providers::osm::OsmNominatimProvider;
+use crate::providers::ourrs::OurrsProvider;
 use crate::providers::rss::RssProvider;
 use crate::providers::wikinews::WikinewsProvider;
 use crate::providers::wikipedia::WikipediaProvider;
 use crate::providers::wikivoyage::WikivoyageProvider;
-use crate::providers::{ProviderQuery, RawHit, SearchProvider};
+use crate::providers::{ProviderQuery, RawHit, SearchProvider, strip_search_operators};
 use crate::router::route_providers;
 use futures::stream::{FuturesUnordered, StreamExt};
 use krill_core::tokens::detect_language;
@@ -46,19 +46,21 @@ pub struct StreamedBatch {
 impl SearchEngine {
     pub fn new(cfg: Arc<KrillConfig>, cache: CacheStore) -> Result<Self> {
         let client = Client::builder()
-            .timeout(Duration::from_millis(cfg.search.provider_timeout_ms + 1_500))
+            .timeout(Duration::from_millis(
+                cfg.search.provider_timeout_ms.max(4_000) + 1_500,
+            ))
             .user_agent(&cfg.general.user_agent)
             .build()
             .map_err(|e| KrillError::Http(format!("provider http client: {e}")))?;
 
         let mut providers: Vec<Arc<dyn SearchProvider>> = Vec::new();
-        if cfg.providers.mosaic.enabled {
-            providers.push(Arc::new(MosaicProvider::new(
+        if cfg.providers.ourrs.enabled && cfg.providers.ourrs.has_api_key() {
+            providers.push(Arc::new(OurrsProvider::new(
                 client.clone(),
-                cfg.providers.mosaic.clone(),
+                cfg.providers.ourrs.clone(),
             )));
         }
-        if cfg.providers.marginalia.enabled {
+        if cfg.providers.marginalia.enabled && cfg.providers.marginalia.has_personal_key() {
             providers.push(Arc::new(MarginaliaProvider::new(
                 client.clone(),
                 cfg.providers.marginalia.clone(),
@@ -131,8 +133,8 @@ impl SearchEngine {
                     "hackernews" => "Live tech, AI, and engineering discussions",
                     "rss" => "Curated real-time news, science, and AI blog feeds (Euronews, BBC, El Pais, Guardian, Nature, MIT AI, HF Blog)",
                     "gdelt" => "Global real-time news index",
-                    "mosaic" => "OpenWebSearch.eu open web index",
-                    "marginalia" => "Independent non-commercial text web & technical blogs",
+                    "ourrs" => "European Open Web Index (1.4B+ web pages, 1.2B+ entities, 33.6M+ sites via /api/public/v1/search & /places). Native syntax: \"exact phrase\", +required (extra unmatched words are dropped unless prefixed with +), -excluded, title:value, host:domain.tld (unknown fields return 0 hits), singular != plural.",
+                    "marginalia" => "Independent non-commercial text web & technical blogs (requires personal free API key)",
                     "wikinews" => "Open multilingual news archive",
                     _ => "Open search provider",
                 };
@@ -163,7 +165,7 @@ impl SearchEngine {
             ],
             rerank_modes: vec!["fast".into(), "balanced".into(), "precision".into(), "auto".into()],
             providers,
-            agent_guidance: "AI-first usage: set `category` explicitly (e.g. 'places' for local POIs/businesses, 'travel' for cities, 'tech' for dev/AI, 'academic' for papers, 'news' for current events), pass 2-3 short focused sub-queries in `queries[]` without redundant country suffixes, use `exclude_providers` to avoid off-vertical noise, and chain `web_fetch(query=...)` or `web_map` on discovered official URLs.".to_string(),
+            agent_guidance: "AI-first usage: (1) Set `category` explicitly ('places', 'travel', 'tech', 'academic', 'news', 'general'). (2) Pass 2-3 short focused sub-queries in `queries[]` without redundant country suffixes. (3) OURRS Search Guide rules (when `ourrs` is active): wrap multi-word entity names in \"exact phrase\", prefix mandatory keywords with +word (unmatched extra words are silently dropped unless prefixed with +), exclude noise with -word, remember singular != plural, and only use supported `title:` or `host:` field prefixes (unknown fields return 0 results). (4) Chain `web_fetch(query=...)` or `web_map` on discovered official URLs.".to_string(),
         }
     }
 
@@ -301,6 +303,7 @@ impl SearchEngine {
         let queries_owned = queries.to_vec();
         let lang_owned = lang.to_string();
         let freshness = req.freshness;
+        let category = req.category;
         let per_limit = req.max_results.clamp(5, 15);
         let selected_clone = selected.clone();
 
@@ -314,10 +317,18 @@ impl SearchEngine {
                 for q_str in &queries_owned {
                     let provider = provider.clone();
                     let breaker = breaker.clone();
+                    // Preserve OURRS native search operators ("...", +word, -word, title:, host:)
+                    // for `ourrs`, while stripping them to clean text for OSM/MediaWiki/etc.
+                    let effective_query = if provider.name() == "ourrs" {
+                        q_str.clone()
+                    } else {
+                        strip_search_operators(q_str)
+                    };
                     let pq = ProviderQuery {
-                        query: q_str.clone(),
+                        query: effective_query,
                         lang: lang_owned.clone(),
                         freshness,
+                        category,
                         limit: per_limit,
                     };
                     futs.push(async move {
@@ -337,8 +348,13 @@ impl SearchEngine {
                             };
                         }
 
+                        let effective_timeout_ms = if name == "ourrs" {
+                            timeout_ms.max(3_500)
+                        } else {
+                            timeout_ms
+                        };
                         let res = tokio::time::timeout(
-                            Duration::from_millis(timeout_ms),
+                            Duration::from_millis(effective_timeout_ms),
                             provider.search(&pq),
                         )
                         .await;

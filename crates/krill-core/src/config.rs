@@ -83,7 +83,7 @@ impl Default for SearchConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct ProvidersConfig {
-    pub mosaic: MosaicConfig,
+    pub ourrs: OurrsConfig,
     pub marginalia: MarginaliaConfig,
     pub wikipedia: SimpleProviderConfig,
     pub wikivoyage: SimpleProviderConfig,
@@ -96,36 +96,94 @@ pub struct ProvidersConfig {
     pub rss: RssProviderConfig,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct MosaicConfig {
+pub struct OurrsConfig {
     pub enabled: bool,
     pub base_url: String,
-    pub search_index: Option<String>,
+    #[serde(skip_serializing)]
+    pub api_key: Option<String>,
+    pub corpus: String,
+    pub ranking: String,
+    pub latency_mode: String,
 }
 
-impl Default for MosaicConfig {
+impl std::fmt::Debug for OurrsConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OurrsConfig")
+            .field("enabled", &self.enabled)
+            .field("base_url", &self.base_url)
+            .field(
+                "api_key",
+                &self.api_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("corpus", &self.corpus)
+            .field("ranking", &self.ranking)
+            .field("latency_mode", &self.latency_mode)
+            .finish()
+    }
+}
+
+impl OurrsConfig {
+    pub fn has_api_key(&self) -> bool {
+        self.api_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty())
+    }
+}
+
+impl Default for OurrsConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            base_url: "https://mosaic.ows.eu/service/api".to_string(),
-            search_index: None,
+            base_url: "https://ourrs.eu".to_string(),
+            api_key: None,
+            corpus: "owi".to_string(),
+            ranking: "balanced".to_string(),
+            latency_mode: "adaptive".to_string(),
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MarginaliaConfig {
     pub enabled: bool,
     pub base_url: String,
+    #[serde(skip_serializing)]
     pub api_key: String,
+}
+
+impl std::fmt::Debug for MarginaliaConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MarginaliaConfig")
+            .field("enabled", &self.enabled)
+            .field("base_url", &self.base_url)
+            .field(
+                "api_key",
+                &if self.api_key.is_empty() || self.api_key == "public" {
+                    self.api_key.as_str()
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .finish()
+    }
+}
+
+impl MarginaliaConfig {
+    pub fn has_personal_key(&self) -> bool {
+        let k = self.api_key.trim();
+        !k.is_empty() && !k.eq_ignore_ascii_case("public")
+    }
 }
 
 impl Default for MarginaliaConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            // Disabled by default until a personal (free non-commercial) API key is provided,
+            // because the shared "public" key is persistently rate-limited (429 QPM).
+            enabled: false,
             base_url: "https://api2.marginalia-search.com".to_string(),
             api_key: "public".to_string(),
         }
@@ -273,14 +331,40 @@ impl KrillConfig {
         if let Ok(cache_dir) = std::env::var("KRILL_CACHE_DIR") {
             cfg.general.cache_dir = Some(PathBuf::from(cache_dir));
         }
-        if let Ok(mosaic_url) = std::env::var("KRILL_MOSAIC_URL") {
-            cfg.providers.mosaic.base_url = mosaic_url;
+
+        // Load OURRS key from env var or secure 0600 file (~/.config/krill/secrets/ourrs.key)
+        if let Ok(ourrs_url) = std::env::var("KRILL_OURRS_URL") {
+            cfg.providers.ourrs.base_url = ourrs_url;
         }
-        if let Ok(marg_key) = std::env::var("KRILL_MARGINALIA_KEY") {
+        if let Some(ourrs_key) = std::env::var("OURRS_API_KEY")
+            .ok()
+            .or_else(|| std::env::var("KRILL_OURRS_API_KEY").ok())
+            .or_else(|| read_secret_file("ourrs.key"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            cfg.providers.ourrs.api_key = Some(ourrs_key);
+        }
+
+        // Load Marginalia personal key from env var or secure 0600 file
+        if let Some(marg_key) = std::env::var("KRILL_MARGINALIA_KEY")
+            .ok()
+            .or_else(|| std::env::var("MARGINALIA_API_KEY").ok())
+            .or_else(|| read_secret_file("marginalia.key"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
             cfg.providers.marginalia.api_key = marg_key;
+            if cfg.providers.marginalia.has_personal_key() {
+                cfg.providers.marginalia.enabled = true;
+            }
         }
 
         Ok(cfg)
+    }
+
+    pub fn secrets_dir() -> Option<PathBuf> {
+        ProjectDirs::from("dev", "krill", "krill").map(|d| d.config_dir().join("secrets"))
     }
 
     pub fn resolved_cache_dir(&self) -> PathBuf {
@@ -291,4 +375,9 @@ impl KrillConfig {
             .map(|d| d.cache_dir().to_path_buf())
             .unwrap_or_else(|| std::env::temp_dir().join("krill-cache"))
     }
+}
+
+fn read_secret_file(filename: &str) -> Option<String> {
+    let path = KrillConfig::secrets_dir()?.join(filename);
+    std::fs::read_to_string(path).ok()
 }

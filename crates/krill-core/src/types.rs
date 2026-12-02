@@ -78,12 +78,15 @@ pub enum SourceTrust {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SearchRequest {
     /// One or more short, focused search queries executed in parallel and fused via RRF.
-    /// Tip for AI agents: send 2-3 concise sub-queries (e.g. ["Hola Coffee Madrid", "Hola Coffee"])
+    /// Tip for AI agents: send 2-3 concise sub-queries (e.g. ["\"Hola Coffee\" +Madrid", "Hola Coffee Madrid"])
     /// rather than one long sentence with redundant country names.
+    /// OURRS (Open Web Index) syntax supported directly: `"exact phrase"`, `+required` (extra words that match
+    /// nothing are dropped unless prefixed with `+`), `-excluded`, `title:value`, `host:domain.tld` (never invent
+    /// unknown `field:` prefixes — they return 0 hits), and note singular != plural.
     pub queries: Vec<String>,
-    /// Target vertical: "places" (local POIs/businesses via OSM+Wikivoyage+Wikipedia, excludes academic/RSS),
-    /// "travel" (city guides + OSM), "tech" (GitHub+HN+OpenAlex), "academic" (OpenAlex+Wikipedia),
-    /// "news" (RSS+GDELT+HN), "general", "all", or "auto".
+    /// Target vertical: "places" (local POIs/businesses via OURRS web+places + OSM Photon + Wikivoyage + Wikipedia,
+    /// excludes academic/RSS), "travel" (city guides + OSM + OURRS), "tech" (GitHub+HN+OpenAlex+OURRS),
+    /// "academic" (OpenAlex+Wikipedia+OURRS), "news" (RSS+GDELT+HN+OURRS), "general", "all", or "auto".
     #[serde(default)]
     pub category: SearchCategory,
     /// Optional ISO 639-1 language code (e.g. "es", "en", "it", "ca"). Auto-detected if omitted.

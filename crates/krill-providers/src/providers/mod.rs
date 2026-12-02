@@ -2,9 +2,9 @@ pub mod gdelt;
 pub mod github;
 pub mod hackernews;
 pub mod marginalia;
-pub mod mosaic;
 pub mod openalex;
 pub mod osm;
+pub mod ourrs;
 pub mod rss;
 pub mod wikinews;
 pub mod wikipedia;
@@ -12,14 +12,35 @@ pub mod wikivoyage;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use krill_core::{Freshness, Result};
+use krill_core::{Freshness, Result, SearchCategory};
 
 #[derive(Debug, Clone)]
 pub struct ProviderQuery {
     pub query: String,
     pub lang: String,
     pub freshness: Freshness,
+    pub category: SearchCategory,
     pub limit: usize,
+}
+
+/// Strip OURRS-style search operators (`"`, leading `+`/`-`, `title:`, `host:`) for
+/// providers that expect plain entity/text strings (e.g. OSM Photon, MediaWiki).
+pub fn strip_search_operators(raw: &str) -> String {
+    raw.split_whitespace()
+        .filter(|tok| !tok.starts_with('-'))
+        .filter_map(|tok| {
+            let t = tok.trim_matches('"').trim_start_matches('+');
+            if let Some((_, val)) = t.split_once(':') {
+                let prefix = t.split(':').next().unwrap_or("");
+                if matches!(prefix.to_ascii_lowercase().as_str(), "title" | "host") {
+                    let v = val.trim_matches('"');
+                    return (!v.is_empty()).then(|| v.to_string());
+                }
+            }
+            (!t.is_empty()).then(|| t.to_string())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[derive(Debug, Clone)]
