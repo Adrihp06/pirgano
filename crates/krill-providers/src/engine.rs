@@ -308,6 +308,20 @@ impl SearchEngine {
                             }
                             Ok(Err(e)) => {
                                 let msg = e.to_string();
+                                if msg.contains("paced:") {
+                                    metrics::counter!("krill_provider_requests_total", "provider" => name, "status" => "paced").increment(1);
+                                    return RawBatch {
+                                        provider: name.to_string(),
+                                        raw_hits: Vec::new(),
+                                        stat: ProviderStat {
+                                            provider: name.to_string(),
+                                            status: "paced".to_string(),
+                                            hits: 0,
+                                            latency_ms: elapsed,
+                                            error: None,
+                                        },
+                                    };
+                                }
                                 if msg.contains("rate_limited") {
                                     breaker.trip_immediately(name);
                                 } else {

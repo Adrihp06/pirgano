@@ -60,7 +60,12 @@ impl SearchProvider for MarginaliaProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
-        self.limiter.until_ready().await;
+        if self.limiter.check().is_err() {
+            return Err(KrillError::Provider {
+                provider: "marginalia".into(),
+                message: "paced: skipped non-blocking to preserve latency".into(),
+            });
+        }
         let base = self.cfg.base_url.trim_end_matches('/');
         let url = format!("{base}/search");
         let resp = self

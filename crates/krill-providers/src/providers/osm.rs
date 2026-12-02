@@ -61,7 +61,12 @@ impl SearchProvider for OsmNominatimProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
-        self.limiter.until_ready().await;
+        if self.limiter.check().is_err() {
+            return Err(KrillError::Provider {
+                provider: "osm".into(),
+                message: "paced: skipped non-blocking to preserve latency".into(),
+            });
+        }
 
         let limit = q.limit.clamp(1, 8).to_string();
         let resp = self
