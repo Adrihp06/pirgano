@@ -94,26 +94,57 @@ pub fn route_providers(
                 "wikipedia",
                 "lemmy",
                 "bluesky",
+                "mastodon",
                 "archive_org",
+                "openlibrary",
                 "marginalia",
                 "wikinews",
                 "rss",
             ]
         }
-        SearchCategory::News => vec!["rss", "gdelt", "bluesky", "ourrs", "hackernews", "lemmy", "wikipedia"],
-        SearchCategory::Academic => vec!["openalex", "archive_org", "ourrs", "wikidata", "wikipedia", "marginalia"],
+        SearchCategory::News => vec![
+            "rss",
+            "bluesky",
+            "mastodon",
+            "hackernews",
+            "lobsters",
+            "ourrs",
+            "lemmy",
+            "gdelt",
+            "wikipedia",
+        ],
+        SearchCategory::Academic => vec![
+            "openalex",
+            "arxiv",
+            "crossref",
+            "huggingface",
+            "ietf",
+            "openlibrary",
+            "archive_org",
+            "ourrs",
+            "wikidata",
+            "wikipedia",
+            "marginalia",
+        ],
         SearchCategory::Tech => {
             let mut p = vec![
                 "github",
                 "hackernews",
+                "lobsters",
+                "packages",
+                "osv",
+                "ietf",
+                "huggingface",
                 "stackexchange",
                 "discourse",
                 "devto",
                 "lemmy",
                 "bluesky",
+                "mastodon",
                 "ourrs",
                 "ourrs_conversations",
                 "openalex",
+                "arxiv",
                 "rss",
                 "marginalia",
                 "wikipedia",
@@ -134,6 +165,7 @@ pub fn route_providers(
             "discourse",
             "ourrs_conversations",
             "archive_org",
+            "openlibrary",
             "japan_search",
             "hotpepper",
             "wikipedia",
@@ -189,24 +221,37 @@ pub fn route_providers(
             }
             if is_news && !is_place {
                 picks.push("rss");
+                picks.push("mastodon");
+                picks.push("lobsters");
                 picks.push("gdelt");
             }
             if is_academic && !is_place {
                 picks.push("openalex");
+                picks.push("arxiv");
+                picks.push("crossref");
+                picks.push("huggingface");
                 picks.push("archive_org");
             }
             if is_tech && !is_place {
                 picks.push("github");
                 picks.push("hackernews");
+                picks.push("lobsters");
+                picks.push("packages");
+                picks.push("osv");
+                picks.push("ietf");
+                picks.push("huggingface");
                 picks.push("devto");
+                picks.push("mastodon");
                 picks.push("openalex");
+                picks.push("arxiv");
                 picks.push("rss");
             }
 
-            // If no specialized signal triggered, include openalex + archive_org + lemmy + rss for breadth
+            // If no specialized signal triggered, include openalex + archive_org + openlibrary + lemmy + rss for breadth
             if !is_place && !is_travel && !is_news && !is_academic && !is_tech {
                 picks.push("lemmy");
                 picks.push("archive_org");
+                picks.push("openlibrary");
                 picks.push("openalex");
                 picks.push("rss");
             }
@@ -228,11 +273,20 @@ pub fn route_providers(
         "github",
         "gdelt",
         "openalex",
+        "arxiv",
+        "crossref",
+        "huggingface",
+        "ietf",
+        "osv",
+        "packages",
+        "openlibrary",
         "hackernews",
+        "lobsters",
         "rss",
         "lemmy",
         "discourse",
         "bluesky",
+        "mastodon",
         "devto",
         "archive_org",
         "japan_search",

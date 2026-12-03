@@ -109,8 +109,34 @@ pub struct ProvidersConfig {
     pub archive_org: SimpleProviderConfig,
     pub japan_search: SimpleProviderConfig,
     pub hotpepper: HotPepperConfig,
+    pub lobsters: SimpleProviderConfig,
+    pub mastodon: MastodonConfig,
+    pub ietf: SimpleProviderConfig,
+    pub huggingface: SimpleProviderConfig,
+    pub osv: SimpleProviderConfig,
+    pub packages: SimpleProviderConfig,
+    pub arxiv: SimpleProviderConfig,
+    pub crossref: SimpleProviderConfig,
+    pub openlibrary: SimpleProviderConfig,
     /// Declarative local or remote HTTP plugin providers (e.g. DuckDB Plane 1 / WDC / HES).
     pub http_plugins: Vec<HttpPluginConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MastodonConfig {
+    pub enabled: bool,
+    /// Public Mastodon instances supporting unauthenticated `/api/v1/timelines/tag/{tag}`.
+    pub instances: Vec<String>,
+}
+
+impl Default for MastodonConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            instances: vec!["https://mastodon.social".to_string()],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -410,19 +436,35 @@ impl Default for RssProviderConfig {
         Self {
             enabled: true,
             feeds: vec![
-                "https://es.euronews.com/rss".to_string(),
-                "https://www.euronews.com/rss".to_string(),
+                // World & European Press (EN)
                 "https://feeds.bbci.co.uk/news/world/rss.xml".to_string(),
-                "https://feeds.bbci.co.uk/mundo/rss.xml".to_string(),
-                "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/portada".to_string(),
+                "https://feeds.bbci.co.uk/news/technology/rss.xml".to_string(),
                 "https://www.theguardian.com/world/rss".to_string(),
+                "https://www.theguardian.com/uk/technology/rss".to_string(),
+                "https://www.euronews.com/rss".to_string(),
+                "https://www.france24.com/en/rss".to_string(),
+                "https://rss.dw.com/rdf/rss-en-all".to_string(),
+                // Spanish Press & Science (ES)
+                "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/portada".to_string(),
+                "https://www.eldiario.es/rss/".to_string(),
+                "https://api2.rtve.es/rss/temas_noticias.xml".to_string(),
+                "https://es.euronews.com/rss".to_string(),
+                "https://feeds.bbci.co.uk/mundo/rss.xml".to_string(),
+                "https://rss.dw.com/rdf/rss-sp-all".to_string(),
+                "https://www.agenciasinc.es/feed/noticias".to_string(),
+                "https://www.xataka.com/feedburner.xml".to_string(),
+                // Tech, AI & Science
                 "https://feeds.arstechnica.com/arstechnica/index".to_string(),
                 "https://news.mit.edu/rss/topic/artificial-intelligence2".to_string(),
                 "https://huggingface.co/blog/feed.xml".to_string(),
                 "https://www.sciencedaily.com/rss/all.xml".to_string(),
                 "https://www.nature.com/nature.rss".to_string(),
+                // Security & Cryptography
                 "https://www.schneier.com/feed/atom/".to_string(),
                 "https://feeds.feedburner.com/TheHackersNews".to_string(),
+                "https://www.bleepingcomputer.com/feed/".to_string(),
+                "https://krebsonsecurity.com/feed/".to_string(),
+                "https://www.cisa.gov/cybersecurity-advisories/all.xml".to_string(),
                 "https://lobste.rs/rss".to_string(),
             ],
             cache_ttl_secs: 900,

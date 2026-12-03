@@ -120,6 +120,7 @@ impl ResearchEngine {
                 js_fallback: true,
                 force_refresh: false,
                 ignore_robots: false,
+                extract_schema: Vec::new(),
             };
             let fetched = self.fetcher.fetch_many(&fetch_req).await;
             resp.fetched_pages = fetched.pages;
@@ -259,6 +260,11 @@ impl ResearchEngine {
                 near: req.near,
                 fetch_top: 0,
                 follow_place_links: false,
+                max_per_domain: req.max_per_domain,
+                min_entity_match: req.min_entity_match,
+                require_dated: req.require_dated,
+                output_format: krill_core::OutputFormat::Json,
+                verbosity: krill_core::OutputVerbosity::Standard,
             };
 
             let (mut batch_rx, lang, q_norm) = self.search.search_streaming(&search_req);
@@ -402,6 +408,9 @@ impl ResearchEngine {
 
         // If user passed explicit URLs only, allow more chunks from those domains
         let mut r_cfg = self.cfg.retrieval.clone();
+        if let Some(cap) = req.max_per_domain.filter(|&c| c > 0) {
+            r_cfg.max_chunks_per_domain = cap;
+        }
         if !parsed_input.explicit_urls.is_empty() && parsed_input.search_queries.is_empty() {
             r_cfg.max_chunks_per_domain = 64;
         }
@@ -438,6 +447,12 @@ impl ResearchEngine {
 
         metrics::histogram!("krill_research_total_ms").record(total_ms as f64);
 
+        let formatted = krill_core::format_research_chunks(&outcome.chunks, req.output_format);
+        if req.verbosity == krill_core::OutputVerbosity::Minimal {
+            provider_stats.clear();
+            skipped_urls.clear();
+        }
+
         ResearchResponse {
             queries,
             detected_lang,
@@ -447,6 +462,7 @@ impl ResearchEngine {
             answer,
             skipped_urls,
             provider_stats,
+            formatted,
             timings_ms: ResearchTimings {
                 search_ms,
                 fetch_ms,

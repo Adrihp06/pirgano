@@ -302,6 +302,7 @@ mod tests {
             opening_hours_hints: vec![],
             subpages_fetched: vec![],
             render_engine: None,
+            structured_data: vec![],
             error: None,
             source_trust: SourceTrust::UntrustedWeb,
         };

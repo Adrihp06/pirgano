@@ -150,6 +150,11 @@ async fn api_research_stream(
             near: req.near,
             fetch_top: 0,
             follow_place_links: false,
+            max_per_domain: req.max_per_domain,
+            min_entity_match: req.min_entity_match,
+            require_dated: req.require_dated,
+            output_format: krill_core::OutputFormat::Json,
+            verbosity: krill_core::OutputVerbosity::Standard,
         };
 
         let (mut batch_rx, _, _) = engine.search_engine().search_streaming(&search_req);

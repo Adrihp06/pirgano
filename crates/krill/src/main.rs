@@ -277,6 +277,11 @@ async fn main() -> Result<()> {
                 near,
                 fetch_top,
                 follow_place_links,
+                max_per_domain: None,
+                min_entity_match: None,
+                require_dated: false,
+                output_format: krill_core::OutputFormat::Json,
+                verbosity: krill_core::OutputVerbosity::Standard,
             };
             cli::run_search_cli(&engine, req, json).await;
         }
@@ -306,6 +311,7 @@ async fn main() -> Result<()> {
                 js_fallback: true,
                 force_refresh,
                 ignore_robots,
+                extract_schema: Vec::new(),
             };
             cli::run_fetch_cli(&engine, req, json).await;
         }
@@ -349,6 +355,11 @@ async fn main() -> Result<()> {
                 providers: provider,
                 exclude_providers: exclude_provider,
                 near,
+                max_per_domain: None,
+                min_entity_match: None,
+                require_dated: false,
+                output_format: krill_core::OutputFormat::Json,
+                verbosity: krill_core::OutputVerbosity::Standard,
             };
             cli::run_research_cli(&engine, req, json).await;
         }

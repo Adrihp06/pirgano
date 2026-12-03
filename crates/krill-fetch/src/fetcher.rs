@@ -1,6 +1,7 @@
 use crate::cache::CacheStore;
 use crate::extract::{
-    extract_html_full, extract_pdf_bytes, extract_plain_or_json, rank_place_subpage_links,
+    extract_html_full, extract_jsonld_by_schema, extract_pdf_bytes, extract_plain_or_json,
+    rank_place_subpage_links,
 };
 use crate::robots::{RobotsCache, RobotsRules};
 use crate::ssrf::SsrfGuard;
@@ -50,6 +51,7 @@ pub struct FetchOptions {
     pub js_fallback: bool,
     pub force_refresh: bool,
     pub ignore_robots: bool,
+    pub extract_schema: Vec<String>,
 }
 
 impl Default for FetchOptions {
@@ -64,6 +66,7 @@ impl Default for FetchOptions {
             js_fallback: true,
             force_refresh: false,
             ignore_robots: false,
+            extract_schema: Vec::new(),
         }
     }
 }
@@ -102,6 +105,7 @@ impl Fetcher {
             js_fallback: req.js_fallback,
             force_refresh: req.force_refresh,
             ignore_robots: req.ignore_robots,
+            extract_schema: req.extract_schema.clone(),
         };
         let pages = stream::iter(req.urls.clone())
             .map(|url| {
@@ -137,6 +141,7 @@ impl Fetcher {
             js_fallback: true,
             force_refresh,
             ignore_robots: false,
+            extract_schema: Vec::new(),
         };
         self.fetch_one_with_options(raw_url, &opts).await
     }
@@ -154,9 +159,10 @@ impl Fetcher {
         let canonical = normalize_url(raw_url).unwrap_or_else(|| raw_url.to_string());
         let domain = extract_domain(&canonical);
         let has_selector = opts.selector.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let has_schema = !opts.extract_schema.is_empty();
 
-        // 1. Check L1/L2 cache (skip cache hit when custom CSS selector or 1-hop place crawl requested)
-        let cached_entry = if has_selector || opts.follow_place_links {
+        // 1. Check L1/L2 cache (skip cache hit when custom CSS selector, schema extraction, or 1-hop place crawl requested)
+        let cached_entry = if has_selector || opts.follow_place_links || has_schema {
             None
         } else {
             self.cache.get_page(&canonical).await
@@ -268,6 +274,7 @@ impl Fetcher {
                                     opening_hours_hints: extracted.opening_hours_hints,
                                     subpages_fetched: Vec::new(),
                                     render_engine: Some("http".to_string()),
+                                    structured_data: Vec::new(),
                                     error: None,
                                     source_trust: SourceTrust::UntrustedWeb,
                                 };
@@ -377,6 +384,7 @@ impl Fetcher {
                         opening_hours_hints: Vec::new(),
                         subpages_fetched: Vec::new(),
                         render_engine: Some("http".to_string()),
+                        structured_data: Vec::new(),
                         error: Some(format!("HTTP {status_code}")),
                         source_trust: SourceTrust::UntrustedWeb,
                     };
@@ -445,6 +453,15 @@ impl Fetcher {
                     }
                 }
 
+                let structured_data = if has_schema {
+                    html_for_subpages
+                        .as_deref()
+                        .map(|h| extract_jsonld_by_schema(h, &opts.extract_schema))
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+
                 let mut page = FetchedPage {
                     url: raw_url.to_string(),
                     final_url: final_url.clone(),
@@ -466,6 +483,7 @@ impl Fetcher {
                     opening_hours_hints: extracted.opening_hours_hints,
                     subpages_fetched: Vec::new(),
                     render_engine: Some(render_engine),
+                    structured_data,
                     error: None,
                     source_trust: SourceTrust::UntrustedWeb,
                 };
@@ -482,7 +500,11 @@ impl Fetcher {
                     }
                 }
 
-                if page.status == FetchStatus::Ok && !has_selector && !opts.follow_place_links {
+                if page.status == FetchStatus::Ok
+                    && !has_selector
+                    && !opts.follow_place_links
+                    && !has_schema
+                {
                     self.cache
                         .put_page(
                             &canonical,
@@ -643,6 +665,7 @@ impl Fetcher {
             opening_hours_hints: Vec::new(),
             subpages_fetched: Vec::new(),
             render_engine: Some("wikipedia_api".to_string()),
+            structured_data: Vec::new(),
             error: None,
             source_trust: SourceTrust::UntrustedWeb,
         })
@@ -713,6 +736,7 @@ impl Fetcher {
             js_fallback: opts.js_fallback,
             force_refresh: opts.force_refresh,
             ignore_robots: opts.ignore_robots,
+            extract_schema: Vec::new(),
         };
 
         let sub_pages: Vec<FetchedPage> = stream::iter(sub_urls)
@@ -1096,6 +1120,7 @@ fn error_page(
         opening_hours_hints: Vec::new(),
         subpages_fetched: Vec::new(),
         render_engine: None,
+        structured_data: Vec::new(),
         error: Some(msg.to_string()),
         source_trust: SourceTrust::UntrustedWeb,
     }

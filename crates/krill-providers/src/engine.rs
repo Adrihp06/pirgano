@@ -1,6 +1,8 @@
 use crate::circuit::CircuitBreaker;
 use crate::providers::archive_org::ArchiveOrgProvider;
+use crate::providers::arxiv::ArxivProvider;
 use crate::providers::bluesky::BlueskyProvider;
+use crate::providers::crossref::CrossrefProvider;
 use crate::providers::devto::DevToProvider;
 use crate::providers::discourse::DiscourseProvider;
 use crate::providers::gdelt::GdeltProvider;
@@ -8,13 +10,20 @@ use crate::providers::github::GitHubProvider;
 use crate::providers::hackernews::HackerNewsProvider;
 use crate::providers::hotpepper::HotPepperProvider;
 use crate::providers::http_plugin::HttpPluginProvider;
+use crate::providers::huggingface::HuggingFaceProvider;
+use crate::providers::ietf::IetfProvider;
 use crate::providers::japan_search::JapanSearchProvider;
 use crate::providers::lemmy::LemmyProvider;
+use crate::providers::lobsters::LobstersProvider;
 use crate::providers::marginalia::MarginaliaProvider;
+use crate::providers::mastodon::MastodonProvider;
 use crate::providers::mdn::MdnProvider;
 use crate::providers::openalex::OpenAlexProvider;
+use crate::providers::openlibrary::OpenLibraryProvider;
 use crate::providers::osm::OsmNominatimProvider;
+use crate::providers::osv::OsvProvider;
 use crate::providers::ourrs::{OurrsConversationsProvider, OurrsProvider, new_shared_ourrs_limiter};
+use crate::providers::packages::PackagesProvider;
 use crate::providers::rss::RssProvider;
 use crate::providers::stackexchange::StackExchangeProvider;
 use crate::providers::wikidata::WikidataProvider;
@@ -163,6 +172,39 @@ impl SearchEngine {
                 cfg.providers.hotpepper.clone(),
             )));
         }
+        if cfg.providers.lobsters.enabled {
+            providers.push(Arc::new(LobstersProvider::new(client.clone(), cache.clone())));
+        }
+        if cfg.providers.mastodon.enabled {
+            providers.push(Arc::new(MastodonProvider::new(
+                client.clone(),
+                cfg.providers.mastodon.clone(),
+            )));
+        }
+        if cfg.providers.ietf.enabled {
+            providers.push(Arc::new(IetfProvider::new(client.clone())));
+        }
+        if cfg.providers.huggingface.enabled {
+            providers.push(Arc::new(HuggingFaceProvider::new(client.clone())));
+        }
+        if cfg.providers.osv.enabled {
+            providers.push(Arc::new(OsvProvider::new(client.clone())));
+        }
+        if cfg.providers.packages.enabled {
+            providers.push(Arc::new(PackagesProvider::new(client.clone())));
+        }
+        if cfg.providers.arxiv.enabled {
+            providers.push(Arc::new(ArxivProvider::new(client.clone())));
+        }
+        if cfg.providers.crossref.enabled {
+            providers.push(Arc::new(CrossrefProvider::new(
+                client.clone(),
+                &cfg.providers.openalex,
+            )));
+        }
+        if cfg.providers.openlibrary.enabled {
+            providers.push(Arc::new(OpenLibraryProvider::new(client.clone())));
+        }
         for plugin in &cfg.providers.http_plugins {
             if plugin.enabled && !plugin.url.trim().is_empty() {
                 providers.push(Arc::new(HttpPluginProvider::new(
@@ -202,7 +244,16 @@ impl SearchEngine {
                     "openalex" => "Scientific & medical papers (aggregates arXiv, PubMed, Crossref, journals)",
                     "github" => "Open-source repositories, SDKs, code frameworks",
                     "hackernews" => "Live tech, AI, and engineering discussions",
-                    "rss" => "Curated real-time news, science, and AI blog feeds (Euronews, BBC, El Pais, Guardian, Nature, MIT AI, HF Blog)",
+                    "rss" => "Curated real-time press, science & security feeds (BBC, Guardian, El Pais, elDiario.es, RTVE, Euronews, France24, DW, Agencia SINC, Xataka, Ars Technica, Nature, Schneier, BleepingComputer, Krebs, CISA, MIT AI, HF Blog)",
+                    "lobsters" => "Lobsters high-signal engineering & security aggregator (0 EUR, zero key): hottest/newest/tag JSON feeds",
+                    "mastodon" => "Fediverse / Mastodon public hashtag timelines (0 EUR, zero key): promotes external news cards on News queries",
+                    "ietf" => "Official IETF Datatracker API (0 EUR, zero key): RFCs & Internet-Drafts (TLS, PQC, HTTP, DNS, OAuth)",
+                    "huggingface" => "Hugging Face Hub API (0 EUR, zero key): Daily AI Papers & top models by downloads",
+                    "osv" => "OSV.dev Open Source Vulnerability DB (0 EUR, zero key): direct CVE/GHSA/RUSTSEC lookup & package advisories",
+                    "packages" => "Developer package registries (0 EUR, zero key): crates.io (Rust), npm (JS/TS), and PyPI (Python)",
+                    "arxiv" => "Official arXiv Atom Search API (0 EUR, zero key): CS, cryptography, AI, physics & math preprints",
+                    "crossref" => "Official Crossref Works API (0 EUR, zero key): peer-reviewed DOIs, journals, citations & abstracts",
+                    "openlibrary" => "Internet Archive Open Library API (0 EUR, zero key): books, authors & bibliography",
                     "gdelt" => "Global real-time news index",
                     "ourrs" => "European Open Web Index (1.4B+ web pages via /api/public/v1/search). Native syntax: \"exact phrase\", +required (extra unmatched words are dropped unless prefixed with +), -excluded, title:value, host:domain.tld (unknown fields return 0 hits), singular != plural.",
                     "ourrs_conversations" => "Forums, Q&A, reviews, and community threads indexed in the European Open Web Index (/api/public/v1/conversations, shares OURRS free key)",
@@ -214,7 +265,7 @@ impl SearchEngine {
                     "bluesky" => "Bluesky AT Protocol real-time social search (0 EUR with free account App Password): strong coverage in Japan, UK, Europe & live local tips",
                     "devto" => "DEV.to developer community articles & tutorials (0 EUR, zero key)",
                     "archive_org" => "Internet Archive 100M+ books, travel guides, local histories & cultural archives (0 EUR, zero key)",
-                    "japan_search" => "Japan Search official SPARQL heritage aggregator (30M+ Japanese shrines, temples, gardens & cultural properties, 0 EUR, zero key)",
+                    "japan_search" => "Japan Search official jps-cross REST API (30M+ Japanese shrines, temples, gardens & cultural properties with coordinates, 0 EUR, zero key)",
                     "hotpepper" => "Recruit HotPepper Gourmet official API for Japan dining/cafes/izakayas with lat/lng, opening hours & URLs (0 EUR with free Recruit key)",
                     "marginalia" => "Independent non-commercial text web & technical blogs (requires personal free API key)",
                     "wikinews" => "Open multilingual news archive",
@@ -283,6 +334,7 @@ impl SearchEngine {
                 provider_stats: Vec::new(),
                 agent_hints: vec!["Provide at least one non-empty query in `queries`.".into()],
                 fetched_pages: Vec::new(),
+                formatted: None,
                 latency_ms: 0,
                 source_trust: SourceTrust::UntrustedWeb,
             };
@@ -309,10 +361,14 @@ impl SearchEngine {
             all_batches.push((batch.provider, batch.raw_hits));
         }
 
-        let pre_limit = if req.freshness == krill_core::Freshness::Any {
-            req.max_results
+        let has_post_filters = req.freshness != krill_core::Freshness::Any
+            || req.max_per_domain.is_some()
+            || req.min_entity_match.is_some()
+            || req.require_dated;
+        let pre_limit = if has_post_filters {
+            req.max_results.saturating_mul(4).max(40)
         } else {
-            req.max_results.saturating_mul(3).max(30)
+            req.max_results
         };
         let mut results = fuse_rrf(
             all_batches,
@@ -324,9 +380,25 @@ impl SearchEngine {
             pre_limit,
         );
         apply_freshness_ranking(&mut results, req.freshness);
+        apply_output_filters(
+            &mut results,
+            req.max_per_domain,
+            req.min_entity_match,
+            req.require_dated,
+        );
         results.truncate(req.max_results);
 
-        let agent_hints = build_agent_hints(req, &queries, &results, &stats);
+        let mut agent_hints = build_agent_hints(req, &queries, &results, &stats);
+        if req.verbosity == krill_core::OutputVerbosity::Minimal {
+            for hit in &mut results {
+                if hit.snippet.chars().count() > 180 {
+                    hit.snippet = format!("{}…", hit.snippet.chars().take(180).collect::<String>());
+                }
+            }
+            stats.clear();
+            agent_hints.clear();
+        }
+        let formatted = krill_core::format_search_hits(&results, req.output_format);
 
         let resp = SearchResponse {
             queries,
@@ -335,6 +407,7 @@ impl SearchEngine {
             provider_stats: stats,
             agent_hints,
             fetched_pages: Vec::new(),
+            formatted,
             latency_ms: start.elapsed().as_millis() as u64,
             source_trust: SourceTrust::UntrustedWeb,
         };
@@ -371,10 +444,17 @@ impl SearchEngine {
         let queries_for_stream = queries.clone();
         let category_for_stream = req.category;
         let freshness_for_stream = req.freshness;
+        let max_per_domain = req.max_per_domain;
+        let min_entity_match = req.min_entity_match;
+        let require_dated = req.require_dated;
         let near = req.near;
 
         tokio::spawn(async move {
-            let pre_limit = if freshness_for_stream == krill_core::Freshness::Any {
+            let pre_limit = if freshness_for_stream == krill_core::Freshness::Any
+                && max_per_domain.is_none()
+                && min_entity_match.is_none()
+                && !require_dated
+            {
                 max_results
             } else {
                 max_results.saturating_mul(3).max(30)
@@ -390,6 +470,7 @@ impl SearchEngine {
                     pre_limit,
                 );
                 apply_freshness_ranking(&mut hits, freshness_for_stream);
+                apply_output_filters(&mut hits, max_per_domain, min_entity_match, require_dated);
                 hits.truncate(max_results);
                 let _ = tx
                     .send(StreamedBatch {
@@ -710,7 +791,7 @@ fn build_cache_key(queries: &[String], req: &SearchRequest, lang: &str) -> Strin
         .map(|n| format!("{:.4},{:.4},{:.2}", n.lat, n.lon, n.clamped_radius_km()))
         .unwrap_or_default();
     hasher.update(format!(
-        "|{:?}|{:?}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}",
+        "|{:?}|{:?}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{:?}|{:?}",
         req.category,
         req.freshness,
         lang,
@@ -719,7 +800,12 @@ fn build_cache_key(queries: &[String], req: &SearchRequest, lang: &str) -> Strin
         req.allow_domains,
         req.deny_domains,
         req.providers,
-        req.exclude_providers
+        req.exclude_providers,
+        req.max_per_domain,
+        req.min_entity_match,
+        req.require_dated,
+        req.output_format,
+        req.verbosity
     ));
     format!("search:{}", hex::encode(hasher.finalize()))
 }
@@ -859,6 +945,35 @@ fn apply_freshness_ranking(results: &mut [SearchHit], freshness: krill_core::Fre
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| b.sources.len().cmp(&a.sources.len()))
     });
+}
+
+/// Applies deterministic caller-defined output filters (`min_entity_match`, `require_dated`,
+/// and `max_per_domain`) while preserving rank order.
+fn apply_output_filters(
+    results: &mut Vec<SearchHit>,
+    max_per_domain: Option<usize>,
+    min_entity_match: Option<f32>,
+    require_dated: bool,
+) {
+    if let Some(min_em) = min_entity_match {
+        let clamped = min_em.clamp(0.0, 1.0);
+        results.retain(|h| h.entity_match >= clamped);
+    }
+    if require_dated {
+        results.retain(|h| h.published_at.is_some());
+    }
+    if let Some(cap) = max_per_domain.filter(|&c| c > 0) {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        results.retain(|h| {
+            let entry = counts.entry(h.domain.clone()).or_insert(0);
+            if *entry < cap {
+                *entry += 1;
+                true
+            } else {
+                false
+            }
+        });
+    }
 }
 
 fn fold_basic(s: &str) -> String {
@@ -1337,6 +1452,11 @@ mod tests {
             near: None,
             fetch_top: 0,
             follow_place_links: false,
+            max_per_domain: None,
+            min_entity_match: None,
+            require_dated: false,
+            output_format: krill_core::OutputFormat::Json,
+            verbosity: krill_core::OutputVerbosity::Standard,
         };
         let weak_hits = vec![SearchHit {
             url: "https://example.org/random".into(),
@@ -1425,5 +1545,32 @@ mod tests {
         apply_freshness_ranking(&mut hits, krill_core::Freshness::Week);
         assert_eq!(hits[0].domain, "schneier.com");
         assert!(hits[0].score > hits[1].score * 4.0);
+    }
+
+    #[test]
+    fn output_filters_enforce_domain_cap_entity_match_and_dated() {
+        let now = chrono::Utc::now();
+        let make = |url: &str, domain: &str, em: f32, dated: bool| SearchHit {
+            url: url.into(),
+            canonical_url: url.into(),
+            domain: domain.into(),
+            title: "t".into(),
+            snippet: "s".into(),
+            sources: vec!["rss".into()],
+            published_at: if dated { Some(now) } else { None },
+            score: 0.5,
+            entity_match: em,
+            place: None,
+        };
+        let mut hits = vec![
+            make("https://a.com/1", "a.com", 0.9, true),
+            make("https://a.com/2", "a.com", 0.85, true),
+            make("https://b.com/1", "b.com", 0.4, true),
+            make("https://c.com/1", "c.com", 0.9, false),
+            make("https://d.com/1", "d.com", 0.8, true),
+        ];
+        apply_output_filters(&mut hits, Some(1), Some(0.6), true);
+        let urls: Vec<&str> = hits.iter().map(|h| h.url.as_str()).collect();
+        assert_eq!(urls, vec!["https://a.com/1", "https://d.com/1"]);
     }
 }

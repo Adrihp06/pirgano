@@ -555,6 +555,79 @@ fn collect_jsonld(val: &serde_json::Value, out: &mut DataIsland) {
     }
 }
 
+/// Deterministically extracts Schema.org / JSON-LD objects from `<script type="application/ld+json">`
+/// blocks whose `@type` matches any entry in `schema_types` (case-insensitive, or `"*"` for all).
+pub fn extract_jsonld_by_schema(raw_html: &str, schema_types: &[String]) -> Vec<serde_json::Value> {
+    if schema_types.is_empty() {
+        return Vec::new();
+    }
+    let want_all = schema_types.iter().any(|t| t.trim() == "*");
+    let wanted: Vec<String> = schema_types
+        .iter()
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    let doc = Html::parse_document(raw_html);
+    let Ok(sel) = Selector::parse(r#"script[type="application/ld+json"]"#) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for el in doc.select(&sel) {
+        let txt = el.text().collect::<String>();
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(txt.trim()) {
+            collect_matching_schema_objects(&val, want_all, &wanted, &mut out);
+        }
+        if out.len() >= 16 {
+            break;
+        }
+    }
+    out.truncate(16);
+    out
+}
+
+fn collect_matching_schema_objects(
+    val: &serde_json::Value,
+    want_all: bool,
+    wanted: &[String],
+    out: &mut Vec<serde_json::Value>,
+) {
+    if out.len() >= 16 {
+        return;
+    }
+    match val {
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                collect_matching_schema_objects(item, want_all, wanted, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if let Some(graph) = map.get("@graph") {
+                collect_matching_schema_objects(graph, want_all, wanted, out);
+            }
+            if let Some(t_val) = map.get("@type") {
+                let matches = want_all || schema_type_matches(t_val, wanted);
+                if matches {
+                    out.push(serde_json::Value::Object(map.clone()));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn schema_type_matches(t_val: &serde_json::Value, wanted: &[String]) -> bool {
+    match t_val {
+        serde_json::Value::String(s) => {
+            let norm = s.rsplit('/').next().unwrap_or(s).trim().to_ascii_lowercase();
+            wanted.iter().any(|w| w == &norm)
+        }
+        serde_json::Value::Array(arr) => arr.iter().any(|v| schema_type_matches(v, wanted)),
+        _ => false,
+    }
+}
+
 fn collect_jsonld_image_urls(val: &serde_json::Value, out: &mut Vec<String>) {
     match val {
         serde_json::Value::String(s) => {
@@ -1319,5 +1392,23 @@ mod tests {
         assert_eq!(subpages.first().map(String::as_str), Some("https://holacafe.example/horarios-y-visita"));
         assert!(subpages.contains(&"https://holacafe.example/contacto".to_string()));
         assert!(!subpages.iter().any(|u| u.contains("privacy-policy") || u.contains("external.example")));
+    }
+
+    #[test]
+    fn extracts_jsonld_by_schema_filter() {
+        let html = r#"<html><head>
+            <script type="application/ld+json">
+            {"@context":"https://schema.org","@graph":[
+              {"@type":"Restaurant","name":"La Tasquina","servesCuisine":"Asturian"},
+              {"@type":"BreadcrumbList","itemListElement":[]}
+            ]}
+            </script>
+        </head><body><p>Hello</p></body></html>"#;
+        let only_rest = extract_jsonld_by_schema(html, &["restaurant".into()]);
+        assert_eq!(only_rest.len(), 1);
+        assert_eq!(only_rest[0]["name"], "La Tasquina");
+
+        let all = extract_jsonld_by_schema(html, &["*".into()]);
+        assert_eq!(all.len(), 2);
     }
 }

@@ -48,6 +48,29 @@ pub enum FetchFormat {
     Text,
 }
 
+/// Deterministic output format for `web_search` and `web_research` (0 EUR, zero LLM calls).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputFormat {
+    /// Standard structured JSON response (default).
+    #[default]
+    Json,
+    /// Populates `formatted` with token-efficient compact Markdown citations.
+    CompactMarkdown,
+    /// Populates `formatted` with `<sources><source id="1" ...>...</source></sources>` XML citations.
+    XmlCitations,
+}
+
+/// Controls payload verbosity to save context tokens (`minimal` drops `provider_stats` & `agent_hints`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputVerbosity {
+    Minimal,
+    #[default]
+    Standard,
+    Full,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FetchStatus {
@@ -237,6 +260,24 @@ pub struct SearchRequest {
     /// to extract opening hours and descriptions buried off the homepage.
     #[serde(default)]
     pub follow_place_links: bool,
+    /// Optional domain diversity cap (e.g. `1` or `2`): limits how many results can come from the
+    /// same domain so one source never monopolizes the top list.
+    #[serde(default)]
+    pub max_per_domain: Option<usize>,
+    /// Optional minimum `entity_match` confidence threshold (`0.0..=1.0`, e.g. `0.60`) to drop weak hits.
+    #[serde(default)]
+    pub min_entity_match: Option<f32>,
+    /// When `true`, filters out hits without a known `published_at` date (ideal for strict news pipelines).
+    #[serde(default)]
+    pub require_dated: bool,
+    /// Deterministic response formatting (`json` | `compact_markdown` | `xml_citations`).
+    /// When non-JSON, populates `formatted` for direct token-efficient LLM consumption.
+    #[serde(default)]
+    pub output_format: OutputFormat,
+    /// Payload verbosity (`minimal` | `standard` | `full`). `minimal` omits `provider_stats`
+    /// and `agent_hints` and shortens snippets to minimize context tokens.
+    #[serde(default)]
+    pub verbosity: OutputVerbosity,
 }
 
 fn default_max_results() -> usize {
@@ -279,6 +320,7 @@ pub struct SearchResponse {
     pub queries: Vec<String>,
     pub detected_lang: String,
     pub results: Vec<SearchHit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provider_stats: Vec<ProviderStat>,
     /// Actionable AI-first hints (e.g. degraded providers, retry suggestions, entity tips).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -286,6 +328,9 @@ pub struct SearchResponse {
     /// Clean fetched pages populated when `fetch_top > 0` in the request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fetched_pages: Vec<FetchedPage>,
+    /// Pre-formatted deterministic output when `output_format` is `compact_markdown` or `xml_citations`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formatted: Option<String>,
     pub latency_ms: u64,
     pub source_trust: SourceTrust,
 }
@@ -351,6 +396,11 @@ pub struct FetchRequest {
     /// Skip robots.txt check ONLY for user-supplied explicit URLs (default: false; SSRF always enforced).
     #[serde(default)]
     pub ignore_robots: bool,
+    /// Optional deterministic Schema.org / JSON-LD extraction filter (0 EUR, zero LLM calls).
+    /// Pass type names such as `["Restaurant", "LocalBusiness", "Article", "Event", "Product"]`,
+    /// or `["*"]` to return all JSON-LD objects embedded in the page inside `structured_data`.
+    #[serde(default)]
+    pub extract_schema: Vec<String>,
 }
 
 fn default_true_flag() -> bool {
@@ -417,6 +467,9 @@ pub struct FetchedPage {
     /// Extraction engine used (`"http"`, `"wikipedia_api"`, `"playwright"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render_engine: Option<String>,
+    /// Deterministically extracted Schema.org / JSON-LD objects matching `extract_schema`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structured_data: Vec<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub source_trust: SourceTrust,
@@ -467,6 +520,22 @@ pub struct ResearchRequest {
     /// Optional geographic anchor `{lat, lon, radius_km}` for place/local queries.
     #[serde(default)]
     pub near: Option<GeoNear>,
+    /// Optional domain diversity cap per source domain during search & packing (e.g. `1` or `2`).
+    #[serde(default)]
+    pub max_per_domain: Option<usize>,
+    /// Optional minimum `entity_match` threshold (`0.0..=1.0`) for search candidates.
+    #[serde(default)]
+    pub min_entity_match: Option<f32>,
+    /// When `true`, restricts research candidates to dated items (`published_at` present).
+    #[serde(default)]
+    pub require_dated: bool,
+    /// Deterministic response formatting (`json` | `compact_markdown` | `xml_citations`).
+    #[serde(default)]
+    pub output_format: OutputFormat,
+    /// Payload verbosity (`minimal` | `standard` | `full`). `minimal` omits `provider_stats`
+    /// and `skipped_urls` to save context tokens.
+    #[serde(default)]
+    pub verbosity: OutputVerbosity,
 }
 
 fn default_research_tokens() -> usize {
@@ -521,7 +590,11 @@ pub struct ResearchResponse {
     pub answer: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_urls: Vec<SkippedUrl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provider_stats: Vec<ProviderStat>,
+    /// Pre-formatted deterministic output when `output_format` is `compact_markdown` or `xml_citations`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formatted: Option<String>,
     pub timings_ms: ResearchTimings,
     pub source_trust: SourceTrust,
 }
@@ -690,4 +763,136 @@ pub struct ImageSearchResponse {
     pub provider_stats: Vec<ProviderStat>,
     pub latency_ms: u64,
     pub source_trust: SourceTrust,
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic Output Control formatting helpers (0 EUR, zero LLM calls)
+// ---------------------------------------------------------------------------
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Deterministically formats search hits into compact Markdown or XML citations.
+pub fn format_search_hits(hits: &[SearchHit], fmt: OutputFormat) -> Option<String> {
+    match fmt {
+        OutputFormat::Json => None,
+        OutputFormat::CompactMarkdown => {
+            let mut out = String::new();
+            for (i, h) in hits.iter().enumerate() {
+                let date = h
+                    .published_at
+                    .map(|d| d.format("%Y-%m-%d").to_string())
+                    .unwrap_or_else(|| "undated".to_string());
+                let srcs = h.sources.join(",");
+                let snip: String = h.snippet.chars().take(240).collect();
+                out.push_str(&format!(
+                    "{}. [{}]({}) ({} · {} · match={:.2})\n   {}\n",
+                    i + 1,
+                    h.title,
+                    h.url,
+                    date,
+                    srcs,
+                    h.entity_match,
+                    snip
+                ));
+            }
+            Some(out)
+        }
+        OutputFormat::XmlCitations => {
+            let mut out = String::from("<sources>\n");
+            for (i, h) in hits.iter().enumerate() {
+                let date = h
+                    .published_at
+                    .map(|d| d.format("%Y-%m-%d").to_string())
+                    .unwrap_or_default();
+                out.push_str(&format!(
+                    "  <source id=\"{}\" url=\"{}\" title=\"{}\" date=\"{}\" providers=\"{}\">{}</source>\n",
+                    i + 1,
+                    xml_escape(&h.url),
+                    xml_escape(&h.title),
+                    xml_escape(&date),
+                    xml_escape(&h.sources.join(",")),
+                    xml_escape(&h.snippet)
+                ));
+            }
+            out.push_str("</sources>");
+            Some(out)
+        }
+    }
+}
+
+/// Deterministically formats research context chunks into compact Markdown or XML citations.
+pub fn format_research_chunks(chunks: &[ContextChunk], fmt: OutputFormat) -> Option<String> {
+    match fmt {
+        OutputFormat::Json => None,
+        OutputFormat::CompactMarkdown => {
+            let mut out = String::new();
+            for c in chunks {
+                let date = c
+                    .published_at
+                    .map(|d| format!(" · {}", d.format("%Y-%m-%d")))
+                    .unwrap_or_default();
+                let head = c
+                    .heading
+                    .as_deref()
+                    .map(|h| format!(" — {h}"))
+                    .unwrap_or_default();
+                out.push_str(&format!(
+                    "### [{}] {}{} ({}{})\n{}\n\n",
+                    c.citation_id, c.title, head, c.url, date, c.content
+                ));
+            }
+            Some(out.trim_end().to_string())
+        }
+        OutputFormat::XmlCitations => {
+            let mut out = String::from("<sources>\n");
+            for c in chunks {
+                let date = c
+                    .published_at
+                    .map(|d| d.format("%Y-%m-%d").to_string())
+                    .unwrap_or_default();
+                out.push_str(&format!(
+                    "  <source id=\"{}\" url=\"{}\" title=\"{}\" date=\"{}\">\n{}\n  </source>\n",
+                    c.citation_id,
+                    xml_escape(&c.url),
+                    xml_escape(&c.title),
+                    xml_escape(&date),
+                    xml_escape(&c.content)
+                ));
+            }
+            out.push_str("</sources>");
+            Some(out)
+        }
+    }
+}
+
+#[cfg(test)]
+mod output_format_tests {
+    use super::*;
+
+    #[test]
+    fn formats_search_hits_markdown_and_xml() {
+        let hits = vec![SearchHit {
+            url: "https://example.org/pqc".into(),
+            canonical_url: "https://example.org/pqc".into(),
+            domain: "example.org".into(),
+            title: "PQC & TLS".into(),
+            snippet: "Details <here>".into(),
+            sources: vec!["rss".into()],
+            published_at: None,
+            score: 0.9,
+            entity_match: 0.85,
+            place: None,
+        }];
+        let md = format_search_hits(&hits, OutputFormat::CompactMarkdown).unwrap();
+        assert!(md.contains("1. [PQC & TLS](https://example.org/pqc)"));
+        let xml = format_search_hits(&hits, OutputFormat::XmlCitations).unwrap();
+        assert!(xml.contains("title=\"PQC &amp; TLS\""));
+        assert!(xml.contains("Details &lt;here&gt;"));
+        assert!(format_search_hits(&hits, OutputFormat::Json).is_none());
+    }
 }

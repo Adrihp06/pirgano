@@ -135,7 +135,15 @@ fn select_discourse_hosts(q: &ProviderQuery, extra_hosts: &[String]) -> Vec<Stri
     let ql = q.query.to_ascii_lowercase();
     match q.category {
         SearchCategory::Tech => {
-            if ql.contains("python") || ql.contains("django") || ql.contains("fastapi") || ql.contains("pytest") {
+            if ql.contains("nixos") || ql.contains("nix ") || ql.contains("flake") {
+                hosts.push("discourse.nixos.org".into());
+            } else if ql.contains("home assistant") || ql.contains("zigbee") || ql.contains("esphome") {
+                hosts.push("community.home-assistant.io".into());
+            } else if ql.contains("huggingface") || ql.contains("transformers") || ql.contains("diffusers") || ql.contains("llm") {
+                hosts.push("discuss.huggingface.co".into());
+            } else if ql.contains("golang") || ql.contains(" go ") {
+                hosts.push("forum.golangbridge.org".into());
+            } else if ql.contains("python") || ql.contains("django") || ql.contains("fastapi") || ql.contains("pytest") {
                 hosts.push("discuss.python.org".into());
             } else {
                 hosts.push("users.rust-lang.org".into());

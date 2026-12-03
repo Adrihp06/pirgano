@@ -73,9 +73,10 @@ impl SearchProvider for RssProvider {
             return Ok(Vec::new());
         }
 
-        let all_entries: Vec<FeedEntry> = stream::iter(self.cfg.feeds.clone())
+        let selected_feeds = select_feeds(&self.cfg.feeds, &q.lang, q.category);
+        let all_entries: Vec<FeedEntry> = stream::iter(selected_feeds)
             .map(|url| async move { self.load_feed(&url).await })
-            .buffer_unordered(16)
+            .buffer_unordered(32)
             .collect::<Vec<_>>()
             .await
             .into_iter()
@@ -141,6 +142,56 @@ impl SearchProvider for RssProvider {
             })
             .collect())
     }
+}
+
+fn select_feeds(
+    feeds: &[String],
+    lang: &str,
+    category: krill_core::SearchCategory,
+) -> Vec<String> {
+    let is_es = lang.eq_ignore_ascii_case("es");
+    let is_tech = matches!(category, krill_core::SearchCategory::Tech);
+    let mut picked: Vec<String> = feeds
+        .iter()
+        .filter(|u| {
+            let ul = u.to_ascii_lowercase();
+            let feed_is_es = ul.contains("elpais.com")
+                || ul.contains("eldiario.es")
+                || ul.contains("rtve.es")
+                || ul.contains("es.euronews.com")
+                || ul.contains("bbc.co.uk/mundo")
+                || ul.contains("rss-sp-all")
+                || ul.contains("agenciasinc.es")
+                || ul.contains("xataka.com");
+            let feed_is_tech_sec = ul.contains("arstechnica")
+                || ul.contains("mit.edu")
+                || ul.contains("huggingface.co")
+                || ul.contains("sciencedaily")
+                || ul.contains("nature.com")
+                || ul.contains("schneier.com")
+                || ul.contains("thehackersnews")
+                || ul.contains("bleepingcomputer")
+                || ul.contains("krebsonsecurity")
+                || ul.contains("cisa.gov")
+                || ul.contains("lobste.rs")
+                || ul.contains("technology")
+                || ul.contains("xataka.com");
+            if is_tech {
+                feed_is_tech_sec
+            } else if is_es {
+                // Spanish queries: Spanish press + tech/sec + global feeds
+                true
+            } else {
+                // Non-Spanish queries: skip ES-only general news portals to keep cold fetch fast
+                !feed_is_es
+            }
+        })
+        .cloned()
+        .collect();
+    if picked.is_empty() {
+        picked = feeds.to_vec();
+    }
+    picked
 }
 
 fn fold_str(s: &str) -> String {
@@ -258,7 +309,7 @@ fn assign_field(
         "title" if title.is_empty() => *title = txt,
         "link" if link.is_empty() => *link = txt,
         "description" | "summary" | "content" if summary.is_empty() => *summary = txt,
-        "pubdate" | "published" | "updated" if date.is_empty() => *date = txt,
+        "pubdate" | "published" | "updated" | "date" if date.is_empty() => *date = txt,
         _ => {}
     }
 }
