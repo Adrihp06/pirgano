@@ -655,6 +655,7 @@ fn parse_ourrs_hits(body: &Value, near: Option<GeoNear>) -> Vec<RawHit> {
             lat: lat_opt,
             lon: lon_opt,
             distance_km: dist_opt,
+            images: Vec::new(),
         };
 
         let published_at = pick_str(

@@ -159,6 +159,9 @@ pub struct PlaceMetadata {
     pub lon: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub distance_km: Option<f64>,
+    /// Verified public image URLs (e.g. Wikimedia Commons P18, Travel Ruter CDN, HotPepper).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
 
 impl PlaceMetadata {
@@ -171,6 +174,7 @@ impl PlaceMetadata {
             && self.wikipedia.is_none()
             && self.osm_url.is_none()
             && self.lat.is_none()
+            && self.images.is_empty()
     }
 
     pub fn merge_from(&mut self, other: &PlaceMetadata) {
@@ -199,6 +203,11 @@ impl PlaceMetadata {
             self.lat = other.lat;
             self.lon = other.lon;
             self.distance_km = other.distance_km;
+        }
+        for img in &other.images {
+            if !self.images.contains(img) && self.images.len() < 8 {
+                self.images.push(img.clone());
+            }
         }
     }
 }

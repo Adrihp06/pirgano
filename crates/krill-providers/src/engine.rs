@@ -8,6 +8,7 @@ use crate::providers::discourse::DiscourseProvider;
 use crate::providers::gdelt::GdeltProvider;
 use crate::providers::github::GitHubProvider;
 use crate::providers::hackernews::HackerNewsProvider;
+use crate::providers::heritage::HeritageProvider;
 use crate::providers::hotpepper::HotPepperProvider;
 use crate::providers::http_plugin::HttpPluginProvider;
 use crate::providers::huggingface::HuggingFaceProvider;
@@ -205,6 +206,9 @@ impl SearchEngine {
         if cfg.providers.openlibrary.enabled {
             providers.push(Arc::new(OpenLibraryProvider::new(client.clone())));
         }
+        if cfg.providers.heritage.enabled {
+            providers.push(Arc::new(HeritageProvider::new(client.clone())));
+        }
         for plugin in &cfg.providers.http_plugins {
             if plugin.enabled && !plugin.url.trim().is_empty() {
                 providers.push(Arc::new(HttpPluginProvider::new(
@@ -254,6 +258,7 @@ impl SearchEngine {
                     "arxiv" => "Official arXiv Atom Search API (0 EUR, zero key): CS, cryptography, AI, physics & math preprints",
                     "crossref" => "Official Crossref Works API (0 EUR, zero key): peer-reviewed DOIs, journals, citations & abstracts",
                     "openlibrary" => "Internet Archive Open Library API (0 EUR, zero key): books, authors & bibliography",
+                    "heritage" => "Wikimedia Commons (text + 500m geosearch) & regional heritage registers (Patrimonio Galego RSS in Galicia; HES/NHLE/SIPA/Mérimée/IPAC via Wikidata P709/P1216/P1702/P380/P1600/P973)",
                     "gdelt" => "Global real-time news index",
                     "ourrs" => "European Open Web Index (1.4B+ web pages via /api/public/v1/search). Native syntax: \"exact phrase\", +required (extra unmatched words are dropped unless prefixed with +), -excluded, title:value, host:domain.tld (unknown fields return 0 hits), singular != plural.",
                     "ourrs_conversations" => "Forums, Q&A, reviews, and community threads indexed in the European Open Web Index (/api/public/v1/conversations, shares OURRS free key)",
@@ -364,14 +369,15 @@ impl SearchEngine {
         let has_post_filters = req.freshness != krill_core::Freshness::Any
             || req.max_per_domain.is_some()
             || req.min_entity_match.is_some()
-            || req.require_dated;
+            || req.require_dated
+            || matches!(req.category, krill_core::SearchCategory::Places);
         let pre_limit = if has_post_filters {
             req.max_results.saturating_mul(4).max(40)
         } else {
             req.max_results
         };
         let mut results = fuse_rrf(
-            all_batches,
+            all_batches.clone(),
             &queries,
             req.category,
             req.near,
@@ -379,7 +385,44 @@ impl SearchEngine {
             &req.deny_domains,
             pre_limit,
         );
+
+        // Prose-rescue 2nd pass for `Places`: when pass 1 only matched raw OSM/Wikidata stubs
+        // (no web/Wikipedia/heritage prose hit with entity_match >= 0.55), retry OURRS + Wikipedia
+        // + Heritage once with a cleaned entity-only query (from OSM/Wikidata label or stripped prefix).
+        if matches!(req.category, krill_core::SearchCategory::Places)
+            && req.providers.is_empty()
+            && !has_prose_place_hit(&results)
+        {
+            if let Some(rescue_q) = build_prose_rescue_query(&queries, &results) {
+                let mut rescue_req = req.clone();
+                rescue_req.queries = vec![rescue_q.clone()];
+                rescue_req.providers = vec!["ourrs".into(), "wikipedia".into(), "heritage".into()];
+                let rescue_lang = detect_language(&rescue_q);
+                let (mut rrx, _) = self.spawn_federated(&[rescue_q], &rescue_req, &rescue_lang);
+                let rescue_fut = async {
+                    while let Some(batch) = rrx.recv().await {
+                        if !batch.raw_hits.is_empty() {
+                            all_batches.push((batch.provider, batch.raw_hits));
+                        }
+                    }
+                };
+                let _ = tokio::time::timeout(Duration::from_millis(1_250), rescue_fut).await;
+                results = fuse_rrf(
+                    all_batches,
+                    &queries,
+                    req.category,
+                    req.near,
+                    &req.allow_domains,
+                    &req.deny_domains,
+                    pre_limit,
+                );
+            }
+        }
+
         apply_freshness_ranking(&mut results, req.freshness);
+        if matches!(req.category, krill_core::SearchCategory::Places) && req.max_per_domain.is_none() {
+            cap_web_host_flooding(&mut results, 2);
+        }
         apply_output_filters(
             &mut results,
             req.max_per_domain,
@@ -976,6 +1019,76 @@ fn apply_output_filters(
     }
 }
 
+fn has_prose_place_hit(results: &[SearchHit]) -> bool {
+    results.iter().any(|h| {
+        h.entity_match >= 0.55
+            && !h.domain.ends_with("openstreetmap.org")
+            && !h.domain.ends_with("wikidata.org")
+    })
+}
+
+fn build_prose_rescue_query(queries: &[String], results: &[SearchHit]) -> Option<String> {
+    let orig = queries.first()?.trim();
+    // 1. If OSM/Wikidata matched a clean native name that differs from the query (e.g. "ラドリオ"
+    //    or "Neumelans" or "Casa Museo Víctor Corral"), search with that exact discovered label!
+    if let Some(best_stub) = results
+        .iter()
+        .find(|h| h.entity_match >= 0.50 && (h.domain.ends_with("openstreetmap.org") || h.domain.ends_with("wikidata.org")))
+    {
+        let clean_title = best_stub
+            .title
+            .split(&['—', '|', '('][..])
+            .next()
+            .unwrap_or("")
+            .trim();
+        if clean_title.chars().count() >= 3 && !clean_title.eq_ignore_ascii_case(orig) {
+            return Some(clean_title.to_string());
+        }
+    }
+    // 2. Otherwise strip leading generic place prefix or trailing regional noise word
+    let stripped = strip_search_operators(orig);
+    const PREFIXES: &[&str] = &[
+        "residenza ", "parroquia ", "casa museo ", "antic convent ", "iglesia ", "chiesa ",
+        "museo ", "ponte ",
+    ];
+    let lc = stripped.to_lowercase();
+    for p in PREFIXES {
+        if lc.starts_with(p) {
+            let rest = stripped[p.len()..].trim();
+            if rest.chars().count() >= 4 {
+                return Some(rest.to_string());
+            }
+        }
+    }
+    let words: Vec<&str> = stripped.split_whitespace().collect();
+    if words.len() >= 4 {
+        return Some(words[..words.len() - 1].join(" "));
+    }
+    None
+}
+
+/// Prevents a single municipal/blog host (e.g. 5 council motions from `santander.es`) from
+/// flooding `Places` results while preserving encyclopedic/structured reference hosts.
+fn cap_web_host_flooding(results: &mut Vec<SearchHit>, max_per_host: usize) {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    results.retain(|h| {
+        if h.domain.ends_with("wikipedia.org")
+            || h.domain.ends_with("wikidata.org")
+            || h.domain.ends_with("openstreetmap.org")
+            || h.domain.ends_with("wikimedia.org")
+        {
+            return true;
+        }
+        let c = counts.entry(h.domain.clone()).or_insert(0);
+        if *c < max_per_host {
+            *c += 1;
+            true
+        } else {
+            false
+        }
+    });
+}
+
 fn fold_basic(s: &str) -> String {
     s.chars()
         .map(|c| match c.to_lowercase().next().unwrap_or(c) {
@@ -1008,7 +1121,9 @@ const GENERIC_PLACE_TOKENS: &[&str] = &[
     "ponte", "torre", "rocca", "fundacion", "pintor", "santa", "san", "santo", "saint", "old",
     "town", "roastery", "abrigo", "panoramica", "storia", "tutte", "guerre", "baia",
     "atrio", "chafariz", "arvore", "isolada", "cruzamento", "museo", "museum", "villa",
-    "monastero", "romana", "medieval", "jardim", "jardin", "garden", "station",
+    "monastero", "romana", "medieval", "jardim", "jardin", "garden", "station", "residenza",
+    "ansitz", "castello", "castillo", "castle", "convent", "convento", "faro", "lighthouse",
+    "antic", "antiguo", "antigua",
 ];
 
 fn build_query_profile(queries: &[String], category: krill_core::SearchCategory) -> QueryProfile {
@@ -1169,6 +1284,7 @@ fn compute_entity_match(
     }
     let title_f = fold_basic(&hit.title);
     let body_f = fold_basic(&format!("{} {}", hit.snippet, hit.canonical_url));
+    let title_romaji = kana_to_romaji(&hit.title);
 
     // 1. Distinctive entity terms (75% weight): MUST match for a high entity_match!
     let mut dist_score_sum = 0.0_f32;
@@ -1176,6 +1292,10 @@ fn compute_entity_match(
     for t in &profile.distinctive_terms {
         if title_f.contains(t.as_str()) {
             dist_score_sum += 1.0;
+            dist_matched_count += 1;
+        } else if !title_romaji.is_empty() && kana_matches_latin_token(&title_romaji, t) {
+            // Cross-script Japanese Katakana/Hiragana match (e.g. "Ladrio" <-> "ラドリオ" -> "radorio")
+            dist_score_sum += 0.90;
             dist_matched_count += 1;
         } else if body_f.contains(t.as_str()) {
             dist_score_sum += 0.55;
@@ -1197,16 +1317,23 @@ fn compute_entity_match(
         (dist_score_sum / (profile.distinctive_terms.len() as f32)).clamp(0.0, 1.0)
     };
 
-    // Cross-script rescue: e.g. Japanese query ("梅宮神苑") matching English Wikipedia article
-    // ("Umenomiya Taisha") verified at <= 150 m from target coordinates.
-    let hit_is_latin = !hit.title.chars().any(|c| c as u32 > 0x024F);
+    // Bidirectional cross-script rescue: Japanese query ("梅宮神苑") <-> English Wikipedia
+    // ("Umenomiya Taisha") OR Latin query ("Ladrio") <-> Japanese article ("ラドリオ")
+    // when physically verified within <= 150 m of target coordinates.
+    let hit_is_cjk = hit.title.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF
+        )
+    });
     let ultra_close_verified = hit
         .place
         .as_ref()
         .and_then(|p| p.distance_km)
         .is_some_and(|d| d <= 0.15);
     if dist_matched_count == 0 {
-        if is_places && profile.query_is_cjk && hit_is_latin && ultra_close_verified {
+        let is_commons_file = hit.canonical_url.contains("commons.wikimedia.org/wiki/File:");
+        if is_places && !is_commons_file && (profile.query_is_cjk != hit_is_cjk) && ultra_close_verified {
             return (0.72, 1.0);
         }
         // Hard cap: without ANY distinctive entity token match, never inflate score via distance!
@@ -1225,6 +1352,8 @@ fn compute_entity_match(
     for t in &profile.all_terms {
         if title_f.contains(t.as_str()) {
             ctx_hits += 1.0;
+        } else if !title_romaji.is_empty() && kana_matches_latin_token(&title_romaji, t) {
+            ctx_hits += 0.9;
         } else if body_f.contains(t.as_str()) {
             ctx_hits += 0.6;
         }
@@ -1235,17 +1364,26 @@ fn compute_entity_match(
     let mut rank_penalty = 1.0_f64;
 
     // 3. Locality verification when no coordinates are present on a Places hit
+    //    (skip when scripts differ, e.g. Latin "Tokyo" vs Japanese "東京/千代田区").
     let has_verified_geo = hit
         .place
         .as_ref()
         .and_then(|p| p.distance_km)
         .is_some();
-    if is_places && !has_verified_geo {
+    if is_places && !has_verified_geo && (profile.query_is_cjk == hit_is_cjk) {
         if let Some(ref loc) = profile.locality_term {
             let full_hay = format!("{title_f} {body_f}");
             if !full_hay.contains(loc.as_str()) {
-                score *= 0.55;
-                rank_penalty *= 0.65;
+                // Strong multi-word exact title matches (e.g. "Casa-Museo de Víctor Corral"
+                // mentioning parish "Baamonde" instead of municipality "Begonte") get a mild
+                // penalty; single-word / weak matches keep the strict 0.55 locality penalty.
+                if profile.distinctive_terms.len() >= 2 && dist_ratio >= 0.90 {
+                    score *= 0.82;
+                    rank_penalty *= 0.85;
+                } else {
+                    score *= 0.55;
+                    rank_penalty *= 0.65;
+                }
             }
         }
     }
@@ -1281,7 +1419,8 @@ fn compute_entity_match(
         }
     }
 
-    // 5. Penalize unwanted lodging/OTA spam and person biographies in Places queries
+    // 5. Penalize unwanted lodging/OTA spam, conflicting institutions (e.g. Colegio/Sanitas for
+    //    a Parroquia), bureaucratic council motions, and person biographies in Places queries.
     if is_places && !profile.wants_lodging && is_unwanted_lodging_hit(hit) {
         score *= 0.25;
         rank_penalty *= 0.15;
@@ -1290,8 +1429,232 @@ fn compute_entity_match(
         score *= 0.20;
         rank_penalty *= 0.10;
     }
+    if is_places
+        && !ultra_close_verified
+        && is_conflicting_place_institution(hit, &title_f, &body_f, profile)
+    {
+        score = score.min(0.35);
+        rank_penalty *= 0.25;
+    }
+    if is_places && is_bureaucratic_municipal_hit(hit, &title_f) {
+        score *= 0.55;
+        rank_penalty *= 0.35;
+    }
 
     (((score * 100.0).round() / 100.0), rank_penalty)
+}
+
+/// Detects clear place-type homonym conflicts such as a school (`colegio`, `primary school`),
+/// health clinic/insurer (`sanitas`, `clínica`), or parking garage matching a query for a
+/// parish/church, museum, monument, or park.
+fn is_conflicting_place_institution(
+    hit: &SearchHit,
+    title_f: &str,
+    body_f: &str,
+    profile: &QueryProfile,
+) -> bool {
+    if profile.generic_type_terms.is_empty() {
+        return false;
+    }
+    const CONFLICTING_INSTITUTIONS: &[&str] = &[
+        "colegio", "col·legi", "collegi", "ceip", "escuela", "instituto", "primary school",
+        "high school", "academy", "educacio infantil", "educacion infantil", "mestreacasa",
+        "sanitas", "clinica", "centro medico", "hospital", "farmacia", "dentista",
+        "inmobiliaria", "abogados", "notaria", "peluqueria", "supermercado", "aparcamiento",
+        "parking", "guarderia", "autoescuela",
+    ];
+    // Never penalize if the query itself asked for a school/clinic/parking (exact word match,
+    // not substring — otherwise "san" would match "sanitas"!).
+    if profile.all_terms.iter().any(|t| {
+        CONFLICTING_INSTITUTIONS
+            .iter()
+            .any(|c| t == c || c.split_whitespace().any(|cw| cw == t.as_str()))
+    }) {
+        return false;
+    }
+    let title_and_url = format!("{title_f} {}", fold_basic(&hit.canonical_url));
+    let hit_is_conflicting = CONFLICTING_INSTITUTIONS
+        .iter()
+        .any(|c| title_and_url.contains(c));
+    if !hit_is_conflicting {
+        return false;
+    }
+    // Only keep if the title/URL explicitly confirms a REAL place type (exclude honorifics like
+    // "san"/"santa"/"saint" so "Colegio San José" doesn't satisfy "Parroquia San José"!).
+    const HONORIFICS: &[&str] = &["san", "santa", "santo", "saint", "old", "town", "romana", "medieval"];
+    let real_types: Vec<&String> = profile
+        .generic_type_terms
+        .iter()
+        .filter(|gt| !HONORIFICS.contains(&gt.as_str()))
+        .collect();
+    if real_types.is_empty() {
+        return false;
+    }
+    let full = format!("{title_and_url} {body_f}");
+    let title_confirms_type = real_types
+        .iter()
+        .any(|gt| place_type_matches(&title_and_url, gt));
+    !title_confirms_type && !full.contains("parroquia")
+}
+
+/// Detects bureaucratic council minutes, political motions, tenders, and official gazettes
+/// (e.g. `santander.es/.../mocion-...`) that drown out real venue/guide pages.
+fn is_bureaucratic_municipal_hit(hit: &SearchHit, title_f: &str) -> bool {
+    let u = hit.canonical_url.to_ascii_lowercase();
+    const URL_NOISE: &[&str] = &[
+        "/mocion", "/mociones", "/pleno", "/actas/", "/boletin", "/bop/", "/licitacion",
+        "/contratacion", "/expediente", "/ordenanza", "/resolucion", "/decreto",
+        "/propuestas-grupos-politicos", "/grupo-municipal-",
+    ];
+    const TITLE_NOISE: &[&str] = &[
+        "mocion ", "pleno ordinario", "orden del dia", "sesion ordinaria", "boletin oficial",
+        "licitacion", "expediente de contratacion", "acuerdo de pleno", "pregunta:",
+        "pregunta conjunta",
+    ];
+    URL_NOISE.iter().any(|p| u.contains(p)) || TITLE_NOISE.iter().any(|p| title_f.contains(p))
+}
+
+/// Pure-Rust Katakana/Hiragana -> Romaji transliterator so Latin place names (e.g. "Ladrio")
+/// match Japanese katakana titles (e.g. "ラドリオ" -> "radorio") with zero dependencies.
+fn kana_to_romaji(s: &str) -> String {
+    let chars: Vec<char> = s
+        .chars()
+        .map(|c| {
+            // Normalize Katakana (U+30A1..=U+30F6) to Hiragana (U+3041..=U+3096)
+            let code = c as u32;
+            if (0x30A1..=0x30F6).contains(&code) {
+                char::from_u32(code - 0x60).unwrap_or(c)
+            } else {
+                c
+            }
+        })
+        .collect();
+    if !chars.iter().any(|&c| (0x3041..=0x3096).contains(&(c as u32))) {
+        return String::new();
+    }
+
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        // Small tsu (gemination)
+        if c == 'っ' {
+            i += 1;
+            continue;
+        }
+        // Prolonged sound mark (ー)
+        if c == 'ー' {
+            i += 1;
+            continue;
+        }
+        // Digraphs (きゃ, しゅ, ちょ, ふぁ, てぃ, でぃ, etc.)
+        if let Some(n) = next {
+            let dig = match (c, n) {
+                ('き', 'ゃ') => Some("kya"), ('き', 'ゅ') => Some("kyu"), ('き', 'ょ') => Some("kyo"),
+                ('し', 'ゃ') => Some("sha"), ('し', 'ゅ') => Some("shu"), ('し', 'ょ') => Some("sho"),
+                ('ち', 'ゃ') => Some("cha"), ('ち', 'ゅ') => Some("chu"), ('ち', 'ょ') => Some("cho"),
+                ('に', 'ゃ') => Some("nya"), ('に', 'ゅ') => Some("nyu"), ('に', 'ょ') => Some("nyo"),
+                ('ひ', 'ゃ') => Some("hya"), ('ひ', 'ゅ') => Some("hyu"), ('ひ', 'ょ') => Some("hyo"),
+                ('み', 'ゃ') => Some("mya"), ('み', 'ゅ') => Some("myu"), ('み', 'ょ') => Some("myo"),
+                ('り', 'ゃ') => Some("rya"), ('り', 'ゅ') => Some("ryu"), ('り', 'ょ') => Some("ryo"),
+                ('ぎ', 'ゃ') => Some("gya"), ('ぎ', 'ゅ') => Some("gyu"), ('ぎ', 'ょ') => Some("gyo"),
+                ('じ', 'ゃ') => Some("ja"),  ('じ', 'ゅ') => Some("ju"),  ('じ', 'ょ') => Some("jo"),
+                ('び', 'ゃ') => Some("bya"), ('び', 'ゅ') => Some("byu"), ('び', 'ょ') => Some("byo"),
+                ('ぴ', 'ゃ') => Some("pya"), ('ぴ', 'ゅ') => Some("pyu"), ('ぴ', 'ょ') => Some("pyo"),
+                ('ふ', 'ぁ') => Some("fa"),  ('ふ', 'ぃ') => Some("fi"),  ('ふ', 'ぇ') => Some("fe"), ('ふ', 'ぉ') => Some("fo"),
+                ('て', 'ぃ') => Some("ti"),  ('で', 'ぃ') => Some("di"),  ('と', 'ぅ') => Some("tu"), ('ど', 'ぅ') => Some("du"),
+                ('う', 'ぃ') => Some("wi"),  ('う', 'ぇ') => Some("we"),  ('う', 'ぉ') => Some("wo"),
+                _ => None,
+            };
+            if let Some(r) = dig {
+                out.push_str(r);
+                i += 2;
+                continue;
+            }
+        }
+        let mono = match c {
+            'あ' | 'ぁ' => "a", 'い' | 'ぃ' => "i", 'う' | 'ぅ' => "u", 'え' | 'ぇ' => "e", 'お' | 'ぉ' => "o",
+            'か' => "ka", 'き' => "ki", 'く' => "ku", 'け' => "ke", 'こ' => "ko",
+            'さ' => "sa", 'し' => "shi", 'す' => "su", 'せ' => "se", 'そ' => "so",
+            'た' => "ta", 'ち' => "chi", 'つ' => "tsu", 'て' => "te", 'と' => "to",
+            'な' => "na", 'に' => "ni", 'ぬ' => "nu", 'ね' => "ne", 'の' => "no",
+            'は' => "ha", 'ひ' => "hi", 'ふ' => "fu", 'へ' => "he", 'ほ' => "ho",
+            'ま' => "ma", 'み' => "mi", 'む' => "mu", 'め' => "me", 'も' => "mo",
+            'や' | 'ゃ' => "ya", 'ゆ' | 'ゅ' => "yu", 'よ' | 'ょ' => "yo",
+            'ら' => "ra", 'り' => "ri", 'る' => "ru", 'れ' => "re", 'ろ' => "ro",
+            'わ' => "wa", 'を' => "wo", 'ん' => "n",
+            'が' => "ga", 'ぎ' => "gi", 'ぐ' => "gu", 'げ' => "ge", 'ご' => "go",
+            'ざ' => "za", 'じ' => "ji", 'ず' => "zu", 'ぜ' => "ze", 'ぞ' => "zo",
+            'だ' => "da", 'ぢ' => "ji", 'づ' => "zu", 'で' => "de", 'ど' => "do",
+            'ば' => "ba", 'び' => "bi", 'ぶ' => "bu", 'べ' => "be", 'ぼ' => "bo",
+            'ぱ' => "pa", 'ぴ' => "pi", 'ぷ' => "pu", 'ぺ' => "pe", 'ぽ' => "po",
+            'ゔ' => "v",
+            _ if c.is_ascii_alphanumeric() => {
+                out.push(c.to_ascii_lowercase());
+                i += 1;
+                continue;
+            }
+            _ => " ",
+        };
+        out.push_str(mono);
+        i += 1;
+    }
+    out
+}
+
+/// Fuzzy phonetic comparison between romaji transliteration of a Japanese title and a Latin token:
+/// normalizes `r`/`l`, `v`/`b`, `c`/`k`, and tolerates 1 inserted epenthetic Japanese vowel
+/// (e.g. `"radorio"` <-> `"ladrio"` -> `"ladorio"` vs `"ladrio"`, edit distance 1!).
+fn kana_matches_latin_token(romaji_title: &str, latin_token: &str) -> bool {
+    if !latin_token.is_ascii() || latin_token.len() < 4 {
+        return false;
+    }
+    let norm = |s: &str| -> String {
+        s.to_ascii_lowercase()
+            .replace('r', "l")
+            .replace('v', "b")
+            .replace("ph", "f")
+    };
+    let target = norm(latin_token);
+    for word in romaji_title.split_whitespace() {
+        let w = norm(word);
+        if w.len() < 3 {
+            continue;
+        }
+        if w.contains(&target) || target.contains(&w) {
+            return true;
+        }
+        let max_dist = if target.len() >= 6 { 2 } else { 1 };
+        if levenshtein_bounded(&w, &target, max_dist) <= max_dist {
+            return true;
+        }
+    }
+    false
+}
+
+fn levenshtein_bounded(a: &str, b: &str, max_d: usize) -> usize {
+    let ab: Vec<char> = a.chars().collect();
+    let bb: Vec<char> = b.chars().collect();
+    if ab.len().abs_diff(bb.len()) > max_d {
+        return max_d + 1;
+    }
+    let mut prev: Vec<usize> = (0..=bb.len()).collect();
+    let mut curr = vec![0usize; bb.len() + 1];
+    for (i, &ca) in ab.iter().enumerate() {
+        curr[0] = i + 1;
+        let mut row_min = curr[0];
+        for (j, &cb) in bb.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+            row_min = row_min.min(curr[j + 1]);
+        }
+        if row_min > max_d {
+            return max_d + 1;
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[bb.len()]
 }
 
 /// Checks whether a hit mentions the expected place-type word (or a direct multilingual equivalent,
@@ -1572,5 +1935,80 @@ mod tests {
         apply_output_filters(&mut hits, Some(1), Some(0.6), true);
         let urls: Vec<&str> = hits.iter().map(|h| h.url.as_str()).collect();
         assert_eq!(urls, vec!["https://a.com/1", "https://d.com/1"]);
+    }
+
+    #[test]
+    fn matches_latin_ladrio_against_katakana_title() {
+        assert_eq!(kana_to_romaji("ラドリオ"), "radorio");
+        assert!(kana_matches_latin_token(&kana_to_romaji("ラドリオ"), "ladrio"));
+        let batches = vec![(
+            "wikipedia".to_string(),
+            vec![RawHit::simple(
+                "https://ja.wikipedia.org/wiki/%E3%83%A9%E3%83%89%E3%83%AA%E3%82%AA".into(),
+                "ラドリオ".into(),
+                "神田神保町の老舗喫茶店".into(),
+                None,
+            )],
+        )];
+        let fused = fuse_rrf(
+            batches,
+            &["Ladrio Tokyo".into()],
+            krill_core::SearchCategory::Places,
+            None,
+            &[],
+            &[],
+            5,
+        );
+        assert!(
+            fused[0].entity_match >= 0.45,
+            "expected katakana transliteration match for Ladrio, got {}",
+            fused[0].entity_match
+        );
+    }
+
+    #[test]
+    fn rejects_school_and_sanitas_homonyms_for_parroquia_and_caps_council_motions() {
+        let batches = vec![(
+            "ourrs".to_string(),
+            vec![
+                RawHit::simple(
+                    "https://calasanz-valencia.com/".into(),
+                    "Colegio San José de Calasanz Valencia".into(),
+                    "Centro educativo concertado en Valencia".into(),
+                    None,
+                ),
+                RawHit::simple(
+                    "https://www.sanitas.es/oficina-san-jose-de-calasanz-valencia".into(),
+                    "Oficina Sanitas San José de Calasanz Valencia".into(),
+                    "Seguros médicos en Valencia".into(),
+                    None,
+                ),
+                RawHit::simple(
+                    "https://parroquiacalasanz.org/".into(),
+                    "Parroquia San José de Calasanz Valencia".into(),
+                    "Horarios de misas y despacho parroquial en Valencia".into(),
+                    None,
+                ),
+            ],
+        )];
+        let fused = fuse_rrf(
+            batches,
+            &["Parroquia San José de Calasanz Valencia".into()],
+            krill_core::SearchCategory::Places,
+            None,
+            &[],
+            &[],
+            5,
+        );
+        assert_eq!(fused[0].domain, "parroquiacalasanz.org");
+        assert!(fused[0].entity_match >= 0.90);
+        for bad in &fused[1..] {
+            assert!(
+                bad.entity_match <= 0.35,
+                "homonym {} should be capped <= 0.35, got {}",
+                bad.domain,
+                bad.entity_match
+            );
+        }
     }
 }

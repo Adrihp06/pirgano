@@ -118,7 +118,8 @@ pub struct ProvidersConfig {
     pub arxiv: SimpleProviderConfig,
     pub crossref: SimpleProviderConfig,
     pub openlibrary: SimpleProviderConfig,
-    /// Declarative local or remote HTTP plugin providers (e.g. DuckDB Plane 1 / WDC / HES).
+    pub heritage: SimpleProviderConfig,
+    /// Declarative local or remote HTTP plugin providers (e.g. Travel Ruter Places API, DuckDB Plane 1).
     pub http_plugins: Vec<HttpPluginConfig>,
 }
 
@@ -252,7 +253,7 @@ impl Default for HotPepperConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HttpPluginConfig {
     pub name: String,
@@ -261,6 +262,25 @@ pub struct HttpPluginConfig {
     pub categories: Vec<String>,
     pub timeout_ms: u64,
     pub enabled: bool,
+    /// Optional API key sent as `Authorization: Bearer <api_key>` (or custom `auth_header`).
+    #[serde(skip_serializing)]
+    pub api_key: Option<String>,
+    /// Optional custom auth header name (e.g. `"X-API-Key"`). Defaults to `Authorization: Bearer`.
+    pub auth_header: Option<String>,
+}
+
+impl std::fmt::Debug for HttpPluginConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpPluginConfig")
+            .field("name", &self.name)
+            .field("url", &self.url)
+            .field("categories", &self.categories)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("enabled", &self.enabled)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("auth_header", &self.auth_header)
+            .finish()
+    }
 }
 
 impl Default for HttpPluginConfig {
@@ -271,6 +291,8 @@ impl Default for HttpPluginConfig {
             categories: Vec::new(),
             timeout_ms: 1_500,
             enabled: true,
+            api_key: None,
+            auth_header: None,
         }
     }
 }
@@ -657,12 +679,18 @@ impl KrillConfig {
                 .iter()
                 .any(|p| p.url == plugin_url)
             {
+                let plugin_key = std::env::var("KRILL_PLUGIN_API_KEY")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
                 cfg.providers.http_plugins.push(HttpPluginConfig {
                     name: "local_plugin".to_string(),
                     url: plugin_url,
                     categories: Vec::new(),
                     timeout_ms: 1_500,
                     enabled: true,
+                    api_key: plugin_key,
+                    auth_header: None,
                 });
             }
         }

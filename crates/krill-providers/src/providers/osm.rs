@@ -603,6 +603,7 @@ fn build_place_metadata(
         lat,
         lon,
         distance_km,
+        images: Vec::new(),
     }
 }
 

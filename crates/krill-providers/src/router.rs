@@ -159,6 +159,7 @@ pub fn route_providers(
             "wikivoyage",
             "osm",
             "wikidata",
+            "heritage",
             "stackexchange",
             "lemmy",
             "bluesky",
@@ -175,6 +176,7 @@ pub fn route_providers(
             "ourrs",
             "osm",
             "wikidata",
+            "heritage",
             "wikivoyage",
             "wikipedia",
             "japan_search",
@@ -197,6 +199,7 @@ pub fn route_providers(
             picks.push("ourrs");
             if is_place {
                 picks.push("osm");
+                picks.push("heritage");
                 picks.push("japan_search");
                 picks.push("hotpepper");
             }
@@ -289,6 +292,7 @@ pub fn route_providers(
         "mastodon",
         "devto",
         "archive_org",
+        "heritage",
         "japan_search",
         "hotpepper",
     ];

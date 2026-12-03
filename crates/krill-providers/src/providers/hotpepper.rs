@@ -205,6 +205,7 @@ fn map_hotpepper_shops(shops: Vec<HpShop>, near: Option<GeoNear>) -> Vec<RawHit>
             lat: s.lat,
             lon: s.lng,
             distance_km: dist_km,
+            images: Vec::new(),
         };
 
         out.push(RawHit {

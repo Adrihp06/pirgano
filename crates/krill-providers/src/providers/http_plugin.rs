@@ -102,10 +102,21 @@ impl SearchProvider for HttpPluginProvider {
         };
 
         let fut = async {
-            let resp = self
-                .client
-                .post(endpoint)
-                .json(&payload)
+            let mut req_builder = self.client.post(endpoint).json(&payload);
+            if let Some(key) = self.cfg.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+                if let Some(hdr) = self
+                    .cfg
+                    .auth_header
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|h| !h.is_empty())
+                {
+                    req_builder = req_builder.header(hdr, key);
+                } else {
+                    req_builder = req_builder.bearer_auth(key);
+                }
+            }
+            let resp = req_builder
                 .send()
                 .await
                 .map_err(|e| KrillError::Provider {

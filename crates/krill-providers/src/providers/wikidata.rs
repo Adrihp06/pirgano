@@ -104,6 +104,19 @@ impl SearchProvider for WikidataProvider {
             if items.is_empty() && lang != "en" {
                 items = self.wb_search(&cleaned, "en", 5).await?;
             }
+            // Full-text CirrusSearch fallback when prefix-only wbsearchentities returns empty
+            // (e.g. "St Joachim Glasgow", "Casa Museo Victor Corral", "Residenza Neumelans").
+            if items.is_empty() {
+                items = self.wb_cirrus_search(&cleaned, 5).await;
+            }
+            if items.is_empty() {
+                if let Some(stripped) = strip_leading_place_prefix(&cleaned) {
+                    items = self.wb_search(&stripped, &lang, 5).await.unwrap_or_default();
+                    if items.is_empty() {
+                        items = self.wb_cirrus_search(&stripped, 5).await;
+                    }
+                }
+            }
             if items.is_empty() {
                 return Ok(Vec::new());
             }
@@ -135,8 +148,14 @@ impl SearchProvider for WikidataProvider {
             let mut hits = Vec::new();
             for item in filtered {
                 let entity = entities.get(&item.id);
-                let title = item.label.unwrap_or_else(|| item.id.clone());
-                let official_web = entity.and_then(extract_p856);
+                let title = item
+                    .label
+                    .filter(|l| !l.is_empty() && l != &item.id)
+                    .or_else(|| entity.and_then(|e| extract_entity_label(e, &lang)))
+                    .unwrap_or_else(|| item.id.clone());
+                let official_web = entity
+                    .and_then(extract_p856)
+                    .filter(|w| !is_generic_municipal_homepage(w, &cleaned));
                 let coords = entity.and_then(extract_p625);
                 let mut dist_km = None;
                 if let (Some(near), Some((lat, lon))) = (q.near, coords) {
@@ -146,7 +165,17 @@ impl SearchProvider for WikidataProvider {
                     }
                     dist_km = Some((d * 100.0).round() / 100.0);
                 }
-                let wiki_url = entity.and_then(|e| extract_sitelink_url(e, &lang));
+                let mut wiki_urls = entity
+                    .map(|e| extract_sitelink_urls(e, &lang))
+                    .unwrap_or_default();
+                let wiki_url = if wiki_urls.is_empty() {
+                    None
+                } else {
+                    Some(wiki_urls.remove(0))
+                };
+                let mut extra_urls = entity.map(extract_heritage_urls).unwrap_or_default();
+                extra_urls.extend(wiki_urls);
+                let images = entity.and_then(extract_p18_image).into_iter().collect();
                 push_entity_hits(
                     &mut hits,
                     &item.id,
@@ -154,6 +183,8 @@ impl SearchProvider for WikidataProvider {
                     item.description.as_deref(),
                     official_web,
                     wiki_url,
+                    extra_urls,
+                    images,
                     coords,
                     dist_km,
                 );
@@ -235,6 +266,67 @@ impl WikidataProvider {
             })?
     }
 
+    /// Full-text CirrusSearch fallback (`action=query&list=search&srnamespace=0`) that finds
+    /// Wikidata entities even when prefix-only `wbsearchentities` returns empty.
+    async fn wb_cirrus_search(&self, query: &str, limit: usize) -> Vec<WbSearchItem> {
+        #[derive(Deserialize)]
+        struct CirrusResp {
+            #[serde(default)]
+            query: Option<CirrusQuery>,
+        }
+        #[derive(Deserialize)]
+        struct CirrusQuery {
+            #[serde(default)]
+            search: Vec<CirrusItem>,
+        }
+        #[derive(Deserialize)]
+        struct CirrusItem {
+            title: String,
+            #[serde(default)]
+            snippet: String,
+        }
+
+        let fut = async {
+            let resp = self
+                .client
+                .get("https://www.wikidata.org/w/api.php")
+                .query(&[
+                    ("action", "query"),
+                    ("list", "search"),
+                    ("srsearch", query),
+                    ("srnamespace", "0"),
+                    ("srlimit", &limit.to_string()),
+                    ("format", "json"),
+                ])
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let body: CirrusResp = resp.json().await.ok()?;
+            Some(
+                body.query
+                    .map(|q| q.search)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|i| i.title.starts_with('Q'))
+                    .map(|i| WbSearchItem {
+                        id: i.title,
+                        label: None,
+                        description: (!i.snippet.trim().is_empty()).then(|| i.snippet),
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+
+        tokio::time::timeout(Duration::from_millis(900), fut)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
     async fn wb_get_entities(&self, ids: &[String], lang: &str) -> Option<HashMap<String, Value>> {
         let joined = ids.join("|");
         let langs = if lang == "en" {
@@ -283,6 +375,7 @@ impl WikidataProvider {
         let local_lang = coarse_local_lang(near, lang);
         let lang_list = build_label_lang_list(&local_lang);
         let extra_ca = is_catalonia_area(near) && local_lang != "ca";
+        let extra_de = is_south_tyrol_area(near) && local_lang != "de";
 
         let wiki_local_clause = if local_lang != "en" {
             format!(
@@ -296,10 +389,16 @@ impl WikidataProvider {
         } else {
             ""
         };
+        let wiki_de_clause = if extra_de {
+            "OPTIONAL { ?wikiDe schema:about ?item ; schema:isPartOf <https://de.wikipedia.org/> . }"
+        } else {
+            ""
+        };
         let select_ca = if extra_ca { " ?wikiCa" } else { "" };
+        let select_de = if extra_de { " ?wikiDe" } else { "" };
 
         let sparql = format!(
-            "SELECT ?item ?itemLabel ?itemDesc ?dist ?loc ?web ?wikiLocal{select_ca} ?wikiEn WHERE {{ \
+            "SELECT ?item ?itemLabel ?itemDesc ?dist ?loc ?web ?wikiLocal{select_ca}{select_de} ?wikiEn ?hes ?nhle ?sipa ?merimee ?described ?commonsCat ?img WHERE {{ \
                SERVICE wikibase:around {{ \
                  ?item wdt:P625 ?loc . \
                  bd:serviceParam wikibase:center \"Point({lon:.6} {lat:.6})\"^^geo:wktLiteral . \
@@ -307,21 +406,31 @@ impl WikidataProvider {
                  bd:serviceParam wikibase:distance ?dist . \
                }} \
                OPTIONAL {{ ?item wdt:P856 ?web . }} \
+               OPTIONAL {{ ?item wdt:P709 ?hes . }} \
+               OPTIONAL {{ ?item wdt:P1216 ?nhle . }} \
+               OPTIONAL {{ ?item wdt:P1702 ?sipa . }} \
+               OPTIONAL {{ ?item wdt:P380 ?merimee . }} \
+               OPTIONAL {{ ?item wdt:P973 ?described . }} \
+               OPTIONAL {{ ?item wdt:P373 ?commonsCat . }} \
+               OPTIONAL {{ ?item wdt:P18 ?img . }} \
                {wiki_local_clause} \
                {wiki_ca_clause} \
+               {wiki_de_clause} \
                OPTIONAL {{ ?wikiEn schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> . }} \
                SERVICE wikibase:label {{ \
                  bd:serviceParam wikibase:language \"{lang_list}\" . \
                  ?item rdfs:label ?itemLabel . \
                  ?item schema:description ?itemDesc . \
                }} \
-             }} ORDER BY ?dist LIMIT 10",
+             }} ORDER BY ?dist LIMIT 12",
             lon = near.lon,
             lat = near.lat,
             radius_km = radius_km,
             wiki_local_clause = wiki_local_clause,
             wiki_ca_clause = wiki_ca_clause,
+            wiki_de_clause = wiki_de_clause,
             select_ca = select_ca,
+            select_de = select_de,
             lang_list = lang_list,
         );
 
@@ -357,6 +466,8 @@ fn push_entity_hits(
     description: Option<&str>,
     official_web: Option<String>,
     wiki_url: Option<String>,
+    extra_urls: Vec<String>,
+    images: Vec<String>,
     coords: Option<(f64, f64)>,
     dist_km: Option<f64>,
 ) {
@@ -387,51 +498,41 @@ fn push_entity_hits(
         lat: coords.map(|(la, _)| la),
         lon: coords.map(|(_, lo)| lo),
         distance_km: dist_km,
+        images,
     };
     let meta_opt = (!place_meta.is_empty()).then_some(place_meta);
 
-    match (official_web, wiki_url) {
-        (Some(web), Some(wiki)) => {
+    let mut urls_to_emit: Vec<String> = Vec::new();
+    if let Some(web) = official_web {
+        urls_to_emit.push(web);
+    }
+    if let Some(wiki) = wiki_url {
+        if !urls_to_emit.contains(&wiki) {
+            urls_to_emit.push(wiki);
+        }
+    }
+    for u in extra_urls {
+        if !urls_to_emit.contains(&u) && urls_to_emit.len() < 4 {
+            urls_to_emit.push(u);
+        }
+    }
+
+    if urls_to_emit.is_empty() {
+        hits.push(RawHit {
+            url: format!("https://www.wikidata.org/wiki/{qid}"),
+            title: title.to_string(),
+            snippet,
+            published_at: None,
+            place: meta_opt,
+        });
+    } else {
+        for url in urls_to_emit {
             hits.push(RawHit {
-                url: web,
+                url,
                 title: title.to_string(),
                 snippet: snippet.clone(),
                 published_at: None,
                 place: meta_opt.clone(),
-            });
-            hits.push(RawHit {
-                url: wiki,
-                title: title.to_string(),
-                snippet,
-                published_at: None,
-                place: meta_opt,
-            });
-        }
-        (Some(web), None) => {
-            hits.push(RawHit {
-                url: web,
-                title: title.to_string(),
-                snippet,
-                published_at: None,
-                place: meta_opt,
-            });
-        }
-        (None, Some(wiki)) => {
-            hits.push(RawHit {
-                url: wiki,
-                title: title.to_string(),
-                snippet,
-                published_at: None,
-                place: meta_opt,
-            });
-        }
-        (None, None) => {
-            hits.push(RawHit {
-                url: format!("https://www.wikidata.org/wiki/{qid}"),
-                title: title.to_string(),
-                snippet,
-                published_at: None,
-                place: meta_opt,
             });
         }
     }
@@ -445,6 +546,8 @@ struct GeoCandidate {
     coords: Option<(f64, f64)>,
     web: Option<String>,
     wiki: Option<String>,
+    extra_urls: Vec<String>,
+    images: Vec<String>,
 }
 
 fn parse_geo_sparql_response(
@@ -490,8 +593,49 @@ fn parse_geo_sparql_response(
             .map(ToString::to_string);
         let wiki = sparql_str(row, "wikiLocal")
             .or_else(|| sparql_str(row, "wikiCa"))
+            .or_else(|| sparql_str(row, "wikiDe"))
             .or_else(|| sparql_str(row, "wikiEn"))
             .map(ToString::to_string);
+
+        let mut row_extras: Vec<String> = Vec::new();
+        for extra_w in [
+            sparql_str(row, "wikiDe"),
+            sparql_str(row, "wikiCa"),
+            sparql_str(row, "wikiEn"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if wiki.as_deref() != Some(extra_w) && !row_extras.iter().any(|x| x == extra_w) {
+                row_extras.push(extra_w.to_string());
+            }
+        }
+        if let Some(hes) = sparql_str(row, "hes").map(str::trim).filter(|s| !s.is_empty()) {
+            row_extras.push(format!("https://portal.historicenvironment.scot/designation/{hes}"));
+        }
+        if let Some(nhle) = sparql_str(row, "nhle").map(str::trim).filter(|s| !s.is_empty()) {
+            row_extras.push(format!("https://historicengland.org.uk/listing/the-list/list-entry/{nhle}"));
+        }
+        if let Some(sipa) = sparql_str(row, "sipa").map(str::trim).filter(|s| !s.is_empty()) {
+            row_extras.push(format!("http://www.monumentos.gov.pt/Site/APP_PagesUser/SIPA.aspx?id={sipa}"));
+        }
+        if let Some(mer) = sparql_str(row, "merimee").map(str::trim).filter(|s| !s.is_empty()) {
+            row_extras.push(format!("https://pop.culture.gouv.fr/notice/merimee/{mer}"));
+        }
+        if let Some(desc_url) = sparql_str(row, "described")
+            .map(str::trim)
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        {
+            row_extras.push(desc_url.to_string());
+        }
+        if let Some(cat) = sparql_str(row, "commonsCat").map(str::trim).filter(|s| !s.is_empty()) {
+            let slug = utf8_percent_encode(&cat.replace(' ', "_"), PATH_SET).to_string();
+            row_extras.push(format!("https://commons.wikimedia.org/wiki/Category:{slug}"));
+        }
+        let img_url = sparql_str(row, "img")
+            .map(str::trim)
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+            .map(|u| format!("{u}?width=1200"));
 
         let entry = by_qid.entry(qid.to_string()).or_insert_with(|| {
             order.push(qid.to_string());
@@ -503,6 +647,8 @@ fn parse_geo_sparql_response(
                 coords,
                 web: None,
                 wiki: None,
+                extra_urls: Vec::new(),
+                images: Vec::new(),
             }
         });
         if entry.web.is_none() {
@@ -510,6 +656,16 @@ fn parse_geo_sparql_response(
         }
         if entry.wiki.is_none() {
             entry.wiki = wiki;
+        }
+        for u in row_extras {
+            if !entry.extra_urls.contains(&u) {
+                entry.extra_urls.push(u);
+            }
+        }
+        if let Some(im) = img_url {
+            if !entry.images.contains(&im) {
+                entry.images.push(im);
+            }
         }
         if entry.coords.is_none() {
             entry.coords = coords;
@@ -574,9 +730,13 @@ fn parse_geo_sparql_response(
         if !ultra_close && !token_matches {
             continue;
         }
-        // Require at least a website, a Wikipedia article, or a clear title/token match
-        // so empty stub QIDs without links don't pollute top results.
-        if cand.web.is_none() && cand.wiki.is_none() && !token_matches {
+        // Require at least a website, a Wikipedia article, a heritage register/Commons URL,
+        // or a clear title/token match so empty stub QIDs without links don't pollute top results.
+        if cand.web.is_none()
+            && cand.wiki.is_none()
+            && cand.extra_urls.is_empty()
+            && !token_matches
+        {
             continue;
         }
 
@@ -593,6 +753,8 @@ fn parse_geo_sparql_response(
             cand.desc.as_deref(),
             cleaned_web,
             cand.wiki,
+            cand.extra_urls,
+            cand.images,
             cand.coords,
             Some(rounded_dist),
         );
@@ -685,6 +847,28 @@ fn is_catalonia_area(near: GeoNear) -> bool {
     (40.5..=42.9).contains(&near.lat) && (0.1..=3.4).contains(&near.lon)
 }
 
+fn is_south_tyrol_area(near: GeoNear) -> bool {
+    (46.2..=47.15).contains(&near.lat) && (10.3..=12.6).contains(&near.lon)
+}
+
+fn strip_leading_place_prefix(query: &str) -> Option<String> {
+    const PREFIXES: &[&str] = &[
+        "residenza ", "palazzo ", "palacio ", "casa museo ", "casa ", "parroquia ", "iglesia ",
+        "chiesa ", "igreja ", "església ", "esglesia ", "capilla ", "ermita ", "monasterio ",
+        "convento ", "antic convent ", "castillo ", "castello ", "museo ", "museum ",
+    ];
+    let lower = query.to_lowercase();
+    for p in PREFIXES {
+        if lower.starts_with(p) {
+            let rest = query[p.len()..].trim();
+            if rest.chars().count() >= 4 {
+                return Some(rest.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn coarse_local_lang(near: GeoNear, detected_lang: &str) -> String {
     if detected_lang != "en" {
         return detected_lang.to_string();
@@ -769,9 +953,109 @@ fn extract_p625(entity: &Value) -> Option<(f64, f64)> {
     Some((lat, lon))
 }
 
-fn extract_sitelink_url(entity: &Value, lang: &str) -> Option<String> {
-    let sitelinks = entity.get("sitelinks")?.as_object()?;
-    let preferred = [format!("{lang}wiki"), "enwiki".to_string()];
+fn extract_claim_str(entity: &Value, prop: &str) -> Option<String> {
+    let claims = entity.get("claims")?.get(prop)?.as_array()?;
+    for c in claims {
+        if let Some(s) = c
+            .get("mainsnak")
+            .and_then(|m| m.get("datavalue"))
+            .and_then(|d| d.get("value"))
+            .and_then(Value::as_str)
+        {
+            let t = s.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_entity_label(entity: &Value, lang: &str) -> Option<String> {
+    let labels = entity.get("labels")?.as_object()?;
+    for l in [lang, "en", "es", "it", "pt", "de", "fr", "ca", "ja"] {
+        if let Some(v) = labels.get(l).and_then(|x| x.get("value")).and_then(Value::as_str) {
+            if !v.trim().is_empty() {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    labels
+        .values()
+        .find_map(|x| x.get("value").and_then(Value::as_str))
+        .map(|s| s.trim().to_string())
+}
+
+/// Extracts official heritage register URLs & Wikimedia Commons category from Wikidata claims:
+/// - `P709`: Historic Environment Scotland Listed Building (`LB...`)
+/// - `P718`: Canmore Scotland
+/// - `P1216`: Historic England NHLE
+/// - `P1702`: SIPA Portugal
+/// - `P380`: Base Mérimée France
+/// - `P1600`: IPAC Catalunya
+/// - `P973`: "described at URL" (municipal heritage pages, Patrimonio Galego, ArCo, etc.)
+/// - `P373` / `commonswiki`: Wikimedia Commons Category
+fn extract_heritage_urls(entity: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(hes) = extract_claim_str(entity, "P709") {
+        out.push(format!("https://portal.historicenvironment.scot/designation/{hes}"));
+    }
+    if let Some(nhle) = extract_claim_str(entity, "P1216") {
+        out.push(format!("https://historicengland.org.uk/listing/the-list/list-entry/{nhle}"));
+    }
+    if let Some(sipa) = extract_claim_str(entity, "P1702") {
+        out.push(format!("http://www.monumentos.gov.pt/Site/APP_PagesUser/SIPA.aspx?id={sipa}"));
+    }
+    if let Some(mer) = extract_claim_str(entity, "P380") {
+        out.push(format!("https://pop.culture.gouv.fr/notice/merimee/{mer}"));
+    }
+    if let Some(ipac) = extract_claim_str(entity, "P1600") {
+        out.push(format!("http://invarquit.cultura.gencat.cat/Cerca/Fitxa?index=0&consulta=&codi={ipac}"));
+    }
+    if let Some(canmore) = extract_claim_str(entity, "P718") {
+        out.push(format!("https://canmore.org.uk/site/{canmore}"));
+    }
+    if let Some(desc_u) = extract_claim_str(entity, "P973") {
+        if desc_u.starts_with("http://") || desc_u.starts_with("https://") {
+            out.push(desc_u);
+        }
+    }
+    if let Some(cat) = extract_claim_str(entity, "P373") {
+        let slug = utf8_percent_encode(&cat.replace(' ', "_"), PATH_SET).to_string();
+        out.push(format!("https://commons.wikimedia.org/wiki/Category:{slug}"));
+    } else if let Some(ctitle) = entity
+        .get("sitelinks")
+        .and_then(|s| s.get("commonswiki"))
+        .and_then(|c| c.get("title"))
+        .and_then(Value::as_str)
+    {
+        let slug = utf8_percent_encode(&ctitle.replace(' ', "_"), PATH_SET).to_string();
+        out.push(format!("https://commons.wikimedia.org/wiki/{slug}"));
+    }
+    out
+}
+
+fn extract_p18_image(entity: &Value) -> Option<String> {
+    let fname = extract_claim_str(entity, "P18")?;
+    let slug = utf8_percent_encode(&fname.replace(' ', "_"), PATH_SET).to_string();
+    Some(format!(
+        "https://commons.wikimedia.org/wiki/Special:FilePath/{slug}?width=1200"
+    ))
+}
+
+/// Extract up to 2 Wikipedia sitelinks (primary language + best secondary like `dewiki`/`enwiki`/`cawiki`),
+/// so bilingual regions (e.g. South Tyrol `itwiki` stub + rich `dewiki` article) always get the best prose!
+fn extract_sitelink_urls(entity: &Value, lang: &str) -> Vec<String> {
+    let Some(sitelinks) = entity.get("sitelinks").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut preferred = vec![format!("{lang}wiki")];
+    for extra in ["enwiki", "dewiki", "eswiki", "itwiki", "ptwiki", "cawiki", "glwiki", "astwiki", "frwiki", "jawiki"] {
+        if !preferred.iter().any(|k| k == extra) {
+            preferred.push(extra.to_string());
+        }
+    }
+    let mut out = Vec::new();
     for key in &preferred {
         if let Some(title) = sitelinks
             .get(key)
@@ -780,10 +1064,21 @@ fn extract_sitelink_url(entity: &Value, lang: &str) -> Option<String> {
         {
             let wlang = key.trim_end_matches("wiki");
             let slug = utf8_percent_encode(&title.replace(' ', "_"), PATH_SET).to_string();
-            return Some(format!("https://{wlang}.wikipedia.org/wiki/{slug}"));
+            let url = format!("https://{wlang}.wikipedia.org/wiki/{slug}");
+            if !out.contains(&url) {
+                out.push(url);
+                if out.len() >= 2 {
+                    break;
+                }
+            }
         }
     }
-    None
+    out
+}
+
+#[cfg(test)]
+fn extract_sitelink_url(entity: &Value, lang: &str) -> Option<String> {
+    extract_sitelink_urls(entity, lang).into_iter().next()
 }
 
 #[cfg(test)]
