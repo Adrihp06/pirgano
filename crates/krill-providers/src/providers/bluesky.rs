@@ -131,8 +131,17 @@ impl BlueskyProvider {
             return Err(status);
         }
         let body: BskySearchResp = resp.json().await.map_err(|_| 500u16)?;
-        let promote_external = matches!(q.category, krill_core::SearchCategory::News);
-        Ok(map_bsky_posts(body.posts, promote_external))
+        let links_only = matches!(q.category, krill_core::SearchCategory::Places);
+        let promote_external = matches!(
+            q.category,
+            krill_core::SearchCategory::News
+                | krill_core::SearchCategory::Places
+                | krill_core::SearchCategory::Travel
+                | krill_core::SearchCategory::Tech
+                | krill_core::SearchCategory::General
+                | krill_core::SearchCategory::Auto
+        );
+        Ok(map_bsky_posts(body.posts, promote_external, links_only))
     }
 }
 
@@ -176,6 +185,8 @@ struct BskyRecord {
     text: String,
     #[serde(rename = "createdAt", default)]
     created_at: Option<String>,
+    #[serde(default)]
+    facets: Vec<serde_json::Value>,
 }
 
 #[async_trait]
@@ -229,16 +240,117 @@ fn at_uri_to_web_url(uri: &str, handle: &str) -> Option<String> {
     Some(format!("https://bsky.app/profile/{handle}/post/{rkey}"))
 }
 
-fn map_bsky_posts(posts: Vec<BskyPostView>, promote_external: bool) -> Vec<RawHit> {
+fn is_valid_external_article_url(raw: &str) -> bool {
+    let u = raw.trim();
+    if !u.starts_with("http://") && !u.starts_with("https://") {
+        return false;
+    }
+    let ul = u.to_ascii_lowercase();
+    const BLOCKED: &[&str] = &[
+        "bsky.app/", "bsky.social/", "tenor.com/", "giphy.com/", "c.org/", "change.org/",
+        "gofundme.com/", "ko-fi.com/", "patreon.com/", "youtube.com/", "youtu.be/",
+        "tiktok.com/", "instagram.com/", "facebook.com/", "fb.com/", "twitter.com/",
+        "x.com/", "t.co/", "amzn.to/", "amazon.com/", "amazon.es/", "open.spotify.com/",
+    ];
+    !BLOCKED.iter().any(|b| ul.contains(b))
+}
+
+struct ExtractedBskyLink {
+    url: String,
+    title: Option<String>,
+    description: Option<String>,
+}
+
+/// Extracts the best clean external article/guide URL from a Bluesky post across:
+/// 1) `embed.external` / `embed.media.external` (preview card)
+/// 2) `record.facets[].features[].uri` (`app.bsky.richtext.facet#link` pasted in post text)
+/// 3) `embed.record.embeds[].external` (quoted post external card)
+/// Normalizes tracking parameters (`utm_*`, `fbclid`, etc.) via `krill_core::url_norm::normalize_url`.
+fn extract_best_external_link(p: &BskyPostView) -> Option<ExtractedBskyLink> {
+    // 1. Direct external embed card (or media-wrapped external card)
+    let ext_obj = p.embed.as_ref().and_then(|e| {
+        e.get("external")
+            .or_else(|| e.get("media").and_then(|m| m.get("external")))
+            .or_else(|| {
+                e.get("record")
+                    .and_then(|r| r.get("embeds"))
+                    .and_then(|arr| arr.as_array())
+                    .and_then(|arr| arr.iter().find_map(|sub| sub.get("external")))
+            })
+    });
+    if let Some(ext) = ext_obj {
+        if let Some(raw_uri) = ext.get("uri").and_then(|u| u.as_str()) {
+            if is_valid_external_article_url(raw_uri) {
+                let clean_url = krill_core::url_norm::normalize_url(raw_uri)
+                    .unwrap_or_else(|| raw_uri.trim().to_string());
+                let title = ext
+                    .get("title")
+                    .and_then(|t| t.as_str())
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(ToString::to_string);
+                let description = ext
+                    .get("description")
+                    .and_then(|d| d.as_str())
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .map(ToString::to_string);
+                return Some(ExtractedBskyLink {
+                    url: clean_url,
+                    title,
+                    description,
+                });
+            }
+        }
+    }
+
+    // 2. Richtext facet links (`record.facets[].features[].uri`) — catches blog/guide/news URLs
+    //    pasted in post text without an OpenGraph preview card (very common in Japan/Europe).
+    for facet in &p.record.facets {
+        let Some(features) = facet.get("features").and_then(|f| f.as_array()) else {
+            continue;
+        };
+        for feat in features {
+            if let Some(raw_uri) = feat.get("uri").and_then(|u| u.as_str()) {
+                if is_valid_external_article_url(raw_uri) {
+                    let clean_url = krill_core::url_norm::normalize_url(raw_uri)
+                        .unwrap_or_else(|| raw_uri.trim().to_string());
+                    return Some(ExtractedBskyLink {
+                        url: clean_url,
+                        title: None,
+                        description: None,
+                    });
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn map_bsky_posts(
+    posts: Vec<BskyPostView>,
+    promote_external: bool,
+    links_only: bool,
+) -> Vec<RawHit> {
+    let mut seen_urls = std::collections::HashSet::new();
     let mut out = Vec::new();
     for p in posts {
         let Some(post_url) = at_uri_to_web_url(&p.uri, &p.author.handle) else {
             continue;
         };
         let clean_text: String = p.record.text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if clean_text.is_empty() {
+        let ext = extract_best_external_link(&p);
+
+        // In `links_only` mode (Places prose-rescue), drop raw social chatter without a real external URL.
+        if links_only && ext.is_none() {
             continue;
         }
+        // Allow bridged press posts (e.g. `web.brid.gy`) that have an empty `text` but a valid card title!
+        if clean_text.is_empty() && ext.as_ref().and_then(|e| e.title.as_ref()).is_none() {
+            continue;
+        }
+
         let author_label = p
             .author
             .display_name
@@ -246,56 +358,57 @@ fn map_bsky_posts(posts: Vec<BskyPostView>, promote_external: bool) -> Vec<RawHi
             .filter(|s| !s.trim().is_empty())
             .map(|dn| format!("{dn} (@{})", p.author.handle))
             .unwrap_or_else(|| format!("@{}", p.author.handle));
-        let ext_obj = p
-            .embed
-            .as_ref()
-            .and_then(|e| e.get("external").or_else(|| e.get("media").and_then(|m| m.get("external"))));
-        let ext_link = ext_obj
-            .and_then(|ext| ext.get("uri"))
-            .and_then(|u| u.as_str())
-            .filter(|u| {
-                (u.starts_with("http://") || u.starts_with("https://"))
-                    && !u.contains("bsky.app/")
-                    && !u.contains("tenor.com/")
-                    && !u.contains("giphy.com/")
-            });
-        let ext_title = ext_obj
-            .and_then(|ext| ext.get("title"))
-            .and_then(|t| t.as_str())
-            .map(str::trim)
-            .filter(|t| !t.is_empty());
 
-        let (url, title) = if promote_external {
-            if let Some(link) = ext_link {
-                let t = ext_title
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("{author_label}: {}", clean_text.chars().take(80).collect::<String>()));
-                (link.to_string(), t)
-            } else {
-                (
-                    post_url.clone(),
-                    format!("{author_label}: {}", clean_text.chars().take(80).collect::<String>()),
-                )
-            }
-        } else {
-            (
-                post_url.clone(),
-                format!("{author_label}: {}", clean_text.chars().take(80).collect::<String>()),
+        let fallback_title = if !clean_text.is_empty() {
+            format!(
+                "{author_label}: {}",
+                clean_text.chars().take(90).collect::<String>()
             )
+        } else {
+            author_label.clone()
         };
 
+        let (url, title) = if promote_external {
+            if let Some(ref link) = ext {
+                let t = link.title.clone().unwrap_or_else(|| {
+                    if !clean_text.is_empty() {
+                        clean_text.chars().take(110).collect()
+                    } else {
+                        fallback_title.clone()
+                    }
+                });
+                (link.url.clone(), t)
+            } else {
+                (post_url.clone(), fallback_title)
+            }
+        } else {
+            (post_url.clone(), fallback_title)
+        };
+
+        if !seen_urls.insert(url.clone()) {
+            continue;
+        }
+
+        let mut body_parts = Vec::new();
+        if let Some(ref desc) = ext.as_ref().and_then(|e| e.description.as_ref()) {
+            body_parts.push(desc.chars().take(200).collect::<String>());
+        }
+        if !clean_text.is_empty() {
+            body_parts.push(clean_text.chars().take(260).collect::<String>());
+        }
         let mut snippet = format!(
             "{} | likes: {} | reposts: {} | replies: {}",
-            clean_text.chars().take(300).collect::<String>(),
+            body_parts.join(" — "),
             p.like_count,
             p.repost_count,
             p.reply_count
         );
-        if promote_external && ext_link.is_some() {
+        if promote_external && ext.is_some() {
             snippet.push_str(&format!(" | via Bluesky ({author_label}): {post_url}"));
-        } else if let Some(link) = ext_link {
-            snippet.push_str(&format!(" | Link: {link}"));
+        } else if let Some(ref link) = ext {
+            snippet.push_str(&format!(" | Link: {}", link.url));
         }
+
         let published_at = p
             .record
             .created_at
@@ -332,9 +445,50 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let hits = map_bsky_posts(raw.posts, false);
+        let hits = map_bsky_posts(raw.posts, false, false);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].url, "https://bsky.app/profile/alice.bsky.social/post/3kxyz");
         assert!(hits[0].snippet.contains("likes: 14"));
+    }
+
+    #[test]
+    fn extracts_facet_and_bridged_embed_links_and_filters_spam_in_links_only() {
+        let raw: BskySearchResp = serde_json::from_str(
+            r#"{
+                "posts": [
+                    {
+                        "uri": "at://did:plc:1/app.bsky.feed.post/1",
+                        "author": {"handle": "blog.jp"},
+                        "record": {
+                            "text": "神田神保町のラドリオガイド",
+                            "facets": [{"features": [{"$type": "app.bsky.richtext.facet#link", "uri": "https://ama-industry.jp/jimbocho/?utm_source=bluesky"}]}]
+                        }
+                    },
+                    {
+                        "uri": "at://did:plc:2/app.bsky.feed.post/2",
+                        "author": {"handle": "ilfattoquotidiano.it.web.brid.gy"},
+                        "record": {"text": ""},
+                        "embed": {"external": {"uri": "https://www.ilfattoquotidiano.it/2025/08/11/quintilio/?utm_medium=social", "title": "Quintilio Alghero article", "description": "Ristorante a Alghero"}}
+                    },
+                    {
+                        "uri": "at://did:plc:3/app.bsky.feed.post/3",
+                        "author": {"handle": "spam.bsky.social"},
+                        "record": {"text": "Sign petition"},
+                        "embed": {"external": {"uri": "https://c.org/abc123", "title": "Petition"}}
+                    },
+                    {
+                        "uri": "at://did:plc:4/app.bsky.feed.post/4",
+                        "author": {"handle": "chatter.bsky.social"},
+                        "record": {"text": "Just walking past today, nice weather!"}
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let hits = map_bsky_posts(raw.posts, true, true);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, "https://ama-industry.jp/jimbocho");
+        assert_eq!(hits[1].url, "https://www.ilfattoquotidiano.it/2025/08/11/quintilio");
+        assert_eq!(hits[1].title, "Quintilio Alghero article");
     }
 }

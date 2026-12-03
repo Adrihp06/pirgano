@@ -387,36 +387,49 @@ impl SearchEngine {
         );
 
         // Prose-rescue 2nd pass for `Places`: when pass 1 only matched raw OSM/Wikidata stubs
-        // (no web/Wikipedia/heritage prose hit with entity_match >= 0.55), retry OURRS + Wikipedia
-        // + Heritage once with a cleaned entity-only query (from OSM/Wikidata label or stripped prefix).
+        // (no web/Wikipedia/heritage prose hit with entity_match >= 0.55), retry with a cleaned
+        // query across OURRS + Wikipedia + Heritage + link-only Bluesky (or link-only Bluesky
+        // alone on short queries) to rescue local press & guides without adding social chatter.
         if matches!(req.category, krill_core::SearchCategory::Places)
             && req.providers.is_empty()
             && !has_prose_place_hit(&results)
         {
-            if let Some(rescue_q) = build_prose_rescue_query(&queries, &results) {
-                let mut rescue_req = req.clone();
-                rescue_req.queries = vec![rescue_q.clone()];
-                rescue_req.providers = vec!["ourrs".into(), "wikipedia".into(), "heritage".into()];
-                let rescue_lang = detect_language(&rescue_q);
-                let (mut rrx, _) = self.spawn_federated(&[rescue_q], &rescue_req, &rescue_lang);
-                let rescue_fut = async {
-                    while let Some(batch) = rrx.recv().await {
-                        if !batch.raw_hits.is_empty() {
-                            all_batches.push((batch.provider, batch.raw_hits));
-                        }
-                    }
+            let (rescue_q, rescue_providers) =
+                if let Some(rq) = build_prose_rescue_query(&queries, &results) {
+                    (
+                        rq,
+                        vec![
+                            "ourrs".into(),
+                            "wikipedia".into(),
+                            "heritage".into(),
+                            "bluesky".into(),
+                        ],
+                    )
+                } else {
+                    (queries[0].clone(), vec!["bluesky".into()])
                 };
-                let _ = tokio::time::timeout(Duration::from_millis(1_250), rescue_fut).await;
-                results = fuse_rrf(
-                    all_batches,
-                    &queries,
-                    req.category,
-                    req.near,
-                    &req.allow_domains,
-                    &req.deny_domains,
-                    pre_limit,
-                );
-            }
+            let mut rescue_req = req.clone();
+            rescue_req.queries = vec![rescue_q.clone()];
+            rescue_req.providers = rescue_providers;
+            let rescue_lang = detect_language(&rescue_q);
+            let (mut rrx, _) = self.spawn_federated(&[rescue_q], &rescue_req, &rescue_lang);
+            let rescue_fut = async {
+                while let Some(batch) = rrx.recv().await {
+                    if !batch.raw_hits.is_empty() {
+                        all_batches.push((batch.provider, batch.raw_hits));
+                    }
+                }
+            };
+            let _ = tokio::time::timeout(Duration::from_millis(1_300), rescue_fut).await;
+            results = fuse_rrf(
+                all_batches,
+                &queries,
+                req.category,
+                req.near,
+                &req.allow_domains,
+                &req.deny_domains,
+                pre_limit,
+            );
         }
 
         apply_freshness_ranking(&mut results, req.freshness);
