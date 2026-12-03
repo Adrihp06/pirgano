@@ -107,11 +107,22 @@ impl BlueskyProvider {
     async fn search_with_jwt(&self, jwt: &str, q: &ProviderQuery) -> std::result::Result<Vec<RawHit>, u16> {
         let base = self.cfg.service_url.trim_end_matches('/');
         let url = format!("{base}/xrpc/app.bsky.feed.searchPosts");
-        let limit = q.limit.clamp(1, 10).to_string();
+        let links_only = matches!(q.category, krill_core::SearchCategory::Places);
+        let limit = if links_only {
+            15
+        } else {
+            q.limit.clamp(5, 15)
+        }
+        .to_string();
+        let sort_mode = if links_only || q.freshness != krill_core::Freshness::Any {
+            "latest"
+        } else {
+            "top"
+        };
         let mut params: Vec<(&str, String)> = vec![
             ("q", q.query.clone()),
             ("limit", limit),
-            ("sort", "top".to_string()),
+            ("sort", sort_mode.to_string()),
         ];
         if q.lang_explicit && q.lang.len() == 2 {
             params.push(("lang", q.lang.clone()));
@@ -131,7 +142,6 @@ impl BlueskyProvider {
             return Err(status);
         }
         let body: BskySearchResp = resp.json().await.map_err(|_| 500u16)?;
-        let links_only = matches!(q.category, krill_core::SearchCategory::Places);
         let promote_external = matches!(
             q.category,
             krill_core::SearchCategory::News
