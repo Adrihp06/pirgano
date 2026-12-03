@@ -78,9 +78,14 @@ impl SearchProvider for WikidataProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
-        // Soft non-blocking pacing: return empty cleanly instead of Err so batch runs
-        // never falsely trip the circuit breaker and silence Wikidata for 30 seconds!
-        let text_allowed = self.limiter.check().is_ok();
+        // Polite bounded pacing (~600ms interval): wait briefly for a slot instead of silently
+        // dropping text search on back-to-back batch queries, while still avoiding HTTP 429 bursts.
+        let text_allowed = tokio::time::timeout(
+            Duration::from_millis(650),
+            self.limiter.until_ready(),
+        )
+        .await
+        .is_ok();
         let cleaned = strip_trailing_country(&q.query);
         if cleaned.is_empty() {
             return Ok(Vec::new());
@@ -248,7 +253,7 @@ impl WikidataProvider {
             Ok(body.search)
         };
 
-        tokio::time::timeout(Duration::from_millis(850), fut)
+        tokio::time::timeout(Duration::from_millis(1_200), fut)
             .await
             .map_err(|_| KrillError::Provider {
                 provider: "wikidata".into(),
@@ -310,7 +315,7 @@ impl WikidataProvider {
             )
         };
 
-        tokio::time::timeout(Duration::from_millis(900), fut)
+        tokio::time::timeout(Duration::from_millis(1_200), fut)
             .await
             .ok()
             .flatten()
@@ -344,7 +349,7 @@ impl WikidataProvider {
             let body: WbEntitiesResp = resp.json().await.ok()?;
             Some(body.entities)
         };
-        tokio::time::timeout(Duration::from_millis(850), fut)
+        tokio::time::timeout(Duration::from_millis(1_200), fut)
             .await
             .ok()
             .flatten()
@@ -440,7 +445,7 @@ impl WikidataProvider {
             Some(parse_geo_sparql_response(&val, near, query, category))
         };
 
-        tokio::time::timeout(Duration::from_millis(1_900), fut)
+        tokio::time::timeout(Duration::from_millis(2_800), fut)
             .await
             .ok()
             .flatten()
@@ -844,6 +849,7 @@ fn is_south_tyrol_area(near: GeoNear) -> bool {
 fn build_cirrus_fallback_query(query: &str) -> String {
     let base = strip_leading_place_prefix(query).unwrap_or_else(|| query.to_string());
     // Drop verbose denomination words ("Roman Catholic" -> Wikidata often writes "R.C.")
+    // and trailing Japanese administrative county/town tokens (e.g. "鹿児島ホルモン 熊毛郡屋久島町" -> "鹿児島ホルモン")
     let tokens: Vec<&str> = base
         .split_whitespace()
         .filter(|w| {
@@ -853,6 +859,20 @@ fn build_cirrus_fallback_query(query: &str) -> String {
             )
         })
         .collect();
+    if tokens.len() == 2 {
+        let first_cjk = tokens[0].chars().any(|c| c as u32 >= 0x3000);
+        let second_jp_admin = tokens[1].ends_with('町')
+            || tokens[1].ends_with('市')
+            || tokens[1].ends_with('区')
+            || tokens[1].ends_with('村')
+            || tokens[1].ends_with('郡')
+            || tokens[1].ends_with('県')
+            || tokens[1].ends_with('都')
+            || tokens[1].ends_with('府');
+        if first_cjk && second_jp_admin && tokens[0].chars().count() >= 3 {
+            return tokens[0].to_string();
+        }
+    }
     if tokens.len() >= 2 {
         tokens.join(" ")
     } else {
@@ -862,9 +882,10 @@ fn build_cirrus_fallback_query(query: &str) -> String {
 
 fn strip_leading_place_prefix(query: &str) -> Option<String> {
     const PREFIXES: &[&str] = &[
-        "residenza ", "palazzo ", "palacio ", "casa museo ", "casa ", "parroquia ", "iglesia ",
-        "chiesa ", "igreja ", "església ", "esglesia ", "capilla ", "ermita ", "monasterio ",
-        "convento ", "antic convent ", "castillo ", "castello ", "museo ", "museum ",
+        "residenza ", "palazzo ", "palacio ", "casa museo ", "casa ", "parròquia ", "parroquia ",
+        "iglesia ", "chiesa ", "igreja ", "església ", "esglesia ", "capella ", "capilla ",
+        "ermita ", "monasterio ", "convento ", "antic convent ", "castillo ", "castello ",
+        "museo ", "museu ", "museum ",
     ];
     let lower = query.to_lowercase();
     for p in PREFIXES {

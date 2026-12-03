@@ -799,6 +799,18 @@ fn build_agent_hints(
                     "Strong matches are structured OSM/Wikidata records only (no web/Wikipedia prose article found). Use `place` fields directly or retry with native-language/shorter name if prose is required."
                         .to_string(),
                 );
+            } else if req.fetch_top == 0
+                && results.iter().any(|r| {
+                    r.entity_match >= 0.65
+                        && (r.domain.ends_with("wikipedia.org")
+                            || r.domain.contains("bsky.app")
+                            || r.url.contains("maps.app.goo.gl/"))
+                })
+            {
+                hints.push(
+                    "Tip: read returned URLs via Krill `web_fetch` (or pass `fetch_top: 2` + `follow_links: 1` on `web_search`) rather than a raw external fetcher so Wikipedia stubs auto-rescue via `extlinks`/`langlinks`, Bluesky URLs expand full threads, and map links decode without scraping."
+                        .to_string(),
+                );
             }
         }
         if matches!(req.category, krill_core::SearchCategory::Auto)
@@ -897,6 +909,14 @@ pub fn fuse_rrf(
                     existing.score += rrf_delta;
                     if !existing.sources.contains(&provider) {
                         existing.sources.push(provider.clone());
+                    }
+                    // Deterministic title merge: always keep the title that best matches the
+                    // query (e.g. native-script Wikidata label over Latin "— Wikimedia Commons"),
+                    // eliminating arrival-order race conditions between providers.
+                    if title_merge_quality(&hit.title, &profile)
+                        > title_merge_quality(&existing.title, &profile)
+                    {
+                        existing.title = hit.title.clone();
                     }
                     if existing.snippet.len() < hit.snippet.len() {
                         existing.snippet = hit.snippet.clone();
@@ -1290,6 +1310,27 @@ fn is_biography_or_surname_wiki(hit: &SearchHit) -> bool {
         || t.contains("(singer)")
         || t.contains("(writer)")
         || t.contains("(composer)")
+}
+
+fn title_merge_quality(title: &str, profile: &QueryProfile) -> (usize, usize, bool, usize) {
+    let tf = fold_basic(title);
+    let romaji = kana_to_romaji(title);
+    let mut dist_hits = 0usize;
+    for t in &profile.distinctive_terms {
+        if tf.contains(t.as_str()) || (!romaji.is_empty() && kana_matches_latin_token(&romaji, t)) {
+            dist_hits += 1;
+        }
+    }
+    let mut all_hits = 0usize;
+    for t in &profile.all_terms {
+        if tf.contains(t.as_str()) || (!romaji.is_empty() && kana_matches_latin_token(&romaji, t)) {
+            all_hits += 1;
+        }
+    }
+    let clean_native = !title.ends_with(" — Wikimedia Commons")
+        && !title.starts_with("Category:")
+        && !(title.starts_with('Q') && title[1..].chars().all(|c| c.is_ascii_digit()));
+    (dist_hits, all_hits, clean_native, title.chars().count())
 }
 
 fn compute_entity_match(
@@ -2084,5 +2125,67 @@ mod tests {
                 h.entity_match
             );
         }
+    }
+
+    #[test]
+    fn rrf_title_merge_is_deterministic_regardless_of_provider_arrival_order() {
+        let commons_url =
+            "https://commons.wikimedia.org/wiki/Category:Kagoshima_Horumon_(Yakushima)".to_string();
+        let heritage_hit = RawHit::simple(
+            commons_url.clone(),
+            "Kagoshima Horumon (Yakushima) — Wikimedia Commons".into(),
+            "Wikimedia Commons category".into(),
+            None,
+        );
+        let wikidata_hit = RawHit {
+            url: commons_url.clone(),
+            title: "鹿児島ホルモン 屋久島店".into(),
+            snippet: "鹿児島県屋久島町にある焼肉レストラン".into(),
+            published_at: None,
+            place: Some(krill_core::PlaceMetadata {
+                lat: Some(30.426862),
+                lon: Some(130.570841),
+                distance_km: Some(0.0),
+                wikidata: Some("Q130279478".into()),
+                ..Default::default()
+            }),
+        };
+        let near = Some(krill_core::GeoNear {
+            lat: 30.426897,
+            lon: 130.570846,
+            radius_km: 5.0,
+        });
+
+        // Order A: heritage arrives BEFORE wikidata (previously dropped entity_match to 0.46!)
+        let order_a = fuse_rrf(
+            vec![
+                ("heritage".into(), vec![heritage_hit.clone()]),
+                ("wikidata".into(), vec![wikidata_hit.clone()]),
+            ],
+            &["鹿児島ホルモン 熊毛郡屋久島町".into()],
+            krill_core::SearchCategory::Places,
+            near,
+            &[],
+            &[],
+            5,
+        );
+        // Order B: wikidata arrives BEFORE heritage
+        let order_b = fuse_rrf(
+            vec![
+                ("wikidata".into(), vec![wikidata_hit]),
+                ("heritage".into(), vec![heritage_hit]),
+            ],
+            &["鹿児島ホルモン 熊毛郡屋久島町".into()],
+            krill_core::SearchCategory::Places,
+            near,
+            &[],
+            &[],
+            5,
+        );
+
+        assert_eq!(order_a[0].title, "鹿児島ホルモン 屋久島店");
+        assert_eq!(order_b[0].title, "鹿児島ホルモン 屋久島店");
+        assert!(order_a[0].entity_match >= 0.90, "got {}", order_a[0].entity_match);
+        assert_eq!(order_a[0].entity_match, order_b[0].entity_match);
     }
 }

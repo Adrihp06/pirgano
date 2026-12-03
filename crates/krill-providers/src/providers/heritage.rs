@@ -152,7 +152,37 @@ impl SearchProvider for HeritageProvider {
     }
 }
 
+fn strip_generic_place_type_words(q: &str) -> String {
+    const GENERIC: &[&str] = &[
+        "parròquia", "parroquia", "església", "esglesia", "iglesia", "capella", "capilla",
+        "ermita", "chiesa", "igreja", "church", "residenza", "palazzo", "castello", "castillo",
+        "museo", "museu", "museum", "casa", "parc", "parque", "jardim", "jardin", "jardín",
+        "de", "del", "de la", "da", "do", "di", "d'",
+    ];
+    let kept: Vec<&str> = q
+        .split_whitespace()
+        .filter(|w| !GENERIC.contains(&w.to_ascii_lowercase().as_str()))
+        .collect();
+    if kept.len() >= 2 {
+        kept.join(" ")
+    } else {
+        String::new()
+    }
+}
+
 async fn query_commons_text(client: &Client, query: &str, limit: usize) -> Vec<RawHit> {
+    let first = query_commons_text_once(client, query, limit).await;
+    if !first.is_empty() {
+        return first;
+    }
+    let simplified = strip_generic_place_type_words(query);
+    if !simplified.is_empty() && simplified != query {
+        return query_commons_text_once(client, &simplified, limit).await;
+    }
+    Vec::new()
+}
+
+async fn query_commons_text_once(client: &Client, query: &str, limit: usize) -> Vec<RawHit> {
     let fut = async {
         let resp = client
             .get("https://commons.wikimedia.org/w/api.php")
