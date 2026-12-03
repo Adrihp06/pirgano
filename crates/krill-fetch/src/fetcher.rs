@@ -1186,6 +1186,9 @@ impl Fetcher {
             ) {
                 continue;
             }
+            if is_garbage_or_blocked_subpage(&sp) {
+                continue;
+            }
             page.subpages_fetched.push(sp.final_url.clone());
 
             for h in sp.opening_hours_hints {
@@ -1259,7 +1262,7 @@ impl Fetcher {
             follow_place_links: false, // strictly 1-hop: never recurse
             follow_links: 0,
             follow_external_links: false,
-            focus_query: None,
+            focus_query: opts.focus_query.clone(),
             js_fallback: opts.js_fallback,
             force_refresh: opts.force_refresh,
             ignore_robots: opts.ignore_robots,
@@ -1287,6 +1290,9 @@ impl Fetcher {
                 sp.status,
                 FetchStatus::Ok | FetchStatus::Cached | FetchStatus::NotModified
             ) {
+                continue;
+            }
+            if is_garbage_or_blocked_subpage(&sp) {
                 continue;
             }
             if !page.subpages_fetched.contains(&sp.final_url) {
@@ -1785,6 +1791,77 @@ fn error_page(
     }
 }
 
+/// Deterministic post-fetch gate for auto-followed 1-hop subpages (`follow_links` /
+/// `follow_place_links`): drops HTTP 200 WAF/Cloudflare/CAPTCHA challenges, soft-404s,
+/// parked domains, and short cookie/login walls so they never pollute the parent page's
+/// context window. Deliberately does NOT judge topical relevance — the LLM decides that.
+fn is_garbage_or_blocked_subpage(sp: &FetchedPage) -> bool {
+    // Always trust structured API/URL-metadata shortcuts.
+    if matches!(
+        sp.render_engine.as_deref(),
+        Some("map_url_parser" | "bluesky_api" | "wikipedia_api")
+    ) {
+        return false;
+    }
+
+    let trimmed = sp.content.trim();
+    let char_len = trimmed.chars().count();
+    if char_len < 80 && sp.opening_hours_hints.is_empty() {
+        return true;
+    }
+
+    // Only check block/error signatures on short-to-medium pages so long real articles that
+    // happen to mention "captcha" or "cookies" in prose are never falsely discarded.
+    if char_len < 2_500 {
+        let title_low = sp.title.as_deref().unwrap_or("").to_ascii_lowercase();
+        let combined = format!("{title_low}\n{}", trimmed.to_ascii_lowercase());
+
+        const BLOCK_SIGNATURES: &[&str] = &[
+            "just a moment",
+            "checking your browser",
+            "attention required! | cloudflare",
+            "verify you are human",
+            "enable javascript and cookies",
+            "please turn javascript on",
+            "pardon our interruption",
+            "access denied",
+            "request blocked",
+            "bot protection",
+            "ddos-guard",
+            "are you a robot",
+            "404 not found",
+            "page not found",
+            "página no encontrada",
+            "pagina no encontrada",
+            "error 404",
+            "this domain is for sale",
+            "domain is parked",
+            "buy this domain",
+        ];
+        if BLOCK_SIGNATURES.iter().any(|sig| combined.contains(sig)) {
+            return true;
+        }
+
+        if char_len < 900 {
+            const WALL_SIGNATURES: &[&str] = &[
+                "before you continue to google",
+                "accept all cookies",
+                "we value your privacy",
+                "sign in to continue",
+                "log in to continue",
+                "create an account to continue",
+                "subscribe to continue reading",
+                "captcha",
+            ];
+            if WALL_SIGNATURES.iter().any(|sig| combined.contains(sig)) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1842,5 +1919,77 @@ mod tests {
             Some("1 Chome-4-6 Ebisuhigashi, Naniwa Ward, Osaka, 556-0002, Japan")
         );
         assert_eq!(coords, Some((34.649638, 135.503824)));
+    }
+
+    #[test]
+    fn filters_blocked_and_garbage_subpages_without_dropping_real_content() {
+        let make_page = |title: Option<&str>, content: &str, engine: Option<&str>| FetchedPage {
+            url: "https://example.com".into(),
+            final_url: "https://example.com".into(),
+            domain: "example.com".into(),
+            status: FetchStatus::Ok,
+            http_status: Some(200),
+            extraction_quality: 1.0,
+            title: title.map(String::from),
+            author: None,
+            published_at: None,
+            language: Some("en".into()),
+            page_type: None,
+            content: content.into(),
+            token_count: 50,
+            latency_ms: 10,
+            cached: false,
+            links: Vec::new(),
+            images: Vec::new(),
+            opening_hours_hints: Vec::new(),
+            subpages_fetched: Vec::new(),
+            render_engine: engine.map(String::from),
+            structured_data: Vec::new(),
+            error: None,
+            source_trust: SourceTrust::UntrustedWeb,
+        };
+
+        // Cloudflare challenge -> dropped
+        let cf = make_page(
+            Some("Just a moment..."),
+            "Checking your browser before accessing example.com. Enable JavaScript and cookies to continue.",
+            None,
+        );
+        assert!(is_garbage_or_blocked_subpage(&cf));
+
+        // Soft-404 -> dropped
+        let soft_404 = make_page(
+            Some("404 Not Found"),
+            "Sorry, the page you were looking for could not be found on this server. Error 404 — return to homepage.",
+            None,
+        );
+        assert!(is_garbage_or_blocked_subpage(&soft_404));
+
+        // Short cookie wall -> dropped
+        let cookie_wall = make_page(
+            Some("Privacy Notice"),
+            "We value your privacy. Please accept all cookies to view this site and manage your ad preferences.",
+            None,
+        );
+        assert!(is_garbage_or_blocked_subpage(&cookie_wall));
+
+        // Map redirect metadata shortcut -> ALWAYS kept
+        let map_ok = make_page(
+            Some("Johnny's Karaage Bar"),
+            "# Johnny's Karaage Bar\n- Address: Osaka",
+            Some("map_url_parser"),
+        );
+        assert!(!is_garbage_or_blocked_subpage(&map_ok));
+
+        // Long real article mentioning captcha/cookies -> NEVER dropped
+        let long_article = make_page(
+            Some("How Modern Web Security Works"),
+            &format!(
+                "Modern websites use CAPTCHA systems and cookies for session security. {}",
+                "This is substantive journalistic prose about web architecture and authentication. ".repeat(40)
+            ),
+            None,
+        );
+        assert!(!is_garbage_or_blocked_subpage(&long_article));
     }
 }
