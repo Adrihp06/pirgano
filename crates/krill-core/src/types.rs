@@ -187,18 +187,21 @@ impl PlaceMetadata {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SearchRequest {
     /// One or more short, focused search queries executed in parallel and fused via RRF.
-    /// Tip for AI agents: send 2-3 concise sub-queries (e.g. ["\"Hola Coffee\" +Madrid", "Hola Coffee Madrid"])
-    /// rather than one long sentence with redundant country names.
-    /// OURRS (Open Web Index) syntax supported directly: `"exact phrase"`, `+required` (extra words that match
-    /// nothing are dropped unless prefixed with `+`), `-excluded`, `title:value`, `host:domain.tld` (never invent
-    /// unknown `field:` prefixes — they return 0 hits), and note singular != plural.
+    /// Agent tips: send 1-2 concise queries (`["<Name> <Town>"]` for places) without redundant
+    /// country suffixes or mixed Latin+CJK scripts. OURRS native syntax (`"exact phrase"`,
+    /// `+required`, `-excluded`, `title:value`, `host:domain.tld`) is preserved for OURRS and
+    /// automatically stripped for OSM/Wikipedia. Never invent unknown `field:` prefixes.
     pub queries: Vec<String>,
-    /// Target vertical: "places" (local POIs/businesses via OURRS web+places + OSM Photon + Wikivoyage + Wikipedia,
-    /// excludes academic/RSS), "travel" (city guides + OSM + OURRS), "tech" (GitHub+HN+OpenAlex+OURRS),
-    /// "academic" (OpenAlex+Wikipedia+OURRS), "news" (RSS+GDELT+HN+OURRS), "general", "all", or "auto".
+    /// Target vertical (strongly recommended over "auto"): "places" (POIs/venues/monuments via
+    /// OURRS + OSM Photon/±60m bbox + Wikidata Geo-SPARQL + Wikipedia geosearch + Japan Search +
+    /// optional HotPepper; excludes forums/social/academic), "travel" (guides + Travel/Outdoors SE
+    /// + Lemmy + Bluesky + Discourse), "tech" (GitHub + HN + SO + Discourse + DEV.to + MDN + Lemmy),
+    /// "academic" (OpenAlex + Archive.org + Wikipedia), "news" (RSS + GDELT + Bluesky + HN),
+    /// "general", "all", or "auto".
     #[serde(default)]
     pub category: SearchCategory,
-    /// Optional ISO 639-1 language code (e.g. "es", "en", "it", "ca"). Auto-detected if omitted.
+    /// Optional ISO 639-1 language code (e.g. "es", "en", "it", "ca", "ja"). Recommended to OMIT
+    /// on `places` queries so script-first auto-detection picks the right local Wikipedia/Wikidata.
     #[serde(default)]
     pub lang: Option<String>,
     /// Maximum number of deduplicated results to return (default: 10).

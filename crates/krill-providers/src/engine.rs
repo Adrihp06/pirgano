@@ -247,7 +247,23 @@ impl SearchEngine {
             ],
             rerank_modes: vec!["fast".into(), "balanced".into(), "precision".into(), "auto".into()],
             providers,
-            agent_guidance: "AI-first usage: (1) Set `category` explicitly ('places', 'travel', 'tech', 'academic', 'news', 'general'). (2) Pass 2-3 short focused sub-queries in `queries[]` without redundant country suffixes. (3) OURRS Search Guide rules (when `ourrs` is active): wrap multi-word entity names in \"exact phrase\", prefix mandatory keywords with +word (unmatched extra words are silently dropped unless prefixed with +), exclude noise with -word, remember singular != plural, and only use supported `title:` or `host:` field prefixes (unknown fields return 0 results). (4) Chain `web_fetch(query=...)` or `web_map` on discovered official URLs.".to_string(),
+            agent_guidance: concat!(
+                "AI-FIRST PLAYBOOK FOR KRILL:\n",
+                "1) TOOL SELECTION:\n",
+                "   - `web_search`: Fast federated discovery returning URLs, snippets, `entity_match` (0..1), and structured `place` facts (`website`, `opening_hours`, `phone`, `wikidata`, `wikipedia`, `distance_km`). Set `fetch_top: 1..=3` (+ `follow_place_links: true` for places) to search AND read top pages in 1 call.\n",
+                "   - `web_fetch`: Clean Markdown/Text/PDF extraction for known URLs. Use `follow_place_links: true` on official business/venue websites to auto-crawl up to 3 internal hours/visit/access/about subpages and return `opening_hours_hints[]` + clean `images[]`. Use `query: \"...\"` on long docs to rerank chunks instead of blind truncation. Wikipedia URLs auto-use the fast Wikipedia Action API.\n",
+                "   - `web_research`: Multi-source research with speculative fetch, BM25F/model2vec reranking, and exact `max_tokens` packing.\n",
+                "   - `web_map`: Discover URLs on a domain via `/llms.txt`, `/robots.txt`, `/sitemap.xml`, or Common Crawl CDX.\n",
+                "   - `web_images`: Open-licensed CC/PD images (Openverse, Wikimedia Commons, NASA) with `commercial_ok` & attribution.\n",
+                "2) GOLDEN RULES FOR `category: \"places\"` (local POIs, venues, monuments):\n",
+                "   - ALWAYS pass `category: \"places\"` + `near: {lat, lon, radius_km}` (e.g. 5.0) when coordinates are known; omit `lang` so script-first auto-detection picks the local Wikipedia/Wikidata language.\n",
+                "   - Send 1-2 short queries: `\"<Name> <Town>\"` (avoid redundant country suffixes or repeating the town name).\n",
+                "   - SAME-SCRIPT RULE: Never mix English and CJK/Japanese in one query (send `\"忍路環状列石 小樽市\"`, NOT `\"Oshoro Stone Circle 小樽市\"`).\n",
+                "   - CONFIDENCE GATE: Use hits with `entity_match >= 0.60` (`>= 0.85` & `distance_km <= 0.3` for auto-prefilling `place.website` / `place.opening_hours`). Treat `< 0.50` as weak/unrelated.\n",
+                "   - SOURCE ORDER: Read `place.website` and `place.wikipedia` first; treat raw `openstreetmap.org` / `wikidata.org` URLs as structured metadata carriers rather than prose pages.\n",
+                "3) VERTICALS: `places` (OSM+Wikidata+Wikipedia+OURRS+JapanSearch+HotPepper), `travel` (+Wikivoyage+Travel/Outdoors SE+Lemmy+Bluesky+Discourse), `tech` (GitHub+HN+SO+Discourse+DEV.to+MDN+Lemmy+OURRS), `news` (RSS+GDELT+Bluesky+HN), `academic` (OpenAlex+Archive.org+Wikipedia).\n",
+                "4) OURRS NATIVE SYNTAX (preserved for OURRS, auto-stripped for OSM/Wiki): `\"exact phrase\"`, `+required`, `-excluded`, `title:value`, `host:domain.tld` (never invent unknown `field:` prefixes)."
+            ).to_string(),
         }
     }
 
@@ -563,9 +579,15 @@ fn build_agent_hints(
         .map(|s| s.provider.as_str())
         .collect();
     if !degraded.is_empty() {
+        let ourrs_down = degraded.contains(&"ourrs");
         hints.push(format!(
-            "Unavailable providers on this call: [{}].",
-            degraded.join(", ")
+            "Unavailable providers on this call: [{}].{}",
+            degraded.join(", "),
+            if ourrs_down {
+                " Open-web search (`ourrs`) is currently degraded; results rely on structured/encyclopedic/community providers."
+            } else {
+                ""
+            }
         ));
     }
 
@@ -589,17 +611,43 @@ fn build_agent_hints(
     } else {
         if max_entity_match < 0.45 {
             hints.push(format!(
-                "Low entity match (max={max_entity_match:.2}): returned pages may only mention a partial term or surrounding city. Refine with `\"exact name\" +locality` or `near: {{lat, lon, radius_km}}`."
+                "Low entity match (max={max_entity_match:.2}): returned pages may only mention a partial term or surrounding city. Refine with `\"exact name\" +locality` or `near: {{lat, lon, radius_km}}`, or fall back if high confidence is required."
             ));
         }
-        if matches!(req.category, krill_core::SearchCategory::Places)
-            && req.near.is_none()
-            && max_entity_match < 0.70
-        {
-            hints.push(
-                "Tip: pass `near: {lat, lon, radius_km}` on `places` queries to activate Wikipedia geosearch, geo-filtered OSM Photon, and OURRS Places (eliminates distant homonyms)."
-                    .to_string(),
-            );
+        if matches!(req.category, krill_core::SearchCategory::Places) {
+            if req.near.is_none() && max_entity_match < 0.70 {
+                hints.push(
+                    "Tip: pass `near: {lat, lon, radius_km}` on `places` queries to activate Wikidata Geo-SPARQL, OSM ±60m bbox, and Wikipedia geosearch (eliminates distant homonyms)."
+                        .to_string(),
+                );
+            }
+            // Actionable next-step hint when a strong official website was discovered without opening_hours yet
+            if let Some(web) = results.iter().find_map(|r| {
+                if r.entity_match >= 0.80 {
+                    r.place
+                        .as_ref()
+                        .filter(|p| p.opening_hours.is_none())
+                        .and_then(|p| p.website.as_deref())
+                } else {
+                    None
+                }
+            }) {
+                hints.push(format!(
+                    "Verified official website found ({web}) without structured opening_hours: call `web_fetch(urls=[\"{web}\"], follow_place_links=true)` to crawl internal hours/visit subpages and extract `opening_hours_hints` + `images`."
+                ));
+            }
+            // Warn when strong hits are ONLY raw OSM/Wikidata stubs with no prose page
+            let has_prose_hit = results.iter().any(|r| {
+                r.entity_match >= 0.60
+                    && !r.domain.ends_with("openstreetmap.org")
+                    && !r.domain.ends_with("wikidata.org")
+            });
+            if !has_prose_hit && max_entity_match >= 0.60 {
+                hints.push(
+                    "Strong matches are structured OSM/Wikidata records only (no web/Wikipedia prose article found). Use `place` fields directly or retry with native-language/shorter name if prose is required."
+                        .to_string(),
+                );
+            }
         }
         if matches!(req.category, krill_core::SearchCategory::Auto)
             && stats.iter().any(|s| s.provider == "openalex" && s.hits > 0)
@@ -776,6 +824,7 @@ fn fold_basic(s: &str) -> String {
 struct QueryProfile {
     all_terms: Vec<String>,
     distinctive_terms: Vec<String>,
+    generic_type_terms: Vec<String>,
     locality_term: Option<String>,
     wants_lodging: bool,
     query_is_cjk: bool,
@@ -884,9 +933,20 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
         all_terms.clone()
     };
 
+    let generic_type_terms: Vec<String> = if is_places {
+        all_terms
+            .iter()
+            .filter(|t| GENERIC_PLACE_TOKENS.contains(&t.as_str()))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     QueryProfile {
         all_terms,
         distinctive_terms,
+        generic_type_terms,
         locality_term,
         wants_lodging,
         query_is_cjk,
@@ -1020,6 +1080,26 @@ fn compute_entity_match(
         }
     }
 
+    // 3b. Single-distinctive-word disambiguation guard: when the query has a place-type word
+    // (e.g. "Café Gelo Lisboa" -> distinctive=["gelo"], type=["cafe"]) and ONLY 1 distinctive
+    // word, an unverified web page mentioning "gelo" ("ice" / megayacht "classe de gelo" /
+    // "quebra-gelo") WITHOUT any place-type word ("cafe"/"coffee") must not score 0.9+!
+    if is_places
+        && !ultra_close_verified
+        && profile.distinctive_terms.len() == 1
+        && !profile.generic_type_terms.is_empty()
+    {
+        let full_hay = format!("{title_f} {body_f}");
+        let type_matched = profile
+            .generic_type_terms
+            .iter()
+            .any(|gt| place_type_matches(&full_hay, gt));
+        if !type_matched {
+            score = score.min(0.42);
+            rank_penalty *= 0.45;
+        }
+    }
+
     // 4. Modest geo-proximity bonus (ONLY because dist_matched_count > 0!)
     if let (Some(n), Some(place)) = (near, &hit.place) {
         if let Some(d) = place.distance_km {
@@ -1042,6 +1122,30 @@ fn compute_entity_match(
     }
 
     (((score * 100.0).round() / 100.0), rank_penalty)
+}
+
+/// Checks whether a hit mentions the expected place-type word (or a direct multilingual equivalent,
+/// e.g. `cafe` <-> `caffe`/`coffee`/`cafeteria`, `parrocchia` <-> `chiesa`/`church`).
+fn place_type_matches(hay: &str, generic_term: &str) -> bool {
+    if hay.contains(generic_term) {
+        return true;
+    }
+    const EQUIV_GROUPS: &[&[&str]] = &[
+        &["cafe", "caffe", "coffee", "cafeteria", "pastelaria", "roastery"],
+        &["church", "iglesia", "chiesa", "esglesia", "igreja", "parrocchia", "parroquia", "paroquial", "kirk", "chapel"],
+        &["parque", "parco", "park", "jardim", "jardin", "garden"],
+        &["pub", "bar", "inn", "taverna", "taberna", "tasca"],
+        &["praia", "playa", "spiaggia", "beach", "baia"],
+        &["museo", "museum", "galerie", "galeria"],
+        &["monumento", "monument", "memorial"],
+        &["palacio", "palazzo", "palace", "casa"],
+    ];
+    for group in EQUIV_GROUPS {
+        if group.contains(&generic_term) {
+            return group.iter().any(|syn| hay.contains(syn));
+        }
+    }
+    false
 }
 
 /// For CJK tokens of >= 3 characters (e.g. `梅宮神苑`), returns the leading 2-character stem
@@ -1195,5 +1299,42 @@ mod tests {
         assert!(hints.iter().any(|h| h.contains("CJK")));
         assert!(hints.iter().any(|h| h.contains("Low entity match")));
         assert!(hints.iter().any(|h| h.contains("near:")));
+    }
+
+    #[test]
+    fn entity_match_requires_place_type_when_single_distinctive_word() {
+        let batches = vec![(
+            "ourrs".to_string(),
+            vec![
+                RawHit::simple(
+                    "https://www.portodelisboa.pt/-/maior-mega-iate-classe-de-gelo".into(),
+                    "Maior mega iate de expedição do mundo com classe de gelo em Lisboa".into(),
+                    "Navio de expedição polar chega ao porto de Lisboa.".into(),
+                    None,
+                ),
+                RawHit::simple(
+                    "https://pt.wikipedia.org/wiki/Grupo_do_Caf%C3%A9_Gelo".into(),
+                    "Café Gelo – Wikipédia".into(),
+                    "O Café Gelo foi um café histórico no Rossio em Lisboa.".into(),
+                    None,
+                ),
+            ],
+        )];
+        let fused = fuse_rrf(
+            batches,
+            &["Café Gelo Lisboa".into()],
+            krill_core::SearchCategory::Places,
+            None,
+            &[],
+            &[],
+            10,
+        );
+        assert_eq!(fused[0].title, "Café Gelo – Wikipédia");
+        assert!(fused[0].entity_match >= 0.90);
+        assert!(
+            fused[1].entity_match <= 0.45,
+            "megayacht mentioning only 'gelo' without 'cafe' must be capped, got {}",
+            fused[1].entity_match
+        );
     }
 }
