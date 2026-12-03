@@ -1,8 +1,10 @@
 use crate::providers::{ProviderQuery, RawHit, SearchProvider};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use futures::stream::{self, StreamExt};
 use krill_core::config::BlueskyConfig;
-use krill_core::{KrillError, Result};
+use krill_core::url_norm::parse_map_redirect_url;
+use krill_core::{KrillError, PlaceMetadata, Result};
 use reqwest::Client;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -14,6 +16,7 @@ use tokio::sync::RwLock;
 /// stored in `BLUESKY_HANDLE` / `BLUESKY_APP_PASSWORD` or `~/.config/krill/secrets/bluesky.key`.
 pub struct BlueskyProvider {
     client: Client,
+    no_redirect_client: Client,
     cfg: BlueskyConfig,
     session: Arc<RwLock<Option<CachedSession>>>,
 }
@@ -26,8 +29,14 @@ struct CachedSession {
 
 impl BlueskyProvider {
     pub fn new(client: Client, cfg: BlueskyConfig) -> Self {
+        let no_redirect_client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_millis(1_500))
+            .build()
+            .unwrap_or_else(|_| client.clone());
         Self {
             client,
+            no_redirect_client,
             cfg,
             session: Arc::new(RwLock::new(None)),
         }
@@ -151,7 +160,55 @@ impl BlueskyProvider {
                 | krill_core::SearchCategory::General
                 | krill_core::SearchCategory::Auto
         );
-        Ok(map_bsky_posts(body.posts, promote_external, links_only))
+        let mut hits = map_bsky_posts(body.posts, promote_external, links_only);
+        self.enrich_map_shortlinks(&mut hits).await;
+        Ok(hits)
+    }
+
+    /// Zero-HTML HTTP `HEAD` redirect peek (`redirect::Policy::none()`, `content-length: 0`) for
+    /// map short-links (`maps.app.goo.gl/` / `goo.gl/maps/`) returned in Bluesky search results.
+    /// Reads ONLY the `Location:` response header so `web_search` returns the decoded place name,
+    /// full postal address, and optional coordinates in 1 round-trip without calling `web_fetch`.
+    async fn enrich_map_shortlinks(&self, hits: &mut [RawHit]) {
+        let indices: Vec<usize> = hits
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| is_map_shortlink(&h.url))
+            .map(|(i, _)| i)
+            .take(3)
+            .collect();
+        if indices.is_empty() {
+            return;
+        }
+
+        let resolved: Vec<(usize, Option<String>)> = stream::iter(indices)
+            .map(|idx| {
+                let url = hits[idx].url.clone();
+                let client = self.no_redirect_client.clone();
+                async move {
+                    let loc = client
+                        .head(&url)
+                        .send()
+                        .await
+                        .ok()
+                        .and_then(|r| {
+                            r.headers()
+                                .get(reqwest::header::LOCATION)
+                                .and_then(|v| v.to_str().ok())
+                                .map(String::from)
+                        });
+                    (idx, loc)
+                }
+            })
+            .buffer_unordered(3)
+            .collect()
+            .await;
+
+        for (idx, loc_opt) in resolved {
+            if let Some(loc) = loc_opt {
+                apply_map_url_metadata(&mut hits[idx], &loc);
+            }
+        }
     }
 }
 
@@ -338,6 +395,86 @@ fn extract_best_external_link(p: &BskyPostView) -> Option<ExtractedBskyLink> {
     None
 }
 
+fn is_map_shortlink(url: &str) -> bool {
+    let low = url.to_ascii_lowercase();
+    low.contains("://maps.app.goo.gl/") || low.contains("://goo.gl/maps/")
+}
+
+fn apply_map_url_metadata(hit: &mut RawHit, map_url: &str) {
+    let Some((name, address, coords)) = parse_map_redirect_url(map_url) else {
+        return;
+    };
+    hit.title = name.clone();
+    let mut place = hit.place.take().unwrap_or_default();
+    if let Some(ref addr) = address {
+        place.address = Some(addr.clone());
+    }
+    if let Some((lat, lon)) = coords {
+        place.lat = Some(lat);
+        place.lon = Some(lon);
+    }
+    hit.place = Some(place);
+
+    let prefix = match address {
+        Some(ref addr) => format!("[Place: {name} — {addr}] "),
+        None => format!("[Place: {name}] "),
+    };
+    if !hit.snippet.starts_with("[Place:") {
+        hit.snippet = format!("{prefix}{}", hit.snippet);
+    }
+}
+
+fn extract_embed_images_and_alts(embed: Option<&serde_json::Value>) -> (Vec<String>, Vec<String>) {
+    let mut urls = Vec::new();
+    let mut alts = Vec::new();
+    let Some(img_arr) = embed
+        .and_then(|e| {
+            e.get("images")
+                .or_else(|| e.get("media").and_then(|m| m.get("images")))
+        })
+        .and_then(|v| v.as_array())
+    else {
+        return (urls, alts);
+    };
+    for im in img_arr.iter().take(4) {
+        if let Some(u) = im
+            .get("fullsize")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+        {
+            urls.push(u.to_string());
+        }
+        if let Some(a) = im
+            .get("alt")
+            .and_then(|v| v.as_str())
+            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|s| s.chars().count() >= 4)
+        {
+            alts.push(a.chars().take(160).collect());
+        }
+    }
+    (urls, alts)
+}
+
+fn extract_quoted_post_text(embed: Option<&serde_json::Value>) -> Option<String> {
+    let rec = embed.and_then(|e| e.get("record"))?;
+    let val = rec
+        .get("value")
+        .or_else(|| rec.get("record").and_then(|r| r.get("value")))?;
+    let txt: String = val
+        .get("text")
+        .and_then(|t| t.as_str())?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if txt.is_empty() {
+        None
+    } else {
+        Some(txt.chars().take(180).collect())
+    }
+}
+
 fn map_bsky_posts(
     posts: Vec<BskyPostView>,
     promote_external: bool,
@@ -351,6 +488,8 @@ fn map_bsky_posts(
         };
         let clean_text: String = p.record.text.split_whitespace().collect::<Vec<_>>().join(" ");
         let ext = extract_best_external_link(&p);
+        let (img_urls, img_alts) = extract_embed_images_and_alts(p.embed.as_ref());
+        let quoted_text = extract_quoted_post_text(p.embed.as_ref());
 
         // In `links_only` mode (Places prose-rescue), drop raw social chatter without a real external URL.
         if links_only && ext.is_none() {
@@ -404,7 +543,14 @@ fn map_bsky_posts(
             body_parts.push(desc.chars().take(200).collect::<String>());
         }
         if !clean_text.is_empty() {
-            body_parts.push(clean_text.chars().take(260).collect::<String>());
+            // Bluesky posts max out at ~300 graphemes; keep full text so native names/addresses aren't cut off.
+            body_parts.push(clean_text.chars().take(420).collect::<String>());
+        }
+        if !img_alts.is_empty() {
+            body_parts.push(format!("Photo alt: {}", img_alts.join("; ")));
+        }
+        if let Some(ref qt) = quoted_text {
+            body_parts.push(format!("Quoted: \"{qt}\""));
         }
         let mut snippet = format!(
             "{} | likes: {} | reposts: {} | replies: {}",
@@ -426,7 +572,25 @@ fn map_bsky_posts(
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map(|dt| dt.with_timezone(&Utc));
 
-        out.push(RawHit::simple(url, title, snippet, published_at));
+        let place = if !img_urls.is_empty() {
+            Some(PlaceMetadata {
+                images: img_urls,
+                ..PlaceMetadata::default()
+            })
+        } else {
+            None
+        };
+
+        let mut hit = RawHit {
+            url: url.clone(),
+            title,
+            snippet,
+            published_at,
+            place,
+        };
+        // If the link is already a full `/maps/place/...` URL, decode it immediately in 0ms.
+        apply_map_url_metadata(&mut hit, &url);
+        out.push(hit);
     }
     out
 }
@@ -500,5 +664,43 @@ mod tests {
         assert_eq!(hits[0].url, "https://ama-industry.jp/jimbocho");
         assert_eq!(hits[1].url, "https://www.ilfattoquotidiano.it/2025/08/11/quintilio");
         assert_eq!(hits[1].title, "Quintilio Alghero article");
+    }
+
+    #[test]
+    fn enriches_full_text_image_alts_quotes_and_map_metadata_without_web_fetch() {
+        let raw: BskySearchResp = serde_json::from_str(
+            r#"{
+                "posts": [
+                    {
+                        "uri": "at://did:plc:5/app.bsky.feed.post/5",
+                        "author": {"handle": "foodie.bsky.social", "displayName": "Foodie"},
+                        "record": {
+                            "text": "Highlight of Osaka was definitely Johnny's Karaage Bar Restaurant Shinsekai ジョニーのからあげ 新世界通天閣 居酒屋バル with crispy fried chicken!",
+                            "facets": [{"features": [{"$type": "app.bsky.richtext.facet#link", "uri": "https://www.google.com/maps/place/Johnny's+Karaage+Bar+Restaurant+Shinsekai,+1+Chome-4-6+Ebisuhigashi,+Naniwa+Ward,+Osaka,+556-0002,+Japan/@34.649638,135.503824,17z"}]}]
+                        },
+                        "embed": {
+                            "images": [{"fullsize": "https://cdn.bsky.app/img/feed_fullsize/plain/karaage.jpg", "alt": "Plate of fresh karaage and lemon sour in Shinsekai"}],
+                            "record": {"value": {"text": "Looking for Osaka food recs!"}}
+                        }
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let hits = map_bsky_posts(raw.posts, true, false);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Johnny's Karaage Bar Restaurant Shinsekai");
+        assert!(hits[0].snippet.contains("ジョニーのからあげ"));
+        assert!(hits[0].snippet.contains("Photo alt: Plate of fresh karaage"));
+        assert!(hits[0].snippet.contains("Quoted: \"Looking for Osaka food recs!\""));
+        assert!(hits[0].snippet.contains("1 Chome-4-6 Ebisuhigashi"));
+        let place = hits[0].place.as_ref().expect("place metadata populated");
+        assert_eq!(
+            place.address.as_deref(),
+            Some("1 Chome-4-6 Ebisuhigashi, Naniwa Ward, Osaka, 556-0002, Japan")
+        );
+        assert_eq!(place.lat, Some(34.649638));
+        assert_eq!(place.lon, Some(135.503824));
+        assert_eq!(place.images.len(), 1);
     }
 }
