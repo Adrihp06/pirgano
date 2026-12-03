@@ -39,13 +39,18 @@ impl RssProvider {
             }
         }
 
-        let Ok(resp) = self.client.get(feed_url).send().await else {
-            return Vec::new();
+        let fut = async {
+            let resp = self.client.get(feed_url).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            resp.text().await.ok()
         };
-        if !resp.status().is_success() {
-            return Vec::new();
-        }
-        let Ok(xml) = resp.text().await else {
+        let Some(xml) = tokio::time::timeout(std::time::Duration::from_millis(1_200), fut)
+            .await
+            .ok()
+            .flatten()
+        else {
             return Vec::new();
         };
 
@@ -70,7 +75,7 @@ impl SearchProvider for RssProvider {
 
         let all_entries: Vec<FeedEntry> = stream::iter(self.cfg.feeds.clone())
             .map(|url| async move { self.load_feed(&url).await })
-            .buffer_unordered(4)
+            .buffer_unordered(16)
             .collect::<Vec<_>>()
             .await
             .into_iter()

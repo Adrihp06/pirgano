@@ -90,7 +90,7 @@ impl SearchProvider for DevToProvider {
                     a.tag_list.join(" ").to_ascii_lowercase()
                 );
                 let overlap = tokens.iter().filter(|t| hay.contains(t.as_str())).count();
-                if tokens.len() >= 2 && overlap < 2 {
+                if overlap == 0 {
                     continue;
                 }
                 let mut parts = Vec::new();

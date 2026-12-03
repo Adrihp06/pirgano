@@ -309,15 +309,22 @@ impl SearchEngine {
             all_batches.push((batch.provider, batch.raw_hits));
         }
 
-        let results = fuse_rrf(
+        let pre_limit = if req.freshness == krill_core::Freshness::Any {
+            req.max_results
+        } else {
+            req.max_results.saturating_mul(3).max(30)
+        };
+        let mut results = fuse_rrf(
             all_batches,
             &queries,
             req.category,
             req.near,
             &req.allow_domains,
             &req.deny_domains,
-            req.max_results,
+            pre_limit,
         );
+        apply_freshness_ranking(&mut results, req.freshness);
+        results.truncate(req.max_results);
 
         let agent_hints = build_agent_hints(req, &queries, &results, &stats);
 
@@ -363,19 +370,27 @@ impl SearchEngine {
         let max_results = req.max_results;
         let queries_for_stream = queries.clone();
         let category_for_stream = req.category;
+        let freshness_for_stream = req.freshness;
         let near = req.near;
 
         tokio::spawn(async move {
+            let pre_limit = if freshness_for_stream == krill_core::Freshness::Any {
+                max_results
+            } else {
+                max_results.saturating_mul(3).max(30)
+            };
             while let Some(raw_batch) = raw_rx.recv().await {
-                let hits = fuse_rrf(
+                let mut hits = fuse_rrf(
                     vec![(raw_batch.provider.clone(), raw_batch.raw_hits)],
                     &queries_for_stream,
                     category_for_stream,
                     near,
                     &allow,
                     &deny,
-                    max_results,
+                    pre_limit,
                 );
+                apply_freshness_ranking(&mut hits, freshness_for_stream);
+                hits.truncate(max_results);
                 let _ = tx
                     .send(StreamedBatch {
                         provider: raw_batch.provider,
@@ -804,6 +819,46 @@ pub fn fuse_rrf(
     });
     out.truncate(max_results);
     out
+}
+
+/// Applies real recency weighting when `freshness != Any`, so stale posts from
+/// providers without native date filters (e.g. Lemmy, OURRS, Wikipedia) cannot
+/// outrank genuinely fresh news articles.
+fn apply_freshness_ranking(results: &mut [SearchHit], freshness: krill_core::Freshness) {
+    let max_age_days = match freshness {
+        krill_core::Freshness::Any => return,
+        krill_core::Freshness::Day => 2.0,
+        krill_core::Freshness::Week => 10.0,
+        krill_core::Freshness::Month => 35.0,
+    };
+
+    let now = chrono::Utc::now();
+    for hit in results.iter_mut() {
+        if let Some(dt) = hit.published_at {
+            let age_days = (now - dt).num_hours().max(0) as f64 / 24.0;
+            if age_days <= max_age_days {
+                hit.score *= 1.35;
+            } else if age_days <= max_age_days * 3.0 {
+                hit.score *= 0.65;
+            } else {
+                // Stale content (e.g. 2024 post on a `week` query): strong demotion.
+                hit.score *= 0.15;
+            }
+        } else if matches!(
+            freshness,
+            krill_core::Freshness::Day | krill_core::Freshness::Week
+        ) {
+            // Slight decay for undated pages so dated breaking news ranks higher.
+            hit.score *= 0.75;
+        }
+    }
+
+    results.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.sources.len().cmp(&a.sources.len()))
+    });
 }
 
 fn fold_basic(s: &str) -> String {
@@ -1336,5 +1391,39 @@ mod tests {
             "megayacht mentioning only 'gelo' without 'cafe' must be capped, got {}",
             fused[1].entity_match
         );
+    }
+
+    #[test]
+    fn freshness_week_ranks_recent_news_above_stale_posts() {
+        let now = chrono::Utc::now();
+        let mut hits = vec![
+            SearchHit {
+                url: "https://lemmy.world/post/1".into(),
+                canonical_url: "https://lemmy.world/post/1".into(),
+                domain: "lemmy.world".into(),
+                title: "Post-quantum cryptography discussion (2024)".into(),
+                snippet: "old thread".into(),
+                sources: vec!["lemmy".into()],
+                published_at: Some(now - chrono::Duration::days(500)),
+                score: 0.030,
+                entity_match: 0.9,
+                place: None,
+            },
+            SearchHit {
+                url: "https://www.schneier.com/blog/new-pqc".into(),
+                canonical_url: "https://www.schneier.com/blog/new-pqc".into(),
+                domain: "schneier.com".into(),
+                title: "Fresh post-quantum cryptography advisory".into(),
+                snippet: "breaking advisory".into(),
+                sources: vec!["rss".into()],
+                published_at: Some(now - chrono::Duration::days(2)),
+                score: 0.018,
+                entity_match: 0.9,
+                place: None,
+            },
+        ];
+        apply_freshness_ranking(&mut hits, krill_core::Freshness::Week);
+        assert_eq!(hits[0].domain, "schneier.com");
+        assert!(hits[0].score > hits[1].score * 4.0);
     }
 }

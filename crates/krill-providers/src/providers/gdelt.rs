@@ -64,60 +64,69 @@ impl SearchProvider for GdeltProvider {
         };
         let max_records = q.limit.clamp(1, 20).to_string();
 
-        let resp = self
-            .client
-            .get("https://api.gdeltproject.org/api/v2/doc/doc")
-            .query(&[
-                ("query", gdelt_query.as_str()),
-                ("mode", "ArtList"),
-                ("format", "json"),
-                ("maxrecords", max_records.as_str()),
-                ("timespan", timespan),
-                ("sort", "HybridRel"),
-            ])
-            .send()
-            .await
-            .map_err(|e| KrillError::Provider {
+        let fut = async {
+            let resp = self
+                .client
+                .get("https://api.gdeltproject.org/api/v2/doc/doc")
+                .query(&[
+                    ("query", gdelt_query.as_str()),
+                    ("mode", "ArtList"),
+                    ("format", "json"),
+                    ("maxrecords", max_records.as_str()),
+                    ("timespan", timespan),
+                    ("sort", "HybridRel"),
+                ])
+                .send()
+                .await
+                .map_err(|e| KrillError::Provider {
+                    provider: "gdelt".into(),
+                    message: e.to_string(),
+                })?;
+
+            if !resp.status().is_success() {
+                return Err(KrillError::Provider {
+                    provider: "gdelt".into(),
+                    message: format!("HTTP {}", resp.status()),
+                });
+            }
+
+            let text = resp.text().await.map_err(|e| KrillError::Provider {
                 provider: "gdelt".into(),
                 message: e.to_string(),
             })?;
+            if !text.trim_start().starts_with('{') {
+                // GDELT sometimes returns plain text error message with 200 OK
+                return Ok(Vec::new());
+            }
 
-        if !resp.status().is_success() {
-            return Err(KrillError::Provider {
+            let body: GdeltResp = serde_json::from_str(&text).map_err(|e| KrillError::Provider {
                 provider: "gdelt".into(),
-                message: format!("HTTP {}", resp.status()),
-            });
-        }
+                message: format!("decode json: {e}"),
+            })?;
 
-        let text = resp.text().await.map_err(|e| KrillError::Provider {
-            provider: "gdelt".into(),
-            message: e.to_string(),
-        })?;
-        if !text.trim_start().starts_with('{') {
-            // GDELT sometimes returns plain text error message with 200 OK
-            return Ok(Vec::new());
-        }
+            Ok(body
+                .articles
+                .into_iter()
+                .filter(|a| a.url.starts_with("http"))
+                .map(|a| {
+                    let published_at = parse_gdelt_date(&a.seendate);
+                    RawHit {
+                        url: a.url,
+                        title: a.title.clone(),
+                        snippet: format!("{} ({})", a.title, a.domain),
+                        published_at,
+                        place: None,
+                    }
+                })
+                .collect())
+        };
 
-        let body: GdeltResp = serde_json::from_str(&text).map_err(|e| KrillError::Provider {
-            provider: "gdelt".into(),
-            message: format!("decode json: {e}"),
-        })?;
-
-        Ok(body
-            .articles
-            .into_iter()
-            .filter(|a| a.url.starts_with("http"))
-            .map(|a| {
-                let published_at = parse_gdelt_date(&a.seendate);
-                RawHit {
-                    url: a.url,
-                    title: a.title.clone(),
-                    snippet: format!("{} ({})", a.title, a.domain),
-                    published_at,
-                    place: None,
-                }
-            })
-            .collect())
+        tokio::time::timeout(std::time::Duration::from_millis(1_800), fut)
+            .await
+            .map_err(|_| KrillError::Provider {
+                provider: "gdelt".into(),
+                message: "timeout".into(),
+            })?
     }
 }
 

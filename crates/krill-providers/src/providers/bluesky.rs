@@ -131,7 +131,8 @@ impl BlueskyProvider {
             return Err(status);
         }
         let body: BskySearchResp = resp.json().await.map_err(|_| 500u16)?;
-        Ok(map_bsky_posts(body.posts))
+        let promote_external = matches!(q.category, krill_core::SearchCategory::News);
+        Ok(map_bsky_posts(body.posts, promote_external))
     }
 }
 
@@ -228,10 +229,10 @@ fn at_uri_to_web_url(uri: &str, handle: &str) -> Option<String> {
     Some(format!("https://bsky.app/profile/{handle}/post/{rkey}"))
 }
 
-fn map_bsky_posts(posts: Vec<BskyPostView>) -> Vec<RawHit> {
+fn map_bsky_posts(posts: Vec<BskyPostView>, promote_external: bool) -> Vec<RawHit> {
     let mut out = Vec::new();
     for p in posts {
-        let Some(url) = at_uri_to_web_url(&p.uri, &p.author.handle) else {
+        let Some(post_url) = at_uri_to_web_url(&p.uri, &p.author.handle) else {
             continue;
         };
         let clean_text: String = p.record.text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -245,15 +246,44 @@ fn map_bsky_posts(posts: Vec<BskyPostView>) -> Vec<RawHit> {
             .filter(|s| !s.trim().is_empty())
             .map(|dn| format!("{dn} (@{})", p.author.handle))
             .unwrap_or_else(|| format!("@{}", p.author.handle));
-        let title_preview: String = clean_text.chars().take(80).collect();
-        let title = format!("{author_label}: {title_preview}");
-        let ext_link = p
+        let ext_obj = p
             .embed
             .as_ref()
-            .and_then(|e| e.get("external").or_else(|| e.get("media").and_then(|m| m.get("external"))))
+            .and_then(|e| e.get("external").or_else(|| e.get("media").and_then(|m| m.get("external"))));
+        let ext_link = ext_obj
             .and_then(|ext| ext.get("uri"))
             .and_then(|u| u.as_str())
-            .filter(|u| u.starts_with("http://") || u.starts_with("https://"));
+            .filter(|u| {
+                (u.starts_with("http://") || u.starts_with("https://"))
+                    && !u.contains("bsky.app/")
+                    && !u.contains("tenor.com/")
+                    && !u.contains("giphy.com/")
+            });
+        let ext_title = ext_obj
+            .and_then(|ext| ext.get("title"))
+            .and_then(|t| t.as_str())
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+
+        let (url, title) = if promote_external {
+            if let Some(link) = ext_link {
+                let t = ext_title
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("{author_label}: {}", clean_text.chars().take(80).collect::<String>()));
+                (link.to_string(), t)
+            } else {
+                (
+                    post_url.clone(),
+                    format!("{author_label}: {}", clean_text.chars().take(80).collect::<String>()),
+                )
+            }
+        } else {
+            (
+                post_url.clone(),
+                format!("{author_label}: {}", clean_text.chars().take(80).collect::<String>()),
+            )
+        };
+
         let mut snippet = format!(
             "{} | likes: {} | reposts: {} | replies: {}",
             clean_text.chars().take(300).collect::<String>(),
@@ -261,7 +291,9 @@ fn map_bsky_posts(posts: Vec<BskyPostView>) -> Vec<RawHit> {
             p.repost_count,
             p.reply_count
         );
-        if let Some(link) = ext_link {
+        if promote_external && ext_link.is_some() {
+            snippet.push_str(&format!(" | via Bluesky ({author_label}): {post_url}"));
+        } else if let Some(link) = ext_link {
             snippet.push_str(&format!(" | Link: {link}"));
         }
         let published_at = p
@@ -300,7 +332,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let hits = map_bsky_posts(raw.posts);
+        let hits = map_bsky_posts(raw.posts, false);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].url, "https://bsky.app/profile/alice.bsky.social/post/3kxyz");
         assert!(hits[0].snippet.contains("likes: 14"));

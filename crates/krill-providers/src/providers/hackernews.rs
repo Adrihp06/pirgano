@@ -47,11 +47,9 @@ impl SearchProvider for HackerNewsProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
-        let endpoint = if q.freshness != Freshness::Any {
-            "https://hn.algolia.com/api/v1/search_by_date"
-        } else {
-            "https://hn.algolia.com/api/v1/search"
-        };
+        // Use `/api/v1/search` with `numericFilters=created_at_i>...` for freshness:
+        // ~2x faster than `/search_by_date` and ranked by relevance + points within the time window.
+        let endpoint = "https://hn.algolia.com/api/v1/search";
         let limit = q.limit.clamp(1, 20);
         let focused3 = extract_focused_terms(&q.query, 3).join(" ");
         let focused2 = extract_focused_terms(&q.query, 2).join(" ");
@@ -61,9 +59,28 @@ impl SearchProvider for HackerNewsProvider {
             focused3
         };
 
-        let mut hits = self.query_once(endpoint, &first_q, q.freshness, limit).await?;
-        if hits.len() < 3 && !focused2.is_empty() && focused2 != first_q {
-            if let Ok(extra) = self.query_once(endpoint, &focused2, q.freshness, limit).await {
+        let t0 = std::time::Instant::now();
+        let mut hits = tokio::time::timeout(
+            std::time::Duration::from_millis(1_900),
+            self.query_once(endpoint, &first_q, q.freshness, limit),
+        )
+        .await
+        .map_err(|_| KrillError::Provider {
+            provider: "hackernews".into(),
+            message: "timeout".into(),
+        })??;
+
+        if hits.len() < 2
+            && t0.elapsed() < std::time::Duration::from_millis(900)
+            && !focused2.is_empty()
+            && focused2 != first_q
+        {
+            if let Ok(Ok(extra)) = tokio::time::timeout(
+                std::time::Duration::from_millis(900),
+                self.query_once(endpoint, &focused2, q.freshness, limit),
+            )
+            .await
+            {
                 let mut seen: std::collections::HashSet<String> =
                     hits.iter().map(|h| h.url.clone()).collect();
                 for h in extra {
