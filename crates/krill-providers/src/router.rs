@@ -89,6 +89,7 @@ pub fn route_providers(
         SearchCategory::All => available.to_vec(),
         SearchCategory::General => {
             vec![
+                "gemini_search",
                 "ourrs",
                 "wikidata",
                 "wikipedia",
@@ -103,6 +104,7 @@ pub fn route_providers(
             ]
         }
         SearchCategory::News => vec![
+            "gemini_search",
             "rss",
             "bluesky",
             "mastodon",
@@ -155,6 +157,7 @@ pub fn route_providers(
             p
         }
         SearchCategory::Travel => vec![
+            "gemini_search",
             "ourrs",
             "wikivoyage",
             "osm",
@@ -173,6 +176,7 @@ pub fn route_providers(
             "marginalia",
         ],
         SearchCategory::Places => vec![
+            "gemini_search",
             "ourrs",
             "osm",
             "wikidata",
@@ -195,7 +199,8 @@ pub fn route_providers(
             let is_tech = TECH_HINTS.iter().any(|h| joined.contains(h)) || is_web_dev;
             let is_discussion = DISCUSSION_HINTS.iter().any(|h| joined.contains(h));
 
-            // Always include the open web index (OURRS) + encyclopedic/entity backbone
+            // Always include Gemini Grounding (when API key is configured) + open web index (OURRS)
+            picks.push("gemini_search");
             picks.push("ourrs");
             if is_place {
                 picks.push("osm");
@@ -293,6 +298,7 @@ pub fn route_providers(
         "devto",
         "archive_org",
         "heritage",
+        "gemini_search",
         "japan_search",
         "hotpepper",
     ];

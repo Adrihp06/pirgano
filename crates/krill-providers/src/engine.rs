@@ -6,6 +6,7 @@ use crate::providers::crossref::CrossrefProvider;
 use crate::providers::devto::DevToProvider;
 use crate::providers::discourse::DiscourseProvider;
 use crate::providers::gdelt::GdeltProvider;
+use crate::providers::gemini_search::GeminiSearchProvider;
 use crate::providers::github::GitHubProvider;
 use crate::providers::hackernews::HackerNewsProvider;
 use crate::providers::heritage::HeritageProvider;
@@ -209,6 +210,12 @@ impl SearchEngine {
         if cfg.providers.heritage.enabled {
             providers.push(Arc::new(HeritageProvider::new(client.clone())));
         }
+        if cfg.providers.gemini_search.enabled && cfg.providers.gemini_search.has_api_key() {
+            providers.push(Arc::new(GeminiSearchProvider::new(
+                client.clone(),
+                cfg.providers.gemini_search.clone(),
+            )));
+        }
         for plugin in &cfg.providers.http_plugins {
             if plugin.enabled && !plugin.url.trim().is_empty() {
                 providers.push(Arc::new(HttpPluginProvider::new(
@@ -272,6 +279,7 @@ impl SearchEngine {
                     "archive_org" => "Internet Archive 100M+ books, travel guides, local histories & cultural archives (0 EUR, zero key)",
                     "japan_search" => "Japan Search official jps-cross REST API (30M+ Japanese shrines, temples, gardens & cultural properties with coordinates, 0 EUR, zero key)",
                     "hotpepper" => "Recruit HotPepper Gourmet official API for Japan dining/cafes/izakayas with lat/lng, opening hours & URLs (0 EUR with free Recruit key)",
+                    "gemini_search" => "Official Google Gemini API Grounding with Google Search (opt-in via GEMINI_API_KEY or secrets/gemini.key, daily cap default 450 RPD, 0-byte HEAD redirect resolution & RRF priority)",
                     "marginalia" => "Independent non-commercial text web & technical blogs (requires personal free API key)",
                     "wikinews" => "Open multilingual news archive",
                     _ => "Custom HTTP plugin or open search provider",
@@ -614,14 +622,15 @@ impl SearchEngine {
                             };
                         }
 
-                        let effective_timeout_ms =
-                            if matches!(name, "ourrs" | "ourrs_conversations") {
-                                timeout_ms.max(3_500)
-                            } else if matches!(name, "wikipedia" | "wikidata" | "osm") {
-                                timeout_ms.max(3_200)
-                            } else {
-                                timeout_ms
-                            };
+                        let effective_timeout_ms = if name == "gemini_search" {
+                            timeout_ms.max(6_000)
+                        } else if matches!(name, "ourrs" | "ourrs_conversations") {
+                            timeout_ms.max(3_500)
+                        } else if matches!(name, "wikipedia" | "wikidata" | "osm") {
+                            timeout_ms.max(3_200)
+                        } else {
+                            timeout_ms
+                        };
                         let res = tokio::time::timeout(
                             Duration::from_millis(effective_timeout_ms),
                             provider.search(&pq),
@@ -903,7 +912,9 @@ pub fn fuse_rrf(
                 continue;
             }
 
-            let rrf_delta = 1.0 / (K + (rank as f64) + 1.0);
+            // Prioritize Google Search grounding results when `gemini_search` is enabled.
+            let provider_weight = if provider == "gemini_search" { 2.2 } else { 1.0 };
+            let rrf_delta = provider_weight / (K + (rank as f64) + 1.0);
             map.entry(canonical.clone())
                 .and_modify(|existing| {
                     existing.score += rrf_delta;
@@ -1160,6 +1171,9 @@ const GENERIC_PLACE_TOKENS: &[&str] = &[
     "ansitz", "castello", "castillo", "castle", "convent", "convento", "faro", "lighthouse",
     "antic", "antiguo", "antigua", "roman", "catholic", "parish", "baptist", "methodist",
     "presbyterian", "episcopal", "lutheran", "evangelical", "orthodox", "catolica", "cattolica",
+    "cave", "cueva", "gruta", "grotta", "grotte", "tomb", "cairn", "dolmen", "menhir", "chapel",
+    "capella", "capilla", "ermita", "ermida", "bandstand", "onsen", "amphitheatre", "anfiteatro",
+    "chalet",
 ];
 
 fn build_query_profile(queries: &[String], category: krill_core::SearchCategory) -> QueryProfile {
@@ -2395,5 +2409,59 @@ mod tests {
         for bad in &antero {
             assert!(bad.entity_match <= 0.35, "bad {} em={}", bad.url, bad.entity_match);
         }
+    }
+
+    #[test]
+    fn cave_furninha_and_gemini_priority_rank_cleanly() {
+        // Cave Furninha: "cave" is a generic place type so "Furninha" scores >= 0.85 (not 0.58!)
+        let furninha = fuse_rrf(
+            vec![(
+                "wikipedia".into(),
+                vec![RawHit::simple(
+                    "https://en.wikipedia.org/wiki/Furninha".into(),
+                    "Furninha".into(),
+                    "Furninha is a natural cave in Peniche, Portugal.".into(),
+                    None,
+                )],
+            )],
+            &["Cave Furninha Peniche Portugal".into()],
+            krill_core::SearchCategory::Places,
+            Some(krill_core::GeoNear { lat: 39.3560, lon: -9.4008, radius_km: 5.0 }),
+            &[],
+            &[],
+            5,
+        );
+        assert!(furninha[0].entity_match >= 0.85, "furninha em={}", furninha[0].entity_match);
+
+        // Gemini Search Grounding receives priority weight in RRF over standard single-provider hits
+        let prioritized = fuse_rrf(
+            vec![
+                (
+                    "ourrs".into(),
+                    vec![RawHit::simple(
+                        "https://example-blog.org/dunbars-close".into(),
+                        "Dunbar's Close Garden Edinburgh blog".into(),
+                        "A short blog note about Dunbar's Close Garden in Edinburgh.".into(),
+                        None,
+                    )],
+                ),
+                (
+                    "gemini_search".into(),
+                    vec![RawHit::simple(
+                        "https://dunbarsclose.co.uk/".into(),
+                        "Dunbar's Close Garden Edinburgh".into(),
+                        "Official site for Dunbar's Close Garden on the Royal Mile in Edinburgh.".into(),
+                        None,
+                    )],
+                ),
+            ],
+            &["Dunbar's Close Garden Edinburgh".into()],
+            krill_core::SearchCategory::Places,
+            None,
+            &[],
+            &[],
+            5,
+        );
+        assert_eq!(prioritized[0].url, "https://dunbarsclose.co.uk/");
     }
 }

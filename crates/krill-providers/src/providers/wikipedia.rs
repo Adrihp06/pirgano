@@ -77,6 +77,7 @@ impl SearchProvider for WikipediaProvider {
         let cleaned = clean_query(&q.query);
         let word_count = cleaned.split_whitespace().count();
         let query_terms = fold_terms(&cleaned);
+        let hinted_lang = detect_query_hint_lang(&cleaned);
 
         // When `near` coordinates are supplied, run MediaWiki `list=geosearch` in parallel
         // with standard full-text search so nearby articles (e.g. Edinburgh's Covenanters'
@@ -87,7 +88,7 @@ impl SearchProvider for WikipediaProvider {
                     std::time::Duration::from_millis(1_400),
                     self.query_once(&url, lang, &cleaned, limit),
                 ),
-                self.query_geosearch_multilang(lang, near, &query_terms)
+                self.query_geosearch_multilang(lang, hinted_lang, near, &query_terms)
             );
             (t.ok().and_then(|r| r.ok()).unwrap_or_default(), g)
         } else {
@@ -103,6 +104,86 @@ impl SearchProvider for WikipediaProvider {
         };
 
         let mut text_hits = text_res;
+
+        // Cross-language Wikipedia fallback: if the primary Wikipedia language returned 0 hits
+        // (or a foreign language preposition like "von"/"sur" is in the query, e.g.
+        // "Clyde Tomb von Crarae Garden" which only exists on de.wikipedia), search sibling Wikipedias!
+        let is_places = matches!(q.category, krill_core::SearchCategory::Places);
+        if is_places && (text_hits.is_empty() || hinted_lang.is_some_and(|hl| hl != lang)) {
+            let mut extra_langs: Vec<&str> = Vec::new();
+            if let Some(hl) = hinted_lang {
+                if hl != lang {
+                    extra_langs.push(hl);
+                }
+            }
+            if text_hits.is_empty() {
+                for cand in ["de", "en", "fr", "es", "it", "pt"] {
+                    if cand != lang && !extra_langs.contains(&cand) {
+                        extra_langs.push(cand);
+                        if extra_langs.len() >= 2 {
+                            break;
+                        }
+                    }
+                }
+            }
+            let xq_stripped: String = cleaned
+                .split_whitespace()
+                .filter(|w| {
+                    !matches!(
+                        w.to_ascii_lowercase().as_str(),
+                        "united" | "kingdom" | "reino" | "unido" | "spain" | "españa" | "espana"
+                            | "italy" | "italia" | "portugal" | "france" | "francia" | "germany"
+                            | "alemania" | "scotland" | "escocia" | "japan" | "japón" | "japon"
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            let futs = extra_langs.into_iter().map(|xl| {
+                let xurl = format!("https://{xl}.wikipedia.org/w/api.php");
+                let xq = if xq_stripped.is_empty() {
+                    cleaned.clone()
+                } else {
+                    xq_stripped.clone()
+                };
+                async move {
+                    let first = tokio::time::timeout(
+                        std::time::Duration::from_millis(1_100),
+                        self.query_once(&xurl, xl, &xq, 5),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .unwrap_or_default();
+                    if !first.is_empty() {
+                        return first;
+                    }
+                    // If full "<Name> <Town>" had no match on sibling wiki (e.g. German article
+                    // doesn't repeat the Scottish town "Inveraray"), drop the trailing locality word.
+                    let words: Vec<&str> = xq.split_whitespace().collect();
+                    if words.len() >= 3 {
+                        let shorter = words[..words.len() - 1].join(" ");
+                        return tokio::time::timeout(
+                            std::time::Duration::from_millis(1_000),
+                            self.query_once(&xurl, xl, &shorter, 5),
+                        )
+                        .await
+                        .ok()
+                        .and_then(|r| r.ok())
+                        .unwrap_or_default();
+                    }
+                    Vec::new()
+                }
+            });
+            let mut seen_urls: HashSet<String> =
+                text_hits.iter().map(|h| h.url.clone()).collect();
+            for batch in futures::future::join_all(futs).await {
+                for h in batch {
+                    if seen_urls.insert(h.url.clone()) {
+                        text_hits.push(h);
+                    }
+                }
+            }
+        }
 
         // Only relax long conversational queries (>4 words). Never relax short POI/entity names
         // like "Hola Coffee Roastery" or "Small Caffe", which would drop the brand and match Starbucks!
@@ -129,7 +210,6 @@ impl SearchProvider for WikipediaProvider {
         // Strict entity coherence guard for text-search hits:
         // Reject noise articles sharing only 1 generic token (e.g. "Campari", "Iturbide",
         // "Palacio Valdés") and person/surname biographies on Places queries.
-        let is_places = matches!(q.category, krill_core::SearchCategory::Places);
         if query_terms.len() >= 2 {
             text_hits.retain(|h| {
                 if is_places && is_person_or_surname_title(&h.title) {
@@ -175,14 +255,49 @@ impl SearchProvider for WikipediaProvider {
     }
 }
 
+fn detect_query_hint_lang(query: &str) -> Option<&'static str> {
+    let ql = format!(" {} ", query.to_lowercase());
+    if [" von ", " bei ", " schloss ", " kirche ", " burg ", " kapelle ", " denkmal "]
+        .iter()
+        .any(|k| ql.contains(k))
+    {
+        return Some("de");
+    }
+    if [" sur ", " église ", " eglise ", " château ", " chateau ", " abbaye "]
+        .iter()
+        .any(|k| ql.contains(k))
+    {
+        return Some("fr");
+    }
+    if [" della ", " delle ", " chiesa ", " palazzo ", " castello ", " grotta "]
+        .iter()
+        .any(|k| ql.contains(k))
+    {
+        return Some("it");
+    }
+    if [" igreja ", " pelourinho ", " chafariz ", " capela ", " gruta "]
+        .iter()
+        .any(|k| ql.contains(k))
+    {
+        return Some("pt");
+    }
+    None
+}
+
 impl WikipediaProvider {
     async fn query_geosearch_multilang(
         &self,
         lang: &str,
+        hinted_lang: Option<&str>,
         near: GeoNear,
         query_terms: &[String],
     ) -> Vec<RawHit> {
         let mut langs_to_query = vec![lang.to_string()];
+        if let Some(hl) = hinted_lang {
+            if !langs_to_query.iter().any(|l| l == hl) {
+                langs_to_query.push(hl.to_string());
+            }
+        }
         if let Some(local) = coarse_local_wiki_lang(near) {
             if !langs_to_query.iter().any(|l| l == local) {
                 langs_to_query.push(local.to_string());
@@ -206,7 +321,14 @@ impl WikipediaProvider {
         if !langs_to_query.iter().any(|l| l == "en") {
             langs_to_query.push("en".to_string());
         }
-        langs_to_query.truncate(3);
+        // Always include `de` for British/European megaliths & heritage when room remains
+        if (35.0..=61.0).contains(&near.lat)
+            && (-10.5..=19.0).contains(&near.lon)
+            && !langs_to_query.iter().any(|l| l == "de")
+        {
+            langs_to_query.push("de".to_string());
+        }
+        langs_to_query.truncate(4);
 
         let mut raw = Vec::new();
         let futs = langs_to_query.iter().map(|wlang| {

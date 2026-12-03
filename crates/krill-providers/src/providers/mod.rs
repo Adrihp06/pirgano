@@ -5,6 +5,7 @@ pub mod crossref;
 pub mod devto;
 pub mod discourse;
 pub mod gdelt;
+pub mod gemini_search;
 pub mod github;
 pub mod hackernews;
 pub mod heritage;

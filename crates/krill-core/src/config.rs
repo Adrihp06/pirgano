@@ -119,6 +119,8 @@ pub struct ProvidersConfig {
     pub crossref: SimpleProviderConfig,
     pub openlibrary: SimpleProviderConfig,
     pub heritage: SimpleProviderConfig,
+    /// Optional Google Gemini API Grounding with Google Search (`GEMINI_API_KEY` or `secrets/gemini.key`).
+    pub gemini_search: GeminiSearchConfig,
     /// Declarative local or remote HTTP plugin providers (e.g. Travel Ruter Places API, DuckDB Plane 1).
     pub http_plugins: Vec<HttpPluginConfig>,
 }
@@ -249,6 +251,49 @@ impl Default for HotPepperConfig {
         Self {
             enabled: true,
             api_key: None,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeminiSearchConfig {
+    pub enabled: bool,
+    #[serde(skip_serializing)]
+    pub api_key: Option<String>,
+    /// Gemini model used for Grounding with Google Search (default: `gemini-2.5-flash-lite`).
+    pub model: String,
+    /// Hard UTC daily request cap so free-tier quotas (e.g. 500 RPD) are never exceeded.
+    /// Set `0` to disable the local cap.
+    pub daily_limit: u32,
+}
+
+impl std::fmt::Debug for GeminiSearchConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeminiSearchConfig")
+            .field("enabled", &self.enabled)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("model", &self.model)
+            .field("daily_limit", &self.daily_limit)
+            .finish()
+    }
+}
+
+impl GeminiSearchConfig {
+    pub fn has_api_key(&self) -> bool {
+        self.api_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty())
+    }
+}
+
+impl Default for GeminiSearchConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            api_key: None,
+            model: "gemini-2.5-flash-lite".to_string(),
+            daily_limit: 450,
         }
     }
 }
@@ -665,6 +710,31 @@ impl KrillConfig {
             .filter(|s| !s.is_empty())
         {
             cfg.providers.hotpepper.api_key = Some(hp_key);
+        }
+
+        // Optional Google Gemini API key for Grounding with Google Search (`GEMINI_API_KEY` or
+        // `~/.config/krill/secrets/gemini.key`). Stays inactive when no key is configured.
+        if let Some(gem_key) = std::env::var("GEMINI_API_KEY")
+            .ok()
+            .or_else(|| std::env::var("KRILL_GEMINI_API_KEY").ok())
+            .or_else(|| read_secret_file("gemini.key"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            cfg.providers.gemini_search.api_key = Some(gem_key);
+        }
+        if let Some(gem_model) = std::env::var("KRILL_GEMINI_MODEL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            cfg.providers.gemini_search.model = gem_model;
+        }
+        if let Some(gem_limit) = std::env::var("KRILL_GEMINI_DAILY_LIMIT")
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+        {
+            cfg.providers.gemini_search.daily_limit = gem_limit;
         }
 
         // Quick 1-line env plugin: `KRILL_PLUGIN_URL=http://127.0.0.1:9001/search`

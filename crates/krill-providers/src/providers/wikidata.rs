@@ -1081,6 +1081,9 @@ fn extract_heritage_urls(entity: &Value) -> Vec<String> {
     if let Some(sipa) = extract_claim_str(entity, "P1702") {
         out.push(format!("http://www.monumentos.gov.pt/Site/APP_PagesUser/SIPA.aspx?id={sipa}"));
     }
+    if let Some(dgpc) = extract_claim_str(entity, "P1700") {
+        out.push(format!("https://imovel.patrimoniocultural.gov.pt/detalhes.php?code={dgpc}"));
+    }
     if let Some(mer) = extract_claim_str(entity, "P380") {
         out.push(format!("https://pop.culture.gouv.fr/notice/merimee/{mer}"));
     }
