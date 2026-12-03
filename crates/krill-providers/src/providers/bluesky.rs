@@ -152,6 +152,8 @@ struct BskyPostView {
     uri: String,
     author: BskyAuthor,
     record: BskyRecord,
+    #[serde(default)]
+    embed: Option<serde_json::Value>,
     #[serde(rename = "likeCount", default)]
     like_count: u64,
     #[serde(rename = "repostCount", default)]
@@ -245,13 +247,23 @@ fn map_bsky_posts(posts: Vec<BskyPostView>) -> Vec<RawHit> {
             .unwrap_or_else(|| format!("@{}", p.author.handle));
         let title_preview: String = clean_text.chars().take(80).collect();
         let title = format!("{author_label}: {title_preview}");
-        let snippet = format!(
+        let ext_link = p
+            .embed
+            .as_ref()
+            .and_then(|e| e.get("external").or_else(|| e.get("media").and_then(|m| m.get("external"))))
+            .and_then(|ext| ext.get("uri"))
+            .and_then(|u| u.as_str())
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"));
+        let mut snippet = format!(
             "{} | likes: {} | reposts: {} | replies: {}",
             clean_text.chars().take(300).collect::<String>(),
             p.like_count,
             p.repost_count,
             p.reply_count
         );
+        if let Some(link) = ext_link {
+            snippet.push_str(&format!(" | Link: {link}"));
+        }
         let published_at = p
             .record
             .created_at

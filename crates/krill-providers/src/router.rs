@@ -147,7 +147,6 @@ pub fn route_providers(
             "wikipedia",
             "japan_search",
             "hotpepper",
-            "bluesky",
             "marginalia",
         ],
         SearchCategory::Auto => {
