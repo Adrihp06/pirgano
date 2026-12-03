@@ -1815,6 +1815,7 @@ mod tests {
             near: None,
             fetch_top: 0,
             follow_place_links: false,
+            follow_links: 0,
             max_per_domain: None,
             min_entity_match: None,
             require_dated: false,

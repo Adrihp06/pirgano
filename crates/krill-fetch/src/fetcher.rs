@@ -1,7 +1,7 @@
 use crate::cache::CacheStore;
 use crate::extract::{
-    extract_html_full, extract_jsonld_by_schema, extract_pdf_bytes, extract_plain_or_json,
-    rank_place_subpage_links,
+    extract_html_full, extract_jsonld_by_schema, extract_links_from_html, extract_pdf_bytes,
+    extract_plain_or_json, rank_outgoing_links, rank_place_subpage_links,
 };
 use crate::robots::{RobotsCache, RobotsRules};
 use crate::ssrf::SsrfGuard;
@@ -48,6 +48,9 @@ pub struct FetchOptions {
     pub extract_links: bool,
     pub extract_images: bool,
     pub follow_place_links: bool,
+    pub follow_links: usize,
+    pub follow_external_links: bool,
+    pub focus_query: Option<String>,
     pub js_fallback: bool,
     pub force_refresh: bool,
     pub ignore_robots: bool,
@@ -63,6 +66,9 @@ impl Default for FetchOptions {
             extract_links: false,
             extract_images: true,
             follow_place_links: false,
+            follow_links: 0,
+            follow_external_links: false,
+            focus_query: None,
             js_fallback: true,
             force_refresh: false,
             ignore_robots: false,
@@ -102,6 +108,9 @@ impl Fetcher {
             extract_links: req.extract_links,
             extract_images: req.extract_images,
             follow_place_links: req.follow_place_links,
+            follow_links: req.follow_links.min(5),
+            follow_external_links: req.follow_external_links,
+            focus_query: req.query.clone(),
             js_fallback: req.js_fallback,
             force_refresh: req.force_refresh,
             ignore_robots: req.ignore_robots,
@@ -138,6 +147,9 @@ impl Fetcher {
             extract_links,
             extract_images: true,
             follow_place_links: false,
+            follow_links: 0,
+            follow_external_links: false,
+            focus_query: None,
             js_fallback: true,
             force_refresh,
             ignore_robots: false,
@@ -160,9 +172,10 @@ impl Fetcher {
         let domain = extract_domain(&canonical);
         let has_selector = opts.selector.as_deref().is_some_and(|s| !s.trim().is_empty());
         let has_schema = !opts.extract_schema.is_empty();
+        let has_follow_links = opts.follow_links > 0;
 
-        // 1. Check L1/L2 cache (skip cache hit when custom CSS selector, schema extraction, or 1-hop place crawl requested)
-        let cached_entry = if has_selector || opts.follow_place_links || has_schema {
+        // 1. Check L1/L2 cache (skip cache hit when custom CSS selector, schema extraction, or 1-hop link crawl requested)
+        let cached_entry = if has_selector || opts.follow_place_links || has_schema || has_follow_links {
             None
         } else {
             self.cache.get_page(&canonical).await
@@ -217,9 +230,30 @@ impl Fetcher {
                 .try_fetch_wikipedia_api(&parsed, raw_url, opts, start)
                 .await
             {
-                self.cache
-                    .put_page(&canonical, &wiki_page, None, None, self.cfg.fetch.cache_ttl_secs)
-                    .await;
+                // Release concurrency permit before any 1-hop hyperlink fetches
+                drop(_permit);
+
+                // Follow high-signal external links / sibling language articles when requested
+                // OR automatically when `follow_place_links` encounters a short Wikipedia stub!
+                let auto_stub_follow =
+                    opts.follow_place_links && wiki_page.content.len() < 450 && !wiki_page.links.is_empty();
+                let effective_follow = if opts.follow_links > 0 {
+                    opts.follow_links.min(5)
+                } else if auto_stub_follow {
+                    2
+                } else {
+                    0
+                };
+                if effective_follow > 0 {
+                    let final_u = wiki_page.final_url.clone();
+                    self.enrich_with_followed_links(&mut wiki_page, None, &final_u, opts, effective_follow, true)
+                        .await;
+                    wiki_page.latency_ms = start.elapsed().as_millis() as u64;
+                } else {
+                    self.cache
+                        .put_page(&canonical, &wiki_page, None, None, self.cfg.fetch.cache_ttl_secs)
+                        .await;
+                }
                 if let Some(limit) = opts.max_tokens {
                     wiki_page.content = truncate_to_tokens(&wiki_page.content, limit);
                     wiki_page.token_count = estimate_tokens(&wiki_page.content);
@@ -500,10 +534,29 @@ impl Fetcher {
                     }
                 }
 
+                // 7b. General 1-hop query-guided hyperlink navigation (`follow_links > 0`)
+                if opts.follow_links > 0 && page.status == FetchStatus::Ok {
+                    let is_wiki_or_commons = page.domain.ends_with("wikipedia.org")
+                        || page.domain.ends_with("wikimedia.org")
+                        || page.domain.ends_with("wikivoyage.org");
+                    let allow_ext = opts.follow_external_links || is_wiki_or_commons;
+                    self.enrich_with_followed_links(
+                        &mut page,
+                        html_for_subpages.as_deref(),
+                        &final_url,
+                        opts,
+                        opts.follow_links.min(5),
+                        allow_ext,
+                    )
+                    .await;
+                    page.latency_ms = start.elapsed().as_millis() as u64;
+                }
+
                 if page.status == FetchStatus::Ok
                     && !has_selector
                     && !opts.follow_place_links
                     && !has_schema
+                    && !has_follow_links
                 {
                     self.cache
                         .put_page(
@@ -588,7 +641,7 @@ impl Fetcher {
     ) -> Option<FetchedPage> {
         let (lang, encoded_title) = parse_wikipedia_article_url(url)?;
         let api_url = format!(
-            "https://{lang}.wikipedia.org/w/api.php?action=query&prop=extracts|pageimages|info&explaintext=1&exsectionformat=plain&piprop=original&inprop=url&redirects=1&format=json&titles={encoded_title}"
+            "https://{lang}.wikipedia.org/w/api.php?action=query&prop=extracts|pageimages|info|extlinks|langlinks&explaintext=1&exsectionformat=plain&piprop=original&inprop=url&ellimit=20&lllimit=15&llprop=url&redirects=1&format=json&titles={encoded_title}"
         );
         let parsed_api = Url::parse(&api_url).ok()?;
         let domain = extract_domain(url.as_str());
@@ -640,6 +693,45 @@ impl Fetcher {
             }
         }
 
+        let mut wiki_links: Vec<krill_core::ExtractedLink> = Vec::new();
+        // Extract curated sibling Wikipedia language articles (e.g. rich de.wikipedia from it.wikipedia stub)
+        if let Some(ll_arr) = page_obj.get("langlinks").and_then(|v| v.as_array()) {
+            const MAJOR_LANGS: &[&str] = &["en", "de", "es", "it", "pt", "fr", "ca", "gl", "ja"];
+            for item in ll_arr {
+                let lcode = item.get("lang").and_then(|v| v.as_str()).unwrap_or("");
+                if !MAJOR_LANGS.contains(&lcode) {
+                    continue;
+                }
+                if let Some(u) = item.get("url").and_then(|v| v.as_str()) {
+                    let ltitle = item.get("*").and_then(|v| v.as_str()).unwrap_or("");
+                    wiki_links.push(krill_core::ExtractedLink {
+                        url: u.to_string(),
+                        text: format!("wikipedia:{lcode} {ltitle}").trim().to_string(),
+                        internal: false,
+                    });
+                }
+            }
+        }
+        // Extract curated External Links section (official websites, heritage registers, press)
+        if let Some(ext_arr) = page_obj.get("extlinks").and_then(|v| v.as_array()) {
+            for item in ext_arr {
+                if let Some(u) = item
+                    .get("*")
+                    .or_else(|| item.get("url"))
+                    .and_then(|v| v.as_str())
+                {
+                    let trimmed = u.trim();
+                    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                        wiki_links.push(krill_core::ExtractedLink {
+                            url: trimmed.to_string(),
+                            text: "external_link".to_string(),
+                            internal: false,
+                        });
+                    }
+                }
+            }
+        }
+
         let content = extract.to_string();
         let token_count = estimate_tokens(&content);
         let detected = detect_language(&content);
@@ -660,7 +752,7 @@ impl Fetcher {
             token_count,
             cached: false,
             latency_ms: start.elapsed().as_millis() as u64,
-            links: Vec::new(),
+            links: wiki_links,
             images,
             opening_hours_hints: Vec::new(),
             subpages_fetched: Vec::new(),
@@ -733,6 +825,9 @@ impl Fetcher {
             extract_links: false,
             extract_images: opts.extract_images,
             follow_place_links: false, // strictly 1-hop: never recurse
+            follow_links: 0,
+            follow_external_links: false,
+            focus_query: None,
             js_fallback: opts.js_fallback,
             force_refresh: opts.force_refresh,
             ignore_robots: opts.ignore_robots,
@@ -778,6 +873,110 @@ impl Fetcher {
                 let sub_title = sp.title.as_deref().unwrap_or("Subpage");
                 page.content.push_str(&format!(
                     "\n\n---\n### {sub_title} ({})\n{}",
+                    sp.final_url,
+                    sp.content.trim()
+                ));
+            }
+        }
+        page.token_count = estimate_tokens(&page.content);
+    }
+
+    /// Smart 1-hop query-guided hyperlink navigation: ranks outgoing links (HTML `<a href>` or
+    /// Wikipedia `extlinks`/`langlinks`) against `opts.focus_query`, fetches up to `max_follow`
+    /// top links in parallel (strictly 1-hop, SSRF & robots.txt safe), and merges their text,
+    /// `opening_hours_hints`, and `images` into `page`.
+    async fn enrich_with_followed_links(
+        &self,
+        page: &mut FetchedPage,
+        raw_html: Option<&str>,
+        base_url: &str,
+        opts: &FetchOptions,
+        max_follow: usize,
+        allow_external: bool,
+    ) {
+        let extracted_owned;
+        let candidate_links: &[krill_core::ExtractedLink] = if !page.links.is_empty() {
+            &page.links
+        } else if let Some(html) = raw_html {
+            extracted_owned = extract_links_from_html(html, base_url);
+            &extracted_owned
+        } else {
+            return;
+        };
+
+        let query_ctx = opts
+            .focus_query
+            .as_deref()
+            .or(page.title.as_deref());
+        let mut target_urls = rank_outgoing_links(
+            candidate_links,
+            base_url,
+            query_ctx,
+            allow_external,
+            max_follow,
+        );
+        // Never re-fetch URLs already merged via `follow_place_links`
+        target_urls.retain(|u| !page.subpages_fetched.contains(u));
+        if target_urls.is_empty() {
+            return;
+        }
+
+        let hop_opts = FetchOptions {
+            format: opts.format,
+            max_tokens: Some(1_000),
+            selector: None,
+            extract_links: false,
+            extract_images: opts.extract_images,
+            follow_place_links: false, // strictly 1-hop: never recurse
+            follow_links: 0,
+            follow_external_links: false,
+            focus_query: None,
+            js_fallback: opts.js_fallback,
+            force_refresh: opts.force_refresh,
+            ignore_robots: opts.ignore_robots,
+            extract_schema: Vec::new(),
+        };
+
+        let hop_pages: Vec<FetchedPage> = stream::iter(target_urls)
+            .map(|u| {
+                let hop_opts = hop_opts.clone();
+                async move { self.fetch_one_with_options(&u, &hop_opts).await }
+            })
+            .buffer_unordered(3)
+            .collect()
+            .await;
+
+        let mut seen_hours: HashSet<String> = page
+            .opening_hours_hints
+            .iter()
+            .map(|h| h.to_lowercase())
+            .collect();
+        let mut seen_imgs: HashSet<String> = page.images.iter().map(|i| i.url.clone()).collect();
+
+        for sp in hop_pages {
+            if !matches!(
+                sp.status,
+                FetchStatus::Ok | FetchStatus::Cached | FetchStatus::NotModified
+            ) {
+                continue;
+            }
+            if !page.subpages_fetched.contains(&sp.final_url) {
+                page.subpages_fetched.push(sp.final_url.clone());
+            }
+            for h in sp.opening_hours_hints {
+                if page.opening_hours_hints.len() < 12 && seen_hours.insert(h.to_lowercase()) {
+                    page.opening_hours_hints.push(h);
+                }
+            }
+            for img in sp.images {
+                if page.images.len() < 12 && seen_imgs.insert(img.url.clone()) {
+                    page.images.push(img);
+                }
+            }
+            if !sp.content.trim().is_empty() {
+                let sub_title = sp.title.as_deref().unwrap_or("Linked source");
+                page.content.push_str(&format!(
+                    "\n\n---\n### Linked Source: {sub_title} ({})\n{}",
                     sp.final_url,
                     sp.content.trim()
                 ));

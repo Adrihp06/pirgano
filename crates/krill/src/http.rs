@@ -150,6 +150,7 @@ async fn api_research_stream(
             near: req.near,
             fetch_top: 0,
             follow_place_links: false,
+            follow_links: 0,
             max_per_domain: req.max_per_domain,
             min_entity_match: req.min_entity_match,
             require_dated: req.require_dated,

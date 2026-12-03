@@ -745,33 +745,38 @@ pub fn parse_date_flexible(raw: &str) -> Option<DateTime<Utc>> {
     None
 }
 
-fn extract_links_from_html(raw_html: &str, base_url: &str) -> Vec<ExtractedLink> {
+pub fn extract_links_from_html(raw_html: &str, base_url: &str) -> Vec<ExtractedLink> {
     let Ok(base) = Url::parse(base_url) else {
         return Vec::new();
     };
     let base_domain = extract_domain(base_url);
     let doc = Html::parse_document(raw_html);
-    let Ok(sel) = Selector::parse("a[href]") else {
+    let Ok(a_sel) = Selector::parse("a[href]") else {
         return Vec::new();
     };
 
+    // Prioritize links inside main content containers (`#mw-content-text`, `main`, `article`)
+    // BEFORE falling back to full-document links so heavy navbars/sidebars never crowd out body links.
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for el in doc.select(&sel) {
+    let mut collect_el = |el: scraper::ElementRef<'_>| {
+        if out.len() >= 120 {
+            return;
+        }
         let Some(href) = el.value().attr("href") else {
-            continue;
+            return;
         };
         let Ok(resolved) = base.join(href.trim()) else {
-            continue;
+            return;
         };
         if resolved.scheme() != "http" && resolved.scheme() != "https" {
-            continue;
+            return;
         }
         let mut clean = resolved;
         clean.set_fragment(None);
         let url_str = clean.to_string();
         if !seen.insert(url_str.clone()) {
-            continue;
+            return;
         }
         let text = el
             .text()
@@ -781,7 +786,7 @@ fn extract_links_from_html(raw_html: &str, base_url: &str) -> Vec<ExtractedLink>
             .collect::<Vec<_>>()
             .join(" ");
         if text.is_empty() {
-            continue;
+            return;
         }
         let internal = extract_domain(&url_str) == base_domain;
         out.push(ExtractedLink {
@@ -789,10 +794,17 @@ fn extract_links_from_html(raw_html: &str, base_url: &str) -> Vec<ExtractedLink>
             text,
             internal,
         });
-        if out.len() >= 50 {
-            break;
+    };
+
+    if let Ok(content_sel) = Selector::parse("#mw-content-text a[href], main a[href], article a[href]") {
+        for el in doc.select(&content_sel) {
+            collect_el(el);
         }
     }
+    for el in doc.select(&a_sel) {
+        collect_el(el);
+    }
+    drop(collect_el);
     out
 }
 
@@ -1267,6 +1279,182 @@ pub fn rank_place_subpage_links(raw_html: &str, base_url: &str, max_links: usize
     scored.into_iter().take(max_links).map(|(_, u)| u).collect()
 }
 
+/// Smart 1-hop hyperlink ranker for `follow_links`: scores outgoing `ExtractedLink`s (from HTML
+/// `<a href>` OR Wikipedia Action API `extlinks` + sibling `langlinks`) against an optional focus
+/// `query`, anchor text, URL path, and high-signal primary-source/heritage cues while aggressively
+/// excluding social media, ads, login/cart/legal pages, and MediaWiki utility namespaces.
+pub fn rank_outgoing_links(
+    links: &[ExtractedLink],
+    base_url: &str,
+    query: Option<&str>,
+    allow_external: bool,
+    max_links: usize,
+) -> Vec<String> {
+    if links.is_empty() || max_links == 0 {
+        return Vec::new();
+    }
+    let base_domain = extract_domain(base_url);
+    let base_norm = base_url.trim_end_matches('/');
+
+    let q_terms: Vec<String> = query
+        .unwrap_or("")
+        .split(|c: char| !c.is_alphanumeric())
+        .map(fold_link_str)
+        .filter(|t| {
+            let non_latin = t.chars().any(|c| c as u32 > 0x024F);
+            t.chars().count() >= if non_latin { 2 } else { 3 }
+        })
+        .filter(|t| {
+            !matches!(
+                t.as_str(),
+                "the" | "and" | "for" | "with" | "del" | "las" | "los" | "una" | "uno" | "por"
+                    | "para" | "della" | "delle" | "degli" | "sobre" | "spain" | "espana" | "italy"
+                    | "italia" | "portugal" | "scotland" | "japan" | "uk"
+            )
+        })
+        .collect();
+
+    const BLOCKED_DOMAINS: &[&str] = &[
+        "youtube.com", "youtu.be", "facebook.com", "fb.com", "instagram.com", "twitter.com",
+        "x.com", "tiktok.com", "pinterest.com", "linkedin.com", "whatsapp.com", "t.me",
+        "geohack.toolforge.org", "openstreetmap.org", "maps.google.com", "goo.gl", "bit.ly",
+        "apple.com/maps", "play.google.com", "apps.apple.com", "amazon.com", "amazon.es",
+        "booking.com", "tripadvisor.", "expedia.com", "airbnb.", "wikidata.org",
+    ];
+    const BLOCKED_PATHS: &[&str] = &[
+        "privacy", "privacidad", "cookie", "terms", "aviso-legal", "legal", "login", "signin",
+        "signup", "register", "cart", "checkout", "account", "wp-admin", "wp-login", "/share",
+        "/sharer", "action=edit", "action=history", "oldid=", "special:", "especial:", "talk:",
+        "user:", "help:", "portal:", "template:", "wikipedia:about", "wikipedia:general",
+        ".zip", ".tar", ".gz", ".mp4", ".mp3", ".svg", ".ico", "mailto:", "tel:", "javascript:",
+    ];
+    const HIGH_VALUE_HOSTS: &[&str] = &[
+        "historicenvironment.scot", "canmore.org.uk", "historicengland.org.uk", "beni-culturali.",
+        "cultura.gov", "patrimoniogalego.net", "monumentos.gov.pt", "pop.culture.gouv.fr",
+        "invarquit.cultura.gencat.cat", "wikipedia.org", "commons.wikimedia.org",
+    ];
+    const INFO_CUES: &[&str] = &[
+        "horarios", "horario", "hours", "orari", "visit", "visita", "history", "historia",
+        "storia", "about", "menu", "carta", "guide", "guia", "campus", "map", "monument",
+        "monumento", "patrimonio", "heritage", "church", "museum", "museo", "castle", "castello",
+        "docs", "documentation", "reference", "specification", "rfc", "paper", "article",
+        "official", "website", "info", "view/", "designation/", "list-entry/",
+    ];
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut scored: Vec<(i32, String, String)> = Vec::new();
+
+    for link in links {
+        let u = link.url.trim();
+        if !u.starts_with("http://") && !u.starts_with("https://") {
+            continue;
+        }
+        if u.trim_end_matches('/') == base_norm {
+            continue;
+        }
+        let target_domain = extract_domain(u);
+        let is_internal = target_domain == base_domain;
+        if !is_internal && !allow_external {
+            continue;
+        }
+        let u_low = u.to_ascii_lowercase();
+        if BLOCKED_DOMAINS.iter().any(|b| u_low.contains(b)) {
+            continue;
+        }
+        // Allow Commons `File:` wiki description pages, reject raw binary images elsewhere
+        let is_commons_file_page = u_low.contains("commons.wikimedia.org/wiki/file:");
+        if !is_commons_file_page
+            && (u_low.ends_with(".jpg")
+                || u_low.ends_with(".jpeg")
+                || u_low.ends_with(".png")
+                || u_low.ends_with(".webp")
+                || u_low.ends_with(".gif"))
+        {
+            continue;
+        }
+        if BLOCKED_PATHS.iter().any(|p| u_low.contains(p)) {
+            continue;
+        }
+        if !seen.insert(u.to_string()) {
+            continue;
+        }
+
+        let anchor_f = fold_link_str(&link.text);
+        let url_f = fold_link_str(u);
+        let mut score = 0i32;
+
+        // 1. Direct query relevance (strongest signal!)
+        for t in &q_terms {
+            if anchor_f.contains(t.as_str()) {
+                score += 45;
+            } else if url_f.contains(t.as_str()) {
+                score += 30;
+            }
+        }
+
+        // 2. Heritage / authoritative primary source bonus (e.g. Wikipedia extlinks & langlinks)
+        if HIGH_VALUE_HOSTS.iter().any(|h| u_low.contains(h)) {
+            score += 35;
+        }
+        if is_commons_file_page {
+            score += 25;
+        }
+        if link.text.starts_with("wikipedia:") {
+            // Sibling Wikipedia language article (e.g. de.wikipedia from it.wikipedia stub)
+            score += 32;
+        } else if link.text == "external_link" {
+            // Wikipedia curated External Links section
+            score += 20;
+        }
+
+        // 3. Informational / place / docs URL & anchor cues
+        let combined = format!("{anchor_f} {url_f}");
+        if INFO_CUES.iter().any(|c| combined.contains(c)) {
+            score += 18;
+        }
+        if link.text.chars().count() >= 12 && !link.text.starts_with("http") {
+            score += 8;
+        }
+
+        if score >= 18 {
+            scored.push((score, target_domain, u.to_string()));
+        }
+    }
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.len().cmp(&b.2.len())));
+
+    // Enforce target-domain diversity (max 1 link per external host unless needed)
+    let mut out = Vec::new();
+    let mut host_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (_, host, url) in &scored {
+        let cap = if *host == base_domain { max_links } else { 1 };
+        let c = host_counts.entry(host.clone()).or_insert(0);
+        if *c < cap {
+            *c += 1;
+            out.push(url.clone());
+            if out.len() >= max_links {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn fold_link_str(s: &str) -> String {
+    s.chars()
+        .map(|c| match c.to_lowercase().next().unwrap_or(c) {
+            'á' | 'à' | 'ä' | 'â' | 'ã' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            other => other,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1410,5 +1598,51 @@ mod tests {
 
         let all = extract_jsonld_by_schema(html, &["*".into()]);
         assert_eq!(all.len(), 2);
+    }
+
+    #[test]
+    fn ranks_outgoing_links_by_query_and_heritage_and_blocks_social() {
+        let links = vec![
+            ExtractedLink {
+                url: "https://www.youtube.com/watch?v=abc".into(),
+                text: "external_link".into(),
+                internal: false,
+            },
+            ExtractedLink {
+                url: "https://beni-culturali.provincia.bz.it/it/monumentbrowser-ricerca/16934".into(),
+                text: "external_link".into(),
+                internal: false,
+            },
+            ExtractedLink {
+                url: "https://de.wikipedia.org/wiki/Ansitz_Neumelans".into(),
+                text: "wikipedia:de Ansitz Neumelans".into(),
+                internal: false,
+            },
+            ExtractedLink {
+                url: "https://www.abdn.ac.uk/campus-map/view/187".into(),
+                text: "King's Lawn campus map".into(),
+                internal: true,
+            },
+        ];
+        let picked = rank_outgoing_links(
+            &links,
+            "https://it.wikipedia.org/wiki/Castello_di_Neumelans",
+            Some("Residenza Neumelans"),
+            true,
+            2,
+        );
+        assert_eq!(picked.len(), 2);
+        assert!(picked.iter().any(|u| u.contains("Ansitz_Neumelans")));
+        assert!(picked.iter().any(|u| u.contains("beni-culturali.provincia.bz.it")));
+        assert!(!picked.iter().any(|u| u.contains("youtube.com")));
+
+        let campus = rank_outgoing_links(
+            &links,
+            "https://www.abdn.ac.uk/kings-college",
+            Some("King's Lawn Aberdeen"),
+            false,
+            2,
+        );
+        assert_eq!(campus, vec!["https://www.abdn.ac.uk/campus-map/view/187"]);
     }
 }

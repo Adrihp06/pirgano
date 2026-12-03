@@ -36,7 +36,7 @@ impl KrillMcp {
 
     #[tool(
         name = "web_fetch",
-        description = "Fetch & clean one or more URLs (HTML, Markdown, JSON, Text, PDF) with SSRF guard, Wikipedia Action API & arXiv/GitHub shortcuts, structured `images[]`, `opening_hours_hints[]`, optional deterministic Schema.org JSON-LD extraction (`extract_schema: [\"Restaurant\", \"Article\", \"*\"]` -> `structured_data[]`), base64/cookie/modal stripping, and optional Playwright JS fallback. For official place/business websites, pass `follow_place_links: true`. For long docs, pass `query: \"...\"` to rerank chunks."
+        description = "Fetch & clean one or more URLs (HTML, Markdown, JSON, Text, PDF) with SSRF guard, Wikipedia Action API (extracts + `extlinks` + sibling `langlinks`), arXiv/GitHub shortcuts, structured `images[]`, `opening_hours_hints[]`, and optional Schema.org JSON-LD extraction (`extract_schema: [\"Restaurant\", \"Article\", \"*\"]`). Supports 1-hop hyperlink navigation: `follow_place_links: true` (hours/visit/contact subpages + auto-rescue thin Wikipedia stubs) OR `follow_links: 1..=5` (+ `follow_external_links: true`) to follow the highest query-relevant outgoing hyperlinks in parallel."
     )]
     async fn web_fetch(&self, Parameters(req): Parameters<FetchRequest>) -> Json<FetchResponse> {
         Json(self.engine.fetch(&req).await)
@@ -44,7 +44,7 @@ impl KrillMcp {
 
     #[tool(
         name = "web_research",
-        description = "End-to-end multi-source research: federated search + speculative parallel fetch + Markdown cleaning + structural chunking + SOTA reranking (fast BM25F / balanced model2vec / precision ONNX) + MMR diversity + exact `max_tokens` context packing. Supports deterministic output control: `max_per_domain`, `min_entity_match`, `require_dated`, `output_format` ('json'|'compact_markdown'|'xml_citations'), and `verbosity` ('minimal'|'standard'|'full')."
+        description = "End-to-end multi-source research: federated search + speculative parallel fetch + 1-hop hyperlink navigation (`follow_links: 1..=3`, plus automatic thin Wikipedia/Commons stub rescue via `extlinks`/sibling languages) + structural chunking + SOTA reranking + exact `max_tokens` packing. Supports deterministic output control: `max_per_domain`, `min_entity_match`, `require_dated`, `output_format` ('json'|'compact_markdown'|'xml_citations'), and `verbosity` ('minimal'|'standard'|'full')."
     )]
     async fn web_research(
         &self,

@@ -269,6 +269,10 @@ pub struct SearchRequest {
     /// to extract opening hours and descriptions buried off the homepage.
     #[serde(default)]
     pub follow_place_links: bool,
+    /// When `fetch_top > 0`, follow up to `1..=3` top query-relevant outgoing hyperlinks (1-hop,
+    /// including Wikipedia external links & sibling language articles) from each fetched page.
+    #[serde(default)]
+    pub follow_links: usize,
     /// Optional domain diversity cap (e.g. `1` or `2`): limits how many results can come from the
     /// same domain so one source never monopolizes the top list.
     #[serde(default)]
@@ -395,6 +399,17 @@ pub struct FetchRequest {
     /// 3 key subpages in parallel, merging text, `opening_hours_hints`, and candidate `images`.
     #[serde(default)]
     pub follow_place_links: bool,
+    /// Smart 1-hop query-guided hyperlink navigation (`0..=5`, default `0`). Scores clean outgoing
+    /// links (HTML `<a href>` + Wikipedia `extlinks` & sibling language articles) against `query`,
+    /// anchor text, and primary-source signals, fetches top links in parallel (robots & SSRF safe),
+    /// and merges their content, `images`, and `opening_hours_hints`.
+    #[serde(default)]
+    pub follow_links: usize,
+    /// When `follow_links > 0`, also follow high-signal external-domain hyperlinks (e.g. from
+    /// guides, directories, or Wikipedia external links; social/ad/login URLs are always excluded).
+    /// Automatically enabled on Wikipedia & Wikimedia Commons pages when `follow_links > 0`.
+    #[serde(default)]
+    pub follow_external_links: bool,
     /// Allow automatic fallback to optional Playwright renderer (`KRILL_PLAYWRIGHT_URL`) ONLY when
     /// static HTTP extraction returns an empty JS/SPA shell (default: true).
     #[serde(default = "default_true_flag")]
@@ -529,6 +544,11 @@ pub struct ResearchRequest {
     /// Optional geographic anchor `{lat, lon, radius_km}` for place/local queries.
     #[serde(default)]
     pub near: Option<GeoNear>,
+    /// Smart 1-hop hyperlink expansion (`0..=3`, default `0`): follows the highest query-matching
+    /// outgoing hyperlinks from fetched pages (and automatically rescues thin Wikipedia/Commons
+    /// stubs via their `extlinks` & sibling language articles) before reranking.
+    #[serde(default)]
+    pub follow_links: usize,
     /// Optional domain diversity cap per source domain during search & packing (e.g. `1` or `2`).
     #[serde(default)]
     pub max_per_domain: Option<usize>,

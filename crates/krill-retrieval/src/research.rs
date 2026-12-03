@@ -111,12 +111,14 @@ impl ResearchEngine {
                 urls,
                 format: FetchFormat::Markdown,
                 max_tokens: Some(1_800),
-                query: None,
+                query: req.queries.first().cloned(),
                 rerank: RerankMode::Fast,
                 selector: None,
                 extract_links: false,
                 extract_images: true,
                 follow_place_links: req.follow_place_links,
+                follow_links: req.follow_links.min(3),
+                follow_external_links: req.follow_links > 0,
                 js_fallback: true,
                 force_refresh: false,
                 ignore_robots: false,
@@ -260,6 +262,7 @@ impl ResearchEngine {
                 near: req.near,
                 fetch_top: 0,
                 follow_place_links: false,
+                follow_links: 0,
                 max_per_domain: req.max_per_domain,
                 min_entity_match: req.min_entity_match,
                 require_dated: req.require_dated,
@@ -347,8 +350,83 @@ impl ResearchEngine {
                 }
             }
         }
-        let fetch_ms = fetch_start.elapsed().as_millis() as u64;
         let queries = rerank_queries;
+
+        // 1-hop query-guided hyperlink expansion: runs when `req.follow_links > 0` OR automatically
+        // rescues thin Wikipedia/Commons stubs (< 180 tokens) that link directly to heritage registers,
+        // official websites, Commons File pages, or richer sibling-language Wikipedia articles.
+        let has_thin_wiki_stub = fetched_pages.iter().any(|p| {
+            matches!(p.status, FetchStatus::Ok | FetchStatus::Cached | FetchStatus::NotModified)
+                && p.token_count < 180
+                && !p.links.is_empty()
+                && (p.domain.ends_with("wikipedia.org") || p.domain.ends_with("wikimedia.org"))
+        });
+        let hop_cap = if req.follow_links > 0 {
+            req.follow_links.min(3)
+        } else if has_thin_wiki_stub {
+            2
+        } else {
+            0
+        };
+        if hop_cap > 0 {
+            let focus_q = queries.join(" ");
+            let mut hop_urls: Vec<String> = Vec::new();
+            for page in &fetched_pages {
+                if !matches!(
+                    page.status,
+                    FetchStatus::Ok | FetchStatus::Cached | FetchStatus::NotModified
+                ) || page.links.is_empty()
+                {
+                    continue;
+                }
+                let is_wiki = page.domain.ends_with("wikipedia.org")
+                    || page.domain.ends_with("wikimedia.org")
+                    || page.domain.ends_with("wikivoyage.org");
+                if req.follow_links == 0 && !(is_wiki && page.token_count < 180) {
+                    continue;
+                }
+                let ranked = krill_fetch::extract::rank_outgoing_links(
+                    &page.links,
+                    &page.final_url,
+                    (!focus_q.is_empty()).then_some(focus_q.as_str()),
+                    true,
+                    hop_cap,
+                );
+                for u in ranked {
+                    let canon = normalize_url(&u).unwrap_or_else(|| u.clone());
+                    if scheduled_urls.insert(canon) {
+                        hop_urls.push(u);
+                        if hop_urls.len() >= hop_cap {
+                            break;
+                        }
+                    }
+                }
+                if hop_urls.len() >= hop_cap {
+                    break;
+                }
+            }
+            if !hop_urls.is_empty() {
+                let mut hop_futs = FuturesUnordered::new();
+                for u in hop_urls {
+                    let fetcher = self.fetcher.clone();
+                    hop_futs.push(async move {
+                        fetcher
+                            .fetch_one(&u, FetchFormat::Markdown, None, false, false)
+                            .await
+                    });
+                }
+                while let Some(hop_page) = hop_futs.next().await {
+                    if matches!(
+                        hop_page.status,
+                        FetchStatus::Ok | FetchStatus::Cached | FetchStatus::NotModified
+                    ) && !hop_page.content.is_empty()
+                    {
+                        fetched_pages.push(hop_page);
+                    }
+                }
+            }
+        }
+        let fetch_ms = fetch_start.elapsed().as_millis() as u64;
 
         // Partition fetched pages into chunks vs skipped_urls
         let rerank_start = Instant::now();
@@ -477,7 +555,7 @@ impl ResearchEngine {
 
 async fn fetch_hit(fetcher: Fetcher, hit: SearchHit) -> (SearchHit, FetchedPage) {
     let page = fetcher
-        .fetch_one(&hit.url, FetchFormat::Markdown, None, false, false)
+        .fetch_one(&hit.url, FetchFormat::Markdown, None, true, false)
         .await;
     (hit, page)
 }
