@@ -1142,6 +1142,8 @@ struct QueryProfile {
     distinctive_terms: Vec<String>,
     generic_type_terms: Vec<String>,
     locality_term: Option<String>,
+    lead_token: Option<String>,
+    lead_distinctive: Option<String>,
     wants_lodging: bool,
     query_is_cjk: bool,
 }
@@ -1176,6 +1178,59 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
     let mut first_query_tokens: Vec<String> = Vec::new();
     let mut first_query_counts: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
+    let mut extra_locality_tokens: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let is_places = matches!(category, krill_core::SearchCategory::Places);
+
+    if is_places {
+        if let Some(q0) = queries.first() {
+            let stripped0 = strip_search_operators(q0);
+            // 1. Bilingual slash-separated locality names (e.g. "l'Alguer/Alghero", "Donostia/San Sebastián"):
+            // treat ALL slash halves as locality aliases so neither half is required as a distinctive entity word.
+            for raw_w in stripped0.split_whitespace() {
+                if raw_w.contains('/') {
+                    for sub in fold_basic(raw_w).split(|c: char| !c.is_alphanumeric()) {
+                        if sub.chars().count() >= 3 {
+                            extra_locality_tokens.insert(sub.to_string());
+                        }
+                    }
+                }
+            }
+            // 2. Multi-word comma-separated parish/locality tail
+            // (e.g. "Jardim Antero de Figueiredo Aldoar, Foz do Douro e Nevogilde Portugal"):
+            // when >= 2 significant words follow a comma and >= 3 words precede it, mark the comma tail
+            // and the immediately preceding town word ("Aldoar") as locality tokens.
+            if let Some((before_comma, after_comma)) = stripped0.split_once(',') {
+                let before_words: Vec<&str> = before_comma.split_whitespace().collect();
+                let after_toks: Vec<String> = fold_basic(after_comma)
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|t| t.chars().count() >= 3)
+                    .filter(|t| {
+                        !matches!(
+                            *t,
+                            "espana" | "spain" | "italia" | "italy" | "portugal" | "scotland"
+                                | "escocia" | "japan" | "japon" | "united" | "kingdom" | "france"
+                                | "francia" | "germany" | "alemania" | "del" | "las" | "los"
+                        )
+                    })
+                    .map(String::from)
+                    .collect();
+                if before_words.len() >= 3 && after_toks.len() >= 2 {
+                    for t in after_toks {
+                        extra_locality_tokens.insert(t);
+                    }
+                    if let Some(last_before) = before_words.last() {
+                        for sub in fold_basic(last_before).split(|c: char| !c.is_alphanumeric()) {
+                            if sub.chars().count() >= 3 {
+                                extra_locality_tokens.insert(sub.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     for (qi, q) in queries.iter().enumerate() {
         if q.chars().any(|c| {
             matches!(
@@ -1213,7 +1268,6 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
         }
     }
 
-    let is_places = matches!(category, krill_core::SearchCategory::Places);
     let locality_term = if is_places && first_query_tokens.len() >= 2 {
         first_query_tokens.last().cloned()
     } else {
@@ -1238,6 +1292,7 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
             .filter(|t| {
                 locality_term.as_deref() != Some(t.as_str())
                     && !repeated_locality_tokens.contains(t.as_str())
+                    && !extra_locality_tokens.contains(t.as_str())
                     && !GENERIC_PLACE_TOKENS.contains(&t.as_str())
             })
             .cloned()
@@ -1262,11 +1317,16 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
         Vec::new()
     };
 
+    let lead_token = first_query_tokens.first().cloned();
+    let lead_distinctive = distinctive_terms.first().cloned();
+
     QueryProfile {
         all_terms,
         distinctive_terms,
         generic_type_terms,
         locality_term,
+        lead_token,
+        lead_distinctive,
         wants_lodging,
         query_is_cjk,
     }
@@ -1280,17 +1340,34 @@ fn is_unwanted_lodging_hit(hit: &SearchHit) -> bool {
         "trivago.", "vrbo.", "ubereats.", "babysits.", "toptata.", "dansommer.", "mediavacation",
         "mediavacanze", "mediavacaciones", "bedroomvillas.", "sunnysteve.", "hotelmar.",
         "hotelcosta.", "ohotel.", "quehoteles.", "secretplaces.", "sunotel.", "theweatheroutlook.",
-        "free2move.", "navitime.", "eurostarshotels.", "easyjet.com",
+        "free2move.", "navitime.", "eurostarshotels.", "easyjet.com", "casa.sapo.pt", "idealista.",
+        "imovirtual.", "fotocasa.", "habitaclia.", "pisos.com", "rightmove.", "zoopla.",
+        "immobiliare.it", "casa.it", "seloger.com", "holidu.", "hometogo.",
     ];
     const TITLES: &[&str] = &[
         "vacation rental", "alquiler vacaciones", "ferienhaus", "case vacanze", "3-bedroom",
         "2-bedroom", "1-bedroom", "apartamento a ", "apartment near", "weather forecast",
         "canguro en ", "babysitting", "adults friendly", "boutique hotel", "hostal ", "hotel ",
-        " suites", "guesthouse", "guest house", "motel ", "b&b",
+        " suites", "guesthouse", "guest house", "motel ", "b&b", "casas para venda",
+        "comprar-apartamentos", "imobiliário", "imobiliario", "inmobiliaria", "real estate",
     ];
     let has_lodging_word = t
         .split(|c: char| !c.is_alphanumeric())
-        .any(|w| matches!(w, "hotel" | "hostel" | "hostal" | "motel" | "ryokan" | "albergo"));
+        .any(|w| {
+            matches!(
+                w,
+                "hotel"
+                    | "hostel"
+                    | "hostal"
+                    | "motel"
+                    | "ryokan"
+                    | "albergo"
+                    | "apartamento"
+                    | "apartamentos"
+                    | "apartment"
+                    | "apartments"
+            )
+        });
     DOMAINS.iter().any(|d| u.contains(d))
         || TITLES.iter().any(|c| t.contains(c))
         || has_lodging_word
@@ -1423,6 +1500,44 @@ fn compute_entity_match(
     let mut score = (0.75 * dist_ratio + 0.25 * ctx_ratio).clamp(0.0, 1.0);
     let mut rank_penalty = 1.0_f64;
 
+    // 2b. Leading-anchor check for multi-word Places queries (e.g. a 1-3 word monument followed by a
+    //     4-5 word Portuguese civil parish like "Pelourinho Nossa Senhora da Conceição e São Bartolomeu"):
+    //     track whether the leading entity word(s) matched so step 4 never inflates parish-only hits.
+    let mut missed_lead_anchor = false;
+    if is_places && profile.all_terms.len() >= 4 {
+        let matches_term = |tok: &str, in_body: bool| {
+            title_f.contains(tok)
+                || (!title_romaji.is_empty() && kana_matches_latin_token(&title_romaji, tok))
+                || (in_body && body_f.contains(tok))
+        };
+        let lead_in_title = profile
+            .lead_distinctive
+            .as_deref()
+            .is_some_and(|t| matches_term(t, false))
+            || profile
+                .lead_token
+                .as_deref()
+                .filter(|t| !GENERIC_PLACE_TOKENS.contains(t))
+                .is_some_and(|t| matches_term(t, false));
+        let lead_anywhere = lead_in_title
+            || profile
+                .lead_distinctive
+                .as_deref()
+                .is_some_and(|t| matches_term(t, true))
+            || profile
+                .lead_token
+                .as_deref()
+                .filter(|t| !GENERIC_PLACE_TOKENS.contains(t))
+                .is_some_and(|t| matches_term(t, true));
+
+        if !lead_anywhere {
+            missed_lead_anchor = true;
+        } else if ultra_close_verified && lead_in_title {
+            // Physically verified <= 150m + exact leading entity match in title!
+            score = score.max(0.92);
+        }
+    }
+
     // 3. Locality verification when no coordinates are present on a Places hit
     //    (skip when scripts differ, e.g. Latin "Tokyo" vs Japanese "東京/千代田区").
     let has_verified_geo = hit
@@ -1468,15 +1583,21 @@ fn compute_entity_match(
         }
     }
 
-    // 4. Modest geo-proximity bonus (ONLY because dist_matched_count > 0!)
-    if let (Some(n), Some(place)) = (near, &hit.place) {
-        if let Some(d) = place.distance_km {
-            if d <= 0.3 {
-                score = (score + 0.12).min(1.0);
-            } else if d <= n.clamped_radius_km() {
-                score = (score + 0.06).min(1.0);
+    // 4. Modest geo-proximity bonus (ONLY when lead entity anchor matched!)
+    if !missed_lead_anchor {
+        if let (Some(n), Some(place)) = (near, &hit.place) {
+            if let Some(d) = place.distance_km {
+                if d <= 0.3 {
+                    score = (score + 0.12).min(1.0);
+                } else if d <= n.clamped_radius_km() {
+                    score = (score + 0.06).min(1.0);
+                }
             }
         }
+    } else {
+        // Matched only trailing parish/locality words, NOT the actual entity!
+        score = score.min(0.30);
+        rank_penalty *= 0.45;
     }
 
     // 5. Penalize unwanted lodging/OTA spam, conflicting institutions (e.g. Colegio/Sanitas for
@@ -1489,10 +1610,7 @@ fn compute_entity_match(
         score *= 0.20;
         rank_penalty *= 0.10;
     }
-    if is_places
-        && !ultra_close_verified
-        && is_conflicting_place_institution(hit, &title_f, &body_f, profile)
-    {
+    if is_places && is_conflicting_place_institution(hit, &title_f, &body_f, profile) {
         score = score.min(0.35);
         rank_penalty *= 0.25;
     }
@@ -2187,5 +2305,95 @@ mod tests {
         assert_eq!(order_b[0].title, "鹿児島ホルモン 屋久島店");
         assert!(order_a[0].entity_match >= 0.90, "got {}", order_a[0].entity_match);
         assert_eq!(order_a[0].entity_match, order_b[0].entity_match);
+    }
+
+    #[test]
+    fn handles_bilingual_slash_towns_multiword_parishes_and_real_estate_listings() {
+        // 1. Bilingual slash town ("l'Alguer/Alghero"): neither half should penalize Quintilio
+        let quintilio = fuse_rrf(
+            vec![(
+                "wikidata".into(),
+                vec![RawHit {
+                    url: "https://commons.wikimedia.org/wiki/Category:Quintilio_(restaurant)".into(),
+                    title: "Quintilio".into(),
+                    snippet: "restaurant in Alghero".into(),
+                    published_at: None,
+                    place: Some(krill_core::PlaceMetadata {
+                        distance_km: Some(0.01),
+                        ..Default::default()
+                    }),
+                }],
+            )],
+            &["Quintilio l'Alguer/Alghero Italia".into()],
+            krill_core::SearchCategory::Places,
+            Some(krill_core::GeoNear { lat: 40.5441, lon: 8.3210, radius_km: 5.0 }),
+            &[],
+            &[],
+            5,
+        );
+        assert!(quintilio[0].entity_match >= 0.90, "quintilio em={}", quintilio[0].entity_match);
+
+        // 2. Multi-word civil parish ("Nossa Senhora da Conceição e São Bartolomeu"):
+        //    real Pelourinho at 0.0km wins >= 0.90, unrelated parish church capped <= 0.30!
+        let pelourinho = fuse_rrf(
+            vec![(
+                "wikidata".into(),
+                vec![
+                    RawHit {
+                        url: "https://pt.wikipedia.org/wiki/Santu%C3%A1rio_de_Nossa_Senhora_da_Concei%C3%A7%C3%A3o_de_Vila_Vi%C3%A7osa".into(),
+                        title: "Igreja de Nossa Senhora da Conceição, matriz de Vila Viçosa".into(),
+                        snippet: "Igreja em Vila Viçosa".into(),
+                        published_at: None,
+                        place: Some(krill_core::PlaceMetadata { distance_km: Some(0.13), ..Default::default() }),
+                    },
+                    RawHit {
+                        url: "https://commons.wikimedia.org/wiki/Category:Pelourinho_de_Vila_Vi%C3%A7osa".into(),
+                        title: "Pelourinho de Vila Viçosa".into(),
+                        snippet: "Pelourinho em Vila Viçosa".into(),
+                        published_at: None,
+                        place: Some(krill_core::PlaceMetadata { distance_km: Some(0.01), ..Default::default() }),
+                    },
+                ],
+            )],
+            &["Pelourinho Nossa Senhora da Conceição e São Bartolomeu Portugal".into()],
+            krill_core::SearchCategory::Places,
+            Some(krill_core::GeoNear { lat: 38.7805, lon: -7.4169, radius_km: 5.0 }),
+            &[],
+            &[],
+            5,
+        );
+        assert!(pelourinho[0].url.contains("Pelourinho"));
+        assert!(pelourinho[0].entity_match >= 0.90, "pelourinho em={}", pelourinho[0].entity_match);
+        assert!(pelourinho[1].entity_match <= 0.35, "church em={}", pelourinho[1].entity_match);
+
+        // 3. Real-estate apartment listing & parish page rejected for Jardim Antero de Figueiredo
+        let antero = fuse_rrf(
+            vec![(
+                "ourrs".into(),
+                vec![
+                    RawHit::simple(
+                        "https://casa.sapo.pt/comprar-apartamentos/apartamento/porto/aldoar-foz-do-douro-e-nevogilde".into(),
+                        "685 Casas para Venda, Apartamentos - Apartamento no Porto, Aldoar, Foz do Douro e Nevogilde".into(),
+                        "Apartamento T2 em Aldoar Foz do Douro".into(),
+                        None,
+                    ),
+                    RawHit::simple(
+                        "https://en.wikipedia.org/wiki/Aldoar,_Foz_do_Douro_e_Nevogilde".into(),
+                        "Aldoar, Foz do Douro e Nevogilde".into(),
+                        "Civil parish in Porto".into(),
+                        None,
+                    ),
+                ],
+            )],
+            &["Jardim Antero de Figueiredo Aldoar, Foz do Douro e Nevogilde Portugal".into()],
+            krill_core::SearchCategory::Places,
+            Some(krill_core::GeoNear { lat: 41.1541, lon: -8.6743, radius_km: 5.0 }),
+            &[],
+            &[],
+            5,
+        );
+        for bad in &antero {
+            assert!(bad.entity_match <= 0.35, "bad {} em={}", bad.url, bad.entity_match);
+        }
     }
 }

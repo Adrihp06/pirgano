@@ -86,10 +86,19 @@ fn is_galicia_area(near: Option<GeoNear>, query: &str) -> bool {
 fn strip_country_words(q: &str) -> String {
     const DROP: &[&str] = &[
         "spain", "españa", "espana", "portugal", "italy", "italia", "scotland", "escocia",
-        "uk", "united", "kingdom", "france", "francia", "japan", "japón", "japon",
+        "uk", "united", "kingdom", "reino", "unido", "states", "estados", "unidos", "england",
+        "wales", "france", "francia", "germany", "alemania", "japan", "japón", "japon",
     ];
-    let kept: Vec<&str> = q
+    let kept: Vec<String> = q
         .split_whitespace()
+        .map(|w| {
+            if let Some((_, right)) = w.rsplit_once('/') {
+                if !right.is_empty() {
+                    return right.to_string();
+                }
+            }
+            w.to_string()
+        })
         .filter(|w| !DROP.contains(&w.to_ascii_lowercase().as_str()))
         .collect();
     if kept.is_empty() {
@@ -175,9 +184,32 @@ async fn query_commons_text(client: &Client, query: &str, limit: usize) -> Vec<R
     if !first.is_empty() {
         return first;
     }
+    // Fallback 1: strip comma-separated multi-word parish tail
+    // (e.g. "Jardim Antero de Figueiredo Aldoar, Foz do Douro e Nevogilde" -> "Jardim Antero de Figueiredo")
+    if let Some((before, after)) = query.split_once(',') {
+        let bw: Vec<&str> = before.split_whitespace().collect();
+        let aw: Vec<&str> = after.split_whitespace().collect();
+        if bw.len() >= 3 && aw.len() >= 2 {
+            let lead = bw[..bw.len() - 1].join(" ");
+            let res = query_commons_text_once(client, &lead, limit).await;
+            if !res.is_empty() {
+                return res;
+            }
+        }
+    }
+    // Fallback 2: strip generic leading place-type words ("Parròquia Sant Miquel Batea" -> "Sant Miquel Batea")
     let simplified = strip_generic_place_type_words(query);
     if !simplified.is_empty() && simplified != query {
-        return query_commons_text_once(client, &simplified, limit).await;
+        let res = query_commons_text_once(client, &simplified, limit).await;
+        if !res.is_empty() {
+            return res;
+        }
+    }
+    // Fallback 3: for long multi-word queries (>= 5 words, e.g. with civil parish), try leading 3 words
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.len() >= 5 {
+        let lead3 = words[..3].join(" ");
+        return query_commons_text_once(client, &lead3, limit).await;
     }
     Vec::new()
 }

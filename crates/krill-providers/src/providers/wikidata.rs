@@ -26,7 +26,17 @@ const PATH_SET: &AsciiSet = &CONTROLS
 
 const COUNTRY_SUFFIXES: &[&str] = &[
     "españa", "espana", "spain", "italia", "italy", "france", "francia", "germany", "alemania",
-    "portugal", "japan", "japón", "japon", "uk", "usa",
+    "portugal", "japan", "japón", "japon", "scotland", "escocia", "england", "wales", "uk", "usa",
+];
+
+const MULTI_WORD_COUNTRIES: &[(&str, &str)] = &[
+    ("united", "kingdom"),
+    ("reino", "unido"),
+    ("united", "states"),
+    ("estados", "unidos"),
+    ("northern", "ireland"),
+    ("gran", "bretaña"),
+    ("great", "britain"),
 ];
 
 /// Wikidata CC0 open entity search (`wbsearchentities` + `wbgetentities`).
@@ -417,7 +427,7 @@ impl WikidataProvider {
                  ?item rdfs:label ?itemLabel . \
                  ?item schema:description ?itemDesc . \
                }} \
-             }} ORDER BY ?dist LIMIT 12",
+             }} ORDER BY ?dist LIMIT 14",
             lon = near.lon,
             lat = near.lat,
             radius_km = radius_km,
@@ -847,7 +857,19 @@ fn is_south_tyrol_area(near: GeoNear) -> bool {
 }
 
 fn build_cirrus_fallback_query(query: &str) -> String {
-    let base = strip_leading_place_prefix(query).unwrap_or_else(|| query.to_string());
+    // Strip multi-word comma-separated parish tails (e.g. "Jardim Antero de Figueiredo Aldoar, Foz do Douro e Nevogilde" -> "Jardim Antero de Figueiredo")
+    let trimmed_parish = if let Some((before, after)) = query.split_once(',') {
+        let bw: Vec<&str> = before.split_whitespace().collect();
+        let aw: Vec<&str> = after.split_whitespace().collect();
+        if bw.len() >= 3 && aw.len() >= 2 {
+            bw[..bw.len() - 1].join(" ")
+        } else {
+            query.to_string()
+        }
+    } else {
+        query.to_string()
+    };
+    let base = strip_leading_place_prefix(&trimmed_parish).unwrap_or(trimmed_parish);
     // Drop verbose denomination words ("Roman Catholic" -> Wikidata often writes "R.C.")
     // and trailing Japanese administrative county/town tokens (e.g. "鹿児島ホルモン 熊毛郡屋久島町" -> "鹿児島ホルモン")
     let tokens: Vec<&str> = base
@@ -943,16 +965,39 @@ fn normalize_lang(lang: &str) -> String {
 }
 
 fn strip_trailing_country(raw: &str) -> String {
-    let words: Vec<&str> = raw.split_whitespace().collect();
-    if words.len() >= 2
-        && COUNTRY_SUFFIXES
-            .iter()
-            .any(|c| words.last().unwrap().eq_ignore_ascii_case(c))
-    {
-        words[..words.len() - 1].join(" ")
-    } else {
-        raw.trim().to_string()
+    // Normalize bilingual slash-separated towns (e.g. "l'Alguer/Alghero" -> "Alghero")
+    let mut words: Vec<String> = raw
+        .split_whitespace()
+        .map(|w| {
+            if let Some((_, right)) = w.rsplit_once('/') {
+                if !right.is_empty() {
+                    return right.to_string();
+                }
+            }
+            w.to_string()
+        })
+        .collect();
+
+    loop {
+        if words.len() >= 3 {
+            let a = words[words.len() - 2].to_lowercase();
+            let b = words[words.len() - 1].to_lowercase();
+            if MULTI_WORD_COUNTRIES.iter().any(|(x, y)| *x == a && *y == b) {
+                words.truncate(words.len() - 2);
+                continue;
+            }
+        }
+        if words.len() >= 2 {
+            let last = words.last().unwrap().to_lowercase();
+            if COUNTRY_SUFFIXES.iter().any(|c| *c == last) {
+                words.pop();
+                continue;
+            }
+        }
+        break;
     }
+
+    words.join(" ")
 }
 
 /// Extract Wikidata P856 (official website) URL.
