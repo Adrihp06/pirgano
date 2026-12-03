@@ -262,6 +262,40 @@ impl Fetcher {
             }
         }
 
+        // 2a-bis. Official Bluesky Public API thread shortcut (`public.api.bsky.app`, keyless):
+        // resolves `bsky.app/profile/<handle>/post/<rkey>` into the full parent + post + replies
+        // thread + all embedded/facet links (avoids empty `bsky.app` JS SPA shells!).
+        if !has_selector {
+            if let Some(mut bsky_page) = self
+                .try_fetch_bluesky_thread(&parsed, raw_url, opts, start)
+                .await
+            {
+                drop(_permit);
+                if opts.follow_links > 0 {
+                    let final_u = bsky_page.final_url.clone();
+                    self.enrich_with_followed_links(
+                        &mut bsky_page,
+                        None,
+                        &final_u,
+                        opts,
+                        opts.follow_links.min(5),
+                        true,
+                    )
+                    .await;
+                    bsky_page.latency_ms = start.elapsed().as_millis() as u64;
+                } else {
+                    self.cache
+                        .put_page(&canonical, &bsky_page, None, None, self.cfg.fetch.cache_ttl_secs)
+                        .await;
+                }
+                if let Some(limit) = opts.max_tokens {
+                    bsky_page.content = truncate_to_tokens(&bsky_page.content, limit);
+                    bsky_page.token_count = estimate_tokens(&bsky_page.content);
+                }
+                return bsky_page;
+            }
+        }
+
         // 2b. Clean site-aware shortcuts (arXiv HTML5, GitHub repo README.md)
         if !has_selector {
             if let Some(shortcut_url) = suggest_clean_shortcut(&parsed) {
@@ -522,6 +556,15 @@ impl Fetcher {
                     source_trust: SourceTrust::UntrustedWeb,
                 };
 
+                // 6b. Clean redirect-URL metadata parser for map short-links (e.g. `maps.app.goo.gl`
+                //     -> `/maps/place/<Name,+Address>/@lat,lon`): extracts full name, address &
+                //     coordinates strictly from `final_url` without scraping map HTML.
+                if page.content.len() < 200
+                    || page.title.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("Google Maps"))
+                {
+                    enrich_from_map_redirect_url(&mut page);
+                }
+
                 // Release concurrency permit before 1-hop subpage fetches so subpages never deadlock
                 drop(_permit);
 
@@ -757,6 +800,292 @@ impl Fetcher {
             opening_hours_hints: Vec::new(),
             subpages_fetched: Vec::new(),
             render_engine: Some("wikipedia_api".to_string()),
+            structured_data: Vec::new(),
+            error: None,
+            source_trust: SourceTrust::UntrustedWeb,
+        })
+    }
+
+    /// Official Bluesky Public API shortcut (`public.api.bsky.app/xrpc/app.bsky.feed.getPostThread`,
+    /// keyless, 0 EUR): turns any `bsky.app/profile/<handle>/post/<rkey>` URL into clean Markdown
+    /// containing parent context, the main post, top replies, embedded images, and all outgoing
+    /// links (`embed.external` + `record.facets`) ready for `follow_links`.
+    async fn try_fetch_bluesky_thread(
+        &self,
+        url: &Url,
+        raw_url: &str,
+        opts: &FetchOptions,
+        start: Instant,
+    ) -> Option<FetchedPage> {
+        let (handle, rkey) = parse_bluesky_post_url(url)?;
+        let at_uri = format!("at://{handle}/app.bsky.feed.post/{rkey}");
+        let mut api_url =
+            Url::parse("https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread").ok()?;
+        api_url
+            .query_pairs_mut()
+            .append_pair("uri", &at_uri)
+            .append_pair("depth", "3")
+            .append_pair("parentHeight", "3");
+
+        let domain = extract_domain(url.as_str());
+        let bsky_api_host = "public.api.bsky.app".to_string();
+        self.limiter.until_key_ready(&bsky_api_host).await;
+
+        let SafeHttpResponse::Body {
+            status_code,
+            body_bytes,
+            ..
+        } = self.safe_http_get(&api_url, None, None, None).await.ok()?
+        else {
+            return None;
+        };
+        if status_code >= 400 || body_bytes.is_empty() {
+            return None;
+        }
+        let val: serde_json::Value = serde_json::from_slice(&body_bytes).ok()?;
+        let thread = val.get("thread")?;
+        let main_post = thread.get("post")?;
+
+        // Collect parent chain (oldest -> newest)
+        let mut parents = Vec::new();
+        let mut cur_parent = thread.get("parent");
+        for _ in 0..3 {
+            let Some(pnode) = cur_parent else {
+                break;
+            };
+            if let Some(p) = pnode.get("post") {
+                parents.push(p);
+            }
+            cur_parent = pnode.get("parent");
+        }
+        parents.reverse();
+
+        // Collect top replies sorted by likeCount descending
+        let mut replies: Vec<(u64, &serde_json::Value)> = thread
+            .get("replies")
+            .and_then(|r| r.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|rn| {
+                        let p = rn.get("post")?;
+                        let likes = p.get("likeCount").and_then(|v| v.as_u64()).unwrap_or(0);
+                        Some((likes, p))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        replies.sort_by(|a, b| b.0.cmp(&a.0));
+        replies.truncate(8);
+
+        let mut links: Vec<krill_core::ExtractedLink> = Vec::new();
+        let mut seen_links: HashSet<String> = HashSet::new();
+        let mut images: Vec<PageImage> = Vec::new();
+        let mut seen_imgs: HashSet<String> = HashSet::new();
+        let mut sections: Vec<String> = Vec::new();
+
+        let format_post = |p: &serde_json::Value,
+                           role: &str,
+                           links: &mut Vec<krill_core::ExtractedLink>,
+                           seen_links: &mut HashSet<String>,
+                           images: &mut Vec<PageImage>,
+                           seen_imgs: &mut HashSet<String>|
+         -> Option<String> {
+            let author_h = p.get("author")?.get("handle")?.as_str().unwrap_or("unknown");
+            let author_dn = p
+                .get("author")
+                .and_then(|a| a.get("displayName"))
+                .and_then(|d| d.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let author_label = match author_dn {
+                Some(dn) => format!("{dn} (@{author_h})"),
+                None => format!("@{author_h}"),
+            };
+            let rec = p.get("record")?;
+            let text = rec
+                .get("text")
+                .and_then(|t| t.as_str())
+                .unwrap_or("")
+                .trim();
+            let created = rec
+                .get("createdAt")
+                .and_then(|c| c.as_str())
+                .unwrap_or("");
+            let date_short = created.get(..10).unwrap_or("");
+            let likes = p.get("likeCount").and_then(|v| v.as_u64()).unwrap_or(0);
+            let reposts = p.get("repostCount").and_then(|v| v.as_u64()).unwrap_or(0);
+
+            let mut post_links = Vec::new();
+            let is_media_gif = |u: &str| {
+                let low = u.to_ascii_lowercase();
+                let path = low.split(['?', '#']).next().unwrap_or(&low);
+                low.contains("tenor.com")
+                    || low.contains("giphy.com")
+                    || low.contains("klipy.com")
+                    || path.ends_with(".gif")
+                    || path.ends_with(".mp4")
+                    || path.ends_with(".webm")
+            };
+            // 1. External embed card
+            if let Some(ext) = p.get("embed").and_then(|e| {
+                e.get("external")
+                    .or_else(|| e.get("media").and_then(|m| m.get("external")))
+            }) {
+                if let Some(u) = ext.get("uri").and_then(|v| v.as_str()).map(str::trim) {
+                    if (u.starts_with("http://") || u.starts_with("https://")) && !is_media_gif(u) {
+                        let t = ext
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("external_link");
+                        if seen_links.insert(u.to_string()) {
+                            links.push(krill_core::ExtractedLink {
+                                url: u.to_string(),
+                                text: t.to_string(),
+                                internal: false,
+                            });
+                        }
+                        post_links.push(format!("[{t}]({u})"));
+                    }
+                }
+            }
+            // 2. Richtext facet links
+            if let Some(facets) = rec.get("facets").and_then(|f| f.as_array()) {
+                for f in facets {
+                    if let Some(feats) = f.get("features").and_then(|x| x.as_array()) {
+                        for feat in feats {
+                            if let Some(u) = feat.get("uri").and_then(|v| v.as_str()).map(str::trim) {
+                                if (u.starts_with("http://") || u.starts_with("https://"))
+                                    && !is_media_gif(u)
+                                {
+                                    if seen_links.insert(u.to_string()) {
+                                        links.push(krill_core::ExtractedLink {
+                                            url: u.to_string(),
+                                            text: text.chars().take(80).collect(),
+                                            internal: false,
+                                        });
+                                    }
+                                    if !post_links.iter().any(|l| l.contains(u)) {
+                                        post_links.push(u.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // 3. Embedded images
+            if opts.extract_images {
+                if let Some(img_arr) = p
+                    .get("embed")
+                    .and_then(|e| {
+                        e.get("images")
+                            .or_else(|| e.get("media").and_then(|m| m.get("images")))
+                    })
+                    .and_then(|v| v.as_array())
+                {
+                    for im in img_arr {
+                        if let Some(full) = im.get("fullsize").and_then(|v| v.as_str()) {
+                            if images.len() < 8 && seen_imgs.insert(full.to_string()) {
+                                images.push(PageImage {
+                                    url: full.to_string(),
+                                    alt: im
+                                        .get("alt")
+                                        .and_then(|v| v.as_str())
+                                        .filter(|s| !s.trim().is_empty())
+                                        .map(String::from),
+                                    source: "bluesky".to_string(),
+                                    width: None,
+                                    height: None,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            if text.is_empty() && post_links.is_empty() {
+                return None;
+            }
+            let mut block = format!("### {role}: {author_label}");
+            if !date_short.is_empty() {
+                block.push_str(&format!(" ({date_short})"));
+            }
+            block.push_str(&format!(" · {likes} likes · {reposts} reposts\n{text}"));
+            if !post_links.is_empty() {
+                block.push_str(&format!("\nLinks: {}", post_links.join(" | ")));
+            }
+            Some(block)
+        };
+
+        for p in parents {
+            if let Some(b) = format_post(p, "Parent", &mut links, &mut seen_links, &mut images, &mut seen_imgs) {
+                sections.push(b);
+            }
+        }
+        if let Some(b) = format_post(main_post, "Post", &mut links, &mut seen_links, &mut images, &mut seen_imgs) {
+            sections.push(b);
+        }
+        for (_, rp) in replies {
+            if let Some(b) = format_post(rp, "Reply", &mut links, &mut seen_links, &mut images, &mut seen_imgs) {
+                sections.push(b);
+            }
+        }
+
+        if sections.is_empty() {
+            return None;
+        }
+        let main_author = main_post
+            .get("author")
+            .and_then(|a| a.get("handle"))
+            .and_then(|h| h.as_str())
+            .map(|h| format!("@{h}"));
+        let main_text = main_post
+            .get("record")
+            .and_then(|r| r.get("text"))
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let published_at = main_post
+            .get("record")
+            .and_then(|r| r.get("createdAt"))
+            .and_then(|c| c.as_str())
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.with_timezone(&Utc));
+
+        let title = format!(
+            "Bluesky thread by {}: {}",
+            main_author.as_deref().unwrap_or(&handle),
+            main_text.chars().take(80).collect::<String>()
+        );
+        let content = sections.join("\n\n");
+        let token_count = estimate_tokens(&content);
+        let detected = detect_language(&content);
+
+        Some(FetchedPage {
+            url: raw_url.to_string(),
+            final_url: url.to_string(),
+            domain,
+            status: FetchStatus::Ok,
+            http_status: Some(status_code),
+            title: Some(title),
+            author: main_author,
+            published_at,
+            language: Some(detected),
+            page_type: Some("social_thread".to_string()),
+            extraction_quality: 0.95,
+            content,
+            token_count,
+            cached: false,
+            latency_ms: start.elapsed().as_millis() as u64,
+            links,
+            images,
+            opening_hours_hints: Vec::new(),
+            subpages_fetched: Vec::new(),
+            render_engine: Some("bluesky_api".to_string()),
             structured_data: Vec::new(),
             error: None,
             source_trust: SourceTrust::UntrustedWeb,
@@ -1253,6 +1582,137 @@ pub fn parse_wikipedia_article_url(url: &Url) -> Option<(String, String)> {
     Some((lang.to_string(), raw_title.to_string()))
 }
 
+/// Detects Bluesky post URLs (`https://bsky.app/profile/<handle_or_did>/post/<rkey>`).
+pub fn parse_bluesky_post_url(url: &Url) -> Option<(String, String)> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    if host != "bsky.app" && host != "www.bsky.app" {
+        return None;
+    }
+    let segs: Vec<&str> = url
+        .path_segments()?
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segs.len() >= 4 && segs[0] == "profile" && segs[2] == "post" {
+        let handle = segs[1].trim();
+        let rkey = segs[3].trim();
+        if !handle.is_empty() && !rkey.is_empty() {
+            return Some((handle.to_string(), rkey.to_string()));
+        }
+    }
+    None
+}
+
+/// Decodes `+` as space and `%XX` UTF-8 escape sequences in URL path segments.
+fn decode_url_plus_segment(raw: &str) -> String {
+    let mut bytes = Vec::with_capacity(raw.len());
+    let src = raw.as_bytes();
+    let mut i = 0;
+    while i < src.len() {
+        if src[i] == b'+' {
+            bytes.push(b' ');
+            i += 1;
+        } else if src[i] == b'%' && i + 2 < src.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&src[i + 1..i + 3]) {
+                if let Ok(b) = u8::from_str_radix(hex_str, 16) {
+                    bytes.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+            bytes.push(src[i]);
+            i += 1;
+        } else {
+            bytes.push(src[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&bytes)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Extracts `(name, address, Option<(lat, lon)>)` strictly from a resolved map redirect URL
+/// (e.g. `https://www.google.com/maps/place/Johnny's+Karaage+Bar,+1+Chome-4-6+Ebisuhigashi,+Osaka/@34.649,135.503,17z/...`)
+/// without scraping any map HTML.
+pub fn parse_map_redirect_url(final_url: &str) -> Option<(String, Option<String>, Option<(f64, f64)>)> {
+    let parsed = Url::parse(final_url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if !host.contains("google.") || !parsed.path().contains("/maps/place/") {
+        return None;
+    }
+    let after_place = parsed.path().split_once("/maps/place/")?.1;
+    let raw_place_seg = after_place.split('/').next()?;
+    let decoded = decode_url_plus_segment(raw_place_seg);
+    if decoded.is_empty() {
+        return None;
+    }
+
+    let (name, address) = match decoded.split_once(',') {
+        Some((n, rest)) => {
+            let addr = rest.trim();
+            (
+                n.trim().to_string(),
+                (!addr.is_empty()).then(|| addr.to_string()),
+            )
+        }
+        None => (decoded, None),
+    };
+
+    // Parse optional `/@lat,lon` or `!3d<lat>!4d<lon>` coordinates from the URL
+    let mut coords = None;
+    if let Some((_, at_rest)) = parsed.path().split_once("/@") {
+        let mut nums = at_rest.split(',');
+        if let (Some(la_s), Some(lo_s)) = (nums.next(), nums.next()) {
+            if let (Ok(la), Ok(lo)) = (la_s.parse::<f64>(), lo_s.parse::<f64>()) {
+                if (-90.0..=90.0).contains(&la) && (-180.0..=180.0).contains(&lo) {
+                    coords = Some((la, lo));
+                }
+            }
+        }
+    }
+    if coords.is_none() {
+        if let Some((_, d3)) = final_url.split_once("!3d") {
+            if let Some((la_s, rest)) = d3.split_once("!4d") {
+                let lo_s = rest
+                    .split(|c: char| !c.is_ascii_digit() && c != '.' && c != '-')
+                    .next()
+                    .unwrap_or("");
+                if let (Ok(la), Ok(lo)) = (la_s.parse::<f64>(), lo_s.parse::<f64>()) {
+                    if (-90.0..=90.0).contains(&la) && (-180.0..=180.0).contains(&lo) {
+                        coords = Some((la, lo));
+                    }
+                }
+            }
+        }
+    }
+
+    Some((name, address, coords))
+}
+
+fn enrich_from_map_redirect_url(page: &mut FetchedPage) {
+    let Some((name, address, coords)) = parse_map_redirect_url(&page.final_url) else {
+        return;
+    };
+    let mut md = format!("# {name}\n");
+    if let Some(ref addr) = address {
+        md.push_str(&format!("\n- **Address:** {addr}"));
+    }
+    if let Some((lat, lon)) = coords {
+        md.push_str(&format!("\n- **Coordinates:** {lat:.6}, {lon:.6}"));
+    }
+    md.push_str("\n- **Source:** Resolved HTTP redirect URL (map HTML is a JS SPA and was not scraped)");
+    md.push_str("\n- **Next step:** Pivot with `web_search` using the decoded name, district/city, or native-language name (and `near` coordinates if available) to retrieve official websites, opening hours, and local press.");
+
+    page.status = FetchStatus::Ok;
+    page.title = Some(name);
+    page.page_type = Some("map_redirect".to_string());
+    page.render_engine = Some("map_url_parser".to_string());
+    page.extraction_quality = 0.85;
+    page.token_count = estimate_tokens(&md);
+    page.content = md;
+}
+
 /// Suggest an official, clean, low-overhead representation for well-known public sites:
 /// - arXiv `abs/<id>` or `pdf/<id>` -> official `https://arxiv.org/html/<id>` (clean HTML5!)
 /// - GitHub repo root `github.com/<owner>/<repo>` -> raw `README.md` (clean native Markdown!)
@@ -1364,5 +1824,23 @@ mod tests {
         assert!(parse_wikipedia_article_url(&edit).is_none());
         let special = Url::parse("https://en.wikipedia.org/wiki/Special:Search").unwrap();
         assert!(parse_wikipedia_article_url(&special).is_none());
+    }
+
+    #[test]
+    fn parses_bluesky_post_and_map_redirect_urls() {
+        let bsky = Url::parse("https://bsky.app/profile/chai-ott.bsky.social/post/3m7abc123").unwrap();
+        assert_eq!(
+            parse_bluesky_post_url(&bsky),
+            Some(("chai-ott.bsky.social".into(), "3m7abc123".into()))
+        );
+
+        let gmaps = "https://www.google.com/maps/place/Johnny's+Karaage+Bar+Restaurant+Shinsekai,+1+Chome-4-6+Ebisuhigashi,+Naniwa+Ward,+Osaka,+556-0002,+Japan/@34.649638,135.503824,17z/data=!4m2";
+        let (name, addr, coords) = parse_map_redirect_url(gmaps).unwrap();
+        assert_eq!(name, "Johnny's Karaage Bar Restaurant Shinsekai");
+        assert_eq!(
+            addr.as_deref(),
+            Some("1 Chome-4-6 Ebisuhigashi, Naniwa Ward, Osaka, 556-0002, Japan")
+        );
+        assert_eq!(coords, Some((34.649638, 135.503824)));
     }
 }

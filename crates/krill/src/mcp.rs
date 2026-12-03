@@ -36,7 +36,7 @@ impl KrillMcp {
 
     #[tool(
         name = "web_fetch",
-        description = "Fetch & clean one or more URLs (HTML, Markdown, JSON, Text, PDF) with SSRF guard, Wikipedia Action API (extracts + `extlinks` + sibling `langlinks`), arXiv/GitHub shortcuts, structured `images[]`, `opening_hours_hints[]`, and optional Schema.org JSON-LD extraction (`extract_schema: [\"Restaurant\", \"Article\", \"*\"]`). Supports 1-hop hyperlink navigation: `follow_place_links: true` (hours/visit/contact subpages + auto-rescue thin Wikipedia stubs) OR `follow_links: 1..=5` (+ `follow_external_links: true`) to follow the highest query-relevant outgoing hyperlinks in parallel."
+        description = "Fetch & clean one or more URLs (HTML, Markdown, JSON, Text, PDF) with SSRF guard, Wikipedia Action API (extracts + `extlinks` + sibling `langlinks`), keyless Bluesky public thread API (`bsky.app` parent/post/replies/links), map redirect URL metadata parser (`maps.app.goo.gl` -> decoded place name/address/coords from HTTP redirect URL without scraping), arXiv/GitHub shortcuts, structured `images[]`, `opening_hours_hints[]`, and optional Schema.org JSON-LD extraction (`extract_schema: [\"Restaurant\", \"Article\", \"*\"]`). Supports 1-hop hyperlink navigation: `follow_place_links: true` (hours/visit/contact subpages + auto-rescue thin Wikipedia stubs) OR `follow_links: 1..=5` (+ `follow_external_links: true`) to follow the highest query-relevant outgoing hyperlinks in parallel."
     )]
     async fn web_fetch(&self, Parameters(req): Parameters<FetchRequest>) -> Json<FetchResponse> {
         Json(self.engine.fetch(&req).await)

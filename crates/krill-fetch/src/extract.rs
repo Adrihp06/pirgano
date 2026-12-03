@@ -1320,6 +1320,7 @@ pub fn rank_outgoing_links(
         "geohack.toolforge.org", "openstreetmap.org", "maps.google.com", "goo.gl", "bit.ly",
         "apple.com/maps", "play.google.com", "apps.apple.com", "amazon.com", "amazon.es",
         "booking.com", "tripadvisor.", "expedia.com", "airbnb.", "wikidata.org",
+        "tenor.com", "giphy.com", "klipy.com",
     ];
     const BLOCKED_PATHS: &[&str] = &[
         "privacy", "privacidad", "cookie", "terms", "aviso-legal", "legal", "login", "signin",
@@ -1358,17 +1359,22 @@ pub fn rank_outgoing_links(
             continue;
         }
         let u_low = u.to_ascii_lowercase();
-        if BLOCKED_DOMAINS.iter().any(|b| u_low.contains(b)) {
+        let is_social_map_link = base_domain == "bsky.app"
+            && (u_low.contains("maps.app.goo.gl/")
+                || u_low.contains("maps.google.com/")
+                || u_low.contains("google.com/maps/place/"));
+        if !is_social_map_link && BLOCKED_DOMAINS.iter().any(|b| u_low.contains(b)) {
             continue;
         }
         // Allow Commons `File:` wiki description pages, reject raw binary images elsewhere
         let is_commons_file_page = u_low.contains("commons.wikimedia.org/wiki/file:");
+        let u_path_low = u_low.split(['?', '#']).next().unwrap_or(&u_low);
         if !is_commons_file_page
-            && (u_low.ends_with(".jpg")
-                || u_low.ends_with(".jpeg")
-                || u_low.ends_with(".png")
-                || u_low.ends_with(".webp")
-                || u_low.ends_with(".gif"))
+            && (u_path_low.ends_with(".jpg")
+                || u_path_low.ends_with(".jpeg")
+                || u_path_low.ends_with(".png")
+                || u_path_low.ends_with(".webp")
+                || u_path_low.ends_with(".gif"))
         {
             continue;
         }
@@ -1414,6 +1420,14 @@ pub fn rank_outgoing_links(
         }
         if link.text.chars().count() >= 12 && !link.text.starts_with("http") {
             score += 8;
+        }
+
+        if is_social_map_link {
+            // Social post sharing a map link (resolved cleanly via HTTP redirect URL metadata)
+            score += 25;
+        } else if base_domain == "bsky.app" {
+            // Links explicitly shared by users in a Bluesky thread
+            score += 20;
         }
 
         if score >= 18 {
