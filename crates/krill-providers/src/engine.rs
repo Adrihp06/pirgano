@@ -1123,7 +1123,8 @@ const GENERIC_PLACE_TOKENS: &[&str] = &[
     "atrio", "chafariz", "arvore", "isolada", "cruzamento", "museo", "museum", "villa",
     "monastero", "romana", "medieval", "jardim", "jardin", "garden", "station", "residenza",
     "ansitz", "castello", "castillo", "castle", "convent", "convento", "faro", "lighthouse",
-    "antic", "antiguo", "antigua",
+    "antic", "antiguo", "antigua", "roman", "catholic", "parish", "baptist", "methodist",
+    "presbyterian", "episcopal", "lutheran", "evangelical", "orthodox", "catolica", "cattolica",
 ];
 
 fn build_query_profile(queries: &[String], category: krill_core::SearchCategory) -> QueryProfile {
@@ -1252,9 +1253,14 @@ fn is_unwanted_lodging_hit(hit: &SearchHit) -> bool {
         "vacation rental", "alquiler vacaciones", "ferienhaus", "case vacanze", "3-bedroom",
         "2-bedroom", "1-bedroom", "apartamento a ", "apartment near", "weather forecast",
         "canguro en ", "babysitting", "adults friendly", "boutique hotel", "hostal ", "hotel ",
-        " suites",
+        " suites", "guesthouse", "guest house", "motel ", "b&b",
     ];
-    DOMAINS.iter().any(|d| u.contains(d)) || TITLES.iter().any(|c| t.contains(c))
+    let has_lodging_word = t
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| matches!(w, "hotel" | "hostel" | "hostal" | "motel" | "ryokan" | "albergo"));
+    DOMAINS.iter().any(|d| u.contains(d))
+        || TITLES.iter().any(|c| t.contains(c))
+        || has_lodging_word
 }
 
 fn is_biography_or_surname_wiki(hit: &SearchHit) -> bool {
@@ -1439,6 +1445,19 @@ fn compute_entity_match(
     if is_places && is_bureaucratic_municipal_hit(hit, &title_f) {
         score *= 0.55;
         rank_penalty *= 0.35;
+    }
+    // 5b. Wikivoyage city/district guide guard: a broad district guide (e.g. "Edinburgh/Old Town")
+    // whose title matches NONE of the venue's distinctive terms (e.g. "Cowgate Central") must not
+    // masquerade as that specific venue's page just because the guide mentions the street name.
+    if is_places && hit.domain.contains("wikivoyage.org") {
+        let title_matches_distinctive = profile
+            .distinctive_terms
+            .iter()
+            .any(|t| title_f.contains(t.as_str()));
+        if !title_matches_distinctive {
+            score = score.min(0.35);
+            rank_penalty *= 0.25;
+        }
     }
 
     (((score * 100.0).round() / 100.0), rank_penalty)
@@ -2009,6 +2028,47 @@ mod tests {
                 "homonym {} should be capped <= 0.35, got {}",
                 bad.domain,
                 bad.entity_match
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_stay_central_hotel_and_wikivoyage_district_for_cowgate_central() {
+        let batches = vec![
+            (
+                "wikidata".to_string(),
+                vec![RawHit::simple(
+                    "https://www.wikidata.org/wiki/Q24901740".into(),
+                    "Stay Central Hotel".into(),
+                    "Hotel on Cowgate in Edinburgh".into(),
+                    None,
+                )],
+            ),
+            (
+                "wikivoyage".to_string(),
+                vec![RawHit::simple(
+                    "https://en.wikivoyage.org/wiki/Edinburgh/Old_Town".into(),
+                    "Edinburgh/Old Town".into(),
+                    "Chambers Street bridges the Cowgate in central Edinburgh.".into(),
+                    None,
+                )],
+            ),
+        ];
+        let fused = fuse_rrf(
+            batches,
+            &["Cowgate Central EDINBURGH".into()],
+            krill_core::SearchCategory::Places,
+            None,
+            &[],
+            &[],
+            5,
+        );
+        for h in &fused {
+            assert!(
+                h.entity_match <= 0.35,
+                "false match {} should be capped <= 0.35, got {}",
+                h.url,
+                h.entity_match
             );
         }
     }

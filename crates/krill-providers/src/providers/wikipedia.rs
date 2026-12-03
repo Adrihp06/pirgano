@@ -188,10 +188,25 @@ impl WikipediaProvider {
                 langs_to_query.push(local.to_string());
             }
         }
+        // Bilingual European regions: add co-official language Wikipedia (e.g. South Tyrol `de`,
+        // Catalonia `ca`, Galicia `gl`) so rich local articles aren't missed when primary lang is a stub!
+        if (46.2..=47.15).contains(&near.lat) && (10.3..=12.6).contains(&near.lon) {
+            if !langs_to_query.iter().any(|l| l == "de") {
+                langs_to_query.push("de".to_string());
+            }
+        } else if (40.5..=42.9).contains(&near.lat) && (0.1..=3.4).contains(&near.lon) {
+            if !langs_to_query.iter().any(|l| l == "ca") {
+                langs_to_query.push("ca".to_string());
+            }
+        } else if (41.75..=43.85).contains(&near.lat) && (-9.4..=-6.7).contains(&near.lon) {
+            if !langs_to_query.iter().any(|l| l == "gl") {
+                langs_to_query.push("gl".to_string());
+            }
+        }
         if !langs_to_query.iter().any(|l| l == "en") {
             langs_to_query.push("en".to_string());
         }
-        langs_to_query.truncate(2);
+        langs_to_query.truncate(3);
 
         let mut raw = Vec::new();
         let futs = langs_to_query.iter().map(|wlang| {

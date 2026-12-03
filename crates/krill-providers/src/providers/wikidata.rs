@@ -39,10 +39,10 @@ pub struct WikidataProvider {
 
 impl WikidataProvider {
     pub fn new(client: Client) -> Self {
-        // Polite pacing (~2 req/s, burst 4) so batch runs never trigger Wikimedia HTTP 429.
-        let quota = Quota::with_period(Duration::from_millis(500))
+        // Polite pacing (~1.6 req/s, burst 2) so 50-place batch runs never trigger Wikimedia HTTP 429.
+        let quota = Quota::with_period(Duration::from_millis(600))
             .expect("valid period")
-            .allow_burst(NonZeroU32::new(4).unwrap());
+            .allow_burst(NonZeroU32::new(2).unwrap());
         Self {
             client,
             limiter: Arc::new(RateLimiter::direct(quota)),
@@ -78,12 +78,9 @@ impl SearchProvider for WikidataProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
-        if self.limiter.check().is_err() {
-            return Err(KrillError::Provider {
-                provider: "wikidata".into(),
-                message: "paced: skipped non-blocking to avoid Wikimedia 429".into(),
-            });
-        }
+        // Soft non-blocking pacing: return empty cleanly instead of Err so batch runs
+        // never falsely trip the circuit breaker and silence Wikidata for 30 seconds!
+        let text_allowed = self.limiter.check().is_ok();
         let cleaned = strip_trailing_country(&q.query);
         if cleaned.is_empty() {
             return Ok(Vec::new());
@@ -100,22 +97,15 @@ impl SearchProvider for WikidataProvider {
         };
 
         let text_fut = async {
+            if !text_allowed {
+                return Ok(Vec::new());
+            }
+            // Strictly cap to at most 2 `www.wikidata.org` search requests per query so batch
+            // runs never trigger Wikimedia HTTP 429!
             let mut items = self.wb_search(&cleaned, &lang, 5).await?;
-            if items.is_empty() && lang != "en" {
-                items = self.wb_search(&cleaned, "en", 5).await?;
-            }
-            // Full-text CirrusSearch fallback when prefix-only wbsearchentities returns empty
-            // (e.g. "St Joachim Glasgow", "Casa Museo Victor Corral", "Residenza Neumelans").
             if items.is_empty() {
-                items = self.wb_cirrus_search(&cleaned, 5).await;
-            }
-            if items.is_empty() {
-                if let Some(stripped) = strip_leading_place_prefix(&cleaned) {
-                    items = self.wb_search(&stripped, &lang, 5).await.unwrap_or_default();
-                    if items.is_empty() {
-                        items = self.wb_cirrus_search(&stripped, 5).await;
-                    }
-                }
+                let cirrus_q = build_cirrus_fallback_query(&cleaned);
+                items = self.wb_cirrus_search(&cirrus_q, 5).await;
             }
             if items.is_empty() {
                 return Ok(Vec::new());
@@ -849,6 +839,25 @@ fn is_catalonia_area(near: GeoNear) -> bool {
 
 fn is_south_tyrol_area(near: GeoNear) -> bool {
     (46.2..=47.15).contains(&near.lat) && (10.3..=12.6).contains(&near.lon)
+}
+
+fn build_cirrus_fallback_query(query: &str) -> String {
+    let base = strip_leading_place_prefix(query).unwrap_or_else(|| query.to_string());
+    // Drop verbose denomination words ("Roman Catholic" -> Wikidata often writes "R.C.")
+    let tokens: Vec<&str> = base
+        .split_whitespace()
+        .filter(|w| {
+            !matches!(
+                w.to_ascii_lowercase().as_str(),
+                "roman" | "catholic" | "catolica" | "católica" | "cattolica"
+            )
+        })
+        .collect();
+    if tokens.len() >= 2 {
+        tokens.join(" ")
+    } else {
+        base
+    }
 }
 
 fn strip_leading_place_prefix(query: &str) -> Option<String> {

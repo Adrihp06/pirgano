@@ -287,12 +287,35 @@ async fn query_commons_geo(client: &Client, near: GeoNear, limit: usize) -> Vec<
 }
 
 async fn query_patrimonio_galego(client: &Client, query: &str, limit: usize) -> Vec<RawHit> {
-    // Strip trailing town/region words if multi-word so e.g. "Casa Museo Víctor Corral Begonte"
-    // still matches "Casa Museo Víctor Corral" in WordPress search.
-    let mut attempts = vec![query.to_string()];
+    // WordPress search is strict AND across all words: build concise progressive fallbacks so
+    // "Casa Museo de Víctor Corral Castro Begonte" still matches "Casa-Museo de Víctor Corral".
+    let mut attempts = Vec::new();
     let words: Vec<&str> = query.split_whitespace().collect();
+    // 1. Drop trailing municipality/country word when >= 3 words
     if words.len() >= 3 {
         attempts.push(words[..words.len() - 1].join(" "));
+    } else {
+        attempts.push(query.to_string());
+    }
+    // 2. Core distinctive name: strip generic prefix ("Casa Museo de ", "Iglesia de ", etc.)
+    //    and keep up to 2 core proper-name tokens (e.g. "Víctor Corral").
+    let core_words: Vec<&str> = words
+        .iter()
+        .copied()
+        .take(words.len().saturating_sub(1).max(1))
+        .filter(|w| {
+            !matches!(
+                w.to_lowercase().as_str(),
+                "casa" | "museo" | "de" | "del" | "da" | "do" | "iglesia" | "igrexa" | "capela"
+                    | "ponte" | "castelo" | "castillo" | "torre" | "parroquia" | "pazo" | "cruceiro"
+            )
+        })
+        .collect();
+    if core_words.len() >= 2 {
+        let short_core = core_words[..core_words.len().min(2)].join(" ");
+        if !attempts.iter().any(|a| a.eq_ignore_ascii_case(&short_core)) {
+            attempts.push(short_core);
+        }
     }
 
     for q_try in attempts {
