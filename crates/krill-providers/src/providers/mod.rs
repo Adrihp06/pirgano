@@ -4,6 +4,7 @@ pub mod bluesky;
 pub mod crossref;
 pub mod devto;
 pub mod discourse;
+pub mod domain_probe;
 pub mod gdelt;
 pub mod gemini_search;
 pub mod github;

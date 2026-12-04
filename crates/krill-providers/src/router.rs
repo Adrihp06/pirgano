@@ -298,6 +298,7 @@ pub fn route_providers(
         "devto",
         "archive_org",
         "heritage",
+        "domain_probe",
         "gemini_search",
         "japan_search",
         "hotpepper",

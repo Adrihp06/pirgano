@@ -5,6 +5,7 @@ use crate::providers::bluesky::BlueskyProvider;
 use crate::providers::crossref::CrossrefProvider;
 use crate::providers::devto::DevToProvider;
 use crate::providers::discourse::DiscourseProvider;
+use crate::providers::domain_probe::DomainProbeProvider;
 use crate::providers::gdelt::GdeltProvider;
 use crate::providers::gemini_search::GeminiSearchProvider;
 use crate::providers::github::GitHubProvider;
@@ -210,6 +211,7 @@ impl SearchEngine {
         if cfg.providers.heritage.enabled {
             providers.push(Arc::new(HeritageProvider::new(client.clone())));
         }
+        providers.push(Arc::new(DomainProbeProvider::new(client.clone())));
         if cfg.providers.gemini_search.enabled && cfg.providers.gemini_search.has_api_key() {
             providers.push(Arc::new(GeminiSearchProvider::new(
                 client.clone(),
@@ -279,6 +281,7 @@ impl SearchEngine {
                     "archive_org" => "Internet Archive 100M+ books, travel guides, local histories & cultural archives (0 EUR, zero key)",
                     "japan_search" => "Japan Search official jps-cross REST API (30M+ Japanese shrines, temples, gardens & cultural properties with coordinates, 0 EUR, zero key)",
                     "hotpepper" => "Recruit HotPepper Gourmet official API for Japan dining/cafes/izakayas with lat/lng, opening hours & URLs (0 EUR with free Recruit key)",
+                    "domain_probe" => "Sovereign 0-EUR official-website domain-slug probe (2nd-pass rescue for Places without prose hits; SSRF-safe, parked-domain filtered)",
                     "gemini_search" => "Official Google Gemini API Grounding with Google Search (opt-in via GEMINI_API_KEY or secrets/gemini.key, daily cap default 450 RPD, 0-byte HEAD redirect resolution & RRF priority)",
                     "marginalia" => "Independent non-commercial text web & technical blogs (requires personal free API key)",
                     "wikinews" => "Open multilingual news archive",
@@ -411,10 +414,14 @@ impl SearchEngine {
                             "wikipedia".into(),
                             "heritage".into(),
                             "bluesky".into(),
+                            "domain_probe".into(),
                         ],
                     )
                 } else {
-                    (queries[0].clone(), vec!["bluesky".into()])
+                    (
+                        queries[0].clone(),
+                        vec!["bluesky".into(), "domain_probe".into()],
+                    )
                 };
             let mut rescue_req = req.clone();
             rescue_req.queries = vec![rescue_q.clone()];
@@ -428,7 +435,7 @@ impl SearchEngine {
                     }
                 }
             };
-            let _ = tokio::time::timeout(Duration::from_millis(1_300), rescue_fut).await;
+            let _ = tokio::time::timeout(Duration::from_millis(2_400), rescue_fut).await;
             results = fuse_rrf(
                 all_batches,
                 &queries,
