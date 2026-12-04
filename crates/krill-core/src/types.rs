@@ -219,10 +219,14 @@ impl PlaceMetadata {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SearchRequest {
     /// One or more short, focused search queries executed in parallel and fused via RRF.
-    /// Agent tips: send 1-2 concise queries (`["<Name> <Town>"]` for places) without redundant
-    /// country suffixes or mixed Latin+CJK scripts. OURRS native syntax (`"exact phrase"`,
-    /// `+required`, `-excluded`, `title:value`, `host:domain.tld`) is preserved for OURRS and
-    /// automatically stripped for OSM/Wikipedia. Never invent unknown `field:` prefixes.
+    /// Agent tips: send 1-2 concise queries (`["<Name> <Town>"]` for places) in the NATIVE LOCAL
+    /// LANGUAGE of the country/region where the place is located (e.g. French in France
+    /// `"Château de Chambord"`/`"Église Saint-Sulpice Paris"`, Italian in Italy, German in
+    /// Germany/Austria, Portuguese in Portugal, Japanese in Japan, Catalan/Galician/Basque/Spanish
+    /// in Spain — local Wikipedia editions and heritage registries have far higher coverage than
+    /// translated names). Avoid redundant country suffixes or mixed Latin+CJK scripts. OURRS
+    /// native syntax (`"exact phrase"`, `+required`, `-excluded`, `title:value`, `host:domain.tld`)
+    /// is preserved for OURRS and automatically stripped for OSM/Wikipedia. Never invent unknown `field:` prefixes.
     pub queries: Vec<String>,
     /// Target vertical (strongly recommended over "auto"): "places" (POIs/venues/monuments via
     /// OURRS + OSM Photon/±60m bbox + Wikidata Geo-SPARQL + Wikipedia geosearch + Japan Search +

@@ -25,7 +25,7 @@ impl KrillMcp {
 
     #[tool(
         name = "web_search",
-        description = "Fast federated search across 29+ legal, 0 EUR open providers (web, press RSS, HN, Lobsters, Bluesky, Mastodon, Lemmy, Discourse, GitHub, IETF, HuggingFace, OSV CVEs, crates/npm/PyPI, arXiv, Crossref, OpenAlex, OpenLibrary, OSM, Wikidata, Wikipedia, Wikivoyage, Japan Search). ALWAYS set `category` ('places'|'travel'|'tech'|'academic'|'news'|'general'). Supports deterministic output control: `max_per_domain`, `min_entity_match`, `require_dated`, `output_format` ('json'|'compact_markdown'|'xml_citations'), and `verbosity` ('minimal'|'standard'|'full'). Set `fetch_top: 1..=3` (+ `follow_place_links: true` for places) to search AND read top pages in 1 call."
+        description = "Fast federated search across 29+ legal, 0 EUR open providers (web, press RSS, HN, Lobsters, Bluesky, Mastodon, Lemmy, Discourse, GitHub, IETF, HuggingFace, OSV CVEs, crates/npm/PyPI, arXiv, Crossref, OpenAlex, OpenLibrary, OSM, Wikidata, Wikipedia, Wikivoyage, Japan Search, regional heritage registries). ALWAYS set `category` ('places'|'travel'|'tech'|'academic'|'news'|'general'). For `places`, write the place name in the NATIVE LOCAL LANGUAGE of the country/region (e.g. French in France, Italian in Italy, German in Germany, Portuguese in Portugal, Japanese in Japan) for maximum Wikipedia & local registry recall, and pass `near: {lat, lon, radius_km}` while omitting `lang`. Supports deterministic output control: `max_per_domain`, `min_entity_match`, `require_dated`, `output_format` ('json'|'compact_markdown'|'xml_citations'), and `verbosity` ('minimal'|'standard'|'full'). Set `fetch_top: 1..=3` (+ `follow_place_links: true` for places) to search AND read top pages in 1 call."
     )]
     async fn web_search(
         &self,
@@ -97,7 +97,8 @@ impl ServerHandler for KrillMcp {
                 "   - `web_map` / `web_images` / `web_capabilities`: Domain URL discovery, open-licensed CC/PD images, and live provider health.\n",
                 "2) GOLDEN RULES FOR `category: \"places\"` (local POIs, cafes, monuments, parks):\n",
                 "   - ALWAYS pass `category: \"places\"` AND `near: {lat, lon, radius_km}` (e.g. `radius_km: 5.0`) when coordinates are known.\n",
-                "   - OMIT `lang` (script-first auto-detection beats explicit overrides).\n",
+                "   - NATIVE-LANGUAGE RULE: Always write the place name and town in the local language of the country/region where the place is located (e.g. French in France `\"Église Saint-Sulpice Paris\"`, Italian in Italy, German in Germany/Austria, Portuguese in Portugal, Japanese in Japan, Catalan/Galician/Basque/Spanish in Spain). Local Wikipedia editions (`fr.wikipedia`, `de.wikipedia`, `it.wikipedia`, `pt.wikipedia`, `ca.wikipedia`, `gl.wikipedia`, `eu.wikipedia`, `ja.wikipedia`) and regional registries have far more entries in the local language than translated names. Pass a 2nd query in English/user language only if needed.\n",
+                "   - OMIT `lang` (script + coordinate auto-detection targets the local Wikipedia/Wikidata/registry edition automatically).\n",
                 "   - Send 1-2 short queries: `\"<Name> <Town>\"` without redundant country suffixes or repeated town names.\n",
                 "   - SAME-SCRIPT RULE: Never mix English and Japanese/CJK in one query (send `\"忍路環状列石 小樽市\"`, NEVER `\"Oshoro Stone Circle 小樽市\"` or `\"Rengyokuan 台東区\"`).\n",
                 "   - CONFIDENCE GATE: Accept hits with `entity_match >= 0.60` (`>= 0.85` and `distance_km <= 0.3` for auto-prefilling `place.website` / `place.opening_hours`). Treat `< 0.50` as weak/unrelated.\n",

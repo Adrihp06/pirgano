@@ -328,7 +328,8 @@ impl SearchEngine {
                 "   - `web_map`: Discover URLs on a domain via `/llms.txt`, `/robots.txt`, `/sitemap.xml`, or Common Crawl CDX.\n",
                 "   - `web_images`: Open-licensed CC/PD images (Openverse, Wikimedia Commons, NASA) with `commercial_ok` & attribution.\n",
                 "2) GOLDEN RULES FOR `category: \"places\"` (local POIs, venues, monuments):\n",
-                "   - ALWAYS pass `category: \"places\"` + `near: {lat, lon, radius_km}` (e.g. 5.0) when coordinates are known; omit `lang` so script-first auto-detection picks the local Wikipedia/Wikidata language.\n",
+                "   - ALWAYS pass `category: \"places\"` + `near: {lat, lon, radius_km}` (e.g. 5.0) when coordinates are known; omit `lang` so script + coordinate auto-detection picks the local Wikipedia/Wikidata/registry edition.\n",
+                "   - NATIVE-LANGUAGE RULE: Write the place name and locality in the local language of the country/region where it is located (e.g. French in France `\"Église Saint-Sulpice Paris\"`, Italian in Italy, German in Germany/Austria, Portuguese in Portugal, Japanese in Japan, Catalan/Galician/Basque/Spanish in Spain). Local Wikipedia editions (`fr.wikipedia`, `de.wikipedia`, `it.wikipedia`, `pt.wikipedia`, `ca.wikipedia`, `ja.wikipedia`) have far more entries than translated names.\n",
                 "   - Send 1-2 short queries: `\"<Name> <Town>\"` (avoid redundant country suffixes or repeating the town name).\n",
                 "   - SAME-SCRIPT RULE: Never mix English and CJK/Japanese in one query (send `\"忍路環状列石 小樽市\"`, NOT `\"Oshoro Stone Circle 小樽市\"`).\n",
                 "   - CONFIDENCE GATE: Use hits with `entity_match >= 0.60` (`>= 0.85` & `distance_km <= 0.3` for auto-prefilling `place.website` / `place.opening_hours`). Treat `< 0.50` as weak/unrelated.\n",
@@ -342,10 +343,10 @@ impl SearchEngine {
     pub async fn search(&self, req: &SearchRequest) -> SearchResponse {
         let start = Instant::now();
         let queries = normalize_queries(&req.queries);
-        let lang = req
-            .lang
-            .clone()
-            .unwrap_or_else(|| detect_language(&queries.join(" ")));
+        let text_lang = detect_language(&queries.join(" "));
+        let lang = req.lang.clone().unwrap_or_else(|| {
+            resolve_effective_lang(&text_lang, req.category, req.near)
+        });
 
         if queries.is_empty() {
             return SearchResponse {
@@ -571,10 +572,10 @@ impl SearchEngine {
         req: &SearchRequest,
     ) -> (mpsc::Receiver<StreamedBatch>, String, Vec<String>) {
         let queries = normalize_queries(&req.queries);
-        let lang = req
-            .lang
-            .clone()
-            .unwrap_or_else(|| detect_language(&queries.join(" ")));
+        let text_lang = detect_language(&queries.join(" "));
+        let lang = req.lang.clone().unwrap_or_else(|| {
+            resolve_effective_lang(&text_lang, req.category, req.near)
+        });
         let (mut raw_rx, _) = self.spawn_federated(&queries, req, &lang);
         let (tx, rx) = mpsc::channel(32);
 
@@ -884,7 +885,9 @@ fn build_agent_hints(
                     "Strong matches are structured OSM/Wikidata records only (no web/Wikipedia prose article found). Use `place` fields directly or retry with native-language/shorter name if prose is required."
                         .to_string(),
                 );
-            } else if req.fetch_top == 0
+            }
+            if req.fetch_top == 0
+                && has_prose_hit
                 && results.iter().any(|r| {
                     r.entity_match >= 0.65
                         && (r.domain.ends_with("wikipedia.org")
@@ -908,7 +911,91 @@ fn build_agent_hints(
             );
         }
     }
+    // Native-language retry hint for `Places` whenever coordinates fall in a non-English country
+    // and we got 0 hits or no strong prose hit (e.g. searching a French place in Spanish/English).
+    if matches!(req.category, krill_core::SearchCategory::Places) {
+        let has_prose_hit = results.iter().any(|r| {
+            r.entity_match >= 0.60
+                && !r.domain.ends_with("openstreetmap.org")
+                && !r.domain.ends_with("wikidata.org")
+        });
+        if let Some(near) = req.near {
+            if !has_prose_hit || max_entity_match < 0.65 {
+                let q_lang = detect_language(&queries.join(" "));
+                if let Some((native_code, region_label)) = infer_geo_country_lang(near) {
+                    let is_regional_spain = native_code == "es"
+                        && matches!(q_lang.as_str(), "es" | "ca" | "gl" | "eu");
+                    let is_south_tyrol_de = native_code == "it"
+                        && q_lang == "de"
+                        && (46.2..=47.15).contains(&near.lat)
+                        && (10.3..=12.6).contains(&near.lon);
+                    if q_lang != native_code && !is_regional_spain && !is_south_tyrol_de {
+                        hints.push(format!(
+                            "NATIVE-LANGUAGE RETRY: Coordinates fall in {region_label} (`{native_code}`), while the query appears to be in `{q_lang}`. Retry `web_search` using the native local place name (e.g. `{native_code}.wikipedia.org` and local registries have far higher coverage than translated names)."
+                        ));
+                    }
+                }
+            }
+        }
+    }
     hints
+}
+
+fn infer_geo_country_lang(near: krill_core::GeoNear) -> Option<(&'static str, &'static str)> {
+    let (lat, lon) = (near.lat, near.lon);
+    if (24.0..=46.0).contains(&lat) && (122.0..=146.0).contains(&lon) {
+        return Some(("ja", "Japan (Japanese)"));
+    }
+    // Check UK/Ireland before France so southern England (50.0..51.1) maps to `en`, not `fr`.
+    if (49.8..=61.0).contains(&lat) && (-10.6..=2.0).contains(&lon) {
+        return Some(("en", "UK/Ireland (English)"));
+    }
+    if (36.8..=42.15).contains(&lat) && (-9.6..=-6.1).contains(&lon)
+        || (32.3..=33.2).contains(&lat) && (-17.4..=-16.2).contains(&lon)
+        || (36.8..=39.8).contains(&lat) && (-31.5..=-24.9).contains(&lon)
+    {
+        return Some(("pt", "Portugal (Portuguese)"));
+    }
+    if (35.9..=43.8).contains(&lat) && (-9.3..=4.4).contains(&lon) {
+        return Some(("es", "Spain (Spanish/Catalan/Galician/Basque)"));
+    }
+    if (36.5..=47.1).contains(&lat) && (6.6..=18.6).contains(&lon) {
+        return Some(("it", "Italy (Italian)"));
+    }
+    if (50.75..=53.55).contains(&lat) && (3.35..=7.25).contains(&lon) {
+        return Some(("nl", "Netherlands (Dutch)"));
+    }
+    if (42.3..=51.1).contains(&lat) && (-4.8..=8.2).contains(&lon) {
+        return Some(("fr", "France (French)"));
+    }
+    if (47.1..=55.1).contains(&lat) && (5.8..=17.2).contains(&lon) {
+        return Some(("de", "Germany/Austria (German)"));
+    }
+    if (49.0..=54.9).contains(&lat) && (14.1..=24.2).contains(&lon) {
+        return Some(("pl", "Poland (Polish)"));
+    }
+    None
+}
+
+/// For `Places` queries without an explicit `lang` where text language detection fell back to
+/// `"en"` (e.g. bare proper nouns like `"Chambord"` or `"Louvre"`), prefer the local Latin-script
+/// European country language inferred from `near` coordinates so local Wikipedia/Wikidata/OURRS
+/// editions run first!
+fn resolve_effective_lang(
+    text_lang: &str,
+    category: krill_core::SearchCategory,
+    near: Option<krill_core::GeoNear>,
+) -> String {
+    if matches!(category, krill_core::SearchCategory::Places) && text_lang == "en" {
+        if let Some(n) = near {
+            if let Some((geo_lang, _)) = infer_geo_country_lang(n) {
+                if matches!(geo_lang, "fr" | "de" | "it" | "pt" | "es" | "nl" | "pl") {
+                    return geo_lang.to_string();
+                }
+            }
+        }
+    }
+    text_lang.to_string()
 }
 
 fn has_mixed_latin_and_cjk(s: &str) -> bool {
@@ -2647,5 +2734,53 @@ mod tests {
             5,
         );
         assert_eq!(prioritized[0].url, "https://dunbarsclose.co.uk/");
+    }
+
+    #[test]
+    fn resolves_geo_country_language_and_emits_native_language_retry_hint() {
+        let paris = krill_core::GeoNear {
+            lat: 48.8566,
+            lon: 2.3522,
+            radius_km: 5.0,
+        };
+        let london = krill_core::GeoNear {
+            lat: 51.5074,
+            lon: -0.1278,
+            radius_km: 5.0,
+        };
+        assert_eq!(
+            resolve_effective_lang("en", krill_core::SearchCategory::Places, Some(paris)),
+            "fr"
+        );
+        assert_eq!(
+            resolve_effective_lang("en", krill_core::SearchCategory::Places, Some(london)),
+            "en"
+        );
+
+        let req = SearchRequest {
+            queries: vec!["Castillo de Chambord".into()],
+            category: krill_core::SearchCategory::Places,
+            lang: None,
+            max_results: 5,
+            freshness: krill_core::Freshness::Any,
+            allow_domains: vec![],
+            deny_domains: vec![],
+            providers: vec![],
+            exclude_providers: vec![],
+            near: Some(paris),
+            max_per_domain: None,
+            min_entity_match: None,
+            require_dated: false,
+            output_format: krill_core::OutputFormat::Json,
+            verbosity: krill_core::OutputVerbosity::Standard,
+            fetch_top: 0,
+            follow_place_links: false,
+            follow_links: 0,
+        };
+        let hints = build_agent_hints(&req, &req.queries, &[], &[]);
+        assert!(
+            hints.iter().any(|h| h.contains("NATIVE-LANGUAGE RETRY") && h.contains("`fr`")),
+            "expected French native-language retry hint, got: {hints:?}"
+        );
     }
 }

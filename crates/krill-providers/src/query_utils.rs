@@ -165,58 +165,106 @@ pub fn extract_parent_monument_query(query: &str) -> Option<String> {
 }
 
 /// Translates common generic place-type words into the target regional language so strict-AND
-/// local encyclopedias and registries (`gl`, `ca`, `eu`, `pt`, `it`, `es`) match native titles
-/// (e.g. `"Playa Arealonga"` -> `"Praia Arealonga"` for `gl`/`pt`, `"Esglesia"` -> `"Església"` for `ca`).
+/// local encyclopedias and registries (`fr`, `de`, `nl`, `gl`, `ca`, `eu`, `pt`, `it`, `es`)
+/// match native titles even when the caller sends an English/Spanish translated place type
+/// (e.g. `"Castle Chambord"` -> `"Château Chambord"` for `fr`, `"Playa Arealonga"` -> `"Praia Arealonga"` for `gl`).
 pub fn localize_place_query_for_lang(query: &str, target_lang: &str) -> String {
     let mapped: Vec<String> = query
         .split_whitespace()
         .map(|w| {
             let lc = w.to_lowercase();
             let repl = match target_lang {
+                "fr" => match lc.as_str() {
+                    "castle" | "castillo" | "castello" | "castelo" | "castell" => Some("Château"),
+                    "church" | "iglesia" | "chiesa" | "igreja" | "església" | "esglesia" | "kirche" => Some("Église"),
+                    "cathedral" | "catedral" | "cattedrale" => Some("Cathédrale"),
+                    "abbey" | "abadía" | "abadia" | "abbazia" => Some("Abbaye"),
+                    "chapel" | "capilla" | "capella" | "cappella" | "capela" => Some("Chapelle"),
+                    "bridge" | "puente" | "ponte" | "brücke" => Some("Pont"),
+                    "beach" | "playa" | "praia" | "spiaggia" | "platja" => Some("Plage"),
+                    "square" | "plaza" | "piazza" | "praça" | "plaça" | "platz" => Some("Place"),
+                    "museum" | "museo" | "museu" => Some("Musée"),
+                    "palace" | "palacio" | "palazzo" | "palácio" | "palau" => Some("Palais"),
+                    "garden" | "jardín" | "jardin" | "jardim" | "giardino" | "garten" => Some("Jardin"),
+                    "tower" | "torre" | "turm" => Some("Tour"),
+                    "fountain" | "fuente" | "fontana" | "fonte" => Some("Fontaine"),
+                    "street" | "calle" | "via" | "rua" | "carrer" => Some("Rue"),
+                    "lake" | "lago" => Some("Lac"),
+                    "cave" | "cueva" | "gruta" | "grotta" => Some("Grotte"),
+                    _ => None,
+                },
+                "de" => match lc.as_str() {
+                    "castle" | "castillo" | "château" | "chateau" | "castello" => Some("Schloss"),
+                    "church" | "iglesia" | "église" | "eglise" | "chiesa" => Some("Kirche"),
+                    "cathedral" | "catedral" | "cathédrale" => Some("Dom"),
+                    "chapel" | "capilla" | "chapelle" | "cappella" => Some("Kapelle"),
+                    "bridge" | "puente" | "pont" | "ponte" => Some("Brücke"),
+                    "square" | "plaza" | "place" | "piazza" => Some("Platz"),
+                    "garden" | "jardín" | "jardin" | "giardino" => Some("Garten"),
+                    "tower" | "torre" | "tour" => Some("Turm"),
+                    "lake" | "lago" | "lac" => Some("See"),
+                    "cave" | "cueva" | "grotte" | "grotta" => Some("Höhle"),
+                    _ => None,
+                },
+                "nl" => match lc.as_str() {
+                    "castle" | "castillo" | "château" => Some("Kasteel"),
+                    "church" | "iglesia" | "église" => Some("Kerk"),
+                    "bridge" | "puente" | "pont" => Some("Brug"),
+                    "square" | "plaza" | "place" => Some("Plein"),
+                    "tower" | "torre" | "tour" => Some("Toren"),
+                    _ => None,
+                },
                 "gl" => match lc.as_str() {
-                    "playa" => Some("Praia"),
-                    "iglesia" => Some("Igrexa"),
-                    "plaza" => Some("Praza"),
-                    "puente" => Some("Ponte"),
-                    "calle" => Some("Rúa"),
-                    "castillo" => Some("Castelo"),
-                    "fuente" => Some("Fonte"),
+                    "playa" | "beach" => Some("Praia"),
+                    "iglesia" | "church" => Some("Igrexa"),
+                    "plaza" | "square" => Some("Praza"),
+                    "puente" | "bridge" => Some("Ponte"),
+                    "calle" | "street" => Some("Rúa"),
+                    "castillo" | "castle" => Some("Castelo"),
+                    "fuente" | "fountain" => Some("Fonte"),
                     _ => None,
                 },
                 "ca" => match lc.as_str() {
-                    "iglesia" | "esglesia" => Some("Església"),
-                    "plaza" => Some("Plaça"),
-                    "playa" => Some("Platja"),
-                    "puente" => Some("Pont"),
-                    "calle" => Some("Carrer"),
-                    "castillo" => Some("Castell"),
-                    "parroquia" => Some("Parròquia"),
+                    "iglesia" | "esglesia" | "church" => Some("Església"),
+                    "plaza" | "square" => Some("Plaça"),
+                    "playa" | "beach" => Some("Platja"),
+                    "puente" | "bridge" => Some("Pont"),
+                    "calle" | "street" => Some("Carrer"),
+                    "castillo" | "castle" => Some("Castell"),
+                    "parroquia" | "parish" => Some("Parròquia"),
                     _ => None,
                 },
                 "pt" => match lc.as_str() {
-                    "playa" => Some("Praia"),
-                    "iglesia" => Some("Igreja"),
-                    "plaza" => Some("Praça"),
-                    "puente" => Some("Ponte"),
-                    "calle" => Some("Rua"),
-                    "castillo" => Some("Castelo"),
+                    "playa" | "beach" => Some("Praia"),
+                    "iglesia" | "church" => Some("Igreja"),
+                    "plaza" | "square" => Some("Praça"),
+                    "puente" | "bridge" => Some("Ponte"),
+                    "calle" | "street" => Some("Rua"),
+                    "castillo" | "castle" => Some("Castelo"),
+                    "garden" | "jardín" | "jardin" => Some("Jardim"),
                     _ => None,
                 },
                 "it" => match lc.as_str() {
-                    "iglesia" => Some("Chiesa"),
-                    "plaza" => Some("Piazza"),
-                    "castillo" => Some("Castello"),
-                    "playa" => Some("Spiaggia"),
+                    "iglesia" | "church" | "église" => Some("Chiesa"),
+                    "plaza" | "square" => Some("Piazza"),
+                    "castillo" | "castle" | "château" => Some("Castello"),
+                    "playa" | "beach" | "plage" => Some("Spiaggia"),
+                    "bridge" | "puente" | "pont" => Some("Ponte"),
+                    "palace" | "palacio" | "palais" => Some("Palazzo"),
+                    "fountain" | "fuente" | "fontaine" => Some("Fontana"),
                     _ => None,
                 },
                 "es" => match lc.as_str() {
-                    "esglesia" | "església" | "igrexa" | "igreja" => Some("Iglesia"),
-                    "praia" | "platja" => Some("Playa"),
+                    "esglesia" | "església" | "igrexa" | "igreja" | "church" | "église" => Some("Iglesia"),
+                    "praia" | "platja" | "beach" | "plage" => Some("Playa"),
+                    "castle" | "château" | "castello" | "castell" => Some("Castillo"),
+                    "bridge" | "pont" | "ponte" => Some("Puente"),
+                    "square" | "piazza" | "plaça" | "praça" => Some("Plaza"),
                     _ => None,
                 },
                 "eu" => match lc.as_str() {
-                    "iglesia" => Some("Eliza"),
-                    "puente" => Some("Zubia"),
+                    "iglesia" | "church" => Some("Eliza"),
+                    "puente" | "bridge" => Some("Zubia"),
                     _ => None,
                 },
                 _ => None,
@@ -380,6 +428,18 @@ mod tests {
         assert_eq!(
             localize_place_query_for_lang("Esglesia de Sant Pere de Ripoll", "ca"),
             "Església de Sant Pere de Ripoll"
+        );
+        assert_eq!(
+            localize_place_query_for_lang("Castle Chambord", "fr"),
+            "Château Chambord"
+        );
+        assert_eq!(
+            localize_place_query_for_lang("Iglesia Saint-Sulpice Paris", "fr"),
+            "Église Saint-Sulpice Paris"
+        );
+        assert_eq!(
+            localize_place_query_for_lang("Castle Neuschwanstein", "de"),
+            "Schloss Neuschwanstein"
         );
     }
 }
