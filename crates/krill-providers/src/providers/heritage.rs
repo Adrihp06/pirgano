@@ -83,6 +83,71 @@ fn is_galicia_area(near: Option<GeoNear>, query: &str) -> bool {
     .any(|k| ql.contains(k))
 }
 
+fn is_scotland_area(near: Option<GeoNear>, query: &str) -> bool {
+    if let Some(n) = near {
+        if (54.60..=61.00).contains(&n.lat) && (-8.20..=-0.60).contains(&n.lon) {
+            return true;
+        }
+    }
+    let ql = query.to_ascii_lowercase();
+    ["scotland", "edinburgh", "glasgow", "aberdeen", "inverness", "argyll", "islay", "orkney", "perth", "ayrshire"]
+        .iter()
+        .any(|k| ql.contains(k))
+}
+
+fn is_uk_ireland_area(near: Option<GeoNear>, query: &str) -> bool {
+    if let Some(n) = near {
+        if (49.80..=61.00).contains(&n.lat) && (-10.60..=2.00).contains(&n.lon) {
+            return true;
+        }
+    }
+    is_scotland_area(near, query)
+        || ["united kingdom", "england", "wales", "ireland", "cornwall", "yorkshire"]
+            .iter()
+            .any(|k| query.to_ascii_lowercase().contains(k))
+}
+
+fn is_italy_area(near: Option<GeoNear>, query: &str) -> bool {
+    if let Some(n) = near {
+        if (36.50..=47.15).contains(&n.lat) && (6.60..=18.60).contains(&n.lon) {
+            return true;
+        }
+    }
+    let ql = query.to_ascii_lowercase();
+    ["italia", "italy", "milano", "roma", "venezia", "firenze", "torino", "napoli", "lombardia", "piemonte", "toscana"]
+        .iter()
+        .any(|k| ql.contains(k))
+}
+
+fn has_uk_church_cue(query: &str) -> bool {
+    let ql = format!(" {} ", query.to_ascii_lowercase());
+    [" church ", " kirk ", " abbey ", " chapel ", " cathedral ", " priory ", " parish ", " st ", " saint ", " all saints "]
+        .iter()
+        .any(|k| ql.contains(k))
+}
+
+fn has_megalith_cue(query: &str) -> bool {
+    let ql = format!(" {} ", query.to_ascii_lowercase());
+    [
+        " cairn ", " stone circle ", " standing stone", " menhir", " dolmen ", " tomb ",
+        " chambered ", " broch ", " henge ", " barrow ", " crannog ", " megalith", " stone row ",
+        " cist ", " ring ", " stones ",
+    ]
+    .iter()
+    .any(|k| ql.contains(k))
+}
+
+fn has_italy_church_cue(query: &str) -> bool {
+    let ql = format!(" {} ", query.to_ascii_lowercase());
+    [
+        " chiesa ", " parrocchia ", " santuario ", " cappella ", " basilica ", " duomo ",
+        " oratorio ", " abbazia ", " convento ", " monastero ", " pieve ", " san ", " santa ",
+        " santo ", " madonna ", " maria ",
+    ]
+    .iter()
+    .any(|k| ql.contains(k))
+}
+
 fn strip_country_words(q: &str) -> String {
     const DROP: &[&str] = &[
         "spain", "españa", "espana", "portugal", "italy", "italia", "scotland", "escocia",
@@ -115,12 +180,17 @@ impl SearchProvider for HeritageProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
-        let cleaned = strip_country_words(&strip_search_operators(&q.query));
+        let normalized = crate::query_utils::normalize_place_abbreviations(&strip_search_operators(&q.query));
+        let cleaned = strip_country_words(&normalized);
         if cleaned.is_empty() {
             return Ok(Vec::new());
         }
 
         let want_galego = is_galicia_area(q.near, &cleaned);
+        let want_scot_church = is_scotland_area(q.near, &q.query) && has_uk_church_cue(&cleaned);
+        let want_megalith = is_uk_ireland_area(q.near, &q.query) && has_megalith_cue(&cleaned);
+        let want_beweb = is_italy_area(q.near, &q.query) && has_italy_church_cue(&cleaned);
+
         let c1 = self.client.clone();
         let q1 = cleaned.clone();
         let text_fut = async move { query_commons_text(&c1, &q1, 4).await };
@@ -145,18 +215,62 @@ impl SearchProvider for HeritageProvider {
             }
         };
 
-        let (galego_hits, geo_hits, text_hits) = tokio::join!(galego_fut, geo_fut, text_fut);
+        let c4 = self.client.clone();
+        let q4 = cleaned.clone();
+        let scot_church_fut = async move {
+            if want_scot_church {
+                query_scotlands_churches(&c4, &q4, 4).await
+            } else {
+                Vec::new()
+            }
+        };
+
+        let c5 = self.client.clone();
+        let q5 = cleaned.clone();
+        let megalith_fut = async move {
+            if want_megalith {
+                query_megalithic_portal(&c5, &q5, 4).await
+            } else {
+                Vec::new()
+            }
+        };
+
+        let c6 = self.client.clone();
+        let q6 = cleaned.clone();
+        let beweb_fut = async move {
+            if want_beweb {
+                query_beweb_italy(&c6, &q6, 4).await
+            } else {
+                Vec::new()
+            }
+        };
+
+        let (galego_hits, scot_hits, mega_hits, beweb_hits, geo_hits, text_hits) = tokio::join!(
+            galego_fut,
+            scot_church_fut,
+            megalith_fut,
+            beweb_fut,
+            geo_fut,
+            text_fut
+        );
 
         let mut out = Vec::new();
         let mut seen = HashSet::new();
-        for batch in [galego_hits, geo_hits, text_hits] {
+        for batch in [
+            scot_hits,
+            mega_hits,
+            beweb_hits,
+            galego_hits,
+            geo_hits,
+            text_hits,
+        ] {
             for h in batch {
                 if seen.insert(h.url.clone()) {
                     out.push(h);
                 }
             }
         }
-        out.truncate(q.limit.clamp(3, 8));
+        out.truncate(q.limit.clamp(3, 10));
         Ok(out)
     }
 }
@@ -495,13 +609,318 @@ fn strip_html_tags(s: &str) -> String {
         }
     }
     out.replace("&amp;", "&")
+        .replace("&#038;", "&")
         .replace("&quot;", "\"")
         .replace("&#039;", "'")
+        .replace("&#8217;", "'")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[derive(Deserialize)]
+struct WpSearchItem {
+    title: String,
+    url: String,
+}
+
+async fn query_scotlands_churches(client: &Client, query: &str, limit: usize) -> Vec<RawHit> {
+    let fetch = |q_str: String| {
+        let client = client.clone();
+        async move {
+            let fut = async {
+                let resp = client
+                    .get("https://www.scotlandschurchestrust.org.uk/wp-json/wp/v2/search")
+                    .query(&[("search", q_str.as_str()), ("per_page", &limit.to_string())])
+                    .send()
+                    .await
+                    .ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                let text = resp.text().await.ok()?;
+                Some(parse_scotlands_churches_json(&text, limit))
+            };
+            tokio::time::timeout(Duration::from_millis(1_300), fut)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        }
+    };
+
+    let first = fetch(query.to_string()).await;
+    if !first.is_empty() {
+        return first;
+    }
+    // Strip trailing town / generic words (e.g. "Skelmorlie and Wemyss Bay Church Skelmorlie" -> "Skelmorlie Wemyss Bay")
+    let core: Vec<&str> = query
+        .split_whitespace()
+        .filter(|w| {
+            !matches!(
+                w.to_ascii_lowercase().as_str(),
+                "church" | "parish" | "and" | "of" | "the" | "roman" | "catholic" | "chapel"
+            )
+        })
+        .take(3)
+        .collect();
+    if !core.is_empty() {
+        let q2 = core.join(" ");
+        if q2 != query {
+            return fetch(q2).await;
+        }
+    }
+    Vec::new()
+}
+
+fn parse_scotlands_churches_json(json_str: &str, limit: usize) -> Vec<RawHit> {
+    let Ok(items) = serde_json::from_str::<Vec<WpSearchItem>>(json_str) else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter(|i| i.url.starts_with("http://") || i.url.starts_with("https://"))
+        .take(limit)
+        .map(|i| {
+            let clean_title = strip_html_tags(&i.title);
+            RawHit::simple(
+                i.url,
+                clean_title.clone(),
+                format!("Scotland's Churches Trust directory record: {clean_title}"),
+                None,
+            )
+        })
+        .collect()
+}
+
+async fn query_megalithic_portal(client: &Client, query: &str, limit: usize) -> Vec<RawHit> {
+    let fetch = |q_str: String| {
+        let client = client.clone();
+        async move {
+            let fut = async {
+                let resp = client
+                    .get("https://www.megalithic.co.uk/search.php")
+                    .query(&[("query", q_str.as_str()), ("type", "all")])
+                    .send()
+                    .await
+                    .ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                let html = resp.text().await.ok()?;
+                Some(parse_megalithic_html(&html, limit))
+            };
+            tokio::time::timeout(Duration::from_millis(1_300), fut)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        }
+    };
+
+    // Extract focused proper noun(s) (e.g. "Menhire von Ballinaby" -> "Ballinaby", "Kinnell Stone Circle" -> "Kinnell")
+    let core: Vec<&str> = query
+        .split_whitespace()
+        .filter(|w| {
+            let wl = w.to_ascii_lowercase();
+            wl.len() >= 3
+                && !matches!(
+                    wl.as_str(),
+                    "menhir" | "menhire" | "von" | "the" | "and" | "stone" | "stones" | "circle"
+                        | "standing" | "cairn" | "tomb" | "clyde" | "chambered" | "dolmen"
+                        | "broch" | "henge" | "barrow" | "row" | "castle" | "garden" | "gardens"
+                )
+        })
+        .take(2)
+        .collect();
+    let search_term = if !core.is_empty() {
+        core.join(" ")
+    } else {
+        query.to_string()
+    };
+
+    let first = fetch(search_term.clone()).await;
+    if !first.is_empty() {
+        return first;
+    }
+    if core.len() >= 2 {
+        return fetch(core[0].to_string()).await;
+    }
+    Vec::new()
+}
+
+fn parse_megalithic_html(html: &str, limit: usize) -> Vec<RawHit> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut rest = html;
+    while let Some(pos) = rest.find("card-title") {
+        rest = &rest[pos + 10..];
+        let Some(gt) = rest.find('>') else {
+            break;
+        };
+        rest = &rest[gt + 1..];
+        let Some(end_h6) = rest.find("</h6>") else {
+            break;
+        };
+        let block = &rest[..end_h6];
+        rest = &rest[end_h6 + 5..];
+
+        let Some(href_pos) = block.find("href=\"article.php?sid=") else {
+            continue;
+        };
+        let after_href = &block[href_pos + 6..];
+        let Some(q_end) = after_href.find('"') else {
+            continue;
+        };
+        let rel_url = &after_href[..q_end];
+        let full_url = format!("https://www.megalithic.co.uk/{rel_url}");
+        if !seen.insert(full_url.clone()) {
+            continue;
+        }
+        let clean_text = strip_html_tags(block);
+        if clean_text.len() < 3 {
+            continue;
+        }
+        let title = clean_text
+            .split_once('.')
+            .map(|(t, _)| t.trim())
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&clean_text)
+            .to_string();
+        out.push(RawHit::simple(
+            full_url,
+            title,
+            format!("The Megalithic Portal: {clean_text}"),
+            None,
+        ));
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
+async fn query_beweb_italy(client: &Client, query: &str, limit: usize) -> Vec<RawHit> {
+    let fetch = |q_str: String| {
+        let client = client.clone();
+        async move {
+            let fut = async {
+                let resp = client
+                    .get("https://www.beweb.chiesacattolica.it/UI/page.jsp")
+                    .query(&[
+                        ("action", "ricerca/risultati"),
+                        ("view", "griglia"),
+                        ("locale", "it"),
+                        ("liberadescr", q_str.as_str()),
+                    ])
+                    .send()
+                    .await
+                    .ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                let html = resp.text().await.ok()?;
+                Some(parse_beweb_html(&html, limit))
+            };
+            tokio::time::timeout(Duration::from_millis(1_400), fut)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        }
+    };
+
+    // Strip generic leading "Chiesa di" / "Parrocchia di" so BeWeB matches both Chiesa & Parrocchia
+    let core: Vec<&str> = query
+        .split_whitespace()
+        .filter(|w| {
+            !matches!(
+                w.to_ascii_lowercase().as_str(),
+                "chiesa" | "parrocchia" | "di" | "della" | "delle" | "del" | "dei" | "degli"
+            )
+        })
+        .take(5)
+        .collect();
+    let q_clean = if core.len() >= 2 {
+        core.join(" ")
+    } else {
+        query.to_string()
+    };
+    let first = fetch(q_clean.clone()).await;
+    if !first.is_empty() {
+        return first;
+    }
+    if core.len() >= 3 {
+        return fetch(core[..2].join(" ")).await;
+    }
+    Vec::new()
+}
+
+fn decode_plus_utf8(raw: &str) -> String {
+    let mut bytes = Vec::with_capacity(raw.len());
+    let src = raw.as_bytes();
+    let mut i = 0;
+    while i < src.len() {
+        if src[i] == b'+' {
+            bytes.push(b' ');
+            i += 1;
+        } else if src[i] == b'%' && i + 2 < src.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&src[i + 1..i + 3]) {
+                if let Ok(b) = u8::from_str_radix(hex_str, 16) {
+                    bytes.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+            bytes.push(src[i]);
+            i += 1;
+        } else {
+            bytes.push(src[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&bytes)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse_beweb_html(html: &str, limit: usize) -> Vec<RawHit> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut rest = html;
+    const NEEDLE: &str = "https://www.beweb.chiesacattolica.it/edificidiculto/edificio/";
+    while let Some(pos) = rest.find(NEEDLE) {
+        let after = &rest[pos..];
+        let end = after
+            .find(|c: char| matches!(c, '"' | '\'' | '#' | '<' | ' '))
+            .unwrap_or(after.len());
+        let clean_url = after[..end].to_string();
+        // Capture nearby card text (contains diocese/municipality like "San Giuliano Milanese")
+        let card_slice = &after[end..after.len().min(end + 600)];
+        let card_text: String = strip_html_tags(card_slice).chars().take(220).collect();
+        rest = &after[end..];
+        if !seen.insert(clean_url.clone()) {
+            continue;
+        }
+        let slug = clean_url.rsplit('/').next().unwrap_or("");
+        let title = decode_plus_utf8(slug);
+        if title.len() < 4 {
+            continue;
+        }
+        let snippet = if card_text.len() >= 12 {
+            format!("BeWeB (Chiesa Cattolica Italiana) — {title} | {card_text}")
+        } else {
+            format!("BeWeB (Chiesa Cattolica Italiana) — {title}")
+        };
+        out.push(RawHit::simple(clean_url, title, snippet, None));
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -535,5 +954,28 @@ mod tests {
         let hits = parse_wp_rss(rss, 5);
         assert_eq!(hits.len(), 1);
         assert!(hits[0].snippet.contains("Baamonde, Begonte"));
+    }
+
+    #[test]
+    fn parses_scotlands_churches_megalithic_and_beweb_registries() {
+        let wp_json = r#"[{"id":2185,"title":"Skelmorlie &#038; Wemyss Bay Church","url":"https://www.scotlandschurchestrust.org.uk/church/skelmorlie-wemyss-bay-church/"}]"#;
+        let sc = parse_scotlands_churches_json(wp_json, 4);
+        assert_eq!(sc.len(), 1);
+        assert_eq!(sc[0].title, "Skelmorlie & Wemyss Bay Church");
+
+        let mega_html = r#"<h6 class="card-title mb-1"><a href="article.php?sid=429"><mark>Ballinaby</mark></a>. Stone Row / Alignment in Isle of Islay</h6>"#;
+        let mg = parse_megalithic_html(mega_html, 4);
+        assert_eq!(mg.len(), 1);
+        assert_eq!(mg[0].url, "https://www.megalithic.co.uk/article.php?sid=429");
+        assert_eq!(mg[0].title, "Ballinaby");
+
+        let beweb_html = r#"<a href="https://www.beweb.chiesacattolica.it/edificidiculto/edificio/15082/Chiesa+di+Santa+Maria+Ausiliatrice#action=ricerca">"#;
+        let bw = parse_beweb_html(beweb_html, 4);
+        assert_eq!(bw.len(), 1);
+        assert_eq!(
+            bw[0].url,
+            "https://www.beweb.chiesacattolica.it/edificidiculto/edificio/15082/Chiesa+di+Santa+Maria+Ausiliatrice"
+        );
+        assert_eq!(bw[0].title, "Chiesa di Santa Maria Ausiliatrice");
     }
 }

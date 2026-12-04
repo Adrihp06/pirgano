@@ -96,7 +96,7 @@ impl SearchProvider for WikidataProvider {
         )
         .await
         .is_ok();
-        let cleaned = strip_trailing_country(&q.query);
+        let cleaned = strip_trailing_country(&crate::query_utils::normalize_place_abbreviations(&q.query));
         if cleaned.is_empty() {
             return Ok(Vec::new());
         }

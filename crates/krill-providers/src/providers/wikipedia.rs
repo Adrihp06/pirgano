@@ -105,14 +105,35 @@ impl SearchProvider for WikipediaProvider {
 
         let mut text_hits = text_res;
 
-        // Cross-language Wikipedia fallback: if the primary Wikipedia language returned 0 hits
-        // (or a foreign language preposition like "von"/"sur" is in the query, e.g.
-        // "Clyde Tomb von Crarae Garden" which only exists on de.wikipedia), search sibling Wikipedias!
+        // Cross-language Wikipedia fallback: if the primary Wikipedia language returned 0 hits,
+        // a foreign preposition ("von"/"sur") is in the query (e.g. "Clyde Tomb von Crarae Garden"
+        // -> `de.wikipedia`), OR `near` falls in a bilingual region (Catalonia `ca`, Galicia `gl`,
+        // South Tyrol `de`), search those sibling Wikipedias in text mode too!
         let is_places = matches!(q.category, krill_core::SearchCategory::Places);
-        if is_places && (text_hits.is_empty() || hinted_lang.is_some_and(|hl| hl != lang)) {
+        let regional_lang = q.near.and_then(|n| {
+            if (40.5..=42.9).contains(&n.lat) && (0.1..=3.4).contains(&n.lon) {
+                Some("ca")
+            } else if (41.75..=43.85).contains(&n.lat) && (-9.4..=-6.7).contains(&n.lon) {
+                Some("gl")
+            } else if (46.2..=47.15).contains(&n.lat) && (10.3..=12.6).contains(&n.lon) {
+                Some("de")
+            } else {
+                None
+            }
+        });
+        if is_places
+            && (text_hits.is_empty()
+                || hinted_lang.is_some_and(|hl| hl != lang)
+                || regional_lang.is_some_and(|rl| rl != lang))
+        {
             let mut extra_langs: Vec<&str> = Vec::new();
+            if let Some(rl) = regional_lang {
+                if rl != lang {
+                    extra_langs.push(rl);
+                }
+            }
             if let Some(hl) = hinted_lang {
-                if hl != lang {
+                if hl != lang && !extra_langs.contains(&hl) {
                     extra_langs.push(hl);
                 }
             }

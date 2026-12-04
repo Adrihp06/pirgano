@@ -1171,9 +1171,9 @@ const GENERIC_PLACE_TOKENS: &[&str] = &[
     "ansitz", "castello", "castillo", "castle", "convent", "convento", "faro", "lighthouse",
     "antic", "antiguo", "antigua", "roman", "catholic", "parish", "baptist", "methodist",
     "presbyterian", "episcopal", "lutheran", "evangelical", "orthodox", "catolica", "cattolica",
-    "cave", "cueva", "gruta", "grotta", "grotte", "tomb", "cairn", "dolmen", "menhir", "chapel",
-    "capella", "capilla", "ermita", "ermida", "bandstand", "onsen", "amphitheatre", "anfiteatro",
-    "chalet",
+    "cave", "cueva", "gruta", "grotta", "grotte", "tomb", "cairn", "dolmen", "menhir", "menhire",
+    "chapel", "capella", "capilla", "ermita", "ermida", "bandstand", "onsen", "amphitheatre",
+    "anfiteatro", "chalet",
 ];
 
 fn build_query_profile(queries: &[String], category: krill_core::SearchCategory) -> QueryProfile {
@@ -1254,7 +1254,7 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
         }) {
             query_is_cjk = true;
         }
-        let stripped = strip_search_operators(q);
+        let stripped = crate::query_utils::normalize_place_abbreviations(&strip_search_operators(q));
         for tok in fold_basic(&stripped).split(|c: char| !c.is_alphanumeric()) {
             let is_non_latin = tok.chars().any(|c| c as u32 > 0x024F);
             let min_len = if is_non_latin { 2 } else { 3 };
@@ -1264,9 +1264,10 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
             if matches!(
                 tok,
                 "del" | "las" | "los" | "una" | "uno" | "con" | "por" | "para" | "the" | "and"
-                    | "for" | "della" | "delle" | "degli" | "dei" | "espana" | "spain" | "italia"
-                    | "italy" | "portugal" | "scotland" | "escocia" | "japan" | "japon" | "united"
-                    | "kingdom" | "france" | "francia" | "germany" | "alemania"
+                    | "for" | "von" | "bei" | "sur" | "della" | "delle" | "degli" | "dei"
+                    | "espana" | "spain" | "italia" | "italy" | "portugal" | "scotland"
+                    | "escocia" | "japan" | "japon" | "united" | "kingdom" | "france"
+                    | "francia" | "germany" | "alemania"
             ) {
                 continue;
             }
@@ -1546,10 +1547,23 @@ fn compute_entity_match(
                 .filter(|t| !GENERIC_PLACE_TOKENS.contains(t))
                 .is_some_and(|t| matches_term(t, true));
 
+        let loc_in_title_or_body = profile
+            .locality_term
+            .as_deref()
+            .is_some_and(|l| title_f.contains(l) || body_f.contains(l));
+        let close_verified = hit
+            .place
+            .as_ref()
+            .and_then(|p| p.distance_km)
+            .is_some_and(|d| d <= 0.40);
+
         if !lead_anywhere {
             missed_lead_anchor = true;
-        } else if ultra_close_verified && lead_in_title {
-            // Physically verified <= 150m + exact leading entity match in title!
+        } else if (ultra_close_verified || (close_verified && loc_in_title_or_body))
+            && lead_in_title
+        {
+            // Physically verified <= 150m (or <= 400m with matching locality, e.g. beaches/parks)
+            // + exact leading entity match in title!
             score = score.max(0.92);
         }
     }

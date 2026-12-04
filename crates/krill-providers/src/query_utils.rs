@@ -29,10 +29,67 @@ struct RankedTerm {
     pos: usize,
 }
 
-/// Remove conversational filler words while keeping domain terms and proper nouns intact.
-pub fn clean_query(query: &str) -> String {
+/// Normalize place-catalogue abbreviations and punctuation quirks before sending queries to
+/// Wikipedia/Wikidata/Heritage providers or computing entity_match:
+/// - Glued saint abbreviations: `S.sebastiano` -> `San Sebastiano`, `S.Maria` -> `Santa Maria`,
+///   `Sta.Catalina` -> `Santa Catalina`, `St.Joachim` -> `St Joachim`.
+/// - Dot-separated redundant town prefixes: `Sant Esteve de Palautordera. Circ Cric.` -> keeps clean words.
+pub fn normalize_place_abbreviations(query: &str) -> String {
+    const FEM_SAINTS: &[&str] = &[
+        "maria", "lucia", "chiara", "teresa", "rita", "anna", "ana", "caterina", "catalina",
+        "sofia", "barbara", "elena", "agnese", "ines", "inés", "clara", "rosa", "marta",
+        "margarita", "margherita", "cecilia", "eulalia", "cristina", "isabel", "elisabetta",
+        "madalena", "maddalena", "justa", "rufina", "croce", "cruz", "fe", "fede",
+    ];
     let mut out = Vec::new();
     for raw in query.split_whitespace() {
+        let trimmed = raw.trim_end_matches('.');
+        let lc = raw.to_ascii_lowercase();
+        if let Some(rest) = lc.strip_prefix("s.").filter(|r| r.len() >= 3) {
+            let orig_rest = &raw[2..].trim_end_matches('.');
+            let prefix = if FEM_SAINTS.iter().any(|f| rest.starts_with(f)) {
+                "Santa"
+            } else {
+                "San"
+            };
+            out.push(prefix.to_string());
+            out.push(orig_rest.to_string());
+            continue;
+        }
+        if let Some(rest) = lc.strip_prefix("sta.").filter(|r| r.len() >= 3) {
+            let orig_rest = &raw[4..].trim_end_matches('.');
+            let _ = rest;
+            out.push("Santa".to_string());
+            out.push(orig_rest.to_string());
+            continue;
+        }
+        if lc == "sta." || lc == "sta" {
+            out.push("Santa".to_string());
+            continue;
+        }
+        if let Some(rest) = lc.strip_prefix("st.").filter(|r| r.len() >= 3) {
+            let orig_rest = &raw[3..].trim_end_matches('.');
+            let _ = rest;
+            out.push("St".to_string());
+            out.push(orig_rest.to_string());
+            continue;
+        }
+        if !trimmed.is_empty() {
+            out.push(trimmed.to_string());
+        }
+    }
+    if out.is_empty() {
+        query.trim().to_string()
+    } else {
+        out.join(" ")
+    }
+}
+
+/// Remove conversational filler words while keeping domain terms and proper nouns intact.
+pub fn clean_query(query: &str) -> String {
+    let norm = normalize_place_abbreviations(query);
+    let mut out = Vec::new();
+    for raw in norm.split_whitespace() {
         let tok = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_' && c != '.');
         if tok.len() < 2 {
             continue;
