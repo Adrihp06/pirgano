@@ -290,7 +290,9 @@ impl GeminiSearchConfig {
 impl Default for GeminiSearchConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            // Opt-in diagnostic oracle only (`KRILL_ENABLE_GEMINI_ORACLE=1` or config `enabled = true`)
+            // so Krill stays 100% independent/sovereign by default.
+            enabled: false,
             api_key: None,
             model: "gemini-3.5-flash-lite".to_string(),
             daily_limit: 450,
@@ -713,7 +715,17 @@ impl KrillConfig {
         }
 
         // Optional Google Gemini API key for Grounding with Google Search (`GEMINI_API_KEY` or
-        // `~/.config/krill/secrets/gemini.key`). Stays inactive when no key is configured.
+        // `~/.config/krill/secrets/gemini.key`). Stays disabled by default unless explicitly
+        // enabled via `KRILL_ENABLE_GEMINI_ORACLE=1` or `[providers.gemini_search] enabled = true`.
+        if matches!(
+            std::env::var("KRILL_ENABLE_GEMINI_ORACLE")
+                .ok()
+                .as_deref()
+                .map(str::trim),
+            Some("1" | "true" | "TRUE" | "yes")
+        ) {
+            cfg.providers.gemini_search.enabled = true;
+        }
         if let Some(gem_key) = std::env::var("GEMINI_API_KEY")
             .ok()
             .or_else(|| std::env::var("KRILL_GEMINI_API_KEY").ok())
