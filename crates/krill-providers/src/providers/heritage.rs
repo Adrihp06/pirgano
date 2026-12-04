@@ -107,6 +107,95 @@ fn is_uk_ireland_area(near: Option<GeoNear>, query: &str) -> bool {
             .any(|k| query.to_ascii_lowercase().contains(k))
 }
 
+fn is_catalonia_area(near: Option<GeoNear>, query: &str) -> bool {
+    if let Some(n) = near {
+        if (40.50..=42.90).contains(&n.lat) && (0.10..=3.40).contains(&n.lon) {
+            return true;
+        }
+    }
+    let ql = query.to_ascii_lowercase();
+    [
+        "catalunya", "cataluña", "cataluna", "barcelona", "girona", "tarragona", "lleida",
+        "berguedà", "bergueda", "ripoll", "puig-reig", "sant hilari", "selva", "osona", "empordà",
+        "emporda", "vallès", "valles", "bages", "garrotxa",
+    ]
+    .iter()
+    .any(|k| ql.contains(k))
+}
+
+fn is_basque_area(near: Option<GeoNear>, query: &str) -> bool {
+    if let Some(n) = near {
+        if (42.45..=43.50).contains(&n.lat) && (-3.50..=-1.70).contains(&n.lon) {
+            return true;
+        }
+    }
+    let ql = query.to_ascii_lowercase();
+    [
+        "euskadi", "euskal", "bilbao", "donostia", "san sebastián", "san sebastian", "vitoria",
+        "gasteiz", "gipuzkoa", "bizkaia", "araba", "soraluze", "eibar", "durango", "gernika",
+        "batzoki",
+    ]
+    .iter()
+    .any(|k| ql.contains(k))
+}
+
+fn is_portugal_area(near: Option<GeoNear>, query: &str) -> bool {
+    if let Some(n) = near {
+        let mainland = (36.80..=42.15).contains(&n.lat) && (-9.60..=-6.10).contains(&n.lon);
+        let madeira = (32.30..=33.20).contains(&n.lat) && (-17.40..=-16.20).contains(&n.lon);
+        let azores = (36.80..=39.80).contains(&n.lat) && (-31.50..=-24.90).contains(&n.lon);
+        if mainland || madeira || azores {
+            return true;
+        }
+    }
+    let ql = query.to_ascii_lowercase();
+    [
+        "portugal", "lisboa", "lisbon", "porto", "coimbra", "braga", "faro", "évora", "evora",
+        "sintra", "oeiras", "gaia", "ponta delgada", "açores", "azores", "madeira", "funchal",
+    ]
+    .iter()
+    .any(|k| ql.contains(k))
+}
+
+fn is_iberia_area(near: Option<GeoNear>, query: &str) -> bool {
+    if let Some(n) = near {
+        if (35.80..=43.85).contains(&n.lat) && (-9.60..=4.40).contains(&n.lon) {
+            return true;
+        }
+    }
+    is_portugal_area(near, query)
+        || is_catalonia_area(near, query)
+        || is_galicia_area(near, query)
+        || is_basque_area(near, query)
+        || ["españa", "espana", "spain", "madrid", "segovia", "valencia", "sevilla", "granada", "burgos", "valladolid"]
+            .iter()
+            .any(|k| query.to_ascii_lowercase().contains(k))
+}
+
+fn has_catalan_heritage_cue(query: &str) -> bool {
+    let ql = format!(" {} ", query.to_lowercase());
+    [
+        " església ", " esglesia ", " iglesia ", " ermita ", " capella ", " capilla ",
+        " castell ", " castillo ", " torre ", " pont ", " puente ", " monestir ", " monasterio ",
+        " sant ", " santa ", " portada ", " romànic", " romanic", " parròquia ", " parroquia ",
+        " convent ", " casa ", " masia ", " muralla ", " palau ",
+    ]
+    .iter()
+    .any(|k| ql.contains(k))
+}
+
+fn has_iberian_arch_cue(query: &str) -> bool {
+    let ql = format!(" {} ", query.to_lowercase());
+    [
+        " iglesia ", " igreja ", " església ", " parroquia ", " edificio ", " casa ", " palacio ",
+        " pabellón ", " pabellon ", " mercado ", " teatro ", " cine ", " colegio ", " facultad ",
+        " estación ", " estacion ", " museo ", " museu ", " hospital ", " iglesia de los ",
+        " misioneros ", " fundación ", " fundacion ", " cooperativa ", " viviendas ", " conjunto ",
+    ]
+    .iter()
+    .any(|k| ql.contains(k))
+}
+
 fn is_italy_area(near: Option<GeoNear>, query: &str) -> bool {
     if let Some(n) = near {
         if (36.50..=47.15).contains(&n.lat) && (6.60..=18.60).contains(&n.lon) {
@@ -180,7 +269,8 @@ impl SearchProvider for HeritageProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
-        let normalized = crate::query_utils::normalize_place_abbreviations(&strip_search_operators(&q.query));
+        let normalized =
+            crate::query_utils::normalize_catalogue_place_query(&strip_search_operators(&q.query));
         let cleaned = strip_country_words(&normalized);
         if cleaned.is_empty() {
             return Ok(Vec::new());
@@ -190,6 +280,11 @@ impl SearchProvider for HeritageProvider {
         let want_scot_church = is_scotland_area(q.near, &q.query) && has_uk_church_cue(&cleaned);
         let want_megalith = is_uk_ireland_area(q.near, &q.query) && has_megalith_cue(&cleaned);
         let want_beweb = is_italy_area(q.near, &q.query) && has_italy_church_cue(&cleaned);
+        let want_cat_med = is_catalonia_area(q.near, &q.query) && has_catalan_heritage_cue(&cleaned);
+        let want_encic_cat = is_catalonia_area(q.near, &q.query);
+        let want_docomomo = is_iberia_area(q.near, &q.query) && has_iberian_arch_cue(&cleaned);
+        let want_portugal = is_portugal_area(q.near, &q.query);
+        let want_basque = is_basque_area(q.near, &q.query);
 
         let c1 = self.client.clone();
         let q1 = cleaned.clone();
@@ -245,11 +340,78 @@ impl SearchProvider for HeritageProvider {
             }
         };
 
-        let (galego_hits, scot_hits, mega_hits, beweb_hits, geo_hits, text_hits) = tokio::join!(
+        let c7 = self.client.clone();
+        let q7 = cleaned.clone();
+        let cat_med_fut = async move {
+            if want_cat_med {
+                query_catalunya_medieval(&c7, &q7, 4).await
+            } else {
+                Vec::new()
+            }
+        };
+
+        let c8 = self.client.clone();
+        let q8 = cleaned.clone();
+        let encic_cat_fut = async move {
+            if want_encic_cat {
+                query_enciclopedia_cat(&c8, &q8, 4).await
+            } else {
+                Vec::new()
+            }
+        };
+
+        let c9 = self.client.clone();
+        let q9 = cleaned.clone();
+        let docomomo_fut = async move {
+            if want_docomomo {
+                query_docomomo_iberico(&c9, &q9, 4).await
+            } else {
+                Vec::new()
+            }
+        };
+
+        let c10 = self.client.clone();
+        let q10 = cleaned.clone();
+        let portugal_fut = async move {
+            if want_portugal {
+                query_allaboutportugal(&c10, &q10, 4).await
+            } else {
+                Vec::new()
+            }
+        };
+
+        let c11 = self.client.clone();
+        let q11 = cleaned.clone();
+        let basque_fut = async move {
+            if want_basque {
+                query_sorapedia_eus(&c11, &q11, 4).await
+            } else {
+                Vec::new()
+            }
+        };
+
+        let (
+            galego_hits,
+            scot_hits,
+            mega_hits,
+            beweb_hits,
+            cat_med_hits,
+            encic_cat_hits,
+            docomomo_hits,
+            portugal_hits,
+            basque_hits,
+            geo_hits,
+            text_hits,
+        ) = tokio::join!(
             galego_fut,
             scot_church_fut,
             megalith_fut,
             beweb_fut,
+            cat_med_fut,
+            encic_cat_fut,
+            docomomo_fut,
+            portugal_fut,
+            basque_fut,
             geo_fut,
             text_fut
         );
@@ -260,6 +422,11 @@ impl SearchProvider for HeritageProvider {
             scot_hits,
             mega_hits,
             beweb_hits,
+            cat_med_hits,
+            encic_cat_hits,
+            docomomo_hits,
+            portugal_hits,
+            basque_hits,
             galego_hits,
             geo_hits,
             text_hits,
@@ -270,7 +437,7 @@ impl SearchProvider for HeritageProvider {
                 }
             }
         }
-        out.truncate(q.limit.clamp(3, 10));
+        out.truncate(q.limit.clamp(3, 12));
         Ok(out)
     }
 }
@@ -297,6 +464,14 @@ async fn query_commons_text(client: &Client, query: &str, limit: usize) -> Vec<R
     let first = query_commons_text_once(client, query, limit).await;
     if !first.is_empty() {
         return first;
+    }
+    // Fallback 0: descriptive architectural sub-part -> parent monument
+    // (e.g. "Portada Romànica Dins l'Església de Sant Hilari" -> "Església de Sant Hilari")
+    if let Some(parent) = crate::query_utils::extract_parent_monument_query(query) {
+        let res = query_commons_text_once(client, &parent, limit).await;
+        if !res.is_empty() {
+            return res;
+        }
     }
     // Fallback 1: strip comma-separated multi-word parish tail
     // (e.g. "Jardim Antero de Figueiredo Aldoar, Foz do Douro e Nevogilde" -> "Jardim Antero de Figueiredo")
@@ -923,6 +1098,528 @@ fn parse_beweb_html(html: &str, limit: usize) -> Vec<RawHit> {
     out
 }
 
+fn extract_core_heritage_terms(query: &str, max_terms: usize) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "de", "del", "de la", "da", "do", "dos", "das", "di", "la", "el", "los", "las", "les",
+        "els", "dels", "en", "a", "al", "y", "e", "i", "o", "dins", "d'en", "l'església",
+        "l'esglesia", "església", "esglesia", "iglesia", "igreja", "igrexa", "ermita", "ermida",
+        "capella", "capilla", "capela", "parròquia", "parroquia", "santa", "sant", "san", "santo",
+        "maria", "portada", "romànica", "romanica", "castell", "castillo", "castelo", "torre",
+        "pont", "puente", "ponte", "casa", "palau", "palacio", "escadas", "escadaria", "rua",
+        "calle", "carrer", "plaza", "plaça", "praça", "praza", "playa", "praia", "platja",
+        "jardim", "jardin", "jardín", "parque", "parc", "museo", "museu",
+    ];
+    let norm = crate::query_utils::extract_parent_monument_query(query)
+        .unwrap_or_else(|| query.to_string());
+    norm.split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && c != '-'))
+        .filter(|w| w.chars().count() >= 3)
+        .filter(|w| !STOP.contains(&w.to_lowercase().as_str()))
+        .take(max_terms)
+        .map(ToString::to_string)
+        .collect()
+}
+
+async fn query_catalunya_medieval(client: &Client, query: &str, limit: usize) -> Vec<RawHit> {
+    let fetch = |q_str: String| {
+        let client = client.clone();
+        async move {
+            let fut = async {
+                let resp = client
+                    .get("https://www.catalunyamedieval.es/")
+                    .query(&[("s", q_str.as_str())])
+                    .send()
+                    .await
+                    .ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                let html = resp.text().await.ok()?;
+                Some(parse_catalunya_medieval_html(&html, limit))
+            };
+            tokio::time::timeout(Duration::from_millis(1_500), fut)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        }
+    };
+
+    let core = extract_core_heritage_terms(query, 3);
+    let q1 = if !core.is_empty() {
+        core[..core.len().min(2)].join(" ")
+    } else {
+        query.to_string()
+    };
+    let first = fetch(q1.clone()).await;
+    if !first.is_empty() {
+        return first;
+    }
+    if core.len() >= 2 {
+        return fetch(core[0].clone()).await;
+    }
+    Vec::new()
+}
+
+fn parse_catalunya_medieval_html(html: &str, limit: usize) -> Vec<RawHit> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut rest = html;
+    while let Some(pos) = rest.find("class=\"cm-content-li\"") {
+        rest = &rest[pos + 21..];
+        let block_end = rest.find("</li>").unwrap_or(rest.len().min(2_500));
+        let block = &rest[..block_end];
+        rest = &rest[block_end..];
+
+        let Some(t_pos) = block.find("class=\"cm-post-title\"") else {
+            continue;
+        };
+        let t_slice = &block[t_pos..];
+        let Some(h_pos) = t_slice.find("href=\"") else {
+            continue;
+        };
+        let after_href = &t_slice[h_pos + 6..];
+        let Some(h_end) = after_href.find('"') else {
+            continue;
+        };
+        let url = after_href[..h_end].to_string();
+        if !url.starts_with("https://www.catalunyamedieval.es/") || !seen.insert(url.clone()) {
+            continue;
+        }
+        let after_gt = match after_href[h_end..].find('>') {
+            Some(g) => &after_href[h_end + g + 1..],
+            None => continue,
+        };
+        let title_raw = after_gt.split("</a>").next().unwrap_or("");
+        let title = strip_html_tags(title_raw);
+        if title.len() < 3 {
+            continue;
+        }
+        let mut snippet_parts = Vec::new();
+        if let Some(o_pos) = block.find("class=\"cm-post-other-names\"") {
+            let o_raw = block[o_pos..].split("</p>").next().unwrap_or("");
+            let o_clean = strip_html_tags(o_raw);
+            if !o_clean.is_empty() {
+                snippet_parts.push(o_clean);
+            }
+        }
+        if let Some(e_pos) = block.find("class=\"cm-post-excerpt\"") {
+            let e_raw = block[e_pos..].split("</p>").next().unwrap_or("");
+            let e_clean = strip_html_tags(e_raw);
+            if !e_clean.is_empty() {
+                snippet_parts.push(e_clean);
+            }
+        }
+        let mut images = Vec::new();
+        if let Some(img_pos) = block.find("class=\"cm-content-img\"") {
+            if let Some(src_pos) = block[img_pos..].find("src=\"https://") {
+                let s_after = &block[img_pos + src_pos + 5..];
+                if let Some(s_end) = s_after.find('"') {
+                    images.push(s_after[..s_end].to_string());
+                }
+            }
+        }
+        let snippet = if snippet_parts.is_empty() {
+            format!("Catalunya Medieval: {title}")
+        } else {
+            format!(
+                "Catalunya Medieval: {}",
+                snippet_parts.join(" | ").chars().take(340).collect::<String>()
+            )
+        };
+        out.push(RawHit {
+            url,
+            title,
+            snippet,
+            published_at: None,
+            place: (!images.is_empty()).then_some(PlaceMetadata {
+                images,
+                ..PlaceMetadata::default()
+            }),
+        });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
+async fn query_enciclopedia_cat(client: &Client, query: &str, limit: usize) -> Vec<RawHit> {
+    let fetch = |q_str: String| {
+        let client = client.clone();
+        async move {
+            let fut = async {
+                let resp = client
+                    .get("https://www.enciclopedia.cat/cerca/gec")
+                    .query(&[("search_api_fulltext", q_str.as_str())])
+                    .send()
+                    .await
+                    .ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                let html = resp.text().await.ok()?;
+                Some(parse_enciclopedia_cat_html(&html, limit))
+            };
+            tokio::time::timeout(Duration::from_millis(1_500), fut)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        }
+    };
+
+    let localized = crate::query_utils::localize_place_query_for_lang(query, "ca");
+    let core = extract_core_heritage_terms(&localized, 3);
+    let q1 = if !core.is_empty() {
+        core[..core.len().min(2)].join(" ")
+    } else {
+        localized
+    };
+    let first = fetch(q1).await;
+    if !first.is_empty() {
+        return first;
+    }
+    if core.len() >= 2 {
+        return fetch(core[0].clone()).await;
+    }
+    Vec::new()
+}
+
+fn parse_enciclopedia_cat_html(html: &str, limit: usize) -> Vec<RawHit> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut rest = html;
+    while let Some(pos) = rest.find("class=\"views-row\"") {
+        rest = &rest[pos + 17..];
+        let next_row = rest.find("class=\"views-row\"").unwrap_or(rest.len().min(3_000));
+        let block = &rest[..next_row];
+
+        let Some(h2_pos) = block.find("<h2>") else {
+            continue;
+        };
+        let h2_block = block[h2_pos..].split("</h2>").next().unwrap_or("");
+        let Some(href_pos) = h2_block.find("href=\"/") else {
+            continue;
+        };
+        let after_href = &h2_block[href_pos + 6..];
+        let Some(h_end) = after_href.find('"') else {
+            continue;
+        };
+        let rel = &after_href[..h_end];
+        if !(rel.starts_with("/catalunya-romanica/")
+            || rel.starts_with("/gran-enciclopedia-catalana/")
+            || rel.starts_with("/ec-gec/")
+            || rel.starts_with("/art-gotic-catalunya/"))
+        {
+            continue;
+        }
+        let full_url = format!("https://www.enciclopedia.cat{rel}");
+        if !seen.insert(full_url.clone()) {
+            continue;
+        }
+        let title = strip_html_tags(h2_block);
+        if title.len() < 3 {
+            continue;
+        }
+        let body_txt = block
+            .find("views-field-body")
+            .map(|p| {
+                let slice = &block[p..block.len().min(p + 900)];
+                let inner = slice.find('>').map(|g| &slice[g + 1..]).unwrap_or(slice);
+                strip_html_tags(inner).chars().take(280).collect::<String>()
+            })
+            .unwrap_or_default();
+        let source_tag = if rel.starts_with("/catalunya-romanica/") {
+            "Catalunya Romànica (enciclopedia.cat)"
+        } else {
+            "Gran Enciclopèdia Catalana (enciclopedia.cat)"
+        };
+        let snippet = if body_txt.len() >= 12 {
+            format!("{source_tag}: {body_txt}")
+        } else {
+            format!("{source_tag}: {title}")
+        };
+        out.push(RawHit::simple(full_url, title, snippet, None));
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
+#[derive(Deserialize)]
+struct DocomomoRendered {
+    #[serde(default)]
+    rendered: String,
+}
+
+#[derive(Deserialize)]
+struct DocomomoItem {
+    link: String,
+    title: DocomomoRendered,
+    #[serde(default)]
+    excerpt: Option<DocomomoRendered>,
+}
+
+async fn query_docomomo_iberico(client: &Client, query: &str, limit: usize) -> Vec<RawHit> {
+    let fetch = |q_str: String| {
+        let client = client.clone();
+        async move {
+            let fut = async {
+                let resp = client
+                    .get("https://docomomoiberico.com/wp-json/wp/v2/edificios")
+                    .query(&[
+                        ("search", q_str.as_str()),
+                        ("per_page", &limit.to_string()),
+                        ("_fields", "title,link,excerpt"),
+                    ])
+                    .send()
+                    .await
+                    .ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                let text = resp.text().await.ok()?;
+                Some(parse_docomomo_json(&text, limit))
+            };
+            tokio::time::timeout(Duration::from_millis(2_600), fut)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        }
+    };
+
+    // WordPress search is strict AND across all words: use core distinctive words first so
+    // "Iglesia de los Misioneros Claretianos Segovia" immediately matches
+    // "Iglesia de los Padres Misioneros Claretianos".
+    let core = extract_core_heritage_terms(query, 3);
+    let q1 = if core.len() >= 2 {
+        core[..2].join(" ")
+    } else if !core.is_empty() {
+        core[0].clone()
+    } else {
+        query.to_string()
+    };
+    let first = fetch(q1).await;
+    if !first.is_empty() {
+        return first;
+    }
+    if core.len() >= 2 {
+        return fetch(core[0].clone()).await;
+    }
+    Vec::new()
+}
+
+fn parse_docomomo_json(json_str: &str, limit: usize) -> Vec<RawHit> {
+    let Ok(items) = serde_json::from_str::<Vec<DocomomoItem>>(json_str) else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter(|i| i.link.starts_with("http://") || i.link.starts_with("https://"))
+        .take(limit)
+        .map(|i| {
+            let title = strip_html_tags(&i.title.rendered);
+            let excerpt = i
+                .excerpt
+                .as_ref()
+                .map(|e| strip_html_tags(&e.rendered))
+                .unwrap_or_default();
+            let snippet = if excerpt.len() >= 12 {
+                format!(
+                    "Fundación Docomomo Ibérico: {}",
+                    excerpt.chars().take(300).collect::<String>()
+                )
+            } else {
+                format!("Fundación Docomomo Ibérico (arquitectura moderna ibérica): {title}")
+            };
+            RawHit::simple(i.link, title, snippet, None)
+        })
+        .collect()
+}
+
+async fn query_allaboutportugal(client: &Client, query: &str, limit: usize) -> Vec<RawHit> {
+    let fetch = |q_str: String| {
+        let client = client.clone();
+        async move {
+            let fut = async {
+                let resp = client
+                    .get("https://www.allaboutportugal.pt/pt/explore/")
+                    .query(&[("q", q_str.as_str())])
+                    .send()
+                    .await
+                    .ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                let html = resp.text().await.ok()?;
+                Some(parse_allaboutportugal_html(&html, limit))
+            };
+            tokio::time::timeout(Duration::from_millis(1_400), fut)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        }
+    };
+
+    // Strip comma-separated parish tails & localize into Portuguese
+    let base = query
+        .split_once(',')
+        .map(|(b, _)| b.trim())
+        .unwrap_or(query);
+    let pt_q = crate::query_utils::localize_place_query_for_lang(base, "pt");
+    let first = fetch(pt_q.clone()).await;
+    if !first.is_empty() {
+        return first;
+    }
+    let words: Vec<&str> = pt_q.split_whitespace().collect();
+    if words.len() >= 4 {
+        let shorter = words[..words.len() - 1].join(" ");
+        return fetch(shorter).await;
+    }
+    Vec::new()
+}
+
+fn parse_allaboutportugal_html(html: &str, limit: usize) -> Vec<RawHit> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut rest = html;
+    while let Some(pos) = rest.find("class=\"item\"") {
+        rest = &rest[pos + 12..];
+        let next_item = rest.find("class=\"item\"").unwrap_or(rest.len().min(1_800));
+        let block = &rest[..next_item];
+
+        let Some(h3_pos) = block.find("<h3>") else {
+            continue;
+        };
+        let h3_block = block[h3_pos..].split("</h3>").next().unwrap_or("");
+        let Some(href_pos) = h3_block.find("href=\"/pt/") else {
+            continue;
+        };
+        let after_href = &h3_block[href_pos + 6..];
+        let Some(h_end) = after_href.find('"') else {
+            continue;
+        };
+        let rel = &after_href[..h_end];
+        if rel.starts_with("/pt/explore") {
+            continue;
+        }
+        let full_url = format!("https://www.allaboutportugal.pt{rel}");
+        if !seen.insert(full_url.clone()) {
+            continue;
+        }
+        let title = strip_html_tags(h3_block);
+        if title.len() < 3 {
+            continue;
+        }
+        let city = rel
+            .trim_start_matches("/pt/")
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .replace('-', " ");
+        let cats = block
+            .find("poi-supercategories")
+            .map(|p| {
+                let ul = block[p..].split("</ul>").next().unwrap_or("");
+                strip_html_tags(ul)
+            })
+            .unwrap_or_default();
+        let snippet = format!(
+            "All About Portugal ({city}) — {title}{}",
+            if cats.is_empty() {
+                String::new()
+            } else {
+                format!(" | {cats}")
+            }
+        );
+        out.push(RawHit::simple(full_url, title, snippet, None));
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
+async fn query_sorapedia_eus(client: &Client, query: &str, limit: usize) -> Vec<RawHit> {
+    let fetch = |q_str: String| {
+        let client = client.clone();
+        async move {
+            let fut = async {
+                let resp = client
+                    .get("https://www.sorapedia.eus/api.php")
+                    .query(&[
+                        ("action", "query"),
+                        ("list", "search"),
+                        ("srsearch", q_str.as_str()),
+                        ("srlimit", &limit.to_string()),
+                        ("format", "json"),
+                    ])
+                    .send()
+                    .await
+                    .ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                let text = resp.text().await.ok()?;
+                Some(parse_sorapedia_json(&text, limit))
+            };
+            tokio::time::timeout(Duration::from_millis(1_200), fut)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        }
+    };
+
+    let first = fetch(query.to_string()).await;
+    if !first.is_empty() {
+        return first;
+    }
+    // Strip town-gentilic prefix/suffix (e.g. "Soraluzeko Batzokia Soraluze" -> "Batzokia")
+    let words: Vec<&str> = query
+        .split_whitespace()
+        .filter(|w| !w.to_lowercase().ends_with("ko") && !w.eq_ignore_ascii_case("soraluze"))
+        .collect();
+    if let Some(lead) = words.first() {
+        if lead.chars().count() >= 4 {
+            return fetch((*lead).to_string()).await;
+        }
+    }
+    Vec::new()
+}
+
+fn parse_sorapedia_json(json_str: &str, limit: usize) -> Vec<RawHit> {
+    let Ok(parsed) = serde_json::from_str::<CommonsSearchResp>(json_str) else {
+        return Vec::new();
+    };
+    parsed
+        .query
+        .map(|q| q.search)
+        .unwrap_or_default()
+        .into_iter()
+        .take(limit)
+        .map(|item| {
+            let encoded = utf8_percent_encode(&item.title.replace(' ', "_"), PATH_SET).to_string();
+            let url = format!("https://www.sorapedia.eus/wiki/{encoded}");
+            let snippet = strip_html_tags(&item.snippet);
+            RawHit::simple(
+                url,
+                item.title.clone(),
+                if snippet.is_empty() {
+                    format!("Sorapedia (Soraluze, Euskal Herria): {}", item.title)
+                } else {
+                    format!("Sorapedia (Soraluze, Euskal Herria): {snippet}")
+                },
+                None,
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -977,5 +1674,46 @@ mod tests {
             "https://www.beweb.chiesacattolica.it/edificidiculto/edificio/15082/Chiesa+di+Santa+Maria+Ausiliatrice"
         );
         assert_eq!(bw[0].title, "Chiesa di Santa Maria Ausiliatrice");
+    }
+
+    #[test]
+    fn parses_fase_c_iberian_and_regional_registries() {
+        let cm_html = r#"<li class="cm-content-li" data-cm-building="35933"><div class="cm-content-img"><a href="https://www.catalunyamedieval.es/esglesia-del-carme-de-periques-puig-reig-bergueda/"><img src="https://www.catalunyamedieval.es/wp-content/uploads/01.jpg"/></a></div><div class="cm-post-header"><h2 class="cm-post-title"><a href="https://www.catalunyamedieval.es/esglesia-del-carme-de-periques-puig-reig-bergueda/" rel="bookmark">Església del Carme de Periques</a></h2></div><p class="cm-post-other-names"><span>Altres noms:</span> Església de Santa Maria de Periques</p><p class="cm-post-excerpt">A les afores de Puig-reig.</p></li>"#;
+        let cm = parse_catalunya_medieval_html(cm_html, 4);
+        assert_eq!(cm.len(), 1);
+        assert_eq!(cm[0].title, "Església del Carme de Periques");
+        assert!(cm[0].snippet.contains("Santa Maria de Periques"));
+        assert_eq!(
+            cm[0].place.as_ref().map(|p| p.images.len()).unwrap_or(0),
+            1
+        );
+
+        let ec_html = r#"<div class="views-row"><h2><a href="/catalunya-romanica/santa-maria-de-periques-puig-reig" hreflang="ca">Santa Maria de Periques (Puig-reig)</a></h2><div class="views-field views-field-body">Aquesta església romànica es troba vora el poble de Puig-reig.</div></div>"#;
+        let ec = parse_enciclopedia_cat_html(ec_html, 4);
+        assert_eq!(ec.len(), 1);
+        assert_eq!(
+            ec[0].url,
+            "https://www.enciclopedia.cat/catalunya-romanica/santa-maria-de-periques-puig-reig"
+        );
+        assert!(ec[0].snippet.contains("Catalunya Romànica"));
+
+        let doco_json = r#"[{"link":"https://docomomoiberico.com/edificios/iglesia-de-los-padres-misioneros-claretianos/","title":{"rendered":"Iglesia de los Padres Misioneros Claretianos"}}]"#;
+        let dc = parse_docomomo_json(doco_json, 4);
+        assert_eq!(dc.len(), 1);
+        assert_eq!(dc[0].title, "Iglesia de los Padres Misioneros Claretianos");
+
+        let pt_html = r#"<div class="item"><div class="info"><h3><a href="/pt/porto/atividades-de-passeio/escadaria-da-rua-da-madeira">Escadaria da Rua da Madeira</a></h3><ul class="poi-supercategories"><li>património</li></ul></div></div>"#;
+        let pt = parse_allaboutportugal_html(pt_html, 4);
+        assert_eq!(pt.len(), 1);
+        assert_eq!(
+            pt[0].url,
+            "https://www.allaboutportugal.pt/pt/porto/atividades-de-passeio/escadaria-da-rua-da-madeira"
+        );
+        assert!(pt[0].snippet.contains("porto"));
+
+        let sora_json = r#"{"query":{"search":[{"title":"Batzokia (eu)","snippet":"Soraluzeko batzokia"}]}}"#;
+        let sr = parse_sorapedia_json(sora_json, 4);
+        assert_eq!(sr.len(), 1);
+        assert_eq!(sr[0].url, "https://www.sorapedia.eus/wiki/Batzokia_(eu)");
     }
 }

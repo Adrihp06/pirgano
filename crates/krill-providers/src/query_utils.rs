@@ -85,9 +85,151 @@ pub fn normalize_place_abbreviations(query: &str) -> String {
     }
 }
 
+/// Normalizes catalogue-style place queries (e.g. `"Glasgow, Saint Georges Square"` ->
+/// `"Saint Georges Square Glasgow"`) in addition to saint/dot abbreviations, while leaving
+/// Portuguese trailing civil parishes (`"Jardim X Aldoar, Foz do Douro e Nevogilde"`) untouched.
+pub fn normalize_catalogue_place_query(query: &str) -> String {
+    let reordered = if let Some((before, after)) = query.split_once(',') {
+        let bw: Vec<&str> = before.split_whitespace().collect();
+        let aw: Vec<&str> = after.split_whitespace().collect();
+        // Leading "City, Place Name" has 1-2 short city words before the comma and >=2 words after.
+        if (1..=2).contains(&bw.len()) && aw.len() >= 2 {
+            format!("{} {}", after.trim(), before.trim())
+        } else {
+            query.to_string()
+        }
+    } else {
+        query.to_string()
+    };
+    normalize_place_abbreviations(&reordered)
+}
+
+/// Strips descriptive architectural sub-part prefixes to uncover the parent monument when the
+/// full catalogue label has no direct article (e.g. `"Portada Romànica Dins l'Església de Sant Hilari"`
+/// -> `"Església de Sant Hilari"`).
+pub fn extract_parent_monument_query(query: &str) -> Option<String> {
+    const SUBPART_PREFIXES: &[&str] = &[
+        "portada romànica dins l'",
+        "portada romanica dins l'",
+        "portada romànica dins de ",
+        "portada romanica dins de ",
+        "portada romànica de ",
+        "portada romanica de ",
+        "portada de ",
+        "interior de l'",
+        "interior de la ",
+        "interior del ",
+        "interior de ",
+        "interior of the ",
+        "interior of ",
+        "fachada de la ",
+        "fachada del ",
+        "fachada de ",
+        "façana de l'",
+        "façana de la ",
+        "façana del ",
+        "façana de ",
+        "facade of the ",
+        "facade of ",
+        "facciata della ",
+        "facciata di ",
+        "retablo de ",
+        "retaule de ",
+        "claustro de ",
+        "claustre de ",
+        "campanario de ",
+        "campanar de ",
+        "campanile di ",
+        "puerta de ",
+        "porta de ",
+        "portal of ",
+        "portal de ",
+        "restos de ",
+        "restes de ",
+        "ruinas de ",
+        "ruïnes de ",
+        "ruins of ",
+    ];
+    let lower = query.to_lowercase();
+    for p in SUBPART_PREFIXES {
+        if lower.starts_with(p) {
+            let skip_chars = p.chars().count();
+            let rest: String = query.chars().skip(skip_chars).collect();
+            let rest = rest.trim();
+            if rest.chars().count() >= 4 {
+                return Some(rest.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Translates common generic place-type words into the target regional language so strict-AND
+/// local encyclopedias and registries (`gl`, `ca`, `eu`, `pt`, `it`, `es`) match native titles
+/// (e.g. `"Playa Arealonga"` -> `"Praia Arealonga"` for `gl`/`pt`, `"Esglesia"` -> `"Església"` for `ca`).
+pub fn localize_place_query_for_lang(query: &str, target_lang: &str) -> String {
+    let mapped: Vec<String> = query
+        .split_whitespace()
+        .map(|w| {
+            let lc = w.to_lowercase();
+            let repl = match target_lang {
+                "gl" => match lc.as_str() {
+                    "playa" => Some("Praia"),
+                    "iglesia" => Some("Igrexa"),
+                    "plaza" => Some("Praza"),
+                    "puente" => Some("Ponte"),
+                    "calle" => Some("Rúa"),
+                    "castillo" => Some("Castelo"),
+                    "fuente" => Some("Fonte"),
+                    _ => None,
+                },
+                "ca" => match lc.as_str() {
+                    "iglesia" | "esglesia" => Some("Església"),
+                    "plaza" => Some("Plaça"),
+                    "playa" => Some("Platja"),
+                    "puente" => Some("Pont"),
+                    "calle" => Some("Carrer"),
+                    "castillo" => Some("Castell"),
+                    "parroquia" => Some("Parròquia"),
+                    _ => None,
+                },
+                "pt" => match lc.as_str() {
+                    "playa" => Some("Praia"),
+                    "iglesia" => Some("Igreja"),
+                    "plaza" => Some("Praça"),
+                    "puente" => Some("Ponte"),
+                    "calle" => Some("Rua"),
+                    "castillo" => Some("Castelo"),
+                    _ => None,
+                },
+                "it" => match lc.as_str() {
+                    "iglesia" => Some("Chiesa"),
+                    "plaza" => Some("Piazza"),
+                    "castillo" => Some("Castello"),
+                    "playa" => Some("Spiaggia"),
+                    _ => None,
+                },
+                "es" => match lc.as_str() {
+                    "esglesia" | "església" | "igrexa" | "igreja" => Some("Iglesia"),
+                    "praia" | "platja" => Some("Playa"),
+                    _ => None,
+                },
+                "eu" => match lc.as_str() {
+                    "iglesia" => Some("Eliza"),
+                    "puente" => Some("Zubia"),
+                    _ => None,
+                },
+                _ => None,
+            };
+            repl.map(ToString::to_string).unwrap_or_else(|| w.to_string())
+        })
+        .collect();
+    mapped.join(" ")
+}
+
 /// Remove conversational filler words while keeping domain terms and proper nouns intact.
 pub fn clean_query(query: &str) -> String {
-    let norm = normalize_place_abbreviations(query);
+    let norm = normalize_catalogue_place_query(query);
     let mut out = Vec::new();
     for raw in norm.split_whitespace() {
         let tok = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_' && c != '.');
@@ -215,5 +357,29 @@ mod tests {
         let rerank = extract_focused_terms("reranking RAG agentes IA ModernBERT Model2Vec", 3);
         assert!(rerank.iter().any(|t| t == "ModernBERT"), "got {rerank:?}");
         assert!(rerank.iter().any(|t| t == "Model2Vec"), "got {rerank:?}");
+    }
+
+    #[test]
+    fn normalizes_catalogue_subparts_and_regional_languages() {
+        assert_eq!(
+            normalize_catalogue_place_query("Glasgow, Saint Georges Square"),
+            "Saint Georges Square Glasgow"
+        );
+        assert_eq!(
+            normalize_catalogue_place_query("Jardim Antero de Figueiredo Aldoar, Foz do Douro e Nevogilde"),
+            "Jardim Antero de Figueiredo Aldoar, Foz do Douro e Nevogilde"
+        );
+        assert_eq!(
+            extract_parent_monument_query("Portada Romànica Dins l'Església de Sant Hilari").as_deref(),
+            Some("Església de Sant Hilari")
+        );
+        assert_eq!(
+            localize_place_query_for_lang("Playa Arealonga Redondela", "gl"),
+            "Praia Arealonga Redondela"
+        );
+        assert_eq!(
+            localize_place_query_for_lang("Esglesia de Sant Pere de Ripoll", "ca"),
+            "Església de Sant Pere de Ripoll"
+        );
     }
 }

@@ -56,6 +56,7 @@ pub struct SearchEngine {
     cfg: Arc<KrillConfig>,
     cache: CacheStore,
     providers: Arc<Vec<Arc<dyn SearchProvider>>>,
+    wikidata: Option<Arc<WikidataProvider>>,
     breaker: Arc<CircuitBreaker>,
 }
 
@@ -96,8 +97,11 @@ impl SearchEngine {
                 cfg.providers.marginalia.clone(),
             )));
         }
+        let mut wikidata_provider: Option<Arc<WikidataProvider>> = None;
         if cfg.providers.wikidata.enabled {
-            providers.push(Arc::new(WikidataProvider::new(client.clone())));
+            let wd = Arc::new(WikidataProvider::new(client.clone()));
+            wikidata_provider = Some(wd.clone());
+            providers.push(wd);
         }
         if cfg.providers.wikipedia.enabled {
             providers.push(Arc::new(WikipediaProvider::new(client.clone())));
@@ -236,6 +240,7 @@ impl SearchEngine {
             cfg,
             cache,
             providers: Arc::new(providers),
+            wikidata: wikidata_provider,
             breaker,
         })
     }
@@ -267,7 +272,7 @@ impl SearchEngine {
                     "arxiv" => "Official arXiv Atom Search API (0 EUR, zero key): CS, cryptography, AI, physics & math preprints",
                     "crossref" => "Official Crossref Works API (0 EUR, zero key): peer-reviewed DOIs, journals, citations & abstracts",
                     "openlibrary" => "Internet Archive Open Library API (0 EUR, zero key): books, authors & bibliography",
-                    "heritage" => "Wikimedia Commons (text + 500m geosearch) & regional heritage registers (Patrimonio Galego RSS in Galicia; HES/NHLE/SIPA/Mérimée/IPAC via Wikidata P709/P1216/P1702/P380/P1600/P973)",
+                    "heritage" => "Wikimedia Commons (text + 500m geosearch) & regional open heritage registers in native languages (Catalunya Medieval, Enciclopèdia Catalana / Catalunya Romànica, Docomomo Ibérico, All About Portugal, Patrimonio Galego, Sorapedia Euskadi, Scotland's Churches Trust, The Megalithic Portal, BeWeB Italia; plus HES/NHLE/SIPA/DGPC/Mérimée/IPAC via Wikidata)",
                     "gdelt" => "Global real-time news index",
                     "ourrs" => "European Open Web Index (1.4B+ web pages via /api/public/v1/search). Native syntax: \"exact phrase\", +required (extra unmatched words are dropped unless prefixed with +), -excluded, title:value, host:domain.tld (unknown fields return 0 hits), singular != plural.",
                     "ourrs_conversations" => "Forums, Q&A, reviews, and community threads indexed in the European Open Web Index (/api/public/v1/conversations, shares OURRS free key)",
@@ -396,6 +401,70 @@ impl SearchEngine {
             &req.deny_domains,
             pre_limit,
         );
+
+        // OSM -> Wikidata QID rescue: when an OSM POI already tags `wikidata=Q...` (high entity
+        // match & close to target) but pass-1 Wikidata SPARQL blipped or didn't enrich that QID
+        // with Wikipedia/Commons/SIPA/DGPC/HES/official website, call fast `wbgetentities` (~150ms)!
+        if matches!(req.category, krill_core::SearchCategory::Places)
+            && (req.providers.is_empty() || req.providers.iter().any(|p| p == "wikidata"))
+        {
+            if let Some(wd) = &self.wikidata {
+                let mut enriched_qids: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                for h in &results {
+                    if !h.domain.ends_with("openstreetmap.org")
+                        && !h.domain.ends_with("wikidata.org")
+                    {
+                        if let Some(q) = h.place.as_ref().and_then(|p| p.wikidata.as_deref()) {
+                            enriched_qids.insert(q.to_string());
+                        }
+                    }
+                }
+                let mut missing_qids: Vec<String> = Vec::new();
+                for h in &results {
+                    if h.entity_match < 0.60 {
+                        continue;
+                    }
+                    let close_ok = req.near.is_none()
+                        || h.place
+                            .as_ref()
+                            .and_then(|p| p.distance_km)
+                            .is_some_and(|d| d <= 0.35);
+                    if !close_ok {
+                        continue;
+                    }
+                    if let Some(q) = h.place.as_ref().and_then(|p| p.wikidata.as_deref()) {
+                        if !enriched_qids.contains(q) && !missing_qids.iter().any(|x| x == q) {
+                            missing_qids.push(q.to_string());
+                            if missing_qids.len() >= 3 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !missing_qids.is_empty() {
+                    if let Ok(qid_hits) = tokio::time::timeout(
+                        Duration::from_millis(1_400),
+                        wd.fetch_by_qids(&missing_qids, &lang, &queries[0], req.near),
+                    )
+                    .await
+                    {
+                        if !qid_hits.is_empty() {
+                            all_batches.push(("wikidata".to_string(), qid_hits));
+                            results = fuse_rrf(
+                                all_batches.clone(),
+                                &queries,
+                                req.category,
+                                req.near,
+                                &req.allow_domains,
+                                &req.deny_domains,
+                                pre_limit,
+                            );
+                        }
+                    }
+                }
+            }
+        }
 
         // Prose-rescue 2nd pass for `Places`: when pass 1 only matched raw OSM/Wikidata stubs
         // (no web/Wikipedia/heritage prose hit with entity_match >= 0.55), retry with a cleaned
@@ -1096,16 +1165,24 @@ fn build_prose_rescue_query(queries: &[String], results: &[SearchHit]) -> Option
             return Some(clean_title.to_string());
         }
     }
-    // 2. Otherwise strip leading generic place prefix or trailing regional noise word
-    let stripped = strip_search_operators(orig);
+    // 2. Otherwise strip descriptive architectural sub-part prefix, leading generic place prefix,
+    //    or trailing regional noise word
+    let stripped = crate::query_utils::normalize_catalogue_place_query(&strip_search_operators(orig));
+    if let Some(parent) = crate::query_utils::extract_parent_monument_query(&stripped) {
+        return Some(parent);
+    }
     const PREFIXES: &[&str] = &[
-        "residenza ", "parroquia ", "casa museo ", "antic convent ", "iglesia ", "chiesa ",
-        "museo ", "ponte ",
+        "residenza ", "parroquia de ", "parròquia de ", "parroquia ", "parròquia ",
+        "casa museo ", "antic convent ", "iglesia de ", "iglesia ", "chiesa di ", "chiesa ",
+        "església de ", "esglesia de ", "ermita de ", "ermita ", "playa de ", "playa ",
+        "escadas da ", "museo ", "ponte ",
     ];
     let lc = stripped.to_lowercase();
     for p in PREFIXES {
         if lc.starts_with(p) {
-            let rest = stripped[p.len()..].trim();
+            let skip = p.chars().count();
+            let rest: String = stripped.chars().skip(skip).collect();
+            let rest = rest.trim();
             if rest.chars().count() >= 4 {
                 return Some(rest.to_string());
             }
@@ -1160,6 +1237,7 @@ struct QueryProfile {
     distinctive_terms: Vec<String>,
     generic_type_terms: Vec<String>,
     locality_term: Option<String>,
+    locality_aliases: Vec<String>,
     lead_token: Option<String>,
     lead_distinctive: Option<String>,
     wants_lodging: bool,
@@ -1180,7 +1258,8 @@ const GENERIC_PLACE_TOKENS: &[&str] = &[
     "presbyterian", "episcopal", "lutheran", "evangelical", "orthodox", "catolica", "cattolica",
     "cave", "cueva", "gruta", "grotta", "grotte", "tomb", "cairn", "dolmen", "menhir", "menhire",
     "chapel", "capella", "capilla", "ermita", "ermida", "bandstand", "onsen", "amphitheatre",
-    "anfiteatro", "chalet",
+    "anfiteatro", "chalet", "portada", "romanica", "dins", "fachada", "interior", "escadas",
+    "escadaria", "square", "rua",
 ];
 
 fn build_query_profile(queries: &[String], category: krill_core::SearchCategory) -> QueryProfile {
@@ -1206,10 +1285,11 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
     if is_places {
         if let Some(q0) = queries.first() {
             let stripped0 = strip_search_operators(q0);
-            // 1. Bilingual slash-separated locality names (e.g. "l'Alguer/Alghero", "Donostia/San Sebastián"):
-            // treat ALL slash halves as locality aliases so neither half is required as a distinctive entity word.
+            // 1. Bilingual slash/hyphen-separated locality names (e.g. "l'Alguer/Alghero",
+            // "Donostia/San Sebastián", "Soraluze-Placencia"): treat ALL halves as locality aliases
+            // so neither half is required as a distinctive entity word.
             for raw_w in stripped0.split_whitespace() {
-                if raw_w.contains('/') {
+                if raw_w.contains('/') || raw_w.contains('-') {
                     for sub in fold_basic(raw_w).split(|c: char| !c.is_alphanumeric()) {
                         if sub.chars().count() >= 3 {
                             extra_locality_tokens.insert(sub.to_string());
@@ -1247,6 +1327,16 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
                             }
                         }
                     }
+                } else if (1..=2).contains(&before_words.len()) && after_toks.len() >= 2 {
+                    // Leading "City, Place Name" (e.g. "Glasgow, Saint Georges Square"):
+                    // treat the leading city before the comma as a locality token, not the entity lead!
+                    for bw in &before_words {
+                        for sub in fold_basic(bw).split(|c: char| !c.is_alphanumeric()) {
+                            if sub.chars().count() >= 3 {
+                                extra_locality_tokens.insert(sub.to_string());
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1261,7 +1351,7 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
         }) {
             query_is_cjk = true;
         }
-        let stripped = crate::query_utils::normalize_place_abbreviations(&strip_search_operators(q));
+        let stripped = crate::query_utils::normalize_catalogue_place_query(&strip_search_operators(q));
         for tok in fold_basic(&stripped).split(|c: char| !c.is_alphanumeric()) {
             let is_non_latin = tok.chars().any(|c| c as u32 > 0x024F);
             let min_len = if is_non_latin { 2 } else { 3 };
@@ -1308,6 +1398,36 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
         std::collections::HashSet::new()
     };
 
+    let mut locality_aliases: Vec<String> = Vec::new();
+    if let Some(ref l) = locality_term {
+        locality_aliases.push(l.clone());
+    }
+    for t in &extra_locality_tokens {
+        if !locality_aliases.iter().any(|x| x == t) {
+            locality_aliases.push(t.clone());
+        }
+    }
+    // Basque locative gentilics ("Soraluzeko" when town "Soraluze" is in locality aliases)
+    // act as locality modifiers, not the distinctive building name!
+    if is_places {
+        let mut basque_gentilics: Vec<String> = Vec::new();
+        for tok in &all_terms {
+            let matched = [tok.strip_suffix("ko"), tok.strip_suffix("eko")]
+                .into_iter()
+                .flatten()
+                .any(|stem| stem.len() >= 4 && locality_aliases.iter().any(|l| l == stem));
+            if matched {
+                basque_gentilics.push(tok.clone());
+            }
+        }
+        for bg in basque_gentilics {
+            extra_locality_tokens.insert(bg.clone());
+            if !locality_aliases.iter().any(|x| x == &bg) {
+                locality_aliases.push(bg);
+            }
+        }
+    }
+
     let distinctive_terms: Vec<String> = if is_places {
         let filtered: Vec<String> = all_terms
             .iter()
@@ -1319,11 +1439,26 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
             })
             .cloned()
             .collect();
-        if filtered.is_empty() {
-            // If all non-locality words were generic or repeated (e.g. "Parque de Baena"), use all terms
-            all_terms.clone()
-        } else {
+        if !filtered.is_empty() {
             filtered
+        } else {
+            // If repeated town tokens (e.g. "Sant Hilari" in "Portada Romànica Dins l'Església
+            // de Sant Hilari Sant Hilari Sacalm") wiped out everything, keep the non-generic
+            // repeated tokens before falling back to all_terms (which would pick "portada"!).
+            let with_repeated: Vec<String> = all_terms
+                .iter()
+                .filter(|t| {
+                    locality_term.as_deref() != Some(t.as_str())
+                        && !extra_locality_tokens.contains(t.as_str())
+                        && !GENERIC_PLACE_TOKENS.contains(&t.as_str())
+                })
+                .cloned()
+                .collect();
+            if !with_repeated.is_empty() {
+                with_repeated
+            } else {
+                all_terms.clone()
+            }
         }
     } else {
         all_terms.clone()
@@ -1347,6 +1482,7 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
         distinctive_terms,
         generic_type_terms,
         locality_term,
+        locality_aliases,
         lead_token,
         lead_distinctive,
         wants_lodging,
@@ -1454,11 +1590,17 @@ fn compute_entity_match(
         if title_f.contains(t.as_str()) {
             dist_score_sum += 1.0;
             dist_matched_count += 1;
+        } else if t.is_ascii() && t.len() >= 6 && t.ends_with('s') && title_f.contains(&t[..t.len() - 1]) {
+            // Plural / possessive spelling match (e.g. "Georges" <-> "George", "Covenanters" <-> "Covenanter")
+            dist_score_sum += 0.85;
+            dist_matched_count += 1;
         } else if !title_romaji.is_empty() && kana_matches_latin_token(&title_romaji, t) {
             // Cross-script Japanese Katakana/Hiragana match (e.g. "Ladrio" <-> "ラドリオ" -> "radorio")
             dist_score_sum += 0.90;
             dist_matched_count += 1;
-        } else if body_f.contains(t.as_str()) {
+        } else if body_f.contains(t.as_str())
+            || (t.is_ascii() && t.len() >= 6 && t.ends_with('s') && body_f.contains(&t[..t.len() - 1]))
+        {
             dist_score_sum += 0.55;
             dist_matched_count += 1;
         } else if let Some(stem) = cjk_prefix_stem(t) {
@@ -1530,9 +1672,12 @@ fn compute_entity_match(
     let mut missed_lead_anchor = false;
     if is_places && profile.all_terms.len() >= 4 {
         let matches_term = |tok: &str, in_body: bool| {
+            let sing = (tok.is_ascii() && tok.len() >= 6 && tok.ends_with('s'))
+                .then(|| &tok[..tok.len() - 1]);
             title_f.contains(tok)
+                || sing.is_some_and(|s| title_f.contains(s))
                 || (!title_romaji.is_empty() && kana_matches_latin_token(&title_romaji, tok))
-                || (in_body && body_f.contains(tok))
+                || (in_body && (body_f.contains(tok) || sing.is_some_and(|s| body_f.contains(s))))
         };
         let lead_in_title = profile
             .lead_distinctive
@@ -1583,13 +1728,27 @@ fn compute_entity_match(
         .and_then(|p| p.distance_km)
         .is_some();
     if is_places && !has_verified_geo && (profile.query_is_cjk == hit_is_cjk) {
-        if let Some(ref loc) = profile.locality_term {
+        if !profile.locality_aliases.is_empty() {
             let full_hay = format!("{title_f} {body_f}");
-            if !full_hay.contains(loc.as_str()) {
+            let any_loc_matched = profile
+                .locality_aliases
+                .iter()
+                .any(|loc| full_hay.contains(loc.as_str()));
+            if !any_loc_matched {
                 // Strong multi-word exact title matches (e.g. "Casa-Museo de Víctor Corral"
-                // mentioning parish "Baamonde" instead of municipality "Begonte") get a mild
-                // penalty; single-word / weak matches keep the strict 0.55 locality penalty.
-                if profile.distinctive_terms.len() >= 2 && dist_ratio >= 0.90 {
+                // mentioning parish "Baamonde" instead of municipality "Begonte") OR Portuguese
+                // multi-parish unions (where tourist guides list "Porto" instead of "Vitória")
+                // with exact distinctive + place-type match get a mild penalty; weak matches
+                // keep the strict 0.55 locality penalty.
+                let multi_parish_type_ok = profile.locality_aliases.len() >= 3
+                    && dist_ratio >= 0.90
+                    && profile
+                        .generic_type_terms
+                        .iter()
+                        .any(|gt| place_type_matches(&full_hay, gt));
+                if (profile.distinctive_terms.len() >= 2 && dist_ratio >= 0.90)
+                    || multi_parish_type_ok
+                {
                     score *= 0.82;
                     rank_penalty *= 0.85;
                 } else {
@@ -1893,13 +2052,15 @@ fn place_type_matches(hay: &str, generic_term: &str) -> bool {
     }
     const EQUIV_GROUPS: &[&[&str]] = &[
         &["cafe", "caffe", "coffee", "cafeteria", "pastelaria", "roastery"],
-        &["church", "iglesia", "chiesa", "esglesia", "igreja", "parrocchia", "parroquia", "paroquial", "kirk", "chapel"],
+        &["church", "iglesia", "chiesa", "esglesia", "igreja", "igrexa", "parrocchia", "parroquia", "paroquial", "kirk", "chapel", "ermita", "ermida", "capella", "capilla"],
         &["parque", "parco", "park", "jardim", "jardin", "garden"],
         &["pub", "bar", "inn", "taverna", "taberna", "tasca"],
         &["praia", "playa", "spiaggia", "beach", "baia"],
         &["museo", "museum", "galerie", "galeria"],
         &["monumento", "monument", "memorial"],
         &["palacio", "palazzo", "palace", "casa"],
+        &["escadas", "escadaria", "escalinata", "stairs", "steps"],
+        &["square", "plaza", "piazza", "praca", "praza", "placa"],
     ];
     for group in EQUIV_GROUPS {
         if group.contains(&generic_term) {

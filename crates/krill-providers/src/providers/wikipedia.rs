@@ -1,5 +1,8 @@
 use crate::providers::{ProviderQuery, RawHit, SearchProvider};
-use crate::query_utils::{clean_query, extract_focused_terms};
+use crate::query_utils::{
+    clean_query, extract_focused_terms, extract_parent_monument_query,
+    localize_place_query_for_lang, normalize_catalogue_place_query,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use krill_core::{GeoNear, KrillError, PlaceMetadata, Result};
@@ -69,12 +72,19 @@ impl SearchProvider for WikipediaProvider {
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
         let lang = match q.lang.as_str() {
             "es" | "en" | "fr" | "de" | "pt" | "it" | "nl" | "pl" | "ru" | "ja" | "zh" | "ko"
-            | "ar" | "ca" => q.lang.as_str(),
+            | "ar" | "ca" | "gl" | "eu" => q.lang.as_str(),
             _ => "en",
         };
+        let is_places = matches!(q.category, krill_core::SearchCategory::Places);
         let url = format!("https://{lang}.wikipedia.org/w/api.php");
         let limit = q.limit.clamp(1, 15);
+        let raw_norm = normalize_catalogue_place_query(&q.query);
         let cleaned = clean_query(&q.query);
+        let primary_q = if is_places {
+            localize_place_query_for_lang(&cleaned, lang)
+        } else {
+            cleaned.clone()
+        };
         let word_count = cleaned.split_whitespace().count();
         let query_terms = fold_terms(&cleaned);
         let hinted_lang = detect_query_hint_lang(&cleaned);
@@ -86,7 +96,7 @@ impl SearchProvider for WikipediaProvider {
             let (t, g) = tokio::join!(
                 tokio::time::timeout(
                     std::time::Duration::from_millis(1_400),
-                    self.query_once(&url, lang, &cleaned, limit),
+                    self.query_once(&url, lang, &primary_q, limit),
                 ),
                 self.query_geosearch_multilang(lang, hinted_lang, near, &query_terms)
             );
@@ -94,7 +104,7 @@ impl SearchProvider for WikipediaProvider {
         } else {
             let t = tokio::time::timeout(
                 std::time::Duration::from_millis(1_600),
-                self.query_once(&url, lang, &cleaned, limit),
+                self.query_once(&url, lang, &primary_q, limit),
             )
             .await
             .ok()
@@ -105,16 +115,41 @@ impl SearchProvider for WikipediaProvider {
 
         let mut text_hits = text_res;
 
+        // Place-specific primary-language clean fallback (e.g. "Parroquia de San Matías Madrid" ->
+        // "San Matías Madrid", "Portada Romànica Dins l'Església de Sant Hilari" -> "Església de Sant Hilari",
+        // "Saint Georges Square Glasgow" -> "George Square Glasgow").
+        let place_fallback = if is_places {
+            build_place_wiki_fallback(&raw_norm, lang)
+        } else {
+            None
+        };
+        if is_places && text_hits.is_empty() {
+            if let Some(fb) = &place_fallback {
+                let fb_loc = localize_place_query_for_lang(fb, lang);
+                if let Ok(Ok(extra)) = tokio::time::timeout(
+                    std::time::Duration::from_millis(1_100),
+                    self.query_once(&url, lang, &fb_loc, limit),
+                )
+                .await
+                {
+                    text_hits.extend(extra);
+                }
+            }
+        }
+
         // Cross-language Wikipedia fallback: if the primary Wikipedia language returned 0 hits,
         // a foreign preposition ("von"/"sur") is in the query (e.g. "Clyde Tomb von Crarae Garden"
         // -> `de.wikipedia`), OR `near` falls in a bilingual region (Catalonia `ca`, Galicia `gl`,
-        // South Tyrol `de`), search those sibling Wikipedias in text mode too!
-        let is_places = matches!(q.category, krill_core::SearchCategory::Places);
+        // Basque Country `eu`, South Tyrol `de`), OR primary lang differs from the local country
+        // language (e.g. `lang=es` for a place in Scotland/Portugal/Italy), search sibling Wikipedias!
+        let local_country_lang = q.near.and_then(coarse_local_wiki_lang);
         let regional_lang = q.near.and_then(|n| {
             if (40.5..=42.9).contains(&n.lat) && (0.1..=3.4).contains(&n.lon) {
                 Some("ca")
             } else if (41.75..=43.85).contains(&n.lat) && (-9.4..=-6.7).contains(&n.lon) {
                 Some("gl")
+            } else if (42.45..=43.50).contains(&n.lat) && (-3.50..=-1.70).contains(&n.lon) {
+                Some("eu")
             } else if (46.2..=47.15).contains(&n.lat) && (10.3..=12.6).contains(&n.lon) {
                 Some("de")
             } else {
@@ -124,12 +159,18 @@ impl SearchProvider for WikipediaProvider {
         if is_places
             && (text_hits.is_empty()
                 || hinted_lang.is_some_and(|hl| hl != lang)
-                || regional_lang.is_some_and(|rl| rl != lang))
+                || regional_lang.is_some_and(|rl| rl != lang)
+                || local_country_lang.is_some_and(|ll| ll != lang))
         {
             let mut extra_langs: Vec<&str> = Vec::new();
             if let Some(rl) = regional_lang {
                 if rl != lang {
                     extra_langs.push(rl);
+                }
+            }
+            if let Some(ll) = local_country_lang {
+                if ll != lang && !extra_langs.contains(&ll) {
+                    extra_langs.push(ll);
                 }
             }
             if let Some(hl) = hinted_lang {
@@ -141,31 +182,29 @@ impl SearchProvider for WikipediaProvider {
                 for cand in ["de", "en", "fr", "es", "it", "pt"] {
                     if cand != lang && !extra_langs.contains(&cand) {
                         extra_langs.push(cand);
-                        if extra_langs.len() >= 2 {
+                        if extra_langs.len() >= 3 {
                             break;
                         }
                     }
                 }
             }
-            let xq_stripped: String = cleaned
-                .split_whitespace()
-                .filter(|w| {
-                    !matches!(
-                        w.to_ascii_lowercase().as_str(),
-                        "united" | "kingdom" | "reino" | "unido" | "spain" | "españa" | "espana"
-                            | "italy" | "italia" | "portugal" | "france" | "francia" | "germany"
-                            | "alemania" | "scotland" | "escocia" | "japan" | "japón" | "japon"
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
+            extra_langs.truncate(3);
+            let xq_stripped: String = strip_country_words_wiki(&cleaned);
+            let fb_ref = place_fallback.as_deref();
             let futs = extra_langs.into_iter().map(|xl| {
                 let xurl = format!("https://{xl}.wikipedia.org/w/api.php");
-                let xq = if xq_stripped.is_empty() {
+                let base_q = if xq_stripped.is_empty() {
                     cleaned.clone()
                 } else {
                     xq_stripped.clone()
                 };
+                let xq = localize_place_query_for_lang(&base_q, xl);
+                let xfb = fb_ref
+                    .map(|f| localize_place_query_for_lang(&strip_country_words_wiki(f), xl))
+                    .or_else(|| {
+                        build_place_wiki_fallback(&raw_norm, xl)
+                            .map(|f| localize_place_query_for_lang(&strip_country_words_wiki(&f), xl))
+                    });
                 async move {
                     let first = tokio::time::timeout(
                         std::time::Duration::from_millis(1_100),
@@ -178,8 +217,22 @@ impl SearchProvider for WikipediaProvider {
                     if !first.is_empty() {
                         return first;
                     }
-                    // If full "<Name> <Town>" had no match on sibling wiki (e.g. German article
-                    // doesn't repeat the Scottish town "Inveraray"), drop the trailing locality word.
+                    // Fallback A: parent monument / stripped generic prefix / Saint-X-s normalization
+                    if let Some(fb) = xfb.filter(|s| !s.is_empty() && s != &xq) {
+                        let res = tokio::time::timeout(
+                            std::time::Duration::from_millis(1_000),
+                            self.query_once(&xurl, xl, &fb, 5),
+                        )
+                        .await
+                        .ok()
+                        .and_then(|r| r.ok())
+                        .unwrap_or_default();
+                        if !res.is_empty() {
+                            return res;
+                        }
+                    }
+                    // Fallback B: drop trailing locality word (e.g. German article doesn't repeat "Inveraray"
+                    // or Galician article uses "Redondela" instead of parish "Chapela").
                     let words: Vec<&str> = xq.split_whitespace().collect();
                     if words.len() >= 3 {
                         let shorter = words[..words.len() - 1].join(" ");
@@ -231,6 +284,7 @@ impl SearchProvider for WikipediaProvider {
         // Strict entity coherence guard for text-search hits:
         // Reject noise articles sharing only 1 generic token (e.g. "Campari", "Iturbide",
         // "Palacio Valdés") and person/surname biographies on Places queries.
+        let fallback_terms = place_fallback.as_deref().map(fold_terms).unwrap_or_default();
         if query_terms.len() >= 2 {
             text_hits.retain(|h| {
                 if is_places && is_person_or_surname_title(&h.title) {
@@ -238,22 +292,28 @@ impl SearchProvider for WikipediaProvider {
                 }
                 let title_lc = fold_str(&h.title);
                 let hay = fold_str(&format!("{} {}", h.title, h.snippet));
-                let title_matches = query_terms
-                    .iter()
-                    .filter(|t| title_lc.contains(t.as_str()))
-                    .count();
-                let hay_matches = query_terms
-                    .iter()
-                    .filter(|t| hay.contains(t.as_str()))
-                    .count();
-                if title_matches == query_terms.len() {
-                    return true;
-                }
-                if query_terms.len() >= 3 {
-                    hay_matches >= 2 && title_matches >= 1
-                } else {
-                    hay_matches >= 2
-                }
+                let passes = |terms: &[String]| -> bool {
+                    if terms.len() < 2 {
+                        return false;
+                    }
+                    let title_matches = terms
+                        .iter()
+                        .filter(|t| title_lc.contains(t.as_str()))
+                        .count();
+                    let hay_matches = terms
+                        .iter()
+                        .filter(|t| hay.contains(t.as_str()))
+                        .count();
+                    if title_matches == terms.len() {
+                        return true;
+                    }
+                    if terms.len() >= 3 {
+                        hay_matches >= 2 && title_matches >= 1
+                    } else {
+                        hay_matches >= 2
+                    }
+                };
+                passes(&query_terms) || passes(&fallback_terms)
             });
         }
 
@@ -325,7 +385,7 @@ impl WikipediaProvider {
             }
         }
         // Bilingual European regions: add co-official language Wikipedia (e.g. South Tyrol `de`,
-        // Catalonia `ca`, Galicia `gl`) so rich local articles aren't missed when primary lang is a stub!
+        // Catalonia `ca`, Galicia `gl`, Basque Country `eu`) so rich local articles aren't missed!
         if (46.2..=47.15).contains(&near.lat) && (10.3..=12.6).contains(&near.lon) {
             if !langs_to_query.iter().any(|l| l == "de") {
                 langs_to_query.push("de".to_string());
@@ -337,6 +397,10 @@ impl WikipediaProvider {
         } else if (41.75..=43.85).contains(&near.lat) && (-9.4..=-6.7).contains(&near.lon) {
             if !langs_to_query.iter().any(|l| l == "gl") {
                 langs_to_query.push("gl".to_string());
+            }
+        } else if (42.45..=43.50).contains(&near.lat) && (-3.50..=-1.70).contains(&near.lon) {
+            if !langs_to_query.iter().any(|l| l == "eu") {
+                langs_to_query.push("eu".to_string());
             }
         }
         if !langs_to_query.iter().any(|l| l == "en") {
@@ -549,13 +613,84 @@ fn is_person_or_surname_title(title: &str) -> bool {
 
 /// Infer likely local Wikipedia edition from coarse geographic bounding boxes so `geosearch`
 /// queries both the local language Wikipedia (e.g. `ja`, `es`, `it`, `pt`, `fr`, `de`) and `en`.
+fn strip_country_words_wiki(q: &str) -> String {
+    q.split_whitespace()
+        .filter(|w| {
+            !matches!(
+                w.to_ascii_lowercase().as_str(),
+                "united" | "kingdom" | "reino" | "unido" | "spain" | "españa" | "espana"
+                    | "italy" | "italia" | "portugal" | "france" | "francia" | "germany"
+                    | "alemania" | "scotland" | "escocia" | "japan" | "japón" | "japon"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Builds a simplified fallback query for catalogue place names when exact search misses:
+/// 1. Parent monument extraction (`"Portada Romànica Dins l'Església de Sant Hilari"` -> `"Església de Sant Hilari"`).
+/// 2. Possessive saint-square simplification (`"Saint Georges Square Glasgow"` -> `"George Square Glasgow"`).
+/// 3. Generic religious/place-type lead stripping (`"Parroquia de San Matías Madrid"` -> `"San Matías Madrid"`,
+///    `"Esglesia de Sant Pere de Ripoll"` -> `"Sant Pere de Ripoll"`, `"Playa Arealonga Chapela"` -> `"Arealonga Chapela"`).
+fn build_place_wiki_fallback(raw_norm: &str, target_lang: &str) -> Option<String> {
+    let base = strip_country_words_wiki(raw_norm);
+    if let Some(parent) = extract_parent_monument_query(&base) {
+        return Some(parent);
+    }
+    // Simplify "Saint <Name>s Square" / "St <Name>s Square" -> "<Name> Square"
+    let words: Vec<&str> = base.split_whitespace().collect();
+    if words.len() >= 3
+        && matches!(words[0].to_ascii_lowercase().as_str(), "saint" | "st")
+        && words[1].len() >= 5
+        && words[1].ends_with('s')
+        && matches!(
+            words[2].to_ascii_lowercase().as_str(),
+            "square" | "street" | "park" | "gardens" | "place" | "cross"
+        )
+    {
+        let mut rebuilt = vec![&words[1][..words[1].len() - 1]];
+        rebuilt.extend_from_slice(&words[2..]);
+        return Some(rebuilt.join(" "));
+    }
+    const LEAD_PREFIXES: &[&str] = &[
+        "parroquia de ",
+        "parròquia de ",
+        "parroquia ",
+        "parròquia ",
+        "església de ",
+        "esglesia de ",
+        "iglesia de ",
+        "ermita de ",
+        "capella de ",
+        "capilla de ",
+        "playa de ",
+        "playa ",
+        "praia de ",
+        "praia ",
+        "river ",
+    ];
+    let lower = base.to_lowercase();
+    for p in LEAD_PREFIXES {
+        if lower.starts_with(p) {
+            let skip = p.chars().count();
+            let rest: String = base.chars().skip(skip).collect();
+            let rest = rest.trim();
+            if rest.chars().count() >= 4 {
+                return Some(localize_place_query_for_lang(rest, target_lang));
+            }
+        }
+    }
+    None
+}
+
 fn coarse_local_wiki_lang(near: GeoNear) -> Option<&'static str> {
     let (lat, lon) = (near.lat, near.lon);
     if (24.0..=46.0).contains(&lat) && (122.0..=146.0).contains(&lon) {
         return Some("ja");
     }
-    if (36.8..=42.2).contains(&lat) && (-9.6..=-6.2).contains(&lon)
+    if (36.8..=42.15).contains(&lat) && (-9.6..=-6.2).contains(&lon)
         || (32.3..=33.2).contains(&lat) && (-17.4..=-16.2).contains(&lon)
+        || (36.8..=39.8).contains(&lat) && (-31.5..=-24.9).contains(&lon)
     {
         return Some("pt");
     }
