@@ -227,16 +227,29 @@ fn extract_grounded_chunks(resp: &GeminiResponse) -> Vec<ParsedChunk> {
             .unwrap_or("Web result")
             .to_string();
 
-        let snippet = snippets_by_idx
-            .get(&idx)
-            .map(|parts| parts.join(" "))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| fallback_summary.clone());
+        let snippet = match snippets_by_idx.get(&idx) {
+            Some(parts) if !parts.is_empty() => {
+                let joined = parts.join(" ");
+                // Include lead sentence of fallback_summary when the cited support segment is a
+                // follow-up sentence (e.g. "Declared a Bien de Interés Patrimonial...") that omits
+                // the place name, so downstream entity matching sees the grounded entity context.
+                let lead = fallback_summary
+                    .split_once(". ")
+                    .map(|(first, _)| first)
+                    .unwrap_or(&fallback_summary);
+                if !lead.is_empty() && !joined.contains(lead) {
+                    format!("{lead}. {joined}")
+                } else {
+                    joined
+                }
+            }
+            _ => fallback_summary.clone(),
+        };
 
         out.push(ParsedChunk {
             raw_uri: uri.to_string(),
             title,
-            snippet: snippet.chars().take(340).collect(),
+            snippet: snippet.replace('*', "").chars().take(380).collect(),
         });
     }
     out
@@ -269,11 +282,11 @@ impl SearchProvider for GeminiSearchProvider {
 
         let prompt = match q.near {
             Some(near) if matches!(q.category, krill_core::SearchCategory::Places) => format!(
-                "Search Google for the exact place \"{}\" near coordinates ({:.4}, {:.4}). Summarize what it is in 1-2 short factual sentences using its official website, heritage register, local guide, or Wikipedia.",
+                "Search Google for the exact place \"{}\" near coordinates ({:.4}, {:.4}). Write 2-3 short factual sentences naming the place and citing its official website, heritage register, local tourist guide, or local press.",
                 q.query, near.lat, near.lon
             ),
             _ => format!(
-                "Search Google for \"{}\". Summarize the most authoritative sources in 1-2 short factual sentences.",
+                "Search Google for \"{}\". Write 2-3 short factual sentences citing the most authoritative sources.",
                 q.query
             ),
         };
@@ -286,7 +299,7 @@ impl SearchProvider for GeminiSearchProvider {
             "tools": [{ "google_search": {} }],
             "generationConfig": {
                 "temperature": 0.0,
-                "maxOutputTokens": 96
+                "maxOutputTokens": 160
             }
         });
 
@@ -386,12 +399,12 @@ impl SearchProvider for GeminiSearchProvider {
                     }
                     let clean_url = normalize_url(&final_url).unwrap_or(final_url);
                     let title = if ch.title.contains('.') && !ch.title.contains(' ') {
-                        // Grounding chunks often return bare hostnames as `title`; enrich with snippet lead
+                        // Grounding chunks return bare hostnames as `title`; enrich with clean lead snippet
                         if !ch.snippet.is_empty() {
                             format!(
                                 "{} — {}",
                                 ch.title,
-                                ch.snippet.chars().take(80).collect::<String>()
+                                ch.snippet.chars().take(110).collect::<String>()
                             )
                         } else {
                             ch.title

@@ -1420,6 +1420,8 @@ fn title_merge_quality(title: &str, profile: &QueryProfile) -> (usize, usize, bo
     }
     let clean_native = !title.ends_with(" — Wikimedia Commons")
         && !title.starts_with("Category:")
+        && !title.contains(".org — ")
+        && !title.contains(".com — ")
         && !(title.starts_with('Q') && title[1..].chars().all(|c| c.is_ascii_digit()));
     (dist_hits, all_hits, clean_native, title.chars().count())
 }
