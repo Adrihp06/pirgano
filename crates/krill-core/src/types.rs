@@ -516,7 +516,10 @@ pub struct FetchResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ResearchRequest {
-    /// One or more queries (agents can supply decomposed sub-queries directly).
+    /// One or more queries (agents can supply decomposed sub-queries directly). For `places`,
+    /// write the place name and locality in the native local language of the country/region
+    /// (e.g. French in France, Italian in Italy, German in Germany, Japanese in Japan) for
+    /// maximum Wikipedia and local registry coverage, and omit `lang`.
     pub queries: Vec<String>,
     #[serde(default)]
     pub category: SearchCategory,

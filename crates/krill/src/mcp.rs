@@ -44,7 +44,7 @@ impl KrillMcp {
 
     #[tool(
         name = "web_research",
-        description = "End-to-end multi-source research: federated search + speculative parallel fetch + 1-hop hyperlink navigation (`follow_links: 1..=3`, plus automatic thin Wikipedia/Commons stub rescue via `extlinks`/sibling languages) + structural chunking + SOTA reranking + exact `max_tokens` packing. Supports deterministic output control: `max_per_domain`, `min_entity_match`, `require_dated`, `output_format` ('json'|'compact_markdown'|'xml_citations'), and `verbosity` ('minimal'|'standard'|'full')."
+        description = "End-to-end multi-source research: federated search + speculative parallel fetch + 1-hop hyperlink navigation (`follow_links: 1..=3`, plus automatic thin Wikipedia/Commons stub rescue via `extlinks`/sibling languages) + structural chunking + SOTA reranking + exact `max_tokens` packing. For `places`, pass `category: \"places\"`, `near: {lat, lon, radius_km}`, omit `lang`, and write the place name in the NATIVE LOCAL LANGUAGE of the country/region (e.g. French in France, German in Germany, Italian in Italy, Japanese in Japan) for maximum Wikipedia & registry coverage. Supports deterministic output control: `max_per_domain`, `min_entity_match`, `require_dated`, `output_format` ('json'|'compact_markdown'|'xml_citations'), and `verbosity` ('minimal'|'standard'|'full')."
     )]
     async fn web_research(
         &self,
