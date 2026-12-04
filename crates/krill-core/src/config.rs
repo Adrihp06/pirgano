@@ -261,7 +261,7 @@ pub struct GeminiSearchConfig {
     pub enabled: bool,
     #[serde(skip_serializing)]
     pub api_key: Option<String>,
-    /// Gemini model used for Grounding with Google Search (default: `gemini-2.5-flash-lite`).
+    /// Gemini model used for Grounding with Google Search (default: `gemini-3.5-flash-lite`).
     pub model: String,
     /// Hard UTC daily request cap so free-tier quotas (e.g. 500 RPD) are never exceeded.
     /// Set `0` to disable the local cap.
@@ -292,7 +292,7 @@ impl Default for GeminiSearchConfig {
         Self {
             enabled: true,
             api_key: None,
-            model: "gemini-2.5-flash-lite".to_string(),
+            model: "gemini-3.5-flash-lite".to_string(),
             daily_limit: 450,
         }
     }
