@@ -101,9 +101,16 @@ pub fn route_providers(
                 "marginalia",
                 "wikinews",
                 "rss",
+                "web_engines",
+                "duckduckgo",
+                "mwmbl",
+                "rightdao",
+                "seznam",
             ]
         }
         SearchCategory::News => vec![
+            "web_engines",
+            "duckduckgo",
             "gemini_search",
             "rss",
             "bluesky",
@@ -150,6 +157,10 @@ pub fn route_providers(
                 "rss",
                 "marginalia",
                 "wikipedia",
+                "web_engines",
+                "duckduckgo",
+                "mwmbl",
+                "rightdao",
             ];
             if is_web_dev {
                 p.insert(0, "mdn");
@@ -174,6 +185,8 @@ pub fn route_providers(
             "hotpepper",
             "wikipedia",
             "marginalia",
+            "web_engines",
+            "duckduckgo",
         ],
         SearchCategory::Places => vec![
             "gemini_search",
@@ -215,6 +228,9 @@ pub fn route_providers(
             picks.push("wikipedia");
             picks.push("bluesky");
             picks.push("marginalia");
+            picks.push("web_engines");
+            picks.push("duckduckgo");
+            picks.push("mwmbl");
 
             if is_web_dev {
                 picks.push("mdn");
@@ -302,6 +318,12 @@ pub fn route_providers(
         "gemini_search",
         "japan_search",
         "hotpepper",
+        "duckduckgo",
+        "bing",
+        "mwmbl",
+        "seznam",
+        "rightdao",
+        "web_engines",
     ];
 
     let mut out = Vec::new();

@@ -39,6 +39,38 @@ latency_mode = "adaptive"
 enabled = false
 base_url = "https://api2.marginalia-search.com"
 
+# Optional add-on (opt-in): five secondary public engines fetched directly from the binary.
+# No keys, no Docker, no headless browser. Off by default. Compiled behind the `web-engines`
+# cargo feature (build without it: cargo build --release --no-default-features).
+# Automated access may breach these sites' terms and they can block your IP: keep volume low.
+[providers.web_engines]
+enabled = false                 # master switch; env override: KRILL_ENABLE_WEB_ENGINES=1
+mode = "rotate"                 # "rotate" (default): one pooled provider; "all": one provider per engine
+fanout = 1                      # rotate: engines queried per search
+max_attempts = 3                # rotate: engine attempts per search, including fallbacks
+cooldown_secs = 600             # cooldown after a block (429/403/202/captcha)
+
+[providers.web_engines.duckduckgo]
+enabled = true
+min_interval_ms = 4000
+# cooldown_secs = 900           # optional per-engine override
+
+[providers.web_engines.bing]
+enabled = true                  # not in default category lists; use --provider bing or category all
+min_interval_ms = 4000
+
+[providers.web_engines.mwmbl]
+enabled = true
+min_interval_ms = 1500
+
+[providers.web_engines.seznam]
+enabled = true                  # Czech-centric: routed only in general/all categories
+min_interval_ms = 4000
+
+[providers.web_engines.rightdao]
+enabled = true
+min_interval_ms = 2000
+
 [providers.wikidata]
 enabled = true
 

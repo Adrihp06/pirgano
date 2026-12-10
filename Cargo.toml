@@ -19,7 +19,7 @@ description = "Hyper-lightweight, 100% open & legal AI-first federated web searc
 # Internal crates
 krill-core = { path = "crates/krill-core" }
 krill-fetch = { path = "crates/krill-fetch" }
-krill-providers = { path = "crates/krill-providers" }
+krill-providers = { path = "crates/krill-providers", default-features = false }
 krill-retrieval = { path = "crates/krill-retrieval" }
 
 # Async & networking

@@ -6,7 +6,7 @@ Zero API keys. Zero search-engine scraping. Zero external containers.
 
 ## Why krill?
 
-- **100% legal & open:** Federates orthogonal open sources (`OURRS / European Open Web Index 1.4B+ pages`, `OURRS Conversations`, `Wikidata P856`, `OSM Photon + OSM 0.6 tags`, `Wikipedia`, `Wikivoyage`, `Wikinews`, `Stack Exchange (SO + Travel)`, `MDN Web Docs`, `GitHub`, `Hacker News`, `OpenAlex`, `GDELT`, `RSS`, plus optional `Marginalia` with personal free key), typed open-licensed image search (`Openverse`, `Wikimedia Commons`, `NASA`), plus direct site mapping (`llms.txt`, `sitemap.xml`, optional Common Crawl CDX).
+- **100% legal & open:** Federates orthogonal open sources (`OURRS / European Open Web Index 1.4B+ pages`, `OURRS Conversations`, `Wikidata P856`, `OSM Photon + OSM 0.6 tags`, `Wikipedia`, `Wikivoyage`, `Wikinews`, `Stack Exchange (SO + Travel)`, `MDN Web Docs`, `GitHub`, `Hacker News`, `OpenAlex`, `GDELT`, `RSS`, plus optional `Marginalia` with personal free key, and an opt-in web engines add-on (`DuckDuckGo`, `Bing`, `Mwmbl`, `Seznam`, `RightDAO`) fetched directly, disabled by default; see `[providers.web_engines]` in `config.example.toml`), typed open-licensed image search (`Openverse`, `Wikimedia Commons`, `NASA`), plus direct site mapping (`llms.txt`, `sitemap.xml`, optional Common Crawl CDX).
 - **AI-first control:** Exposes `web_capabilities` (`/v1/capabilities`, `krill capabilities`) for live provider health & routing guidance, explicit `category` (`places`, `travel`, `tech`, `academic`, `news`, `general`, `auto`), `providers` / `exclude_providers`, multi-query fan-out, and structured `agent_hints` on every response.
 - **Single Rust binary (~21 MB with `static-embed`):** Pure Rust TLS (`rustls`), embedded L1 (`moka`) + L2 (`SQLite` WAL) cache with `ETag`/`304` revalidation, pure-Rust PDF extraction, and query-focused `web_fetch`.
 - **SOTA 2026 extraction & reranking:**
@@ -84,6 +84,82 @@ krill serve --bind 127.0.0.1:8080
 #   GET  /metrics             (Prometheus)
 #   GET  /health
 ```
+
+## Add-on: web engines (opt-in)
+
+An **optional** add-on that queries five secondary public search engines (DuckDuckGo HTML, Bing,
+Mwmbl, Seznam, RightDAO) by fetching their public result pages directly from the `krill` binary.
+No Docker, no SearXNG, no Google, no headless browser, no API keys. Results join the normal
+provider fusion like any other provider.
+
+- **Off by default.** Nothing is queried until you set `[providers.web_engines] enabled = true`
+  (or `KRILL_ENABLE_WEB_ENGINES=1`).
+- **Compiled behind the `web-engines` cargo feature** (on by default). To leave it out entirely:
+  `cargo build --release --no-default-features`.
+- **Caveat:** these engines' terms may not allow automated access, and they can block your IP.
+  Keep the volume low and treat it as a personal-use tool.
+
+### Enable it
+
+```toml
+[providers.web_engines]
+enabled = true
+mode = "rotate"                 # "rotate" (default) or "all"
+fanout = 1                      # rotate: engines queried per search
+max_attempts = 3                # rotate: engine attempts per search, including fallbacks
+cooldown_secs = 600             # cooldown after a block (429/403/202/captcha)
+
+[providers.web_engines.duckduckgo]
+enabled = true
+min_interval_ms = 4000          # minimum spacing between requests to this engine
+
+[providers.web_engines.bing]
+enabled = true
+min_interval_ms = 4000
+
+[providers.web_engines.mwmbl]
+enabled = true
+min_interval_ms = 1500
+
+[providers.web_engines.seznam]
+enabled = true
+min_interval_ms = 4000
+
+[providers.web_engines.rightdao]
+enabled = true
+min_interval_ms = 2000
+# cooldown_secs = 900           # optional per-engine override
+```
+
+### Rotate vs all
+
+- **`rotate` (default):** one provider named `web_engines` covers the enabled engines. Each search
+  queries `fanout` engines, chosen round-robin from a shared cursor, and skips engines in cooldown.
+  If an engine is blocked, paced or unreachable, the search falls over to the next one, up to
+  `max_attempts`. This keeps load per engine low.
+- **`all`:** every enabled engine is its own provider and all of them run in parallel per search.
+
+### Default routing: DuckDuckGo, not Bing
+
+DuckDuckGo's HTML results are largely Bing's, so running both by default double-counts the same
+URLs in RRF fusion. The default category lists therefore route `duckduckgo` (or `web_engines` in
+rotate mode) and not `bing`. Bing stays available: enable it, use it in rotate mode (it is one of
+the pool), or request it explicitly with `--provider bing`. Seznam is Czech-centric, so it is
+routed only in the `general` and `all` categories.
+
+### Probe it
+
+`krill engines test` queries engines directly and works even when the add-on is disabled in
+config. Enable flags and pacing are ignored.
+
+```sh
+krill engines test all "alhambra granada horarios"      # each engine once
+krill engines test bing "rust async trait" --json        # one engine
+krill engines test rotate "elecciones 2026"              # 6 rotated searches; shows who served each
+```
+
+Blocks are reported with their reason (`rate_limited HTTP 429`, `blocked HTTP 403`, `blocked:
+captcha/challenge page`) instead of silently returning empty results.
 
 ## License
 

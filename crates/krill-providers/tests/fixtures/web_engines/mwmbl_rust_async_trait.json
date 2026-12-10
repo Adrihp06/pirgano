@@ -1,0 +1,470 @@
+[
+ {
+  "url": "https://users.rust-lang.org/t/soft-question-async-trait-fn/79974",
+  "title": [
+   {
+    "value": "Soft question: ",
+    "is_bold": false
+   },
+   {
+    "value": "async",
+    "is_bold": true
+   },
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "trait",
+    "is_bold": true
+   },
+   {
+    "value": " fn - The ",
+    "is_bold": false
+   },
+   {
+    "value": "Rust",
+    "is_bold": true
+   },
+   {
+    "value": " Programming Language Fo…",
+    "is_bold": false
+   }
+  ],
+  "extract": [
+   {
+    "value": " Yes. Or you could pretend you're David Tolnay and re-write the crate on your own. Either way, same result - you incur a Box. anon80458984: Is ",
+    "is_bold": false
+   },
+   {
+    "value": "async",
+    "is_bold": true
+   },
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "trait",
+    "is_bold": true
+   },
+   {
+    "value": "…",
+    "is_bold": false
+   }
+  ],
+  "source": "mwmbl"
+ },
+ {
+  "url": "https://internals.rust-lang.org/t/idea-object-safe-async-trait-methods/17065",
+  "title": [
+   {
+    "value": "[Idea] Object safe ",
+    "is_bold": false
+   },
+   {
+    "value": "async",
+    "is_bold": true
+   },
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "trait",
+    "is_bold": true
+   },
+   {
+    "value": " methods - language design - ",
+    "is_bold": false
+   },
+   {
+    "value": "Rust",
+    "is_bold": true
+   },
+   {
+    "value": " …",
+    "is_bold": false
+   }
+  ],
+  "extract": [
+   {
+    "value": "Nothing really has to be automatic beside that impl ",
+    "is_bold": false
+   },
+   {
+    "value": "trait",
+    "is_bold": true
+   },
+   {
+    "value": " bit. However this does rely on two other nightly features. One upside is that the wrapper BoxedA…",
+    "is_bold": false
+   }
+  ],
+  "source": "mwmbl"
+ },
+ {
+  "url": "https://rust-lang.github.io/async-fundamentals-initiative/roadmap/static_async_trait.html",
+  "title": [
+   {
+    "value": "💬 Static ",
+    "is_bold": false
+   },
+   {
+    "value": "async",
+    "is_bold": true
+   },
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "trait",
+    "is_bold": true
+   },
+   {
+    "value": " - ",
+    "is_bold": false
+   },
+   {
+    "value": "async",
+    "is_bold": true
+   },
+   {
+    "value": " fn fundamentals initiative",
+    "is_bold": false
+   }
+  ],
+  "extract": [
+   {
+    "value": "Support ",
+    "is_bold": false
+   },
+   {
+    "value": "async",
+    "is_bold": true
+   },
+   {
+    "value": " fn syntax in traits.",
+    "is_bold": false
+   }
+  ],
+  "source": "mwmbl"
+ },
+ {
+  "url": "https://github.com/rust-lang/rust/issues/108304",
+  "title": [
+   {
+    "value": "Fix RPIT in default ",
+    "is_bold": false
+   },
+   {
+    "value": "async",
+    "is_bold": true
+   },
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "trait",
+    "is_bold": true
+   },
+   {
+    "value": " method · Issue #108304 · ",
+    "is_bold": false
+   },
+   {
+    "value": "rust",
+    "is_bold": true
+   },
+   {
+    "value": "-la…",
+    "is_bold": false
+   }
+  ],
+  "extract": [
+   {
+    "value": " Saved searches Use saved searches to filter your results more quickly You signed in with another tab or window. Reload to refresh your session.You signed…",
+    "is_bold": false
+   }
+  ],
+  "source": "mwmbl"
+ },
+ {
+  "url": "https://minifeed.net/items/pPoek4JgV7Fa",
+  "title": [
+   {
+    "value": "Async",
+    "is_bold": true
+   },
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "trait",
+    "is_bold": true
+   },
+   {
+    "value": " send bounds, part 1: intro | baby steps | minifeed",
+    "is_bold": false
+   }
+  ],
+  "extract": [
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "Async",
+    "is_bold": true
+   },
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "trait",
+    "is_bold": true
+   },
+   {
+    "value": " send bounds, part 1: intro Nightly ",
+    "is_bold": false
+   },
+   {
+    "value": "Rust",
+    "is_bold": true
+   },
+   {
+    "value": " now has support for ",
+    "is_bold": false
+   },
+   {
+    "value": "async",
+    "is_bold": true
+   },
+   {
+    "value": " functions in traits, so long as you limit yourself to static dispatch. That…",
+    "is_bold": false
+   }
+  ],
+  "source": "mwmbl"
+ },
+ {
+  "url": "https://lib.rs/crates/async-trait",
+  "title": [
+   {
+    "value": "async",
+    "is_bold": true
+   },
+   {
+    "value": "-",
+    "is_bold": false
+   },
+   {
+    "value": "trait",
+    "is_bold": true
+   },
+   {
+    "value": " — ",
+    "is_bold": false
+   },
+   {
+    "value": "Rust",
+    "is_bold": true
+   },
+   {
+    "value": " library // Lib.rs",
+    "is_bold": false
+   }
+  ],
+  "extract": [
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "Async",
+    "is_bold": true
+   },
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "trait",
+    "is_bold": true
+   },
+   {
+    "value": " methods The stabilization of ",
+    "is_bold": false
+   },
+   {
+    "value": "async",
+    "is_bold": true
+   },
+   {
+    "value": " functions in traits in ",
+    "is_bold": false
+   },
+   {
+    "value": "Rust",
+    "is_bold": true
+   },
+   {
+    "value": " 1.75 did not include\nsupport for using traits containing ",
+    "is_bold": false
+   },
+   {
+    "value": "async",
+    "is_bold": true
+   },
+   {
+    "value": " functions as dy…",
+    "is_bold": false
+   }
+  ],
+  "source": "mwmbl"
+ },
+ {
+  "url": "http://smallcultfollowing.com/babysteps/blog/2023/02/01/async-trait-send-bounds-part-1-intro/",
+  "title": [
+   {
+    "value": "Async",
+    "is_bold": true
+   },
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "trait",
+    "is_bold": true
+   },
+   {
+    "value": " send bounds, part 1: intro · baby steps",
+    "is_bold": false
+   }
+  ],
+  "extract": [
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "Async",
+    "is_bold": true
+   },
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "trait",
+    "is_bold": true
+   },
+   {
+    "value": " send bounds, part 1: intro Nightly ",
+    "is_bold": false
+   },
+   {
+    "value": "Rust",
+    "is_bold": true
+   },
+   {
+    "value": " now has support for ",
+    "is_bold": false
+   },
+   {
+    "value": "async",
+    "is_bold": true
+   },
+   {
+    "value": " functions in traits, so long as you limit yourself to static dispatch. That…",
+    "is_bold": false
+   }
+  ],
+  "source": "mwmbl"
+ },
+ {
+  "url": "http://android.googlesource.com/platform/external/rust/crates/async-trait/",
+  "title": [
+   {
+    "value": "platform/external/",
+    "is_bold": false
+   },
+   {
+    "value": "rust",
+    "is_bold": true
+   },
+   {
+    "value": "/crates/",
+    "is_bold": false
+   },
+   {
+    "value": "async",
+    "is_bold": true
+   },
+   {
+    "value": "-",
+    "is_bold": false
+   },
+   {
+    "value": "trait",
+    "is_bold": true
+   },
+   {
+    "value": " - Git at Google",
+    "is_bold": false
+   }
+  ],
+  "extract": [
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "Async",
+    "is_bold": true
+   },
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "trait",
+    "is_bold": true
+   },
+   {
+    "value": " methods The initial round of stabilizations for the ",
+    "is_bold": false
+   },
+   {
+    "value": "async",
+    "is_bold": true
+   },
+   {
+    "value": "/await language feature in ",
+    "is_bold": false
+   },
+   {
+    "value": "Rust",
+    "is_bold": true
+   },
+   {
+    "value": " 1.39 did not include support for ",
+    "is_bold": false
+   },
+   {
+    "value": "async",
+    "is_bold": true
+   },
+   {
+    "value": " fn in traits.…",
+    "is_bold": false
+   }
+  ],
+  "source": "mwmbl"
+ }
+]

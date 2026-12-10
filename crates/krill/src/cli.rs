@@ -254,3 +254,112 @@ pub fn run_capabilities_cli(engine: &ResearchEngine, json: bool) {
     }
     println!("\n## Agent Guidance\n{}", caps.agent_guidance);
 }
+
+/// `krill engines test`: probes each engine directly and prints status, hit count, latency and
+/// the first three URLs (or the block reason). Enable flags and pacing are deliberately ignored.
+#[cfg(feature = "web-engines")]
+pub async fn run_engines_test(
+    engine: &str,
+    query: &str,
+    lang: Option<&str>,
+    json: bool,
+) -> anyhow::Result<()> {
+    use krill_providers::providers::web_engines::{ALL_ENGINES_NAMES, probe_engine, probe_rotation};
+
+    let lang = lang
+        .map(str::to_string)
+        .unwrap_or_else(|| krill_core::tokens::detect_language(query));
+    if engine.eq_ignore_ascii_case("rotate") {
+        let steps = probe_rotation(query, &lang, 6, std::time::Duration::from_secs(2))
+            .await
+            .map_err(anyhow::Error::msg)?;
+        if json {
+            let rows: Vec<_> = steps
+                .iter()
+                .map(|s| {
+                    serde_json::json!({
+                        "search": s.search,
+                        "served_by": s.served,
+                        "hits": s.hits,
+                        "latency_ms": s.latency_ms,
+                        "first_urls": s.first_urls,
+                        "failures": s.failures.iter().map(|(n, w)| format!("{n}: {w}")).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            println!("{}", serde_json::to_string_pretty(&rows)?);
+            return Ok(());
+        }
+        println!("query={query:?} lang={lang} (rotate mode, fanout=1, 6 searches)");
+        for s in &steps {
+            let served = if s.served.is_empty() {
+                "none".to_string()
+            } else {
+                s.served.join("+")
+            };
+            println!(
+                "search {}: served_by={served} hits={} latency_ms={}",
+                s.search, s.hits, s.latency_ms
+            );
+            for url in &s.first_urls {
+                println!("    {url}");
+            }
+            for (name, why) in &s.failures {
+                println!("    skipped {name}: {why}");
+            }
+        }
+        return Ok(());
+    }
+
+    let names: Vec<&str> = if engine.eq_ignore_ascii_case("all") {
+        ALL_ENGINES_NAMES.to_vec()
+    } else {
+        vec![engine]
+    };
+    let mut reports = Vec::new();
+    for name in names {
+        match probe_engine(name, query, &lang).await {
+            Ok(report) => reports.push(report),
+            Err(msg) => anyhow::bail!("{msg}"),
+        }
+    }
+
+    if json {
+        let rows: Vec<_> = reports
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "engine": r.engine,
+                    "query": query,
+                    "lang": lang,
+                    "status": r.status,
+                    "hits": r.hits.len(),
+                    "latency_ms": r.latency_ms,
+                    "error": r.error,
+                    "first_urls": r.hits.iter().take(3).map(|h| h.url.clone()).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(());
+    }
+
+    println!("query={query:?} lang={lang}");
+    println!("{:<11} {:>6} {:>5} {:>9}  result", "engine", "status", "hits", "ms");
+    for r in &reports {
+        let status = r.status.map(|s| s.to_string()).unwrap_or_else(|| "-".into());
+        let outcome = r.error.clone().unwrap_or_else(|| "ok".into());
+        println!(
+            "{:<11} {:>6} {:>5} {:>9}  {}",
+            r.engine,
+            status,
+            r.hits.len(),
+            r.latency_ms,
+            outcome
+        );
+        for (i, h) in r.hits.iter().take(3).enumerate() {
+            println!("    {}. {}", i + 1, h.url);
+        }
+    }
+    Ok(())
+}

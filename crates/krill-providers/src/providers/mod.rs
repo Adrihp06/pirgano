@@ -32,6 +32,8 @@ pub mod wikidata;
 pub mod wikinews;
 pub mod wikipedia;
 pub mod wikivoyage;
+#[cfg(feature = "web-engines")]
+pub mod web_engines;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};

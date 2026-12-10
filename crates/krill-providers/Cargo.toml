@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["web-engines"]
+# Opt-in (config-gated) secondary web engines add-on: DuckDuckGo HTML, Bing, Mwmbl, Seznam, RightDAO.
+web-engines = ["dep:scraper"]
+
 [dependencies]
 krill-core.workspace = true
 krill-fetch.workspace = true
@@ -15,6 +20,7 @@ metrics.workspace = true
 percent-encoding.workspace = true
 quick-xml.workspace = true
 reqwest.workspace = true
+scraper = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

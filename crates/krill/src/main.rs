@@ -189,6 +189,12 @@ enum Command {
         json: bool,
     },
 
+    /// Opt-in web engines add-on: probe the secondary engines directly
+    #[cfg(feature = "web-engines")]
+    Engines {
+        #[command(subcommand)]
+        action: EnginesAction,
+    },
     /// Run Model Context Protocol (MCP) server (stdio by default, or Streamable HTTP with --http)
     Mcp {
         /// Optional bind address (e.g. 127.0.0.1:8080) to serve Streamable HTTP instead of stdio
@@ -201,6 +207,22 @@ enum Command {
         /// Bind address (overrides config.server.bind)
         #[arg(long)]
         bind: Option<String>,
+    },
+}
+
+#[cfg(feature = "web-engines")]
+#[derive(Subcommand)]
+enum EnginesAction {
+    /// Query one engine (or `all`) directly; works even when the add-on is disabled in config
+    Test {
+        /// duckduckgo | bing | mwmbl | seznam | rightdao | all | rotate (6 rotated searches)
+        engine: String,
+        query: String,
+        /// Language for Accept-Language and region (default: detected from the query)
+        #[arg(long)]
+        lang: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -407,6 +429,18 @@ async fn main() -> Result<()> {
         }
         Command::Capabilities { json } => {
             cli::run_capabilities_cli(&engine, json);
+        }
+        #[cfg(feature = "web-engines")]
+        Command::Engines {
+            action:
+                EnginesAction::Test {
+                    engine,
+                    query,
+                    lang,
+                    json,
+                },
+        } => {
+            cli::run_engines_test(&engine, &query, lang.as_deref(), json).await?;
         }
         Command::Mcp { http: Some(bind) } => {
             http::serve_http(engine, &bind, cfg.server.enable_metrics).await?;

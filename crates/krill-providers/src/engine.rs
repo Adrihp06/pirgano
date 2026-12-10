@@ -222,6 +222,11 @@ impl SearchEngine {
                 cfg.providers.gemini_search.clone(),
             )));
         }
+        #[cfg(feature = "web-engines")]
+        providers.extend(crate::providers::web_engines::build_providers(
+            &client,
+            &cfg.providers.web_engines,
+        ));
         for plugin in &cfg.providers.http_plugins {
             if plugin.enabled && !plugin.url.trim().is_empty() {
                 providers.push(Arc::new(HttpPluginProvider::new(
@@ -289,6 +294,12 @@ impl SearchEngine {
                     "domain_probe" => "Sovereign 0-EUR official-website domain-slug probe (2nd-pass rescue for Places without prose hits; SSRF-safe, parked-domain filtered)",
                     "gemini_search" => "Official Google Gemini API Grounding with Google Search (opt-in via GEMINI_API_KEY or secrets/gemini.key, daily cap default 450 RPD, 0-byte HEAD redirect resolution & RRF priority)",
                     "marginalia" => "Independent non-commercial text web & technical blogs (requires personal free API key)",
+                    "duckduckgo" => "Opt-in web engines add-on: DuckDuckGo HTML results fetched directly (no key, no Docker); general web discovery",
+                    "web_engines" => "Opt-in web engines add-on in rotate mode: one rotating pool of DuckDuckGo, Bing, Mwmbl, Seznam and RightDAO (no key, no Docker), one or more engines per search with fallback on blocks",
+                    "bing" => "Opt-in web engines add-on: Bing web results fetched directly (no key, no Docker); explicit or all-mode only",
+                    "mwmbl" => "Opt-in web engines add-on: Mwmbl open-web JSON API (no key); independent small-web index",
+                    "seznam" => "Opt-in web engines add-on: Seznam.cz results fetched directly (no key); strong Czech and Central European coverage",
+                    "rightdao" => "Opt-in web engines add-on: RightDAO independent HTML index (no key)",
                     "wikinews" => "Open multilingual news archive",
                     _ => "Custom HTTP plugin or open search provider",
                 };

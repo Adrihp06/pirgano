@@ -1,0 +1,449 @@
+//! Opt-in "web engines" add-on: five secondary public web search engines queried directly from
+//! the binary (no Docker, no SearXNG, no headless browser). Each engine has a `request` builder
+//! and a pure `parse(body)` in its own module; this file holds the shared HTTP, pacing, cooldown
+//! and block-detection logic.
+
+pub mod bing;
+pub mod duckduckgo;
+pub mod mwmbl;
+pub mod rightdao;
+pub mod rotate;
+pub mod seznam;
+
+pub use rotate::{RotateStep, Rotation, WebEnginesRotator, probe_rotation};
+
+use crate::providers::{ProviderQuery, RawHit, SearchProvider};
+use async_trait::async_trait;
+use governor::clock::DefaultClock;
+use governor::state::{InMemoryState, NotKeyed};
+use governor::{Quota, RateLimiter};
+use krill_core::config::{WebEnginesConfig, WebEnginesMode};
+use krill_core::{KrillError, Result};
+use reqwest::{Client, RequestBuilder};
+use std::collections::HashSet;
+use std::num::NonZeroU32;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use url::Url;
+
+const CHROME_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
+const SEC_CH_UA: &str = "\"Chromium\";v=\"142\", \"Google Chrome\";v=\"142\", \"Not_A Brand\";v=\"99\"";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    DuckDuckGo,
+    Bing,
+    Mwmbl,
+    Seznam,
+    RightDao,
+}
+
+pub const ALL_ENGINES: [Engine; 5] = [
+    Engine::DuckDuckGo,
+    Engine::Bing,
+    Engine::Mwmbl,
+    Engine::Seznam,
+    Engine::RightDao,
+];
+
+impl Engine {
+    pub fn name(self) -> &'static str {
+        match self {
+            Engine::DuckDuckGo => "duckduckgo",
+            Engine::Bing => "bing",
+            Engine::Mwmbl => "mwmbl",
+            Engine::Seznam => "seznam",
+            Engine::RightDao => "rightdao",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        ALL_ENGINES.into_iter().find(|e| e.name() == name)
+    }
+
+    fn request(self, client: &Client, query: &str, lang: &str) -> RequestBuilder {
+        match self {
+            Engine::DuckDuckGo => duckduckgo::request(client, query, lang),
+            Engine::Bing => bing::request(client, query, lang),
+            Engine::Mwmbl => mwmbl::request(client, query, lang),
+            Engine::Seznam => seznam::request(client, query, lang),
+            Engine::RightDao => rightdao::request(client, query, lang),
+        }
+    }
+
+    fn parse(self, body: &str) -> Vec<RawHit> {
+        match self {
+            Engine::DuckDuckGo => duckduckgo::parse(body),
+            Engine::Bing => bing::parse(body),
+            Engine::Mwmbl => mwmbl::parse(body),
+            Engine::Seznam => seznam::parse(body),
+            Engine::RightDao => rightdao::parse(body),
+        }
+    }
+}
+
+/// Browser-like headers. `navigation` pages get document headers, JSON APIs get fetch headers.
+fn browser_headers(builder: RequestBuilder, lang: &str, navigation: bool, site: &str) -> RequestBuilder {
+    let b = builder
+        .header("User-Agent", CHROME_UA)
+        .header("Accept-Language", accept_language(lang))
+        .header("Sec-CH-UA", SEC_CH_UA)
+        .header("Sec-CH-UA-Mobile", "?0")
+        .header("Sec-CH-UA-Platform", "\"Linux\"")
+        .header("Sec-Fetch-Site", site);
+    if navigation {
+        b.header(
+            "Accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        )
+        .header("Upgrade-Insecure-Requests", "1")
+        .header("Sec-Fetch-Dest", "document")
+        .header("Sec-Fetch-Mode", "navigate")
+        .header("Sec-Fetch-User", "?1")
+    } else {
+        b.header("Accept", "application/json, text/plain, */*")
+            .header("Sec-Fetch-Dest", "empty")
+            .header("Sec-Fetch-Mode", "cors")
+    }
+}
+
+fn accept_language(lang: &str) -> String {
+    let primary = lang
+        .trim()
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if primary.is_empty() || primary == "en" {
+        "en-US,en;q=0.9".to_string()
+    } else {
+        format!(
+            "{primary}-{},{primary};q=0.9,en;q=0.7",
+            primary.to_ascii_uppercase()
+        )
+    }
+}
+
+/// Collapse whitespace runs (HTML text often contains newlines and indentation).
+pub(crate) fn squash(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Accept only absolute http(s) URLs.
+pub(crate) fn clean_http_url(raw: &str) -> Option<String> {
+    let url = Url::parse(raw.trim()).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.to_string())
+}
+
+/// True when `url` is on `domain` or one of its subdomains.
+pub(crate) fn is_on_domain(url: &str, domain: &str) -> bool {
+    Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .is_some_and(|h| h == domain || h.ends_with(&format!(".{domain}")))
+}
+
+/// Standard base64 with the URL-safe alphabet; stops at the first `=`.
+pub(crate) fn base64url_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for c in s.bytes() {
+        let v: u32 = match c {
+            b'A'..=b'Z' => (c - b'A') as u32,
+            b'a'..=b'z' => (c - b'a' + 26) as u32,
+            b'0'..=b'9' => (c - b'0' + 52) as u32,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        };
+        buf = (buf << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// Drop duplicate URLs (trailing-slash insensitive), keeping the first occurrence.
+pub(crate) fn dedupe(hits: Vec<RawHit>) -> Vec<RawHit> {
+    let mut seen = HashSet::new();
+    hits.into_iter()
+        .filter(|h| !h.title.is_empty() && !h.url.is_empty())
+        .filter(|h| seen.insert(h.url.trim_end_matches('/').to_string()))
+        .collect()
+}
+
+/// Phrases that only show up on challenge/captcha interstitials. Checked only when a 200 page
+/// yielded zero results, so a normal results page that mentions "captcha" is never flagged.
+const CAPTCHA_MARKERS: &[&str] = &[
+    "g-recaptcha",
+    "h-captcha",
+    "challenge-platform",
+    "cf-challenge",
+    "anomaly-modal",
+    "unusual traffic from your computer",
+    "id=\"b_captcha",
+    "captcha-form",
+    "verify you are human",
+    "are you a robot",
+];
+
+/// Successful page -> hits, or an error message. Messages starting with `rate_limited` or
+/// `blocked` mark the engine as blocked (cooldown); anything else is a plain failure.
+pub(crate) fn interpret(engine: Engine, status: u16, body: &str) -> std::result::Result<Vec<RawHit>, String> {
+    match status {
+        429 => return Err("rate_limited HTTP 429".to_string()),
+        403 | 202 => return Err(format!("blocked HTTP {status}")),
+        s if !(200..300).contains(&s) => return Err(format!("HTTP {s}")),
+        _ => {}
+    }
+    let hits = dedupe(engine.parse(body));
+    if hits.is_empty() {
+        let lower = body.to_ascii_lowercase();
+        if let Some(marker) = CAPTCHA_MARKERS.iter().find(|m| lower.contains(*m)) {
+            return Err(format!("blocked: captcha/challenge page (marker '{marker}')"));
+        }
+    }
+    Ok(hits)
+}
+
+/// Shared transport: one GET/POST, body read as text (reqwest decodes gzip/brotli).
+pub(crate) async fn fetch(
+    client: &Client,
+    engine: Engine,
+    query: &str,
+    lang: &str,
+) -> std::result::Result<(u16, String), String> {
+    let resp = engine
+        .request(client, query, lang)
+        .send()
+        .await
+        .map_err(|e| format!("request failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("read body failed: {e}"))?;
+    Ok((status, body))
+}
+
+/// Engine names in the order `krill engines test all` reports them.
+pub const ALL_ENGINES_NAMES: [&str; 5] = ["duckduckgo", "bing", "mwmbl", "seznam", "rightdao"];
+
+type Limiter = RateLimiter<NotKeyed, InMemoryState, DefaultClock>;
+
+pub struct WebEngineProvider {
+    engine: Engine,
+    client: Client,
+    limiter: Limiter,
+    cooldown: Duration,
+    blocked_until: Mutex<Option<Instant>>,
+}
+
+impl WebEngineProvider {
+    fn new(engine: Engine, client: Client, min_interval_ms: u64, cooldown: Duration) -> Self {
+        let period = Duration::from_millis(min_interval_ms.max(1));
+        let quota = Quota::with_period(period)
+            .expect("nonzero period")
+            .allow_burst(NonZeroU32::new(1).expect("nonzero burst"));
+        Self {
+            engine,
+            client,
+            limiter: RateLimiter::direct(quota),
+            cooldown,
+            blocked_until: Mutex::new(None),
+        }
+    }
+
+    fn cooldown_left(&self) -> Option<Duration> {
+        let guard = self.blocked_until.lock().unwrap_or_else(|e| e.into_inner());
+        let until = (*guard)?;
+        until.checked_duration_since(Instant::now())
+    }
+
+    pub(crate) fn engine_name(&self) -> &'static str {
+        self.engine.name()
+    }
+
+    pub(crate) fn is_cooling(&self) -> bool {
+        self.cooldown_left().is_some()
+    }
+
+    fn enter_cooldown(&self) {
+        let mut guard = self.blocked_until.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(Instant::now() + self.cooldown);
+    }
+}
+
+#[async_trait]
+impl SearchProvider for WebEngineProvider {
+    fn name(&self) -> &'static str {
+        self.engine.name()
+    }
+
+    async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
+        let name = self.engine.name();
+        let fail = |message: String| KrillError::Provider {
+            provider: name.into(),
+            message,
+        };
+        if let Some(left) = self.cooldown_left() {
+            return Err(fail(format!(
+                "blocked: cooldown active, {}s left",
+                left.as_secs() + 1
+            )));
+        }
+        if self.limiter.check().is_err() {
+            return Err(fail("paced: skipped non-blocking to preserve latency".into()));
+        }
+        let (status, body) = fetch(&self.client, self.engine, &q.query, &q.lang)
+            .await
+            .map_err(&fail)?;
+        match interpret(self.engine, status, &body) {
+            Ok(mut hits) => {
+                hits.truncate(q.limit.max(1));
+                Ok(hits)
+            }
+            Err(msg) => {
+                if msg.starts_with("rate_limited") || msg.starts_with("blocked") {
+                    self.enter_cooldown();
+                }
+                Err(fail(msg))
+            }
+        }
+    }
+}
+
+/// One provider per enabled engine.
+fn engine_members(client: &Client, cfg: &WebEnginesConfig) -> Vec<WebEngineProvider> {
+    ALL_ENGINES
+        .into_iter()
+        .filter_map(|engine| {
+            let ec = cfg.engine(engine.name())?;
+            ec.enabled.then(|| {
+                let cooldown = Duration::from_secs(ec.cooldown_secs.unwrap_or(cfg.cooldown_secs));
+                WebEngineProvider::new(engine, client.clone(), ec.min_interval_ms, cooldown)
+            })
+        })
+        .collect()
+}
+
+/// Providers for the add-on. Empty unless the master switch is on. `rotate` yields one
+/// `web_engines` rotator over the enabled engines; `all` yields one provider per engine.
+pub fn build_providers(client: &Client, cfg: &WebEnginesConfig) -> Vec<Arc<dyn SearchProvider>> {
+    if !cfg.enabled {
+        return Vec::new();
+    }
+    let members = engine_members(client, cfg);
+    match cfg.mode {
+        WebEnginesMode::Rotate if members.is_empty() => Vec::new(),
+        WebEnginesMode::Rotate => vec![Arc::new(WebEnginesRotator::new(
+            members,
+            cfg.fanout,
+            cfg.max_attempts,
+        ))],
+        WebEnginesMode::All => members
+            .into_iter()
+            .map(|m| Arc::new(m) as Arc<dyn SearchProvider>)
+            .collect(),
+    }
+}
+
+/// Result of one direct probe, used by `krill engines test`. Ignores the enable flags and pacing.
+#[derive(Debug, Clone)]
+pub struct ProbeReport {
+    pub engine: &'static str,
+    pub status: Option<u16>,
+    pub latency_ms: u128,
+    pub hits: Vec<RawHit>,
+    /// Block reason or transport/parse failure; `None` on a clean answer.
+    pub error: Option<String>,
+}
+
+/// Fetch and parse one engine directly. Builds its own client (15s timeout).
+pub async fn probe_engine(engine: &str, query: &str, lang: &str) -> std::result::Result<ProbeReport, String> {
+    let engine_kind = Engine::from_name(engine).ok_or_else(|| format!("unknown engine '{engine}'"))?;
+    let client = Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let started = Instant::now();
+    let (status, error, hits) = match fetch(&client, engine_kind, query, lang).await {
+        Ok((status, body)) => match interpret(engine_kind, status, &body) {
+            Ok(hits) => (Some(status), None, hits),
+            Err(msg) => (Some(status), Some(msg), Vec::new()),
+        },
+        Err(msg) => (None, Some(msg), Vec::new()),
+    };
+    Ok(ProbeReport {
+        engine: engine_kind.name(),
+        status,
+        latency_ms: started.elapsed().as_millis(),
+        hits,
+        error,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DDG_OK: &str = include_str!("../../../tests/fixtures/web_engines/duckduckgo_alhambra.html");
+
+    #[test]
+    fn rate_limit_and_soft_blocks_are_flagged() {
+        let e = interpret(Engine::DuckDuckGo, 429, "").unwrap_err();
+        assert!(e.starts_with("rate_limited"), "{e}");
+        assert!(interpret(Engine::DuckDuckGo, 202, "").unwrap_err().starts_with("blocked"));
+        assert!(interpret(Engine::Bing, 403, "").unwrap_err().starts_with("blocked"));
+        assert_eq!(interpret(Engine::Seznam, 500, "").unwrap_err(), "HTTP 500");
+    }
+
+    #[test]
+    fn captcha_page_with_no_results_is_blocked() {
+        let page = r#"<html><body><form id="challenge-form"><div class="g-recaptcha"></div></form></body></html>"#;
+        let e = interpret(Engine::Bing, 200, page).unwrap_err();
+        assert!(e.starts_with("blocked: captcha"), "{e}");
+    }
+
+    #[test]
+    fn empty_results_page_is_not_an_error() {
+        let page = "<html><body><p>No results.</p></body></html>";
+        assert!(interpret(Engine::RightDao, 200, page).unwrap().is_empty());
+    }
+
+    #[test]
+    fn real_results_page_mentioning_captcha_is_not_blocked() {
+        // Captcha markers only count when no results were parsed.
+        let mut page = DDG_OK.to_string();
+        page.push_str("<p>g-recaptcha is a Google product</p>");
+        assert!(!interpret(Engine::DuckDuckGo, 200, &page).unwrap().is_empty());
+    }
+
+    #[test]
+    fn cooldown_blocks_until_it_expires() {
+        let client = Client::new();
+        let p = WebEngineProvider::new(Engine::Bing, client, 1_000, Duration::from_secs(600));
+        assert!(p.cooldown_left().is_none());
+        p.enter_cooldown();
+        let left = p.cooldown_left().expect("cooldown active");
+        assert!(left.as_secs() >= 590);
+    }
+
+    #[test]
+    fn base64url_roundtrip() {
+        assert_eq!(base64url_decode("aGVsbG8").unwrap(), b"hello");
+        assert_eq!(base64url_decode("-_8").unwrap(), vec![0xfb, 0xff]);
+    }
+
+    #[test]
+    fn accept_language_follows_query_lang() {
+        assert_eq!(accept_language("es"), "es-ES,es;q=0.9,en;q=0.7");
+        assert_eq!(accept_language("en"), "en-US,en;q=0.9");
+    }
+}

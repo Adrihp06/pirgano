@@ -2110,6 +2110,7 @@ dependencies = [
  "percent-encoding",
  "quick-xml",
  "reqwest 0.13.5",
+ "scraper",
  "serde",
  "serde_json",
  "sha2 0.10.9",

@@ -121,8 +121,102 @@ pub struct ProvidersConfig {
     pub heritage: SimpleProviderConfig,
     /// Optional Google Gemini API Grounding with Google Search (`GEMINI_API_KEY` or `secrets/gemini.key`).
     pub gemini_search: GeminiSearchConfig,
+    /// Opt-in "web engines" add-on: secondary public web search engines (DuckDuckGo HTML, Bing,
+    /// Mwmbl, Seznam, RightDAO) queried directly from the binary. Disabled by default.
+    pub web_engines: WebEnginesConfig,
     /// Declarative local or remote HTTP plugin providers (e.g. Travel Ruter Places API, DuckDB Plane 1).
     pub http_plugins: Vec<HttpPluginConfig>,
+}
+
+/// Per-engine settings for the opt-in web engines add-on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebEngineConfig {
+    pub enabled: bool,
+    /// Minimum spacing between two requests to this engine. Calls arriving sooner are skipped
+    /// (non-blocking, reported as `paced`) instead of sleeping.
+    pub min_interval_ms: u64,
+    /// Overrides `[providers.web_engines] cooldown_secs` for this engine when set.
+    pub cooldown_secs: Option<u64>,
+}
+
+impl WebEngineConfig {
+    fn with_interval(min_interval_ms: u64) -> Self {
+        Self {
+            enabled: true,
+            min_interval_ms,
+            cooldown_secs: None,
+        }
+    }
+}
+
+impl Default for WebEngineConfig {
+    fn default() -> Self {
+        Self::with_interval(4_000)
+    }
+}
+
+/// How the web engines add-on is exposed to the search fusion.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebEnginesMode {
+    /// One provider (`web_engines`) that asks `fanout` engines per search, round-robin, and
+    /// falls over to the next engine on a block, pacing skip or transport error.
+    #[default]
+    Rotate,
+    /// Each enabled engine is its own provider and all of them fan out in parallel.
+    All,
+}
+
+/// Opt-in add-on querying secondary public web search engines directly (no Docker/SearXNG).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebEnginesConfig {
+    /// Master switch (default `false`). Env override: `KRILL_ENABLE_WEB_ENGINES=1`.
+    pub enabled: bool,
+    /// `rotate` (default) or `all`.
+    pub mode: WebEnginesMode,
+    /// Rotate mode: engines queried per search (default 1).
+    pub fanout: usize,
+    /// Rotate mode: maximum engine attempts per search, including fallbacks (default 3).
+    pub max_attempts: usize,
+    /// Cooldown after an engine answers with 429/403/202 or a captcha page (default 600s).
+    pub cooldown_secs: u64,
+    pub duckduckgo: WebEngineConfig,
+    pub bing: WebEngineConfig,
+    pub mwmbl: WebEngineConfig,
+    pub seznam: WebEngineConfig,
+    pub rightdao: WebEngineConfig,
+}
+
+impl WebEnginesConfig {
+    pub fn engine(&self, name: &str) -> Option<&WebEngineConfig> {
+        match name {
+            "duckduckgo" => Some(&self.duckduckgo),
+            "bing" => Some(&self.bing),
+            "mwmbl" => Some(&self.mwmbl),
+            "seznam" => Some(&self.seznam),
+            "rightdao" => Some(&self.rightdao),
+            _ => None,
+        }
+    }
+}
+
+impl Default for WebEnginesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: WebEnginesMode::Rotate,
+            fanout: 1,
+            max_attempts: 3,
+            cooldown_secs: 600,
+            duckduckgo: WebEngineConfig::with_interval(4_000),
+            bing: WebEngineConfig::with_interval(4_000),
+            mwmbl: WebEngineConfig::with_interval(1_500),
+            seznam: WebEngineConfig::with_interval(4_000),
+            rightdao: WebEngineConfig::with_interval(2_000),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -747,6 +841,13 @@ impl KrillConfig {
             .and_then(|s| s.trim().parse::<u32>().ok())
         {
             cfg.providers.gemini_search.daily_limit = gem_limit;
+        }
+
+        // Opt-in web engines add-on (DuckDuckGo/Bing/Mwmbl/Seznam/RightDAO), disabled by default.
+        match std::env::var("KRILL_ENABLE_WEB_ENGINES").as_deref().map(str::trim) {
+            Ok("1" | "true" | "TRUE" | "yes") => cfg.providers.web_engines.enabled = true,
+            Ok("0" | "false" | "FALSE" | "no") => cfg.providers.web_engines.enabled = false,
+            _ => {}
         }
 
         // Quick 1-line env plugin: `KRILL_PLUGIN_URL=http://127.0.0.1:9001/search`

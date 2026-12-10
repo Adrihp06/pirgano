@@ -11,7 +11,9 @@ name = "krill"
 path = "src/main.rs"
 
 [features]
-default = []
+default = ["web-engines"]
+# Secondary web engines add-on (still disabled at runtime until `[providers.web_engines] enabled = true`).
+web-engines = ["krill-providers/web-engines"]
 static-embed = ["krill-retrieval/static-embed"]
 neural = ["krill-retrieval/neural"]
 full = ["static-embed", "neural"]

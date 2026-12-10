@@ -1,0 +1,359 @@
+//! Rotate mode: one `web_engines` provider that spreads searches over the enabled engines.
+//!
+//! Each search starts at the shared round-robin cursor and walks the engines in order. Engines in
+//! cooldown are skipped without counting as an attempt. A failing engine (block, pacing skip,
+//! transport error) falls over to the next one, up to `max_attempts` real attempts. Searching stops
+//! once `fanout` engines have answered.
+
+use super::{ALL_ENGINES, Engine, WebEngineProvider, dedupe};
+use crate::providers::{ProviderQuery, RawHit, SearchProvider};
+use async_trait::async_trait;
+use krill_core::{Freshness, KrillError, Result, SearchCategory};
+use reqwest::Client;
+use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+use tracing::debug;
+
+/// Outcome of one rotated search.
+#[derive(Debug, Clone, Default)]
+pub struct Rotation {
+    /// Engines that answered, in attempt order.
+    pub served: Vec<&'static str>,
+    pub hits: Vec<RawHit>,
+    /// Engines that were skipped or failed, with the reason.
+    pub reasons: Vec<(&'static str, String)>,
+}
+
+/// Start index for this search. Advances the shared cursor by `step` so the next search starts
+/// where this one's window ended.
+pub(crate) fn next_start(cursor: &AtomicUsize, n: usize, step: usize) -> usize {
+    cursor.fetch_add(step, Ordering::Relaxed) % n.max(1)
+}
+
+/// Core rotation loop, free of I/O: `attempt(i)` performs the real search for engine `i`.
+pub(crate) async fn run_rotation<F, Fut>(
+    names: &[&'static str],
+    start: usize,
+    cooling: &[bool],
+    fanout: usize,
+    max_attempts: usize,
+    attempt: F,
+) -> std::result::Result<Rotation, Vec<(&'static str, String)>>
+where
+    F: Fn(usize) -> Fut,
+    Fut: Future<Output = std::result::Result<Vec<RawHit>, String>>,
+{
+    let n = names.len();
+    let mut out = Rotation::default();
+    let mut attempts = 0usize;
+    for k in 0..n {
+        if out.served.len() >= fanout || attempts >= max_attempts {
+            break;
+        }
+        let i = (start + k) % n;
+        if cooling[i] {
+            out.reasons.push((names[i], "cooldown active".to_string()));
+            continue;
+        }
+        attempts += 1;
+        match attempt(i).await {
+            Ok(hits) => {
+                out.served.push(names[i]);
+                out.hits.extend(hits);
+            }
+            Err(msg) => out.reasons.push((names[i], msg)),
+        }
+    }
+    if out.served.is_empty() {
+        Err(out.reasons)
+    } else {
+        out.hits = dedupe(out.hits);
+        Ok(out)
+    }
+}
+
+pub(crate) fn format_reasons(reasons: &[(&str, String)]) -> String {
+    if reasons.is_empty() {
+        return "no engine available".to_string();
+    }
+    let parts: Vec<String> = reasons
+        .iter()
+        .map(|(name, why)| format!("{name}: {why}"))
+        .collect();
+    format!("all engines failed: {}", parts.join("; "))
+}
+
+/// Turns a provider error into a short reason. Pacing skips are reworded so the aggregated message
+/// cannot be mistaken for a single provider's `paced:` status by the engine.
+fn reason_text(err: KrillError) -> String {
+    let msg = match err {
+        KrillError::Provider { message, .. } => message,
+        other => other.to_string(),
+    };
+    if msg.starts_with("paced:") {
+        "skipped by pacing".to_string()
+    } else {
+        msg
+    }
+}
+
+pub struct WebEnginesRotator {
+    members: Vec<WebEngineProvider>,
+    names: Vec<&'static str>,
+    cursor: AtomicUsize,
+    fanout: usize,
+    max_attempts: usize,
+}
+
+impl WebEnginesRotator {
+    pub(crate) fn new(members: Vec<WebEngineProvider>, fanout: usize, max_attempts: usize) -> Self {
+        let names = members.iter().map(|m| m.engine_name()).collect();
+        Self {
+            members,
+            names,
+            cursor: AtomicUsize::new(0),
+            fanout,
+            max_attempts,
+        }
+    }
+
+    /// One rotated search, reporting which engines served it.
+    pub async fn search_with_report(
+        &self,
+        q: &ProviderQuery,
+    ) -> std::result::Result<Rotation, Vec<(&'static str, String)>> {
+        let n = self.members.len();
+        let fanout = self.fanout.clamp(1, n.max(1));
+        let start = next_start(&self.cursor, n, fanout);
+        let cooling: Vec<bool> = self.members.iter().map(|m| m.is_cooling()).collect();
+        let attempt = |i: usize| {
+            let member = &self.members[i];
+            async move { member.search(q).await.map_err(reason_text) }
+        };
+        run_rotation(
+            &self.names,
+            start,
+            &cooling,
+            fanout,
+            self.max_attempts.max(1),
+            attempt,
+        )
+        .await
+    }
+}
+
+#[async_trait]
+impl SearchProvider for WebEnginesRotator {
+    fn name(&self) -> &'static str {
+        "web_engines"
+    }
+
+    async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
+        match self.search_with_report(q).await {
+            Ok(mut rotation) => {
+                debug!(served_by = ?rotation.served, failed = rotation.reasons.len(), "web engines answered");
+                rotation.hits.truncate(q.limit.max(1));
+                Ok(rotation.hits)
+            }
+            Err(reasons) => Err(KrillError::Provider {
+                provider: "web_engines".into(),
+                message: format_reasons(&reasons),
+            }),
+        }
+    }
+}
+
+/// One step of `krill engines test rotate`.
+#[derive(Debug, Clone)]
+pub struct RotateStep {
+    pub search: usize,
+    pub served: Vec<&'static str>,
+    pub hits: usize,
+    pub first_urls: Vec<String>,
+    pub failures: Vec<(&'static str, String)>,
+    pub latency_ms: u128,
+}
+
+/// Runs `searches` consecutive rotated searches with every engine enabled, ignoring the config
+/// enable flags. Waits `pause` between searches to stay polite.
+pub async fn probe_rotation(
+    query: &str,
+    lang: &str,
+    searches: usize,
+    pause: Duration,
+) -> std::result::Result<Vec<RotateStep>, String> {
+    let defaults = krill_core::config::WebEnginesConfig::default();
+    let client = Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let members: Vec<WebEngineProvider> = ALL_ENGINES
+        .iter()
+        .filter_map(|e: &Engine| {
+            let ec = defaults.engine(e.name())?;
+            Some(WebEngineProvider::new(
+                *e,
+                client.clone(),
+                ec.min_interval_ms,
+                Duration::from_secs(defaults.cooldown_secs),
+            ))
+        })
+        .collect();
+    let rotator = WebEnginesRotator::new(members, defaults.fanout, defaults.max_attempts);
+    let pq = ProviderQuery {
+        query: query.to_string(),
+        lang: lang.to_string(),
+        lang_explicit: false,
+        freshness: Freshness::Any,
+        category: SearchCategory::General,
+        near: None,
+        limit: 10,
+    };
+
+    let mut steps = Vec::with_capacity(searches);
+    for search in 1..=searches {
+        if search > 1 {
+            tokio::time::sleep(pause).await;
+        }
+        let started = Instant::now();
+        let result = rotator.search_with_report(&pq).await;
+        let latency_ms = started.elapsed().as_millis();
+        let step = match result {
+            Ok(r) => RotateStep {
+                search,
+                served: r.served,
+                hits: r.hits.len(),
+                first_urls: r.hits.iter().take(3).map(|h| h.url.clone()).collect(),
+                failures: r.reasons,
+                latency_ms,
+            },
+            Err(reasons) => RotateStep {
+                search,
+                served: Vec::new(),
+                hits: 0,
+                first_urls: Vec::new(),
+                failures: reasons,
+                latency_ms,
+            },
+        };
+        steps.push(step);
+    }
+    Ok(steps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    const NAMES: [&str; 5] = ["duckduckgo", "bing", "mwmbl", "seznam", "rightdao"];
+
+    fn hit(url: &str) -> RawHit {
+        RawHit::simple(url.into(), "t".into(), String::new(), None)
+    }
+
+    #[test]
+    fn rotation_order_advances_across_calls() {
+        let cursor = AtomicUsize::new(0);
+        let starts: Vec<usize> = (0..6).map(|_| next_start(&cursor, 5, 1)).collect();
+        assert_eq!(starts, vec![0, 1, 2, 3, 4, 0]);
+    }
+
+    #[test]
+    fn each_search_serves_the_next_engine_in_turn() {
+        let cursor = AtomicUsize::new(0);
+        let cooling = [false; 5];
+        let mut served = Vec::new();
+        for _ in 0..6 {
+            let start = next_start(&cursor, 5, 1);
+            let r = futures::executor::block_on(run_rotation(&NAMES, start, &cooling, 1, 3, |i| async move {
+                Ok(vec![hit(&format!("https://e{i}.example/"))])
+            }))
+            .unwrap();
+            served.push(r.served[0]);
+        }
+        assert_eq!(served, vec!["duckduckgo", "bing", "mwmbl", "seznam", "rightdao", "duckduckgo"]);
+    }
+
+    #[test]
+    fn cooling_engine_is_skipped_without_an_attempt() {
+        let cooling = [true, false, false, false, false];
+        let calls = RefCell::new(Vec::new());
+        let r = futures::executor::block_on(run_rotation(&NAMES, 0, &cooling, 1, 3, |i| {
+            calls.borrow_mut().push(i);
+            async move { Ok(vec![hit("https://ok.example/")]) }
+        }))
+        .unwrap();
+        assert_eq!(r.served, vec!["bing"]);
+        assert_eq!(*calls.borrow(), vec![1]);
+        assert_eq!(r.reasons, vec![("duckduckgo", "cooldown active".to_string())]);
+    }
+
+    #[test]
+    fn falls_over_to_next_engine_on_block() {
+        let cooling = [false; 5];
+        let r = futures::executor::block_on(run_rotation(&NAMES, 0, &cooling, 1, 3, |i| async move {
+            if i == 0 {
+                Err("blocked HTTP 403".to_string())
+            } else {
+                Ok(vec![hit("https://bing-ok.example/")])
+            }
+        }))
+        .unwrap();
+        assert_eq!(r.served, vec!["bing"]);
+        assert_eq!(r.hits.len(), 1);
+        assert_eq!(r.reasons, vec![("duckduckgo", "blocked HTTP 403".to_string())]);
+    }
+
+    #[test]
+    fn respects_max_attempts() {
+        let cooling = [false; 5];
+        let calls = RefCell::new(0usize);
+        let err = futures::executor::block_on(run_rotation(&NAMES, 0, &cooling, 1, 2, |_| {
+            *calls.borrow_mut() += 1;
+            async { Err("rate_limited HTTP 429".to_string()) }
+        }))
+        .unwrap_err();
+        assert_eq!(*calls.borrow(), 2);
+        assert_eq!(err.len(), 2);
+    }
+
+    #[test]
+    fn all_failures_list_every_reason() {
+        let cooling = [false, true, false, false, false];
+        let err = futures::executor::block_on(run_rotation(&NAMES, 0, &cooling, 1, 3, |i| async move {
+            Err(match i {
+                0 => "rate_limited HTTP 429".to_string(),
+                _ => "HTTP 500".to_string(),
+            })
+        }))
+        .unwrap_err();
+        let msg = format_reasons(&err);
+        assert!(msg.starts_with("all engines failed: "), "{msg}");
+        assert!(msg.contains("duckduckgo: rate_limited HTTP 429"), "{msg}");
+        assert!(msg.contains("bing: cooldown active"), "{msg}");
+        assert!(msg.contains("mwmbl: HTTP 500"), "{msg}");
+        assert!(!msg.contains("paced:"));
+    }
+
+    #[test]
+    fn fanout_collects_from_two_engines() {
+        let cooling = [false; 5];
+        let r = futures::executor::block_on(run_rotation(&NAMES, 3, &cooling, 2, 5, |i| async move {
+            Ok(vec![hit(&format!("https://e{i}.example/"))])
+        }))
+        .unwrap();
+        assert_eq!(r.served, vec!["seznam", "rightdao"]);
+        assert_eq!(r.hits.len(), 2);
+    }
+
+    #[test]
+    fn pacing_skips_are_reworded() {
+        let e = KrillError::Provider {
+            provider: "bing".into(),
+            message: "paced: skipped non-blocking to preserve latency".into(),
+        };
+        assert_eq!(reason_text(e), "skipped by pacing");
+    }
+}
