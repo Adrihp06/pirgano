@@ -244,7 +244,8 @@ pub struct WebEnginesConfig {
     /// Cooldown after an engine answers with 429/403/202 or a captcha page (default 600s).
     pub cooldown_secs: u64,
     /// Rotate mode: when every usable engine of the pool is paced, wait up to this long for the
-    /// first free slot instead of giving up (default 2000 ms; 0 disables waiting). Concurrent
+    /// first free slot instead of skipping (default 0 = skip at once; waiting slowed a 150-place
+    /// bench from 286 s to 435 s with no quality gain). Concurrent
     /// searches queue in arrival order. Never extends past the provider deadline.
     pub pacing_wait_ms: u64,
     pub duckduckgo: WebEngineConfig,
@@ -354,7 +355,7 @@ impl Default for WebEnginesConfig {
             fanout: 1,
             max_attempts: 3,
             cooldown_secs: 600,
-            pacing_wait_ms: 2_000,
+            pacing_wait_ms: 0,
             duckduckgo: WebEngineConfig::with_interval(4_000),
             bing: WebEngineConfig::with_interval(4_000),
             mwmbl: WebEngineConfig::with_interval(1_500),
