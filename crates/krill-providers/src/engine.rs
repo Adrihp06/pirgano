@@ -2542,11 +2542,11 @@ mod tests {
 
         // A different category pool: new key. Listing the default pool explicitly: same key.
         let mut pool_cfg = we_cfg.clone();
-        pool_cfg.providers.web_engines.pools.travel = Some(vec!["bing".into()]);
+        pool_cfg.providers.web_engines.pools.travel = Some(vec!["duckduckgo".into()]);
         assert_ne!(rotate_key, key(&with_we, &pool_cfg));
         let mut same_pool_cfg = we_cfg.clone();
         same_pool_cfg.providers.web_engines.pools.travel =
-            Some(vec!["duckduckgo".into(), "bing".into(), "rightdao".into()]);
+            Some(vec!["bing".into(), "duckduckgo".into(), "rightdao".into()]);
         assert_eq!(rotate_key, key(&with_we, &same_pool_cfg));
     }
 

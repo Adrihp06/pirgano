@@ -262,7 +262,7 @@ impl PerCategory<Vec<String>> {
     /// last fallback. Seznam (Czech-centric index) is only in `general` and `all`.
     pub fn default_pool(category: SearchCategory) -> &'static [&'static str] {
         match category {
-            SearchCategory::Travel | SearchCategory::Places => &["duckduckgo", "bing", "rightdao"],
+            SearchCategory::Travel | SearchCategory::Places => &["bing", "duckduckgo", "rightdao"],
             SearchCategory::Tech => &["duckduckgo", "mwmbl", "bing", "rightdao"],
             SearchCategory::General => &["duckduckgo", "bing", "rightdao", "mwmbl", "seznam"],
             SearchCategory::Auto | SearchCategory::News | SearchCategory::Academic => {
@@ -431,7 +431,9 @@ impl Default for WebEnginesConfig {
             pacing_wait_ms: 0,
             rotate: false,
             duckduckgo: WebEngineConfig::with_interval(4_000),
-            bing: WebEngineConfig::with_interval(4_000),
+            // Bing took ~160 requests at 1/s from 40 concurrent place searches without a block;
+            // DuckDuckGo and RightDAO answered 429 at that rate (bench 2026-12-10).
+            bing: WebEngineConfig::with_interval(1_000),
             mwmbl: WebEngineConfig::with_interval(1_500),
             seznam: seznam_default(),
             rightdao: WebEngineConfig::with_interval(2_000),
@@ -1160,8 +1162,8 @@ mod web_engines_tests {
     #[test]
     fn default_pools_per_category() {
         let cfg = WebEnginesConfig::default();
-        assert_eq!(cfg.pool(SearchCategory::Travel), vec!["duckduckgo", "bing", "rightdao"]);
-        assert_eq!(cfg.pool(SearchCategory::Places), vec!["duckduckgo", "bing", "rightdao"]);
+        assert_eq!(cfg.pool(SearchCategory::Travel), vec!["bing", "duckduckgo", "rightdao"]);
+        assert_eq!(cfg.pool(SearchCategory::Places), vec!["bing", "duckduckgo", "rightdao"]);
         assert_eq!(cfg.pool(SearchCategory::Tech), vec!["duckduckgo", "mwmbl", "bing", "rightdao"]);
         for c in [SearchCategory::General, SearchCategory::Auto, SearchCategory::News] {
             assert_eq!(cfg.pool(c), vec!["duckduckgo", "bing", "rightdao", "mwmbl"], "{c:?}");

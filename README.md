@@ -143,10 +143,11 @@ min_interval_ms = 2000
 
 - **`rotate` (default):** one pooled provider named `web_engines` covers the enabled engines.
   Each search asks **one engine**: the first of its category's pool (places and travel:
-  DuckDuckGo, then Bing, then RightDAO). The others are fallbacks, tried in pool order when the
+  Bing, then DuckDuckGo, then RightDAO). The others are fallbacks, tried in pool order when the
   first is paced, cooling down, blocked or fails. On a 150-place bench (2026-12-10) DuckDuckGo
-  and Bing supplied the same number of useful pages (39 each) and RightDAO none, and over ~950
-  searches neither DuckDuckGo nor Bing ever blocked us.
+  and Bing supplied the same number of useful pages (39 each) and RightDAO none; at 40
+  concurrent place searches Bing took ~160 requests at 1/s without a block, while DuckDuckGo and
+  RightDAO answered 429. Bing therefore leads with a 1 s interval.
   - `rotate = true` spreads searches round-robin over the pool instead of always starting at
     the first engine.
   - `[providers.web_engines.fanouts]` asks several engines per search in parallel (e.g.

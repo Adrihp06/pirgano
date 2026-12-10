@@ -51,7 +51,7 @@ max_attempts = 3                # rotate: real engine requests per search, incl.
 cooldown_secs = 600             # cooldown after a block (429/403/202/captcha)
 pacing_wait_ms = 0              # rotate: ms to wait for a free engine when the pool is paced (0 = skip)
 rotate = false                  # false (default): always the pool's first engine, the rest as fallbacks
-                                # in pool order (places: duckduckgo -> bing -> rightdao); true: round-robin
+                                # in pool order (places: bing -> duckduckgo -> rightdao); true: round-robin
 
 [providers.web_engines.duckduckgo]
 enabled = true
@@ -60,7 +60,7 @@ min_interval_ms = 4000
 
 [providers.web_engines.bing]
 enabled = true                  # rotate: in the pools; all mode: routed only where DuckDuckGo is not
-min_interval_ms = 4000
+min_interval_ms = 1000          # places lead with Bing: no block at 1/s; DuckDuckGo blocks there
 
 [providers.web_engines.mwmbl]
 enabled = true

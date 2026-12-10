@@ -634,8 +634,8 @@ mod tests {
     #[test]
     fn pools_follow_the_category() {
         let r = rotator(&WebEnginesConfig::default());
-        assert_eq!(r.pool_names(SearchCategory::Travel), ["duckduckgo", "bing", "rightdao"]);
-        assert_eq!(r.pool_names(SearchCategory::Places), ["duckduckgo", "bing", "rightdao"]);
+        assert_eq!(r.pool_names(SearchCategory::Travel), ["bing", "duckduckgo", "rightdao"]);
+        assert_eq!(r.pool_names(SearchCategory::Places), ["bing", "duckduckgo", "rightdao"]);
         assert_eq!(r.pool_names(SearchCategory::Tech), ["duckduckgo", "mwmbl", "bing", "rightdao"]);
         assert_eq!(r.pool_names(SearchCategory::General), ["duckduckgo", "bing", "rightdao", "mwmbl"]);
         // Seznam is off by default, so not even `all` has it.
@@ -670,12 +670,12 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(walked(SearchCategory::Travel), ["duckduckgo", "bing", "rightdao"]);
-        assert_eq!(walked(SearchCategory::Travel), ["bing", "rightdao", "duckduckgo"]);
+        assert_eq!(walked(SearchCategory::Travel), ["bing", "duckduckgo", "rightdao"]);
+        assert_eq!(walked(SearchCategory::Travel), ["duckduckgo", "rightdao", "bing"]);
         // Tech has its own cursor: a travel search did not move it.
         assert_eq!(walked(SearchCategory::Tech), ["duckduckgo", "mwmbl", "bing", "rightdao"]);
-        assert_eq!(walked(SearchCategory::Travel), ["rightdao", "duckduckgo", "bing"]);
-        assert_eq!(walked(SearchCategory::Travel), ["duckduckgo", "bing", "rightdao"]);
+        assert_eq!(walked(SearchCategory::Travel), ["rightdao", "bing", "duckduckgo"]);
+        assert_eq!(walked(SearchCategory::Travel), ["bing", "duckduckgo", "rightdao"]);
     }
 
     #[test]
@@ -692,7 +692,7 @@ mod tests {
             .unwrap();
             served.extend(rot.served);
         }
-        assert_eq!(served, ["duckduckgo", "bing", "rightdao", "duckduckgo"]);
+        assert_eq!(served, ["bing", "duckduckgo", "rightdao", "bing"]);
     }
 
     #[test]
@@ -784,11 +784,20 @@ mod tests {
     }
 
     fn fake_rotator(members: Vec<Fake>, pacing_wait_ms: u64) -> WebEnginesRotator<Fake> {
-        let cfg = WebEnginesConfig {
+        let mut cfg = WebEnginesConfig {
             pacing_wait_ms,
             ..WebEnginesConfig::default()
         };
+        ddg_first(&mut cfg);
         WebEnginesRotator::new(members, &cfg)
+    }
+
+    /// The fake members' order (DuckDuckGo, Bing, RightDAO) as the travel and places pools, so
+    /// the mechanics tests do not depend on which engine leads by default.
+    fn ddg_first(cfg: &mut WebEnginesConfig) {
+        let order: Vec<String> = ["duckduckgo", "bing", "rightdao"].map(String::from).to_vec();
+        cfg.pools.places = Some(order.clone());
+        cfg.pools.travel = Some(order);
     }
 
     /// Places and travel ask every engine at once (`fanouts = 0`), as an opt-in.
@@ -799,6 +808,7 @@ mod tests {
         };
         cfg.fanouts.places = Some(0);
         cfg.fanouts.travel = Some(0);
+        ddg_first(&mut cfg);
         WebEnginesRotator::new(members, &cfg)
     }
 
