@@ -50,6 +50,8 @@ fanout = 1                      # rotate: engines asked per search where `fanout
 max_attempts = 3                # rotate: real engine requests per search, incl. fallbacks (never below fanout)
 cooldown_secs = 600             # cooldown after a block (429/403/202/captcha)
 pacing_wait_ms = 0              # rotate: ms to wait for a free engine when the pool is paced (0 = skip)
+rotate = false                  # false (default): always the pool's first engine, the rest as fallbacks
+                                # in pool order (places: duckduckgo -> bing -> rightdao); true: round-robin
 
 [providers.web_engines.duckduckgo]
 enabled = true
@@ -86,14 +88,12 @@ min_interval_ms = 2000
 # academic = ["duckduckgo", "bing", "rightdao", "mwmbl"]   # not routed by default; --provider only
 # all      = ["duckduckgo", "bing", "mwmbl", "seznam", "rightdao"]
 
-# Per-category fanout (rotate mode): engines asked per search, in parallel. 0 = every engine of the
-# pool. travel and places default to the whole pool: each engine's list is ranked as its own source
-# (web_engines:<engine>), so pages two engines agree on are boosted; a paced or cooling engine is
-# skipped while the others answer. Other categories default to `fanout` (1 = rotation).
+# Per-category fanout (pooled mode): engines asked per search, in parallel. Default `fanout` (1):
+# one engine, the others only as fallbacks. 0 = every engine of the pool (each engine's list is
+# then ranked as its own source, so pages two engines agree on are boosted).
 [providers.web_engines.fanouts]
-# travel = 0
-# places = 0
-# tech   = 1
+# places = 1
+# travel = 1
 
 # Places searches with `near`: look up the town at the coordinates (Nominatim reverse, no key,
 # shares the osm provider's 1 req/s limit, cached by coordinates rounded to 3 decimals). The town

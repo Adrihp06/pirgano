@@ -178,6 +178,9 @@ struct Pool {
     /// Engines asked per search (`WebEnginesConfig::fanout_for`, unclamped).
     fanout: usize,
     cursor: AtomicUsize,
+    /// Round-robin over the pool (`WebEnginesConfig::rotate`); otherwise always the first
+    /// engine, the rest as fallbacks in pool order.
+    rotate: bool,
     /// FIFO turn for searches waiting on a pacing slot (tokio's mutex is fair).
     wait_turn: tokio::sync::Mutex<()>,
 }
@@ -211,6 +214,7 @@ impl<M: Member> WebEnginesRotator<M> {
                     names,
                     fanout: cfg.fanout_for(category),
                     cursor: AtomicUsize::new(0),
+                    rotate: cfg.rotate,
                     wait_turn: tokio::sync::Mutex::new(()),
                 }
             })
@@ -266,7 +270,7 @@ impl<M: Member> WebEnginesRotator<M> {
         }
         let fanout = pool.fanout.clamp(1, n);
         let max_attempts = self.max_attempts.max(fanout);
-        let start = next_start(&pool.cursor, n, fanout);
+        let start = if pool.rotate { next_start(&pool.cursor, n, fanout) } else { 0 };
         let cooling: Vec<bool> = pool
             .members
             .iter()
@@ -651,7 +655,7 @@ mod tests {
         // Every engine is cooling, so no request is made; the reasons show which engines the
         // search walked, in which order. Travel is set back to one engine per search (rotation).
         let mut cfg = WebEnginesConfig::default();
-        cfg.fanouts.travel = Some(1);
+        cfg.rotate = true;
         let r = rotator(&cfg);
         for m in &r.members {
             m.enter_cooldown();
@@ -787,6 +791,33 @@ mod tests {
         WebEnginesRotator::new(members, &cfg)
     }
 
+    /// Places and travel ask every engine at once (`fanouts = 0`), as an opt-in.
+    fn parallel_rotator(members: Vec<Fake>, pacing_wait_ms: u64) -> WebEnginesRotator<Fake> {
+        let mut cfg = WebEnginesConfig {
+            pacing_wait_ms,
+            ..WebEnginesConfig::default()
+        };
+        cfg.fanouts.places = Some(0);
+        cfg.fanouts.travel = Some(0);
+        WebEnginesRotator::new(members, &cfg)
+    }
+
+    #[tokio::test]
+    async fn places_ask_the_first_engine_and_fall_back_in_pool_order() {
+        let r = fake_rotator(travel_fakes([0, 0, 0]), 0);
+        assert_eq!(r.pool_fanout(SearchCategory::Places), 1);
+        let first = r.search_report(&pq(SearchCategory::Places)).await.unwrap();
+        assert_eq!(first.served_by, vec!["duckduckgo"]);
+        // Right after, DuckDuckGo waits out its 4 s interval: the next engine in order answers.
+        let second = r.search_report(&pq(SearchCategory::Places)).await.unwrap();
+        assert_eq!(second.served_by, vec!["bing"]);
+        // DuckDuckGo paced: Bing answers; both paced: Right Dao.
+        let r = fake_rotator(travel_fakes([5_000, 0, 0]), 0);
+        assert_eq!(r.search_report(&pq(SearchCategory::Places)).await.unwrap().served_by, vec!["bing"]);
+        let r = fake_rotator(travel_fakes([5_000, 5_000, 0]), 0);
+        assert_eq!(r.search_report(&pq(SearchCategory::Places)).await.unwrap().served_by, vec!["rightdao"]);
+    }
+
     fn travel_fakes(busy_ms: [u64; 3]) -> Vec<Fake> {
         vec![
             Fake::new("duckduckgo", 4_000, busy_ms[0]),
@@ -888,7 +919,7 @@ mod tests {
 
     #[tokio::test]
     async fn places_ask_every_engine_of_the_pool_in_parallel() {
-        let r = fake_rotator(travel_fakes([0, 0, 0]), 0);
+        let r = parallel_rotator(travel_fakes([0, 0, 0]), 0);
         assert_eq!(r.pool_fanout(SearchCategory::Places), 3);
         assert_eq!(r.pool_fanout(SearchCategory::Travel), 3);
         assert_eq!(r.pool_fanout(SearchCategory::Tech), 1);
@@ -906,7 +937,7 @@ mod tests {
         // bing is paced, rightdao is cooling: duckduckgo alone answers, without any wait.
         let mut members = travel_fakes([0, 5_000, 0]);
         members[2].cooling = true;
-        let r = fake_rotator(members, 2_000);
+        let r = parallel_rotator(members, 2_000);
         let t0 = Instant::now();
         let rot = r.search_with_report(&pq(SearchCategory::Places)).await.unwrap();
         assert!(t0.elapsed() < Duration::from_millis(100), "waited although an engine answered");
@@ -922,7 +953,7 @@ mod tests {
     async fn a_failing_engine_does_not_fail_the_parallel_search() {
         let mut members = travel_fakes([0, 0, 0]);
         members[0].fail_with = Some("request failed: timed out");
-        let r = fake_rotator(members, 0);
+        let r = parallel_rotator(members, 0);
         let answer = r.search_report(&pq(SearchCategory::Places)).await.unwrap();
         assert_eq!(answer.served_by, vec!["bing", "rightdao"]);
     }

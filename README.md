@@ -109,11 +109,10 @@ fanout = 1                      # rotate: engines asked per search where `fanout
 max_attempts = 3                # rotate: real engine requests per search, incl. fallbacks (>= fanout)
 cooldown_secs = 600             # cooldown after a block (429/403/202/captcha)
 pacing_wait_ms = 0              # rotate: ms to wait for a free engine when the pool is paced (0 = skip)
+rotate = false                  # false: first engine of the pool, the rest as fallbacks; true: round-robin
 
 [providers.web_engines.fanouts] # optional; engines asked per search, per category (0 = whole pool)
-# travel = 0                    # default: every engine of the pool
-# places = 0                    # default: every engine of the pool
-# tech = 1                      # other categories default to `fanout`
+# places = 1                    # default `fanout`: one engine, the rest as fallbacks; 0 = whole pool
 
 [providers.web_engines.duckduckgo]
 enabled = true
@@ -143,18 +142,16 @@ min_interval_ms = 2000
 ### Rotate vs all
 
 - **`rotate` (default):** one pooled provider named `web_engines` covers the enabled engines.
-  Each search asks the category's fanout of engines from the pool of its category (see below),
-  in parallel, starting at a round-robin cursor per category, and skips engines in cooldown.
-  - **`travel` and `places` ask every engine of the pool** (DuckDuckGo, Bing and RightDAO by
-    default). Each engine's result list enters the RRF fusion as its own source
-    (`web_engines:duckduckgo`, `web_engines:bing`, ...), so a page two engines agree on is
-    boosted. In a tourism eval, DuckDuckGo + Bing together reached 90% travel quality against
-    52% for one rotated engine; over ~950 real searches at 3 concurrent searches neither engine
-    ever blocked us. An engine that is paced or cooling down is skipped and the others still
-    answer: the provider only fails when no engine answered.
-  - **Other categories rotate one engine per search** (`fanout = 1`), which keeps load per engine
-    low. Set `[providers.web_engines.fanouts]` per category to change either (e.g. `places = 1`
-    brings rotation back for places, `0` means the whole pool).
+  Each search asks **one engine**: the first of its category's pool (places and travel:
+  DuckDuckGo, then Bing, then RightDAO). The others are fallbacks, tried in pool order when the
+  first is paced, cooling down, blocked or fails. On a 150-place bench (2026-12-10) DuckDuckGo
+  and Bing supplied the same number of useful pages (39 each) and RightDAO none, and over ~950
+  searches neither DuckDuckGo nor Bing ever blocked us.
+  - `rotate = true` spreads searches round-robin over the pool instead of always starting at
+    the first engine.
+  - `[providers.web_engines.fanouts]` asks several engines per search in parallel (e.g.
+    `places = 0` for the whole pool); each engine's list then enters the RRF fusion as its own
+    source (`web_engines:bing`, ...), so pages two engines agree on are boosted.
 
   If an engine is blocked, paced or unreachable, the search falls over to the next untried engine
   of the same pool, up to `max_attempts` real requests (never fewer than the fanout).

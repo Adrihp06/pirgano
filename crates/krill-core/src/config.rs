@@ -306,6 +306,11 @@ pub struct WebEnginesConfig {
     /// bench from 286 s to 435 s with no quality gain). Concurrent
     /// searches queue in arrival order. Never extends past the provider deadline.
     pub pacing_wait_ms: u64,
+    /// Pooled mode: `false` (default) always starts at the pool's first engine and uses the
+    /// rest only as fallbacks, in pool order (places: DuckDuckGo, then Bing, then Right Dao);
+    /// `true` spreads searches round-robin over the pool. Engines did not block a 150-place
+    /// bench (2026-12-10), and the best engine first gives the steadiest results.
+    pub rotate: bool,
     pub duckduckgo: WebEngineConfig,
     pub bing: WebEngineConfig,
     pub mwmbl: WebEngineConfig,
@@ -386,14 +391,10 @@ impl WebEnginesConfig {
     }
 
     /// Engines the pooled provider asks per `category` search, before clamping to the pool size:
-    /// the `[fanouts]` entry, else every engine for `travel` and `places` (two engines agreeing on a
-    /// URL is the strongest quality signal there), else `fanout`. `0` means the whole pool.
+    /// the `[fanouts]` entry, else `fanout` (default 1: one engine, the others as fallbacks).
+    /// `0` means the whole pool.
     pub fn fanout_for(&self, category: SearchCategory) -> usize {
-        let raw = match self.fanouts.get(category) {
-            Some(&n) => n,
-            None if matches!(category, SearchCategory::Travel | SearchCategory::Places) => 0,
-            None => self.fanout,
-        };
+        let raw = self.fanouts.get(category).copied().unwrap_or(self.fanout);
         if raw == 0 { usize::MAX } else { raw }
     }
 
@@ -428,6 +429,7 @@ impl Default for WebEnginesConfig {
             max_attempts: 3,
             cooldown_secs: 600,
             pacing_wait_ms: 0,
+            rotate: false,
             duckduckgo: WebEngineConfig::with_interval(4_000),
             bing: WebEngineConfig::with_interval(4_000),
             mwmbl: WebEngineConfig::with_interval(1_500),
@@ -1179,12 +1181,11 @@ mod web_engines_tests {
     }
 
     #[test]
-    fn fanout_defaults_to_the_whole_pool_for_travel_and_places() {
+    fn fanout_defaults_to_one_engine_in_fixed_order() {
         let cfg = WebEnginesConfig::default();
         assert_eq!(cfg.fanout, 1);
-        assert_eq!(cfg.fanout_for(SearchCategory::Places), usize::MAX);
-        assert_eq!(cfg.fanout_for(SearchCategory::Travel), usize::MAX);
-        for c in [SearchCategory::General, SearchCategory::Tech, SearchCategory::News, SearchCategory::All] {
+        assert!(!cfg.rotate);
+        for c in [SearchCategory::Places, SearchCategory::Travel, SearchCategory::General, SearchCategory::Tech, SearchCategory::News, SearchCategory::All] {
             assert_eq!(cfg.fanout_for(c), 1, "{c:?}");
         }
         // Per-category overrides; 0 = whole pool; the global fanout covers the rest.
@@ -1192,7 +1193,7 @@ mod web_engines_tests {
             "[providers.web_engines]\nfanout = 2\n[providers.web_engines.fanouts]\nplaces = 1\ntech = 0\n",
         );
         assert_eq!(cfg.fanout_for(SearchCategory::Places), 1);
-        assert_eq!(cfg.fanout_for(SearchCategory::Travel), usize::MAX);
+        assert_eq!(cfg.fanout_for(SearchCategory::Travel), 2);
         assert_eq!(cfg.fanout_for(SearchCategory::Tech), usize::MAX);
         assert_eq!(cfg.fanout_for(SearchCategory::General), 2);
     }
