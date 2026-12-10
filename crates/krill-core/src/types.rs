@@ -264,6 +264,12 @@ pub struct SearchRequest {
     /// distant homonyms in other cities/countries are rejected automatically.
     #[serde(default)]
     pub near: Option<GeoNear>,
+    /// Optional town or municipality of the place (`places` only), e.g. `"Rezzo"`. When given,
+    /// it counts as a locality match and is added to web engine queries that lack it, and the
+    /// reverse geocoding lookup at `near` is skipped (faster). Omit it to let Krill look the
+    /// town up from `near`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locality: Option<String>,
     /// Optional 1-call Search+Fetch fusion (`0..=5`, default `0`). When `> 0`, fetches and cleans
     /// the top `fetch_top` non-OSM hits with `entity_match >= 0.55` in parallel and returns them
     /// in `fetched_pages` (with Markdown, candidate `images`, and `opening_hours_hints`).

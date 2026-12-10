@@ -1,5 +1,8 @@
-use crate::providers::{ProviderQuery, RawHit, SearchProvider, strip_search_operators};
+use crate::providers::{
+    ProviderQuery, RawHit, SearchProvider, strip_search_operators, until_deadline,
+};
 use async_trait::async_trait;
+use futures::StreamExt;
 use krill_core::{GeoNear, PlaceMetadata, Result};
 use krill_fetch::extract::parse_date_flexible;
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
@@ -48,8 +51,6 @@ struct CommonsSearchResp {
 struct CommonsSearchQuery {
     #[serde(default)]
     search: Vec<CommonsSearchHit>,
-    #[serde(default)]
-    geosearch: Vec<CommonsGeoHit>,
 }
 
 #[derive(Deserialize)]
@@ -59,14 +60,77 @@ struct CommonsSearchHit {
     snippet: String,
 }
 
-#[derive(Deserialize)]
+/// A Commons page geotagged near the search point.
+#[derive(Debug, Clone, PartialEq)]
 struct CommonsGeoHit {
     title: String,
+    lat: f64,
+    lon: f64,
+    dist: f64,
+}
+
+/// `generator=search&gsrsearch=nearcoord:...&prop=coordinates&codistancefrompoint=...`
+/// (`formatversion=2`).
+#[derive(Deserialize)]
+struct CommonsNearResp {
+    #[serde(default)]
+    query: Option<CommonsNearQuery>,
+}
+
+#[derive(Deserialize)]
+struct CommonsNearQuery {
+    #[serde(default)]
+    pages: Vec<CommonsNearPage>,
+}
+
+#[derive(Deserialize)]
+struct CommonsNearPage {
+    title: String,
+    #[serde(default)]
+    coordinates: Vec<CommonsNearCoord>,
+}
+
+#[derive(Deserialize)]
+struct CommonsNearCoord {
     lat: f64,
     lon: f64,
     #[serde(default)]
     dist: f64,
 }
+
+/// How many pages with coordinates `answers` hold.
+fn nearest_commons_pages_count(answers: &[CommonsNearResp]) -> usize {
+    answers
+        .iter()
+        .filter_map(|a| a.query.as_ref())
+        .flat_map(|q| &q.pages)
+        .filter(|p| !p.coordinates.is_empty())
+        .count()
+}
+
+/// The pages of `nearcoord` answers that carry coordinates, nearest first, without duplicates.
+fn nearest_commons_pages(answers: Vec<CommonsNearResp>, limit: usize) -> Vec<CommonsGeoHit> {
+    let mut seen = HashSet::new();
+    let mut hits: Vec<CommonsGeoHit> = answers
+        .into_iter()
+        .filter_map(|a| a.query)
+        .flat_map(|q| q.pages)
+        .filter_map(|p| {
+            let c = p.coordinates.into_iter().next()?;
+            Some(CommonsGeoHit {
+                title: p.title,
+                lat: c.lat,
+                lon: c.lon,
+                dist: c.dist,
+            })
+        })
+        .filter(|h| seen.insert(h.title.clone()))
+        .collect();
+    hits.sort_by(|a, b| a.dist.total_cmp(&b.dist));
+    hits.truncate(limit);
+    hits
+}
+
 
 fn is_galicia_area(near: Option<GeoNear>, query: &str) -> bool {
     if let Some(n) = near {
@@ -402,19 +466,24 @@ impl SearchProvider for HeritageProvider {
             basque_hits,
             geo_hits,
             text_hits,
-        ) = tokio::join!(
-            galego_fut,
-            scot_church_fut,
-            megalith_fut,
-            beweb_fut,
-            cat_med_fut,
-            encic_cat_fut,
-            docomomo_fut,
-            portugal_fut,
-            basque_fut,
-            geo_fut,
-            text_fut
-        );
+        ) = {
+            // Each source stops at the caller's deadline with what it has, so a slow regional
+            // registry never costs the Commons hits.
+            let d = q.deadline;
+            tokio::join!(
+                until_deadline(d, galego_fut),
+                until_deadline(d, scot_church_fut),
+                until_deadline(d, megalith_fut),
+                until_deadline(d, beweb_fut),
+                until_deadline(d, cat_med_fut),
+                until_deadline(d, encic_cat_fut),
+                until_deadline(d, docomomo_fut),
+                until_deadline(d, portugal_fut),
+                until_deadline(d, basque_fut),
+                until_deadline(d, geo_fut),
+                until_deadline(d, text_fut)
+            )
+        };
 
         let mut out = Vec::new();
         let mut seen = HashSet::new();
@@ -465,42 +534,54 @@ async fn query_commons_text(client: &Client, query: &str, limit: usize) -> Vec<R
     if !first.is_empty() {
         return first;
     }
-    // Fallback 0: descriptive architectural sub-part -> parent monument
-    // (e.g. "Portada Romànica Dins l'Església de Sant Hilari" -> "Església de Sant Hilari")
-    if let Some(parent) = crate::query_utils::extract_parent_monument_query(query) {
-        let res = query_commons_text_once(client, &parent, limit).await;
-        if !res.is_empty() {
-            return res;
+    // The fallbacks run two at a time (at most two more round trips instead of four, without
+    // a burst on Commons search); the first non-empty one in priority order wins.
+    let fallbacks = commons_text_fallbacks(query);
+    let mut answers = futures::stream::iter(fallbacks)
+        .map(|q| {
+            let client = client.clone();
+            async move { query_commons_text_once(&client, &q, limit).await }
+        })
+        .buffered(2)
+        .boxed();
+    while let Some(hits) = answers.next().await {
+        if !hits.is_empty() {
+            return hits;
         }
     }
-    // Fallback 1: strip comma-separated multi-word parish tail
+    Vec::new()
+}
+
+/// Simpler Commons text queries to try when `query` finds nothing, in priority order.
+fn commons_text_fallbacks(query: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    // 0: descriptive architectural sub-part -> parent monument
+    // (e.g. "Portada Romànica Dins l'Església de Sant Hilari" -> "Església de Sant Hilari")
+    if let Some(parent) = crate::query_utils::extract_parent_monument_query(query) {
+        out.push(parent);
+    }
+    // 1: strip comma-separated multi-word parish tail
     // (e.g. "Jardim Antero de Figueiredo Aldoar, Foz do Douro e Nevogilde" -> "Jardim Antero de Figueiredo")
     if let Some((before, after)) = query.split_once(',') {
         let bw: Vec<&str> = before.split_whitespace().collect();
         let aw: Vec<&str> = after.split_whitespace().collect();
         if bw.len() >= 3 && aw.len() >= 2 {
-            let lead = bw[..bw.len() - 1].join(" ");
-            let res = query_commons_text_once(client, &lead, limit).await;
-            if !res.is_empty() {
-                return res;
-            }
+            out.push(bw[..bw.len() - 1].join(" "));
         }
     }
-    // Fallback 2: strip generic leading place-type words ("Parròquia Sant Miquel Batea" -> "Sant Miquel Batea")
+    // 2: strip generic leading place-type words ("Parròquia Sant Miquel Batea" -> "Sant Miquel Batea")
     let simplified = strip_generic_place_type_words(query);
     if !simplified.is_empty() && simplified != query {
-        let res = query_commons_text_once(client, &simplified, limit).await;
-        if !res.is_empty() {
-            return res;
-        }
+        out.push(simplified);
     }
-    // Fallback 3: for long multi-word queries (>= 5 words, e.g. with civil parish), try leading 3 words
+    // 3: for long multi-word queries (>= 5 words, e.g. with civil parish), the leading 3 words
     let words: Vec<&str> = query.split_whitespace().collect();
     if words.len() >= 5 {
-        let lead3 = words[..3].join(" ");
-        return query_commons_text_once(client, &lead3, limit).await;
+        out.push(words[..3].join(" "));
     }
-    Vec::new()
+    let mut seen = HashSet::new();
+    out.retain(|q| q != query && seen.insert(q.clone()));
+    out
 }
 
 async fn query_commons_text_once(client: &Client, query: &str, limit: usize) -> Vec<RawHit> {
@@ -560,42 +641,57 @@ async fn query_commons_text_once(client: &Client, query: &str, limit: usize) -> 
         .collect()
 }
 
+/// Commons pages geotagged nearest to `near`. `list=geosearch` on Commons answers in 2-3.5 s
+/// (its geo search pool is often saturated, sometimes `cirrussearch-too-busy-error`), so this
+/// asks CirrusSearch's `nearcoord:` keyword instead (~0.4 s). `nearcoord` ranks by relevance,
+/// not distance, so it first asks within 50 m (the nearest pages of a dense centre) and only
+/// when that finds fewer than `limit` pages also within the search radius; the pages are then
+/// sorted nearest first.
 async fn query_commons_geo(client: &Client, near: GeoNear, limit: usize) -> Vec<RawHit> {
     let radius_m = ((near.clamped_radius_km() * 1000.0).round() as u32).clamp(150, 500);
-    let coord = format!("{:.6}|{:.6}", near.lat, near.lon);
-    let fut = async {
-        let resp = client
-            .get("https://commons.wikimedia.org/w/api.php")
-            .query(&[
-                ("action", "query"),
-                ("list", "geosearch"),
-                ("gscoord", coord.as_str()),
-                ("gsradius", &radius_m.to_string()),
-                ("gsnamespace", "14|6|0"),
-                ("gslimit", &limit.to_string()),
-                ("format", "json"),
-            ])
-            .send()
-            .await
-            .ok()?;
-        if !resp.status().is_success() {
-            return None;
+    let point = format!("{:.6}|{:.6}", near.lat, near.lon);
+    let ask = |r: u32| {
+        let search = format!("nearcoord:{r}m,{:.6},{:.6}", near.lat, near.lon);
+        let point = point.clone();
+        async move {
+            let resp = client
+                .get("https://commons.wikimedia.org/w/api.php")
+                .query(&[
+                    ("action", "query"),
+                    ("generator", "search"),
+                    ("gsrsearch", search.as_str()),
+                    ("gsrnamespace", "14|6|0"),
+                    ("gsrlimit", "50"),
+                    ("gsrprop", ""),
+                    ("prop", "coordinates"),
+                    ("coprimary", "primary"),
+                    ("codistancefrompoint", point.as_str()),
+                    ("colimit", "max"),
+                    ("format", "json"),
+                    ("formatversion", "2"),
+                ])
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            resp.json::<CommonsNearResp>().await.ok()
         }
-        resp.json::<CommonsSearchResp>().await.ok()
     };
-
-    let Some(parsed) = tokio::time::timeout(Duration::from_millis(1_700), fut)
-        .await
-        .ok()
-        .flatten()
-    else {
-        return Vec::new();
+    let bounded = |r: u32| async move {
+        tokio::time::timeout(Duration::from_millis(1_200), ask(r))
+            .await
+            .ok()
+            .flatten()
     };
+    let mut answers: Vec<CommonsNearResp> = bounded(50).await.into_iter().collect();
+    if nearest_commons_pages_count(&answers) < limit {
+        answers.extend(bounded(radius_m).await);
+    }
+    let found = nearest_commons_pages(answers, limit);
 
-    parsed
-        .query
-        .map(|q| q.geosearch)
-        .unwrap_or_default()
+    found
         .into_iter()
         .map(|g| {
             let encoded = utf8_percent_encode(&g.title.replace(' ', "_"), PATH_SET).to_string();
@@ -1623,6 +1719,46 @@ fn parse_sorapedia_json(json_str: &str, limit: usize) -> Vec<RawHit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nearcoord_pages_merge_nearest_first() {
+        let tight: CommonsNearResp = serde_json::from_str(
+            r#"{"query":{"pages":[
+                {"title":"File:B.jpg","coordinates":[{"lat":41.1,"lon":2.1,"dist":30.5}]},
+                {"title":"Category:A","coordinates":[{"lat":41.1,"lon":2.1,"dist":4.4}]},
+                {"title":"File:NoCoords.jpg"}
+            ]}}"#,
+        )
+        .unwrap();
+        let wide: CommonsNearResp = serde_json::from_str(
+            r#"{"query":{"pages":[
+                {"title":"File:B.jpg","coordinates":[{"lat":41.1,"lon":2.1,"dist":30.5}]},
+                {"title":"File:C.jpg","coordinates":[{"lat":41.1,"lon":2.1,"dist":120.0}]}
+            ]}}"#,
+        )
+        .unwrap();
+        assert_eq!(nearest_commons_pages_count(std::slice::from_ref(&tight)), 2);
+        let titles: Vec<String> = nearest_commons_pages(vec![tight, wide], 3)
+            .into_iter()
+            .map(|h| h.title)
+            .collect();
+        assert_eq!(titles, ["Category:A", "File:B.jpg", "File:C.jpg"]);
+        // An error answer (e.g. search too busy) is just empty.
+        let busy: CommonsNearResp =
+            serde_json::from_str(r#"{"error":{"code":"cirrussearch-too-busy-error"}}"#).unwrap();
+        assert!(nearest_commons_pages(vec![busy], 4).is_empty());
+    }
+
+    #[test]
+    fn commons_text_fallbacks_keep_their_priority_order() {
+        let q = "Parròquia Sant Miquel de Batea Terra Alta Tarragona";
+        let f = commons_text_fallbacks(q);
+        assert!(!f.is_empty());
+        assert!(f.iter().all(|x| x != q));
+        let lead3 = "Parròquia Sant Miquel".to_string();
+        assert_eq!(f.last(), Some(&lead3));
+        assert!(commons_text_fallbacks("Alhambra").is_empty());
+    }
 
     #[test]
     fn detects_galicia_and_parses_wp_rss() {

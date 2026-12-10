@@ -219,10 +219,21 @@ engines answered with Genoa football pages. The town is used in two ways:
   "Genoa" above), those words are dropped. Other providers get the query unchanged.
 
 The lookup runs in parallel with the providers; only the web engines wait for it, at most
-`budget_ms` (1500 ms; on timeout the search goes on without it). It shares the `osm` provider's
-1 request/s Nominatim limit, sends Krill's generic `[general] user_agent`, and every answer is
-cached by coordinates rounded to 3 decimals (~100 m) for `cache_ttl_secs` (30 days), so repeated
-places cost nothing.
+`engine_wait_ms` (250 ms). A cached town is ready at once; past the wait the engines search
+without it, and the lookup goes on (up to `budget_ms`, 1500 ms) and is cached for the next search
+near that point. It shares the `osm` provider's 1 request/s Nominatim limit, so under concurrent
+searches lookups queue: on a cold cache most searches then go without the town. It sends
+Krill's generic `[general] user_agent`, and every answer is cached by coordinates rounded to 3
+decimals (~100 m) for `cache_ttl_secs` (30 days), so repeated places cost nothing.
+
+A caller that already knows the town can send it with the search, and Nominatim is not asked:
+
+```json
+{"queries": ["Festa Dei Bambini Lavina"], "category": "places",
+ "near": {"lat": 43.95, "lon": 7.88, "radius_km": 5}, "locality": "Rezzo"}
+```
+
+(`krill search ... --locality Rezzo` on the CLI.) Requests without `locality` behave as before.
 
 ### Probe it
 
@@ -241,6 +252,43 @@ named engines directly.
 
 Blocks are reported with their reason (`rate_limited HTTP 429`, `blocked HTTP 403`, `blocked:
 captcha/challenge page`) instead of silently returning empty results.
+
+## Search latency budget (places)
+
+A places search does not wait for its slowest provider. Defaults (`[search]`):
+
+- **`max_latency_ms = 1500`:** the first pass returns by then. Providers still running are
+  dropped and listed in `provider_stats` with status `late` (this does not count against the
+  provider's circuit breaker). Providers made of several sources (heritage registries, Wikidata
+  text search + Geo-SPARQL) hand over what they have just before the deadline.
+- **`early_exit` + `grace_ms = 250`:** once the providers callers keep most have answered
+  (`places`: `web_engines`, `wikidata`, `ourrs`, `osm`), the others get at most 250 ms more.
+- **`rescue_ms = 800`:** the places second passes (Wikidata QID enrichment, and the prose
+  rescue when no page matched) get at most 800 ms after the first pass.
+- An answer that misses late providers is cached for 60 s instead of `cache_ttl_secs`.
+- `budget_categories = ["places"]`; other categories wait for every provider as before. Set
+  `max_latency_ms = 0` to turn the budget off.
+
+`wikivoyage` is no longer routed for `places` (city guides; 1 useful page in 240 place searches);
+`travel` keeps it.
+
+Measure with `scripts/bench_places_speed.py` (stdlib Python): it starts `krill serve` with a
+fresh cache and the web engines on, sends place searches built from a travel-ruter sample, and
+reports wall time, latency percentiles, per-provider status counts and the good URLs
+(`entity_match >= 0.6`) per place; `--compare` gives the overlap with an earlier run, `--rate`
+fixes the request rate so paced providers see the same load in both runs. On 150 places
+(2026-12-10):
+
+| Run (150 places) | p50 | p90 | max | places with a good URL | good URLs |
+|---|---|---|---|---|---|
+| 0.8 searches/s, before | 1202 ms | 2802 ms | 3840 ms | 146 | 1064 |
+| 0.8 searches/s, after | 904 ms | 1445 ms | 1992 ms | 147 | 1063 |
+| 20 concurrent, before | 2037 ms | 3454 ms | 5604 ms | 122 | 460 |
+| 20 concurrent, after | 1508 ms | 2315 ms | 3036 ms | 116 | 436 |
+
+At a fixed rate 82 % of the earlier good URLs come back and 194 new ones appear; two runs of
+the old binary agree to the same 82 %, so the difference is run-to-run noise. At 20 concurrent
+searches Bing (1/s) and OURRS (100/min) serve only a few searches either way.
 
 ## License
 

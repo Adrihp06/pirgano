@@ -411,17 +411,56 @@ impl SearchEngine {
         metrics::counter!("krill_search_cache_misses_total").increment(1);
 
         let town_lookup = self.start_town_lookup(req, &lang);
-        let (mut rx, _selected) = self.spawn_federated(&queries, req, &lang, town_lookup.clone());
+        let budget = self
+            .cfg
+            .search
+            .budget_for(req.category)
+            .map(|(max_ms, grace_ms, early)| SearchBudget {
+                deadline: start + Duration::from_millis(max_ms),
+                grace: Duration::from_millis(grace_ms),
+                early_exit: early,
+            });
+        let (mut rx, spawned) = self.spawn_federated(
+            &queries,
+            req,
+            &lang,
+            town_lookup.clone(),
+            budget.as_ref().map(|b| b.deadline),
+        );
 
         let mut all_batches: Vec<(String, Vec<RawHit>)> = Vec::new();
         let mut stats: Vec<ProviderStat> = Vec::new();
 
-        while let Some(batch) = rx.recv().await {
+        let (batches, late) = collect_batches(&mut rx, &spawned, budget.as_ref()).await;
+        // Late providers keep running in the background until their next batch finds the
+        // receiver gone; they never hold the response.
+        drop(rx);
+        for batch in batches {
             stats.push(batch.stat);
             all_batches.extend(fusion_lists(batch.provider, batch.raw_hits, batch.lists));
         }
-        // Bounded by the geocoder budget, and normally resolved long before the providers end.
-        let town = town_lookup.await;
+        let elapsed_ms = start.elapsed().as_millis() as u64;
+        for name in &late {
+            metrics::counter!("krill_provider_requests_total", "provider" => name.clone(), "status" => "late").increment(1);
+            stats.push(ProviderStat {
+                provider: name.clone(),
+                status: "late".to_string(),
+                hits: 0,
+                latency_ms: elapsed_ms,
+                error: Some(format!("still running at the {elapsed_ms}ms search budget; dropped")),
+                served_by: Vec::new(),
+            });
+        }
+        // Without a budget: bounded by the geocoder budget, and normally resolved long before
+        // the providers end. With one: a lookup still queued for Nominatim gets at most the
+        // grace period, never past the deadline (it goes on in the background and is cached).
+        let town = match &budget {
+            Some(b) => {
+                let left = b.deadline.saturating_duration_since(Instant::now()).min(b.grace);
+                tokio::time::timeout(left, town_lookup).await.ok().flatten()
+            }
+            None => town_lookup.await,
+        };
         let town_names: Vec<String> = town
             .as_deref()
             .map(|t| t.names().into_iter().map(String::from).collect())
@@ -447,6 +486,15 @@ impl SearchEngine {
             pre_limit,
             &town_names,
         );
+
+        // Second passes of a budgeted search share `rescue_ms` after the first pass.
+        let rescue_end = budget
+            .as_ref()
+            .map(|_| Instant::now() + Duration::from_millis(self.cfg.search.rescue_ms));
+        let rescue_cap = |own: Duration| match rescue_end {
+            Some(end) => own.min(end.saturating_duration_since(Instant::now())),
+            None => own,
+        };
 
         // OSM -> Wikidata QID rescue: when an OSM POI already tags `wikidata=Q...` (high entity
         // match & close to target) but pass-1 Wikidata SPARQL blipped or didn't enrich that QID
@@ -490,7 +538,7 @@ impl SearchEngine {
                 }
                 if !missing_qids.is_empty() {
                     if let Ok(qid_hits) = tokio::time::timeout(
-                        Duration::from_millis(1_400),
+                        rescue_cap(Duration::from_millis(1_400)),
                         wd.fetch_by_qids(&missing_qids, &lang, &queries[0], req.near),
                     )
                     .await
@@ -544,8 +592,13 @@ impl SearchEngine {
             rescue_req.providers = rescue_providers;
             let rescue_lang = detect_language(&rescue_q);
             let resolved_town = futures::future::ready(town.clone()).boxed().shared();
-            let (mut rrx, _) =
-                self.spawn_federated(&[rescue_q], &rescue_req, &rescue_lang, resolved_town);
+            let (mut rrx, _) = self.spawn_federated(
+                &[rescue_q],
+                &rescue_req,
+                &rescue_lang,
+                resolved_town,
+                rescue_end,
+            );
             let rescue_fut = async {
                 while let Some(batch) = rrx.recv().await {
                     if !batch.raw_hits.is_empty() {
@@ -553,7 +606,7 @@ impl SearchEngine {
                     }
                 }
             };
-            let _ = tokio::time::timeout(Duration::from_millis(2_400), rescue_fut).await;
+            let _ = tokio::time::timeout(rescue_cap(Duration::from_millis(2_400)), rescue_fut).await;
             results = fuse_rrf_with_town(
                 all_batches,
                 &queries,
@@ -604,9 +657,14 @@ impl SearchEngine {
 
         if !resp.results.is_empty() {
             if let Ok(json) = serde_json::to_string(&resp) {
-                self.cache
-                    .put_kv(&cache_key, &json, self.cfg.search.cache_ttl_secs)
-                    .await;
+                // An answer missing late providers is kept briefly only, so a repeat soon
+                // after is instant but the full answer comes back within a minute.
+                let ttl = if late.is_empty() {
+                    self.cfg.search.cache_ttl_secs
+                } else {
+                    self.cfg.search.cache_ttl_secs.min(LATE_CACHE_TTL_SECS)
+                };
+                self.cache.put_kv(&cache_key, &json, ttl).await;
             }
         }
 
@@ -626,7 +684,8 @@ impl SearchEngine {
             resolve_effective_lang(&text_lang, req.category, req.near)
         });
         let town_lookup = self.start_town_lookup(req, &lang);
-        let (mut raw_rx, _) = self.spawn_federated(&queries, req, &lang, town_lookup.clone());
+        let (mut raw_rx, _) =
+            self.spawn_federated(&queries, req, &lang, town_lookup.clone(), None);
         let (tx, rx) = mpsc::channel(32);
 
         let allow = req.allow_domains.clone();
@@ -687,6 +746,10 @@ impl SearchEngine {
     /// Starts the town lookup for a Places search with `near` (runs concurrently with the
     /// providers); resolves to `None` at once for other searches or when the lookup is off.
     fn start_town_lookup(&self, req: &SearchRequest, lang: &str) -> TownLookup {
+        let is_places = matches!(req.category, krill_core::SearchCategory::Places);
+        if is_places && let Some(town) = caller_town(req.locality.as_deref()) {
+            return futures::future::ready(Some(Arc::new(town))).boxed().shared();
+        }
         match (&self.geocoder, req.near) {
             (Some(geocoder), Some(near))
                 if matches!(req.category, krill_core::SearchCategory::Places) =>
@@ -707,6 +770,7 @@ impl SearchEngine {
         req: &SearchRequest,
         lang: &str,
         town: TownLookup,
+        search_deadline: Option<Instant>,
     ) -> (mpsc::Receiver<RawBatch>, Vec<String>) {
         let avail = self.available_providers();
         let web_routes = self.cfg.providers.web_engines.routed_providers(req.category);
@@ -732,15 +796,21 @@ impl SearchEngine {
         let category = req.category;
         let near = req.near;
         let per_limit = req.max_results.clamp(5, 15);
-        let selected_clone = selected.clone();
+        let town_wait = Duration::from_millis(self.cfg.providers.reverse_geocode.engine_wait_ms);
+        let to_run: Vec<Arc<dyn SearchProvider>> = selected
+            .iter()
+            .filter_map(|pname| providers.iter().find(|p| p.name() == pname).cloned())
+            .collect();
+        // One entry per provider task (provider x query), for the budgeted collector.
+        let spawned: Vec<String> = to_run
+            .iter()
+            .flat_map(|p| std::iter::repeat_n(p.name().to_string(), queries.len()))
+            .collect();
 
         tokio::spawn(async move {
             let mut futs = FuturesUnordered::new();
 
-            for pname in selected_clone {
-                let Some(provider) = providers.iter().find(|p| p.name() == pname).cloned() else {
-                    continue;
-                };
+            for provider in to_run {
                 for q_str in &queries_owned {
                     let provider = provider.clone();
                     let breaker = breaker.clone();
@@ -765,9 +835,11 @@ impl SearchEngine {
                     };
                     futs.push(async move {
                         let name = provider.name();
+                        // The engines wait for the town only briefly: a cached or caller-given
+                        // town is ready at once; a cold lookup goes on without them.
                         if is_web_engine_provider(name)
                             && matches!(category, krill_core::SearchCategory::Places)
-                            && let Some(town) = town.await
+                            && let Ok(Some(town)) = tokio::time::timeout(town_wait, town).await
                             && let Some(localized) = localize_engine_query(&pq.query, &town)
                         {
                             debug!(provider = name, query = %localized, "web engines query with town");
@@ -802,7 +874,13 @@ impl SearchEngine {
                         } else {
                             timeout_ms
                         };
-                        pq.deadline = Some(t0 + Duration::from_millis(effective_timeout_ms));
+                        // Providers that honour the deadline (pacing waits, heritage registries)
+                        // return what they have before the search budget runs out.
+                        let own_deadline = t0 + Duration::from_millis(effective_timeout_ms);
+                        pq.deadline = Some(match search_deadline {
+                            Some(d) => own_deadline.min(d.checked_sub(DEADLINE_MARGIN).unwrap_or(d)),
+                            None => own_deadline,
+                        });
                         let res = tokio::time::timeout(
                             Duration::from_millis(effective_timeout_ms),
                             provider.search_report(&pq),
@@ -904,8 +982,108 @@ impl SearchEngine {
             }
         });
 
-        (rx, selected)
+        (rx, spawned)
     }
+}
+
+/// Time kept before the search deadline for a provider to hand its partial results over.
+const DEADLINE_MARGIN: Duration = Duration::from_millis(60);
+
+/// Cache lifetime of a search answer that misses late providers.
+const LATE_CACHE_TTL_SECS: u64 = 60;
+
+/// A search-level latency budget (see `[search] max_latency_ms`).
+#[derive(Debug, Clone)]
+struct SearchBudget {
+    /// Providers still running at this instant are dropped.
+    deadline: Instant,
+    /// Once every early-exit provider has answered, wait at most this long for the others.
+    grace: Duration,
+    /// Providers whose answers are enough to finish early.
+    early_exit: Vec<String>,
+}
+
+/// Receives provider batches until every provider answered or, with a budget, until the
+/// deadline or the end of the grace period after the early-exit providers answered (each with
+/// hits; one that brought nothing turns the early exit off).
+/// `spawned` has one entry per provider task. Returns the batches and the providers still
+/// pending (one entry per pending task).
+async fn collect_batches(
+    rx: &mut mpsc::Receiver<RawBatch>,
+    spawned: &[String],
+    budget: Option<&SearchBudget>,
+) -> (Vec<RawBatch>, Vec<String>) {
+    let mut pending: HashMap<&str, usize> = HashMap::new();
+    for name in spawned {
+        *pending.entry(name.as_str()).or_default() += 1;
+    }
+    // Early-exit providers that are actually running for this search.
+    let early: Vec<&str> = budget
+        .map(|b| {
+            b.early_exit
+                .iter()
+                .map(String::as_str)
+                .filter(|p| pending.contains_key(p))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut batches = Vec::new();
+    let mut wake_at = budget.map(|b| b.deadline);
+    let mut early_done = early.is_empty();
+    loop {
+        let next = match wake_at {
+            Some(at) => match tokio::time::timeout_at(at.into(), rx.recv()).await {
+                Ok(next) => next,
+                Err(_) => break,
+            },
+            None => rx.recv().await,
+        };
+        let Some(batch) = next else { break };
+        if let Some(n) = pending.get_mut(batch.provider.as_str()) {
+            *n = n.saturating_sub(1);
+        }
+        // A key provider that brought nothing (paced, failed, found nothing) leaves a gap the
+        // others may fill: no early exit then, they get until the deadline.
+        if early.contains(&batch.provider.as_str())
+            && batch.raw_hits.is_empty()
+            && batch.lists.iter().all(|(_, l)| l.is_empty())
+        {
+            early_done = true;
+        }
+        batches.push(batch);
+        if !early_done
+            && let Some(b) = budget
+            && early.iter().all(|p| pending.get(p).copied().unwrap_or(0) == 0)
+        {
+            early_done = true;
+            let grace_end = Instant::now() + b.grace;
+            wake_at = Some(grace_end.min(b.deadline));
+        }
+    }
+    let late = spawned
+        .iter()
+        .filter(|name| {
+            pending.get_mut(name.as_str()).is_some_and(|n| {
+                if *n > 0 {
+                    *n -= 1;
+                    true
+                } else {
+                    false
+                }
+            })
+        })
+        .cloned()
+        .collect();
+    (batches, late)
+}
+
+/// The town a caller gave (`locality`), when it is not blank.
+fn caller_town(locality: Option<&str>) -> Option<TownHint> {
+    let name = locality?.trim();
+    (!name.is_empty()).then(|| TownHint {
+        name: name.to_string(),
+        localized: None,
+    })
 }
 
 /// How a provider error affects the circuit breaker.
@@ -1261,6 +1439,10 @@ fn build_cache_key(
         req.output_format,
         req.verbosity
     ));
+    // Only when given, so keys of searches without it stay as they were.
+    if let Some(town) = caller_town(req.locality.as_deref()) {
+        hasher.update(format!("|locality:{}", town.name.to_lowercase()));
+    }
     format!("search:v2:{}", hex::encode(hasher.finalize()))
 }
 
@@ -2491,6 +2673,7 @@ mod tests {
             providers: vec![],
             exclude_providers: vec![],
             near: None,
+            locality: None,
             fetch_top: 0,
             follow_place_links: false,
             follow_links: 0,
@@ -2750,6 +2933,7 @@ mod tests {
             providers: vec![],
             exclude_providers: vec![],
             near: None,
+            locality: None,
             fetch_top: 0,
             follow_place_links: false,
             follow_links: 0,
@@ -3273,6 +3457,7 @@ mod tests {
             providers: vec![],
             exclude_providers: vec![],
             near: Some(paris),
+            locality: None,
             max_per_domain: None,
             min_entity_match: None,
             require_dated: false,
@@ -3352,5 +3537,301 @@ mod tests {
         )
         .unwrap();
         assert!(old.served_by.is_empty());
+    }
+
+    // ---- search latency budget, town wait cap, caller locality ----
+
+    /// A provider answering one hit after `delay`, recording the queries it was sent.
+    struct FakeProvider {
+        name: &'static str,
+        delay: Duration,
+        empty: bool,
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl FakeProvider {
+        fn new(name: &'static str, delay_ms: u64) -> Arc<Self> {
+            Arc::new(Self {
+                name,
+                delay: Duration::from_millis(delay_ms),
+                empty: false,
+                seen: Arc::default(),
+            })
+        }
+
+        fn empty(name: &'static str, delay_ms: u64) -> Arc<Self> {
+            Arc::new(Self {
+                name,
+                delay: Duration::from_millis(delay_ms),
+                empty: true,
+                seen: Arc::default(),
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl SearchProvider for FakeProvider {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
+            self.seen.lock().unwrap().push(q.query.clone());
+            tokio::time::sleep(self.delay).await;
+            if self.empty {
+                return Ok(Vec::new());
+            }
+            Ok(vec![RawHit::simple(
+                format!("https://{}.example.org/page", self.name),
+                q.query.clone(),
+                q.query.clone(),
+                None,
+            )])
+        }
+    }
+
+    fn fake_engine(cfg: KrillConfig, providers: Vec<Arc<dyn SearchProvider>>) -> SearchEngine {
+        let cfg = Arc::new(cfg);
+        SearchEngine {
+            breaker: Arc::new(CircuitBreaker::new(
+                cfg.search.circuit_breaker_failures,
+                cfg.search.circuit_breaker_cooldown_secs,
+            )),
+            cfg,
+            cache: CacheStore::open_in_memory().unwrap(),
+            providers: Arc::new(providers),
+            wikidata: None,
+            geocoder: None,
+            provider_fingerprint: "test".into(),
+        }
+    }
+
+    fn budget_cfg(max_ms: u64, grace_ms: u64, early: &[&str]) -> KrillConfig {
+        let mut cfg = KrillConfig::default();
+        cfg.search.max_latency_ms = max_ms;
+        cfg.search.grace_ms = grace_ms;
+        cfg.search.early_exit =
+            HashMap::from([("places".to_string(), early.iter().map(|s| s.to_string()).collect())]);
+        cfg
+    }
+
+    fn places_req(query: &str, providers: &[&str]) -> SearchRequest {
+        let mut req = cache_key_req();
+        req.queries = vec![query.to_string()];
+        req.category = krill_core::SearchCategory::Places;
+        req.providers = providers.iter().map(|s| s.to_string()).collect();
+        req
+    }
+
+    fn status_of<'a>(resp: &'a SearchResponse, provider: &str) -> Vec<&'a str> {
+        resp.provider_stats
+            .iter()
+            .filter(|s| s.provider == provider)
+            .map(|s| s.status.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn budget_applies_to_the_configured_categories_only() {
+        let cfg = krill_core::config::SearchConfig::default();
+        let (max_ms, grace_ms, early) = cfg.budget_for(krill_core::SearchCategory::Places).unwrap();
+        assert_eq!((max_ms, grace_ms), (1_500, 250));
+        assert!(early.contains(&"web_engines".to_string()));
+        assert!(cfg.budget_for(krill_core::SearchCategory::Travel).is_none());
+        let off = krill_core::config::SearchConfig {
+            max_latency_ms: 0,
+            ..cfg
+        };
+        assert!(off.budget_for(krill_core::SearchCategory::Places).is_none());
+    }
+
+    #[tokio::test]
+    async fn early_exit_waits_only_a_grace_period_after_the_key_providers() {
+        let engine = fake_engine(
+            budget_cfg(5_000, 150, &["osm"]),
+            vec![
+                FakeProvider::new("osm", 10),
+                FakeProvider::new("wikipedia", 40),
+                FakeProvider::new("heritage", 3_000),
+            ],
+        );
+        let t0 = Instant::now();
+        let resp = engine
+            .search(&places_req("Parque Baena Madrid", &["osm", "wikipedia", "heritage"]))
+            .await;
+        let took = t0.elapsed();
+        assert!(took < Duration::from_millis(1_000), "took {took:?}");
+        assert_eq!(status_of(&resp, "osm"), ["ok"]);
+        assert_eq!(status_of(&resp, "wikipedia"), ["ok"]);
+        assert_eq!(status_of(&resp, "heritage"), ["late"]);
+        assert!(resp.results.iter().any(|h| h.domain == "osm.example.org"));
+        assert!(!resp.results.iter().any(|h| h.domain == "heritage.example.org"));
+    }
+
+    #[tokio::test]
+    async fn a_key_provider_with_nothing_turns_the_early_exit_off() {
+        let engine = fake_engine(
+            budget_cfg(600, 50, &["osm", "web_engines"]),
+            vec![
+                FakeProvider::new("osm", 10),
+                FakeProvider::empty("web_engines", 10),
+                FakeProvider::new("wikipedia", 300),
+            ],
+        );
+        let resp = engine
+            .search(&places_req("Parque Baena Madrid", &["osm", "web_engines", "wikipedia"]))
+            .await;
+        assert_eq!(status_of(&resp, "wikipedia"), ["ok"]);
+    }
+
+    #[tokio::test]
+    async fn the_deadline_drops_providers_still_running() {
+        // The early-exit provider itself is slow: only the deadline ends the wait.
+        let engine = fake_engine(
+            budget_cfg(300, 100, &["wikidata"]),
+            vec![FakeProvider::new("osm", 10), FakeProvider::new("wikidata", 3_000)],
+        );
+        let t0 = Instant::now();
+        let resp = engine.search(&places_req("Parque Baena Madrid", &["osm", "wikidata"])).await;
+        let took = t0.elapsed();
+        assert!(took >= Duration::from_millis(290), "took {took:?}");
+        assert!(took < Duration::from_millis(1_200), "took {took:?}");
+        assert_eq!(status_of(&resp, "osm"), ["ok"]);
+        assert_eq!(status_of(&resp, "wikidata"), ["late"]);
+        // A budget drop is not a provider failure.
+        assert!(engine.breaker.allow("wikidata"));
+    }
+
+    #[tokio::test]
+    async fn categories_without_a_budget_wait_for_every_provider() {
+        let engine = fake_engine(
+            budget_cfg(100, 10, &["osm"]),
+            vec![FakeProvider::new("osm", 10), FakeProvider::new("wikipedia", 400)],
+        );
+        let mut req = places_req("Parque Baena Madrid", &["osm", "wikipedia"]);
+        req.category = krill_core::SearchCategory::Travel;
+        let resp = engine.search(&req).await;
+        assert_eq!(status_of(&resp, "wikipedia"), ["ok"]);
+    }
+
+    #[tokio::test]
+    async fn a_budgeted_answer_is_cached() {
+        let osm = FakeProvider::new("osm", 10);
+        let engine = fake_engine(
+            budget_cfg(300, 50, &["osm"]),
+            vec![osm.clone(), FakeProvider::new("heritage", 3_000)],
+        );
+        let req = places_req("Parque Baena Madrid", &["osm", "heritage"]);
+        let first = engine.search(&req).await;
+        assert_eq!(status_of(&first, "heritage"), ["late"]);
+        let t0 = Instant::now();
+        let second = engine.search(&req).await;
+        assert!(t0.elapsed() < Duration::from_millis(100));
+        assert_eq!(osm.seen.lock().unwrap().len(), 1, "second answer comes from the cache");
+        let urls = |r: &SearchResponse| r.results.iter().map(|h| h.url.clone()).collect::<Vec<_>>();
+        assert_eq!(urls(&first), urls(&second));
+    }
+
+    #[tokio::test]
+    async fn collector_counts_one_task_per_provider_and_query() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let batch = |name: &str| RawBatch {
+            provider: name.to_string(),
+            raw_hits: Vec::new(),
+            stat: ProviderStat {
+                provider: name.to_string(),
+                status: "ok".into(),
+                hits: 0,
+                latency_ms: 0,
+                error: None,
+                served_by: Vec::new(),
+            },
+            lists: Vec::new(),
+        };
+        // Two queries: osm answers both, web_engines one of two.
+        tx.send(batch("osm")).await.unwrap();
+        tx.send(batch("web_engines")).await.unwrap();
+        tx.send(batch("osm")).await.unwrap();
+        let spawned: Vec<String> = ["osm", "osm", "web_engines", "web_engines"]
+            .map(String::from)
+            .to_vec();
+        let budget = SearchBudget {
+            deadline: Instant::now() + Duration::from_millis(150),
+            grace: Duration::from_millis(10),
+            early_exit: vec!["web_engines".into(), "not_running".into()],
+        };
+        let (batches, late) = collect_batches(&mut rx, &spawned, Some(&budget)).await;
+        assert_eq!(batches.len(), 3);
+        assert_eq!(late, ["web_engines"]);
+        drop(tx);
+    }
+
+    #[tokio::test]
+    async fn web_engines_wait_for_the_town_only_briefly() {
+        let web = FakeProvider::new("web_engines", 0);
+        let mut cfg = KrillConfig::default();
+        cfg.providers.reverse_geocode.engine_wait_ms = 100;
+        let engine = fake_engine(cfg, vec![web.clone()]);
+        let req = places_req("Festa Dei Bambini Lavina", &["web_engines"]);
+        let slow_town: TownLookup = async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            Some(Arc::new(TownHint {
+                name: "Rezzo".into(),
+                localized: None,
+            }))
+        }
+        .boxed()
+        .shared();
+        let t0 = Instant::now();
+        let (mut rx, _) = engine.spawn_federated(&req.queries, &req, "it", slow_town, None);
+        let batch = rx.recv().await.unwrap();
+        assert!(t0.elapsed() < Duration::from_millis(1_000));
+        assert_eq!(batch.stat.status, "ok");
+        assert_eq!(web.seen.lock().unwrap().as_slice(), ["Festa Dei Bambini Lavina"]);
+
+        // A town that is ready (cached, or given by the caller) is used.
+        let ready: TownLookup = futures::future::ready(Some(Arc::new(TownHint {
+            name: "Rezzo".into(),
+            localized: None,
+        })))
+        .boxed()
+        .shared();
+        let (mut rx, _) = engine.spawn_federated(&req.queries, &req, "it", ready, None);
+        rx.recv().await.unwrap();
+        assert_eq!(web.seen.lock().unwrap()[1], "Festa Dei Bambini Lavina Rezzo");
+    }
+
+    #[tokio::test]
+    async fn caller_locality_is_the_town_without_a_lookup() {
+        let web = FakeProvider::new("web_engines", 0);
+        let engine = fake_engine(KrillConfig::default(), vec![web.clone()]);
+        let mut req = places_req("Festa Dei Bambini Lavina", &["web_engines"]);
+        req.locality = Some("  Rezzo ".into());
+        let resp = engine.search(&req).await;
+        assert_eq!(status_of(&resp, "web_engines"), ["ok"]);
+        assert_eq!(web.seen.lock().unwrap().as_slice(), ["Festa Dei Bambini Lavina Rezzo"]);
+
+        // Blank means "not given"; other categories ignore it.
+        assert!(caller_town(Some("   ")).is_none());
+        let mut travel = req.clone();
+        travel.category = krill_core::SearchCategory::Travel;
+        assert!(engine.start_town_lookup(&travel, "it").await.is_none());
+    }
+
+    #[test]
+    fn locality_is_optional_in_requests_and_part_of_the_cache_key() {
+        let old: SearchRequest =
+            serde_json::from_str(r#"{"queries":["Alhambra"],"category":"places"}"#).unwrap();
+        assert!(old.locality.is_none());
+        assert!(!serde_json::to_string(&old).unwrap().contains("locality"));
+        let new: SearchRequest = serde_json::from_str(
+            r#"{"queries":["Alhambra"],"category":"places","locality":"Granada"}"#,
+        )
+        .unwrap();
+        assert_eq!(new.locality.as_deref(), Some("Granada"));
+        let q = vec!["Alhambra".to_string()];
+        assert_ne!(
+            build_cache_key(&q, &old, "es", "fp"),
+            build_cache_key(&q, &new, "es", "fp")
+        );
     }
 }

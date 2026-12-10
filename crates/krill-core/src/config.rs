@@ -72,6 +72,21 @@ pub struct SearchConfig {
     pub cache_ttl_secs: u64,
     pub circuit_breaker_failures: u32,
     pub circuit_breaker_cooldown_secs: u64,
+    /// Search-level latency budget for the categories in `budget_categories`: providers still
+    /// running then are dropped and reported as `late` (0 = wait for every provider).
+    pub max_latency_ms: u64,
+    /// Once every `early_exit` provider of the category has answered, wait at most this long
+    /// for the others.
+    pub grace_ms: u64,
+    /// Places second passes (Wikidata QID enrichment, prose rescue when no page matched) get at
+    /// most this long after the first pass, for budgeted categories.
+    pub rescue_ms: u64,
+    /// Categories that use `max_latency_ms` and `early_exit` (default: `places`).
+    pub budget_categories: Vec<String>,
+    /// Per category: the providers whose answers are enough to finish early (after `grace_ms`).
+    /// Default `places = ["web_engines", "wikidata", "ourrs", "osm"]` (the providers whose pages
+    /// callers keep most).
+    pub early_exit: std::collections::HashMap<String, Vec<String>>,
 }
 
 impl Default for SearchConfig {
@@ -81,7 +96,51 @@ impl Default for SearchConfig {
             cache_ttl_secs: 600,
             circuit_breaker_failures: 5,
             circuit_breaker_cooldown_secs: 30,
+            max_latency_ms: 1_500,
+            grace_ms: 250,
+            rescue_ms: 800,
+            budget_categories: vec!["places".to_string()],
+            early_exit: std::collections::HashMap::from([(
+                "places".to_string(),
+                ["web_engines", "wikidata", "ourrs", "osm"]
+                    .map(String::from)
+                    .to_vec(),
+            )]),
         }
+    }
+}
+
+impl SearchConfig {
+    /// The latency budget of a category: `(max_latency, grace, early-exit providers)`, or `None`
+    /// when the category waits for every provider.
+    pub fn budget_for(&self, category: SearchCategory) -> Option<(u64, u64, Vec<String>)> {
+        let name = category_name(category);
+        if self.max_latency_ms == 0
+            || !self.budget_categories.iter().any(|c| c.eq_ignore_ascii_case(name))
+        {
+            return None;
+        }
+        let early = self
+            .early_exit
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.iter().map(|p| p.to_ascii_lowercase()).collect())
+            .unwrap_or_default();
+        Some((self.max_latency_ms, self.grace_ms, early))
+    }
+}
+
+/// The config name of a category (`places`, `travel`, ...).
+pub fn category_name(category: SearchCategory) -> &'static str {
+    match category {
+        SearchCategory::Auto => "auto",
+        SearchCategory::General => "general",
+        SearchCategory::News => "news",
+        SearchCategory::Academic => "academic",
+        SearchCategory::Tech => "tech",
+        SearchCategory::Travel => "travel",
+        SearchCategory::Places => "places",
+        SearchCategory::All => "all",
     }
 }
 
@@ -141,6 +200,10 @@ pub struct ReverseGeocodeConfig {
     /// Time budget for the lookup, including the wait for a Nominatim slot (default 1500 ms).
     /// On timeout the search goes on without the town.
     pub budget_ms: u64,
+    /// How long the web engines wait for the town before sending their query without it
+    /// (default 250 ms; a cached town is ready at once). The lookup itself goes on within
+    /// `budget_ms` and is cached for the next search at that point.
+    pub engine_wait_ms: u64,
     /// How long a resolved town stays cached (default 30 days).
     pub cache_ttl_secs: u64,
 }
@@ -150,6 +213,7 @@ impl Default for ReverseGeocodeConfig {
         Self {
             enabled: true,
             budget_ms: 1_500,
+            engine_wait_ms: 250,
             cache_ttl_secs: 30 * 24 * 3_600,
         }
     }

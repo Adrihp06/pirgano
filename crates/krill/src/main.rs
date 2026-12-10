@@ -67,6 +67,9 @@ enum Command {
         /// Radius in km for `near` geo-filtering (default: 10.0)
         #[arg(long, default_value_t = 10.0)]
         radius_km: f64,
+        /// Town or municipality of the place (places): skips the reverse geocoding lookup
+        #[arg(long)]
+        locality: Option<String>,
         /// Optional 1-call search+fetch: fetch top N matching pages (0..=5)
         #[arg(long, default_value_t = 0)]
         fetch_top: usize,
@@ -277,6 +280,7 @@ async fn main() -> Result<()> {
             lat,
             lon,
             radius_km,
+            locality,
             fetch_top,
             follow_place_links,
             json,
@@ -300,6 +304,7 @@ async fn main() -> Result<()> {
                 providers: provider,
                 exclude_providers: exclude_provider,
                 near,
+                locality,
                 fetch_top,
                 follow_place_links,
                 follow_links: 0,

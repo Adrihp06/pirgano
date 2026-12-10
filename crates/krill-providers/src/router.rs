@@ -190,7 +190,8 @@ pub fn route_providers(
             "osm",
             "wikidata",
             "heritage",
-            "wikivoyage",
+            // No wikivoyage: city guides, not venue pages (1 useful URL in 240 place searches,
+            // bench 2026-12-10). `travel` keeps it; request it with `providers` if needed.
             "wikipedia",
             "japan_search",
             "hotpepper",

@@ -51,8 +51,21 @@ pub struct ProviderQuery {
     pub near: Option<GeoNear>,
     pub limit: usize,
     /// When the caller stops waiting for this provider. Providers that may wait (web engines
-    /// pacing) use it to bound the wait; `None` means no caller deadline.
+    /// pacing) use it to bound the wait, and providers made of independent sources (heritage,
+    /// wikidata) return what they have by then; `None` means no caller deadline.
     pub deadline: Option<Instant>,
+}
+
+/// Runs `fut` until `deadline` (if any); `T::default()` when the deadline passes first, so one
+/// slow source never costs a provider its other results.
+pub async fn until_deadline<T: Default>(
+    deadline: Option<Instant>,
+    fut: impl std::future::Future<Output = T>,
+) -> T {
+    match deadline {
+        Some(d) => tokio::time::timeout_at(d.into(), fut).await.unwrap_or_default(),
+        None => fut.await,
+    }
 }
 
 /// Hits plus, for aggregating providers, the underlying engines that answered.

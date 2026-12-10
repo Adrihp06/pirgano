@@ -174,23 +174,22 @@ impl SearchProvider for OsmNominatimProvider {
         // 1. Fast fuzzy search via Photon (open-source OSM geocoder, zero keys).
         // When `near` is supplied, bias Photon to `(lat, lon)` and reject anything outside `radius_km`.
         let near = q.near;
-        let variant_results: Vec<Vec<PhotonFeature>> = stream::iter(variants.iter().take(2).cloned())
-            .map(|v| async move {
-                self.query_photon(&v, 10, near)
-                    .await
-                    .map(|found| filter_and_rank_photon(&q.query, found, near))
-                    .unwrap_or_default()
-            })
-            .buffered(2)
-            .collect()
-            .await;
-
-        let features: Vec<PhotonFeature> = variant_results
-            .into_iter()
-            .find(|v| !v.is_empty())
-            .unwrap_or_default();
-
-        if !features.is_empty() {
+        let photon = async {
+            let variant_results: Vec<Vec<PhotonFeature>> =
+                stream::iter(variants.iter().take(2).cloned())
+                    .map(|v| async move {
+                        self.query_photon(&v, 10, near)
+                            .await
+                            .map(|found| filter_and_rank_photon(&q.query, found, near))
+                            .unwrap_or_default()
+                    })
+                    .buffered(2)
+                    .collect()
+                    .await;
+            let features: Vec<PhotonFeature> = variant_results
+                .into_iter()
+                .find(|v| !v.is_empty())
+                .unwrap_or_default();
             // Hydrate top 3 OSM elements in parallel via official OSM 0.6 REST API to get
             // verified `website`, `opening_hours`, `phone`, `wikipedia`, `wikidata`, `addr:*`.
             // Use `buffered(3)` to preserve relevance ranking order.
@@ -207,39 +206,38 @@ impl SearchProvider for OsmNominatimProvider {
                 .buffered(3)
                 .collect()
                 .await;
+            hydrated.into_iter().flatten().take(limit + 2).collect::<Vec<RawHit>>()
+        };
+        // 1b. Exact OSM 0.6 tiny-bbox (±60 m) spatial lookup. It is needed whenever Photon finds
+        // nothing or nothing with a website/opening_hours (most searches), so it runs alongside
+        // Photon instead of after it (saves up to 1.4 s).
+        let bbox = async {
+            match near {
+                Some(n) => self.query_osm_bbox(&q.query, n).await,
+                None => Vec::new(),
+            }
+        };
+        let (mut hits, bbox_hits) = tokio::join!(photon, bbox);
 
-            let mut hits: Vec<RawHit> = hydrated.into_iter().flatten().take(limit + 2).collect();
-            // Even if Photon returned hits, if none carries a website or opening_hours and `near`
-            // is set, supplement with exact OSM 0.6 tiny-bbox (±60 m) lookup to catch name variants
-            // (e.g. "Chiesa di Zianigo" for "Parrocchia di Zianigo", "George Hotel" for "The George").
-            let has_rich_tag = hits.iter().any(|h| {
-                h.place
-                    .as_ref()
-                    .is_some_and(|p| p.website.is_some() || p.opening_hours.is_some())
-            });
-            if !has_rich_tag {
-                if let Some(n) = near {
-                    let bbox_hits = self.query_osm_bbox(&q.query, n).await;
-                    let mut seen_urls: std::collections::HashSet<String> =
-                        hits.iter().map(|h| h.url.clone()).collect();
-                    for bh in bbox_hits {
-                        if seen_urls.insert(bh.url.clone()) {
-                            hits.push(bh);
-                        }
-                    }
+        // Even if Photon returned hits, if none carries a website or opening_hours, supplement
+        // with the bbox hits to catch name variants (e.g. "Chiesa di Zianigo" for "Parrocchia di
+        // Zianigo", "George Hotel" for "The George").
+        let has_rich_tag = hits.iter().any(|h| {
+            h.place
+                .as_ref()
+                .is_some_and(|p| p.website.is_some() || p.opening_hours.is_some())
+        });
+        if !has_rich_tag {
+            let mut seen_urls: std::collections::HashSet<String> =
+                hits.iter().map(|h| h.url.clone()).collect();
+            for bh in bbox_hits {
+                if seen_urls.insert(bh.url.clone()) {
+                    hits.push(bh);
                 }
             }
-            if !hits.is_empty() {
-                return Ok(hits);
-            }
         }
-
-        // 1b. Exact OSM 0.6 tiny-bbox (±60 m) spatial lookup when Photon returned 0 hits
-        if let Some(n) = near {
-            let bbox_hits = self.query_osm_bbox(&q.query, n).await;
-            if !bbox_hits.is_empty() {
-                return Ok(bbox_hits);
-            }
+        if !hits.is_empty() {
+            return Ok(hits);
         }
 
         // 2. Non-blocking, time-bounded fallback to Nominatim (if Photon & bbox missed)

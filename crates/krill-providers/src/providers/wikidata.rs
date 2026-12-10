@@ -1,4 +1,4 @@
-use crate::providers::{ProviderQuery, RawHit, SearchProvider};
+use crate::providers::{ProviderQuery, RawHit, SearchProvider, until_deadline};
 use async_trait::async_trait;
 use governor::clock::DefaultClock;
 use governor::state::{InMemoryState, NotKeyed};
@@ -88,14 +88,6 @@ impl SearchProvider for WikidataProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
-        // Polite bounded pacing (~600ms interval): wait briefly for a slot instead of silently
-        // dropping text search on back-to-back batch queries, while still avoiding HTTP 429 bursts.
-        let text_allowed = tokio::time::timeout(
-            Duration::from_millis(650),
-            self.limiter.until_ready(),
-        )
-        .await
-        .is_ok();
         let cleaned = strip_trailing_country(&crate::query_utils::normalize_place_abbreviations(&q.query));
         if cleaned.is_empty() {
             return Ok(Vec::new());
@@ -112,6 +104,16 @@ impl SearchProvider for WikidataProvider {
         };
 
         let text_fut = async {
+            // Polite bounded pacing (~600ms interval): wait briefly for a slot instead of
+            // silently dropping text search on back-to-back batch queries, while still avoiding
+            // HTTP 429 bursts. Only the text search waits: the Geo-SPARQL query (another
+            // service) runs meanwhile.
+            let text_allowed = tokio::time::timeout(
+                Duration::from_millis(650),
+                self.limiter.until_ready(),
+            )
+            .await
+            .is_ok();
             if !text_allowed {
                 return Ok(Vec::new());
             }
@@ -197,7 +199,13 @@ impl SearchProvider for WikidataProvider {
             Ok(hits)
         };
 
-        let (text_res, geo_hits) = tokio::join!(text_fut, geo_fut);
+        // Each half stops at the caller's deadline with what it has: a slow Geo-SPARQL answer
+        // never costs the text hits, nor the other way round.
+        let (text_res, geo_hits) = tokio::join!(
+            until_deadline(q.deadline, async { Some(text_fut.await) }),
+            until_deadline(q.deadline, geo_fut)
+        );
+        let text_res = text_res.unwrap_or_else(|| Ok(Vec::new()));
 
         let mut combined = Vec::new();
         let mut seen_urls: HashSet<String> = HashSet::new();
@@ -497,12 +505,14 @@ impl WikidataProvider {
 
         let sparql = format!(
             "SELECT ?item ?itemLabel ?itemDesc ?dist ?loc ?web ?wikiLocal{select_ca}{select_gl}{select_eu}{select_de} ?wikiEn ?hes ?nhle ?sipa ?dgpc ?merimee ?described ?commonsCat ?img WHERE {{ \
-               SERVICE wikibase:around {{ \
-                 ?item wdt:P625 ?loc . \
-                 bd:serviceParam wikibase:center \"Point({lon:.6} {lat:.6})\"^^geo:wktLiteral . \
-                 bd:serviceParam wikibase:radius \"{radius_km:.2}\" . \
-                 bd:serviceParam wikibase:distance ?dist . \
-               }} \
+               {{ SELECT ?item ?loc ?dist WHERE {{ \
+                 SERVICE wikibase:around {{ \
+                   ?item wdt:P625 ?loc . \
+                   bd:serviceParam wikibase:center \"Point({lon:.6} {lat:.6})\"^^geo:wktLiteral . \
+                   bd:serviceParam wikibase:radius \"{radius_km:.2}\" . \
+                   bd:serviceParam wikibase:distance ?dist . \
+                 }} \
+               }} ORDER BY ?dist LIMIT 14 }} \
                OPTIONAL {{ ?item wdt:P856 ?web . }} \
                OPTIONAL {{ ?item wdt:P709 ?hes . }} \
                OPTIONAL {{ ?item wdt:P1216 ?nhle . }} \
@@ -523,7 +533,7 @@ impl WikidataProvider {
                  ?item rdfs:label ?itemLabel . \
                  ?item schema:description ?itemDesc . \
                }} \
-             }} ORDER BY ?dist LIMIT 14",
+             }} ORDER BY ?dist",
             lon = near.lon,
             lat = near.lat,
             radius_km = radius_km,
