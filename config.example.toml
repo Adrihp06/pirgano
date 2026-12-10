@@ -56,7 +56,7 @@ min_interval_ms = 4000
 # cooldown_secs = 900           # optional per-engine override
 
 [providers.web_engines.bing]
-enabled = true                  # not in default category lists; use --provider bing or category all
+enabled = true                  # rotate: in the pools; all mode: routed only where DuckDuckGo is not
 min_interval_ms = 4000
 
 [providers.web_engines.mwmbl]
@@ -64,12 +64,26 @@ enabled = true
 min_interval_ms = 1500
 
 [providers.web_engines.seznam]
-enabled = true                  # Czech-centric: routed only in general/all categories
-min_interval_ms = 4000
+enabled = false                 # off by default: Czech-centric index, poor outside Czech queries;
+min_interval_ms = 4000          # when enabled it joins only the general/all pools
 
 [providers.web_engines.rightdao]
 enabled = true
 min_interval_ms = 2000
+
+# Per-category engine pools: rotate mode picks only from the query category's pool (own
+# round-robin cursor per category, last engine = last fallback); all mode routes only the pool's
+# engines (minus Bing when DuckDuckGo is in the pool). Unknown or disabled names are ignored.
+# Uncomment a line to override its default (shown):
+[providers.web_engines.pools]
+# travel   = ["duckduckgo", "bing", "rightdao"]
+# places   = ["duckduckgo", "bing", "rightdao"]
+# tech     = ["duckduckgo", "mwmbl", "bing", "rightdao"]
+# general  = ["duckduckgo", "bing", "rightdao", "mwmbl", "seznam"]
+# auto     = ["duckduckgo", "bing", "rightdao", "mwmbl"]
+# news     = ["duckduckgo", "bing", "rightdao", "mwmbl"]
+# academic = ["duckduckgo", "bing", "rightdao", "mwmbl"]   # not routed by default; --provider only
+# all      = ["duckduckgo", "bing", "mwmbl", "seznam", "rightdao"]
 
 [providers.wikidata]
 enabled = true

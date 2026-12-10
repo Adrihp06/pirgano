@@ -342,11 +342,7 @@ pub fn build_providers(client: &Client, cfg: &WebEnginesConfig) -> Vec<Arc<dyn S
     let members = engine_members(client, cfg);
     match cfg.mode {
         WebEnginesMode::Rotate if members.is_empty() => Vec::new(),
-        WebEnginesMode::Rotate => vec![Arc::new(WebEnginesRotator::new(
-            members,
-            cfg.fanout,
-            cfg.max_attempts,
-        ))],
+        WebEnginesMode::Rotate => vec![Arc::new(WebEnginesRotator::new(members, cfg))],
         WebEnginesMode::All => members
             .into_iter()
             .map(|m| Arc::new(m) as Arc<dyn SearchProvider>)

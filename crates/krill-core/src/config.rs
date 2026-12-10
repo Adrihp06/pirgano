@@ -1,4 +1,4 @@
-use crate::types::RerankMode;
+use crate::types::{RerankMode, SearchCategory};
 use crate::{KrillError, Result};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
@@ -168,6 +168,66 @@ pub enum WebEnginesMode {
     All,
 }
 
+/// Engine names of the web engines add-on, in `krill engines test all` order.
+pub const WEB_ENGINE_NAMES: [&str; 5] = ["duckduckgo", "bing", "mwmbl", "seznam", "rightdao"];
+
+/// Per-category engine pools (`[providers.web_engines.pools]`). A pool lists the engines that may
+/// answer a search of that category: rotate mode picks only from it, `all` mode routes only its
+/// engines. Unset categories use the built-in defaults; unknown or disabled names are ignored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebEnginePools {
+    pub auto: Option<Vec<String>>,
+    pub general: Option<Vec<String>>,
+    pub news: Option<Vec<String>>,
+    pub academic: Option<Vec<String>>,
+    pub tech: Option<Vec<String>>,
+    pub travel: Option<Vec<String>>,
+    pub places: Option<Vec<String>>,
+    pub all: Option<Vec<String>>,
+}
+
+impl WebEnginePools {
+    fn configured(&self, category: SearchCategory) -> Option<&Vec<String>> {
+        match category {
+            SearchCategory::Auto => self.auto.as_ref(),
+            SearchCategory::General => self.general.as_ref(),
+            SearchCategory::News => self.news.as_ref(),
+            SearchCategory::Academic => self.academic.as_ref(),
+            SearchCategory::Tech => self.tech.as_ref(),
+            SearchCategory::Travel => self.travel.as_ref(),
+            SearchCategory::Places => self.places.as_ref(),
+            SearchCategory::All => self.all.as_ref(),
+        }
+    }
+
+    /// Built-in pool for a category. Order matters: rotation walks it and the last engine is the
+    /// last fallback. Seznam (Czech-centric index) is only in `general` and `all`.
+    pub fn default_pool(category: SearchCategory) -> &'static [&'static str] {
+        match category {
+            SearchCategory::Travel | SearchCategory::Places => &["duckduckgo", "bing", "rightdao"],
+            SearchCategory::Tech => &["duckduckgo", "mwmbl", "bing", "rightdao"],
+            SearchCategory::General => &["duckduckgo", "bing", "rightdao", "mwmbl", "seznam"],
+            SearchCategory::Auto | SearchCategory::News | SearchCategory::Academic => {
+                &["duckduckgo", "bing", "rightdao", "mwmbl"]
+            }
+            SearchCategory::All => &WEB_ENGINE_NAMES,
+        }
+    }
+}
+
+/// Every search category, for code that resolves all pools at once.
+pub const SEARCH_CATEGORIES: [SearchCategory; 8] = [
+    SearchCategory::Auto,
+    SearchCategory::General,
+    SearchCategory::News,
+    SearchCategory::Academic,
+    SearchCategory::Tech,
+    SearchCategory::Travel,
+    SearchCategory::Places,
+    SearchCategory::All,
+];
+
 /// Opt-in add-on querying secondary public web search engines directly (no Docker/SearXNG).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -185,8 +245,40 @@ pub struct WebEnginesConfig {
     pub duckduckgo: WebEngineConfig,
     pub bing: WebEngineConfig,
     pub mwmbl: WebEngineConfig,
+    /// Off by default: Czech-centric index, poor for non-Czech queries.
+    #[serde(deserialize_with = "deserialize_seznam")]
     pub seznam: WebEngineConfig,
     pub rightdao: WebEngineConfig,
+    /// Per-category engine pools; see [`WebEnginePools`].
+    pub pools: WebEnginePools,
+}
+
+fn seznam_default() -> WebEngineConfig {
+    WebEngineConfig {
+        enabled: false,
+        ..WebEngineConfig::with_interval(4_000)
+    }
+}
+
+/// A partial `[providers.web_engines.seznam]` table (e.g. only `min_interval_ms`) keeps Seznam
+/// disabled unless it says `enabled = true`.
+fn deserialize_seznam<'de, D>(d: D) -> std::result::Result<WebEngineConfig, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    struct Partial {
+        enabled: Option<bool>,
+        min_interval_ms: Option<u64>,
+        cooldown_secs: Option<u64>,
+    }
+    let p = Partial::deserialize(d)?;
+    let base = seznam_default();
+    Ok(WebEngineConfig {
+        enabled: p.enabled.unwrap_or(base.enabled),
+        min_interval_ms: p.min_interval_ms.unwrap_or(base.min_interval_ms),
+        cooldown_secs: p.cooldown_secs.or(base.cooldown_secs),
+    })
 }
 
 impl WebEnginesConfig {
@@ -198,6 +290,53 @@ impl WebEnginesConfig {
             "seznam" => Some(&self.seznam),
             "rightdao" => Some(&self.rightdao),
             _ => None,
+        }
+    }
+
+    fn is_engine_enabled(&self, name: &str) -> bool {
+        self.engine(name).is_some_and(|e| e.enabled)
+    }
+
+    /// Enabled engines that may answer a `category` search, in rotation order: the configured
+    /// pool, or the built-in default, minus unknown, duplicate and disabled names.
+    pub fn pool(&self, category: SearchCategory) -> Vec<&'static str> {
+        let wanted: Vec<String> = match self.pools.configured(category) {
+            Some(list) => list.iter().map(|n| n.trim().to_ascii_lowercase()).collect(),
+            None => WebEnginePools::default_pool(category)
+                .iter()
+                .map(|n| n.to_string())
+                .collect(),
+        };
+        let mut out: Vec<&'static str> = Vec::new();
+        for name in &wanted {
+            if let Some(known) = WEB_ENGINE_NAMES.iter().find(|k| **k == name.as_str())
+                && self.is_engine_enabled(known)
+                && !out.contains(known)
+            {
+                out.push(known);
+            }
+        }
+        out
+    }
+
+    /// Provider names the router should add for a `category` search. Rotate mode: `web_engines`
+    /// when the pool is not empty. All mode: the pool's engines, except that Bing is dropped when
+    /// DuckDuckGo is also in the pool (DuckDuckGo HTML is mostly Bing, so both would double-count
+    /// the same URLs in RRF); the `all` category keeps every engine.
+    pub fn routed_providers(&self, category: SearchCategory) -> Vec<&'static str> {
+        if !self.enabled {
+            return Vec::new();
+        }
+        let mut pool = self.pool(category);
+        match self.mode {
+            WebEnginesMode::Rotate if pool.is_empty() => Vec::new(),
+            WebEnginesMode::Rotate => vec!["web_engines"],
+            WebEnginesMode::All => {
+                if category != SearchCategory::All && pool.contains(&"duckduckgo") {
+                    pool.retain(|n| *n != "bing");
+                }
+                pool
+            }
         }
     }
 }
@@ -213,8 +352,9 @@ impl Default for WebEnginesConfig {
             duckduckgo: WebEngineConfig::with_interval(4_000),
             bing: WebEngineConfig::with_interval(4_000),
             mwmbl: WebEngineConfig::with_interval(1_500),
-            seznam: WebEngineConfig::with_interval(4_000),
+            seznam: seznam_default(),
             rightdao: WebEngineConfig::with_interval(2_000),
+            pools: WebEnginePools::default(),
         }
     }
 }
@@ -898,4 +1038,81 @@ impl KrillConfig {
 fn read_secret_file(filename: &str) -> Option<String> {
     let path = KrillConfig::secrets_dir()?.join(filename);
     std::fs::read_to_string(path).ok()
+}
+
+#[cfg(test)]
+mod web_engines_tests {
+    use super::*;
+
+    fn parse(raw: &str) -> WebEnginesConfig {
+        toml::from_str::<KrillConfig>(raw).unwrap().providers.web_engines
+    }
+
+    #[test]
+    fn seznam_is_off_by_default() {
+        let cfg = WebEnginesConfig::default();
+        assert!(!cfg.seznam.enabled);
+        assert!(!SEARCH_CATEGORIES.iter().any(|c| cfg.pool(*c).contains(&"seznam")));
+        // A partial table does not switch it on.
+        let partial = parse("[providers.web_engines.seznam]\nmin_interval_ms = 5000\n");
+        assert!(!partial.seznam.enabled);
+        assert_eq!(partial.seznam.min_interval_ms, 5000);
+    }
+
+    #[test]
+    fn enabled_seznam_joins_only_general_and_all() {
+        let cfg = parse("[providers.web_engines.seznam]\nenabled = true\n");
+        assert!(cfg.seznam.enabled);
+        for c in SEARCH_CATEGORIES {
+            let has = cfg.pool(c).contains(&"seznam");
+            assert_eq!(has, matches!(c, SearchCategory::General | SearchCategory::All), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn default_pools_per_category() {
+        let cfg = WebEnginesConfig::default();
+        assert_eq!(cfg.pool(SearchCategory::Travel), vec!["duckduckgo", "bing", "rightdao"]);
+        assert_eq!(cfg.pool(SearchCategory::Places), vec!["duckduckgo", "bing", "rightdao"]);
+        assert_eq!(cfg.pool(SearchCategory::Tech), vec!["duckduckgo", "mwmbl", "bing", "rightdao"]);
+        for c in [SearchCategory::General, SearchCategory::Auto, SearchCategory::News] {
+            assert_eq!(cfg.pool(c), vec!["duckduckgo", "bing", "rightdao", "mwmbl"], "{c:?}");
+        }
+        assert_eq!(cfg.pool(SearchCategory::All), vec!["duckduckgo", "bing", "mwmbl", "rightdao"]);
+    }
+
+    #[test]
+    fn configured_pool_ignores_unknown_and_disabled_engines() {
+        let cfg = parse(
+            "[providers.web_engines.pools]\ntravel = [\"Bing\", \"google\", \"mwmbl\", \"bing\", \"seznam\"]\n\
+             [providers.web_engines.mwmbl]\nenabled = false\n",
+        );
+        assert_eq!(cfg.pool(SearchCategory::Travel), vec!["bing"]);
+        // Other categories keep their defaults (minus the disabled engine).
+        assert_eq!(cfg.pool(SearchCategory::Tech), vec!["duckduckgo", "bing", "rightdao"]);
+    }
+
+    #[test]
+    fn routed_providers_per_mode() {
+        let mut cfg = WebEnginesConfig::default();
+        assert!(cfg.routed_providers(SearchCategory::Places).is_empty(), "off by default");
+        cfg.enabled = true;
+        assert_eq!(cfg.routed_providers(SearchCategory::Places), vec!["web_engines"]);
+        cfg.pools.places = Some(vec![]);
+        assert!(cfg.routed_providers(SearchCategory::Places).is_empty(), "empty pool, no route");
+
+        let mut all = WebEnginesConfig {
+            enabled: true,
+            mode: WebEnginesMode::All,
+            ..WebEnginesConfig::default()
+        };
+        assert_eq!(all.routed_providers(SearchCategory::Travel), vec!["duckduckgo", "rightdao"]);
+        assert_eq!(all.routed_providers(SearchCategory::Places), vec!["duckduckgo", "rightdao"]);
+        assert_eq!(all.routed_providers(SearchCategory::Tech), vec!["duckduckgo", "mwmbl", "rightdao"]);
+        assert_eq!(all.routed_providers(SearchCategory::General), vec!["duckduckgo", "rightdao", "mwmbl"]);
+        assert_eq!(all.routed_providers(SearchCategory::Auto), vec!["duckduckgo", "rightdao", "mwmbl"]);
+        // Without DuckDuckGo, Bing is routed.
+        all.duckduckgo.enabled = false;
+        assert_eq!(all.routed_providers(SearchCategory::Travel), vec!["bing", "rightdao"]);
+    }
 }

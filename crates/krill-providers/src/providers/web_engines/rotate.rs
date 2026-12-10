@@ -1,6 +1,7 @@
 //! Rotate mode: one `web_engines` provider that spreads searches over the enabled engines.
 //!
-//! Each search starts at the shared round-robin cursor and walks the engines in order. Engines in
+//! Each search uses only the engine pool of its category (`[providers.web_engines.pools]`), starts
+//! at that pool's round-robin cursor and walks the pool's engines in order. Engines in
 //! cooldown or skipped by pacing do not count as an attempt, since no request was made. A failing
 //! engine (block, pacing skip, transport error) falls over to the next one, up to `max_attempts`
 //! real attempts. Searching stops once `fanout` engines have answered.
@@ -8,6 +9,7 @@
 use super::{ALL_ENGINES, Engine, WebEngineProvider, dedupe};
 use crate::providers::{ProviderQuery, RawHit, SearchProvider};
 use async_trait::async_trait;
+use krill_core::config::{SEARCH_CATEGORIES, WebEnginesConfig};
 use krill_core::{Freshness, KrillError, Result, SearchCategory};
 use reqwest::Client;
 use std::future::Future;
@@ -83,7 +85,7 @@ where
 
 pub(crate) fn format_reasons(reasons: &[(&str, String)]) -> String {
     if reasons.is_empty() {
-        return "no engine available".to_string();
+        return "no engine available in this category's pool".to_string();
     }
     let parts: Vec<String> = reasons
         .iter()
@@ -106,41 +108,87 @@ fn reason_text(err: KrillError) -> String {
     }
 }
 
-pub struct WebEnginesRotator {
-    members: Vec<WebEngineProvider>,
+/// One category's engines (indices into the rotator's members) and its own round-robin cursor.
+struct Pool {
+    category: SearchCategory,
+    members: Vec<usize>,
     names: Vec<&'static str>,
     cursor: AtomicUsize,
+}
+
+pub struct WebEnginesRotator {
+    members: Vec<WebEngineProvider>,
+    pools: Vec<Pool>,
     fanout: usize,
     max_attempts: usize,
 }
 
 impl WebEnginesRotator {
-    pub(crate) fn new(members: Vec<WebEngineProvider>, fanout: usize, max_attempts: usize) -> Self {
-        let names = members.iter().map(|m| m.engine_name()).collect();
+    /// `cfg` supplies the per-category pools; engines missing from `members` are dropped from them.
+    pub(crate) fn new(members: Vec<WebEngineProvider>, cfg: &WebEnginesConfig) -> Self {
+        let pools = SEARCH_CATEGORIES
+            .into_iter()
+            .map(|category| {
+                let (members_idx, names): (Vec<usize>, Vec<&'static str>) = cfg
+                    .pool(category)
+                    .into_iter()
+                    .filter_map(|name| {
+                        members
+                            .iter()
+                            .position(|m| m.engine_name() == name)
+                            .map(|i| (i, name))
+                    })
+                    .unzip();
+                Pool {
+                    category,
+                    members: members_idx,
+                    names,
+                    cursor: AtomicUsize::new(0),
+                }
+            })
+            .collect();
         Self {
             members,
-            names,
-            cursor: AtomicUsize::new(0),
-            fanout,
-            max_attempts,
+            pools,
+            fanout: cfg.fanout,
+            max_attempts: cfg.max_attempts,
         }
     }
 
-    /// One rotated search, reporting which engines served it.
+    /// Engines that may answer a `category` search, in rotation order.
+    pub fn pool_names(&self, category: SearchCategory) -> &[&'static str] {
+        self.pools
+            .iter()
+            .find(|p| p.category == category)
+            .map(|p| p.names.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// One rotated search over the query category's pool, reporting which engines served it.
     pub async fn search_with_report(
         &self,
         q: &ProviderQuery,
     ) -> std::result::Result<Rotation, Vec<(&'static str, String)>> {
-        let n = self.members.len();
-        let fanout = self.fanout.clamp(1, n.max(1));
-        let start = next_start(&self.cursor, n, fanout);
-        let cooling: Vec<bool> = self.members.iter().map(|m| m.is_cooling()).collect();
-        let attempt = |i: usize| {
-            let member = &self.members[i];
+        let Some(pool) = self.pools.iter().find(|p| p.category == q.category) else {
+            return Err(Vec::new());
+        };
+        let n = pool.members.len();
+        if n == 0 {
+            return Err(Vec::new());
+        }
+        let fanout = self.fanout.clamp(1, n);
+        let start = next_start(&pool.cursor, n, fanout);
+        let cooling: Vec<bool> = pool
+            .members
+            .iter()
+            .map(|&i| self.members[i].is_cooling())
+            .collect();
+        let attempt = |k: usize| {
+            let member = &self.members[pool.members[k]];
             async move { member.search(q).await.map_err(reason_text) }
         };
         run_rotation(
-            &self.names,
+            &pool.names,
             start,
             &cooling,
             fanout,
@@ -183,15 +231,21 @@ pub struct RotateStep {
     pub latency_ms: u128,
 }
 
-/// Runs `searches` consecutive rotated searches with every engine enabled, ignoring the config
-/// enable flags. Waits `pause` between searches to stay polite.
+/// Runs `searches` consecutive rotated searches over the `category` pool of `cfg`, with every
+/// engine enabled (the config enable flags are ignored, the pools and intervals are not). Waits
+/// `pause` between searches to stay polite. Returns the pool used and the steps.
 pub async fn probe_rotation(
+    cfg: &WebEnginesConfig,
     query: &str,
     lang: &str,
+    category: SearchCategory,
     searches: usize,
     pause: Duration,
-) -> std::result::Result<Vec<RotateStep>, String> {
-    let defaults = krill_core::config::WebEnginesConfig::default();
+) -> std::result::Result<(Vec<&'static str>, Vec<RotateStep>), String> {
+    let mut cfg = cfg.clone();
+    for e in ALL_ENGINES {
+        set_enabled(&mut cfg, e.name());
+    }
     let client = Client::builder()
         .timeout(Duration::from_secs(15))
         .build()
@@ -199,22 +253,23 @@ pub async fn probe_rotation(
     let members: Vec<WebEngineProvider> = ALL_ENGINES
         .iter()
         .filter_map(|e: &Engine| {
-            let ec = defaults.engine(e.name())?;
+            let ec = cfg.engine(e.name())?;
             Some(WebEngineProvider::new(
                 *e,
                 client.clone(),
                 ec.min_interval_ms,
-                Duration::from_secs(defaults.cooldown_secs),
+                Duration::from_secs(ec.cooldown_secs.unwrap_or(cfg.cooldown_secs)),
             ))
         })
         .collect();
-    let rotator = WebEnginesRotator::new(members, defaults.fanout, defaults.max_attempts);
+    let rotator = WebEnginesRotator::new(members, &cfg);
+    let pool = rotator.pool_names(category).to_vec();
     let pq = ProviderQuery {
         query: query.to_string(),
         lang: lang.to_string(),
         lang_explicit: false,
         freshness: Freshness::Any,
-        category: SearchCategory::General,
+        category,
         near: None,
         limit: 10,
     };
@@ -247,7 +302,19 @@ pub async fn probe_rotation(
         };
         steps.push(step);
     }
-    Ok(steps)
+    Ok((pool, steps))
+}
+
+fn set_enabled(cfg: &mut WebEnginesConfig, name: &str) {
+    let ec = match name {
+        "duckduckgo" => &mut cfg.duckduckgo,
+        "bing" => &mut cfg.bing,
+        "mwmbl" => &mut cfg.mwmbl,
+        "seznam" => &mut cfg.seznam,
+        "rightdao" => &mut cfg.rightdao,
+        _ => return,
+    };
+    ec.enabled = true;
 }
 
 #[cfg(test)]
@@ -385,5 +452,99 @@ mod tests {
             message: "paced: skipped non-blocking to preserve latency".into(),
         };
         assert_eq!(reason_text(e), "skipped by pacing");
+    }
+
+    fn rotator(cfg: &WebEnginesConfig) -> WebEnginesRotator {
+        let client = Client::new();
+        let members = ALL_ENGINES
+            .iter()
+            .filter(|e| cfg.engine(e.name()).is_some_and(|c| c.enabled))
+            .map(|e| WebEngineProvider::new(*e, client.clone(), 1_000, Duration::from_secs(600)))
+            .collect();
+        WebEnginesRotator::new(members, cfg)
+    }
+
+    fn pq(category: SearchCategory) -> ProviderQuery {
+        ProviderQuery {
+            query: "Setenil de las Bodegas".into(),
+            lang: "es".into(),
+            lang_explicit: false,
+            freshness: Freshness::Any,
+            category,
+            near: None,
+            limit: 10,
+        }
+    }
+
+    #[test]
+    fn pools_follow_the_category() {
+        let r = rotator(&WebEnginesConfig::default());
+        assert_eq!(r.pool_names(SearchCategory::Travel), ["duckduckgo", "bing", "rightdao"]);
+        assert_eq!(r.pool_names(SearchCategory::Places), ["duckduckgo", "bing", "rightdao"]);
+        assert_eq!(r.pool_names(SearchCategory::Tech), ["duckduckgo", "mwmbl", "bing", "rightdao"]);
+        assert_eq!(r.pool_names(SearchCategory::General), ["duckduckgo", "bing", "rightdao", "mwmbl"]);
+        // Seznam is off by default, so not even `all` has it.
+        assert_eq!(r.pool_names(SearchCategory::All), ["duckduckgo", "bing", "mwmbl", "rightdao"]);
+
+        let mut cfg = WebEnginesConfig::default();
+        cfg.seznam.enabled = true;
+        cfg.pools.travel = Some(vec!["rightdao".into(), "nope".into(), "bing".into()]);
+        let r = rotator(&cfg);
+        assert_eq!(r.pool_names(SearchCategory::Travel), ["rightdao", "bing"]);
+        assert!(r.pool_names(SearchCategory::General).contains(&"seznam"));
+        assert!(!r.pool_names(SearchCategory::Tech).contains(&"seznam"));
+    }
+
+    #[test]
+    fn rotation_stays_within_the_pool_with_its_own_cursor() {
+        // Every engine is cooling, so no request is made; the reasons show which engines the
+        // search walked, in which order.
+        let r = rotator(&WebEnginesConfig::default());
+        for m in &r.members {
+            m.enter_cooldown();
+        }
+        let walked = |category| -> Vec<&'static str> {
+            futures::executor::block_on(r.search_with_report(&pq(category)))
+                .unwrap_err()
+                .into_iter()
+                .map(|(name, why)| {
+                    assert_eq!(why, "cooldown active");
+                    name
+                })
+                .collect()
+        };
+        assert_eq!(walked(SearchCategory::Travel), ["duckduckgo", "bing", "rightdao"]);
+        assert_eq!(walked(SearchCategory::Travel), ["bing", "rightdao", "duckduckgo"]);
+        // Tech has its own cursor: a travel search did not move it.
+        assert_eq!(walked(SearchCategory::Tech), ["duckduckgo", "mwmbl", "bing", "rightdao"]);
+        assert_eq!(walked(SearchCategory::Travel), ["rightdao", "duckduckgo", "bing"]);
+        assert_eq!(walked(SearchCategory::Travel), ["duckduckgo", "bing", "rightdao"]);
+    }
+
+    #[test]
+    fn served_engines_cycle_within_the_travel_pool() {
+        let r = rotator(&WebEnginesConfig::default());
+        let pool = r.pools.iter().find(|p| p.category == SearchCategory::Travel).unwrap();
+        let cooling = vec![false; pool.names.len()];
+        let mut served = Vec::new();
+        for _ in 0..4 {
+            let start = next_start(&pool.cursor, pool.names.len(), 1);
+            let rot = futures::executor::block_on(run_rotation(&pool.names, start, &cooling, 1, 3, |i| async move {
+                Ok(vec![hit(&format!("https://e{i}.example/"))])
+            }))
+            .unwrap();
+            served.extend(rot.served);
+        }
+        assert_eq!(served, ["duckduckgo", "bing", "rightdao", "duckduckgo"]);
+    }
+
+    #[test]
+    fn empty_pool_fails_without_requests() {
+        let mut cfg = WebEnginesConfig::default();
+        cfg.pools.places = Some(vec!["seznam".into()]); // disabled -> empty pool
+        let r = rotator(&cfg);
+        let err = futures::executor::block_on(r.search_with_report(&pq(SearchCategory::Places))).unwrap_err();
+        assert!(err.is_empty());
+        assert_eq!(format_reasons(&err), "no engine available in this category's pool");
     }
 }

@@ -122,41 +122,79 @@ enabled = true
 min_interval_ms = 1500
 
 [providers.web_engines.seznam]
-enabled = true
+enabled = false                 # off by default (Czech-centric index)
 min_interval_ms = 4000
 
 [providers.web_engines.rightdao]
 enabled = true
 min_interval_ms = 2000
 # cooldown_secs = 900           # optional per-engine override
+
+[providers.web_engines.pools]   # optional; per-category engine pools (defaults below)
+# travel = ["duckduckgo", "bing", "rightdao"]
 ```
 
 ### Rotate vs all
 
 - **`rotate` (default):** one provider named `web_engines` covers the enabled engines. Each search
-  queries `fanout` engines, chosen round-robin from a shared cursor, and skips engines in cooldown.
-  If an engine is blocked, paced or unreachable, the search falls over to the next one, up to
-  `max_attempts`. This keeps load per engine low.
-- **`all`:** every enabled engine is its own provider and all of them run in parallel per search.
+  queries `fanout` engines from the pool of its category (see below), chosen round-robin with one
+  cursor per category, and skips engines in cooldown. If an engine is blocked, paced or
+  unreachable, the search falls over to the next engine of the same pool, up to `max_attempts`.
+  This keeps load per engine low.
+- **`all`:** every enabled engine is its own provider and the pool's engines run in parallel per
+  search.
 
-### Default routing: DuckDuckGo, not Bing
+### Category pools
 
-DuckDuckGo's HTML results are largely Bing's, so running both by default double-counts the same
-URLs in RRF fusion. The default category lists therefore route `duckduckgo` (or `web_engines` in
-rotate mode) and not `bing`. Bing stays available: enable it, use it in rotate mode (it is one of
-the pool), or request it explicitly with `--provider bing`. Seznam is Czech-centric, so it is
-routed only in the `general` and `all` categories.
+Engines differ a lot by topic. In a 12-query tourism eval, DuckDuckGo and Bing were excellent
+(often the official site in the top 3), RightDAO acceptable, and Mwmbl and Seznam poor (unrelated
+pages, odd-language stubs, Czech booking sites). Mwmbl is fine for tech. Each category therefore
+has its own pool, in rotation order (the last engine is the last fallback):
+
+| Category | Default pool |
+|---|---|
+| `travel`, `places` | duckduckgo, bing, rightdao |
+| `tech` | duckduckgo, mwmbl, bing, rightdao |
+| `general` | duckduckgo, bing, rightdao, mwmbl (+ seznam if enabled) |
+| `auto`, `news`, `academic` | duckduckgo, bing, rightdao, mwmbl |
+| `all` | every enabled engine |
+
+Override any of them under `[providers.web_engines.pools]`, e.g.
+`travel = ["duckduckgo", "bing", "rightdao"]`. Unknown or disabled engine names are ignored; an
+empty pool means the add-on is not routed for that category. `places` searches use the web
+engines alongside the structured providers (OSM, Wikidata, heritage registries...), which keep
+their place metadata; web hits are plain pages ranked by entity match like other web results.
+`academic` is not routed to the add-on by default (request it with `--provider web_engines`).
+
+### Seznam: off by default
+
+Seznam's index is Czech-centric: for non-Czech queries it mostly returns Czech pages and booking
+sites. It is disabled by default (`[providers.web_engines.seznam] enabled = false`). When you
+enable it, it joins only the `general` and `all` pools unless you add it to another pool.
+
+### Default routing in `all` mode: DuckDuckGo, not Bing
+
+DuckDuckGo's HTML results are largely Bing's, so running both in parallel double-counts the same
+URLs in RRF fusion. In `all` mode a category whose pool has DuckDuckGo therefore routes it and not
+Bing (`travel`/`places`: duckduckgo + rightdao; `tech`: duckduckgo + mwmbl + rightdao;
+`general`/`auto`/`news`: duckduckgo + rightdao + mwmbl). Bing is routed when DuckDuckGo is
+disabled or not in the pool, in the `all` category, or on request (`--provider bing`). Rotate mode
+uses Bing freely, since only one engine answers per search.
 
 ### Probe it
 
 `krill engines test` queries engines directly and works even when the add-on is disabled in
-config. Enable flags and pacing are ignored.
+config. Enable flags are ignored (so Seznam can be probed while off).
 
 ```sh
 krill engines test all "alhambra granada horarios"      # each engine once
 krill engines test bing "rust async trait" --json        # one engine
 krill engines test rotate "elecciones 2026"              # 6 rotated searches; shows who served each
+krill engines test rotate "Setenil de las Bodegas" --category travel   # rotate the travel pool
 ```
+
+`rotate` uses the pools from your config (default category `general`); the other forms probe the
+named engines directly.
 
 Blocks are reported with their reason (`rate_limited HTTP 429`, `blocked HTTP 403`, `blocked:
 captcha/challenge page`) instead of silently returning empty results.

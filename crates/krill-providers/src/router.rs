@@ -61,6 +61,10 @@ const DISCUSSION_HINTS: &[&str] = &[
 
 /// Choose the optimal orthogonal subset of providers for a query so we stay fast and
 /// respect rate limits without duplicating coverage.
+///
+/// `web_routes` are the web engines add-on providers for this category (`web_engines` in rotate
+/// mode, the per-engine names of the category pool in `all` mode; see
+/// `WebEnginesConfig::routed_providers`). They take the `web_engines` slot of each category list.
 pub fn route_providers(
     queries: &[String],
     category: SearchCategory,
@@ -68,6 +72,7 @@ pub fn route_providers(
     explicit: &[String],
     exclude: &[String],
     available: &[&str],
+    web_routes: &[&str],
 ) -> Vec<String> {
     let excluded: std::collections::HashSet<String> = exclude
         .iter()
@@ -102,15 +107,10 @@ pub fn route_providers(
                 "wikinews",
                 "rss",
                 "web_engines",
-                "duckduckgo",
-                "mwmbl",
-                "rightdao",
-                "seznam",
             ]
         }
         SearchCategory::News => vec![
             "web_engines",
-            "duckduckgo",
             "gemini_search",
             "rss",
             "bluesky",
@@ -158,9 +158,6 @@ pub fn route_providers(
                 "marginalia",
                 "wikipedia",
                 "web_engines",
-                "duckduckgo",
-                "mwmbl",
-                "rightdao",
             ];
             if is_web_dev {
                 p.insert(0, "mdn");
@@ -186,7 +183,6 @@ pub fn route_providers(
             "wikipedia",
             "marginalia",
             "web_engines",
-            "duckduckgo",
         ],
         SearchCategory::Places => vec![
             "gemini_search",
@@ -199,6 +195,7 @@ pub fn route_providers(
             "japan_search",
             "hotpepper",
             "marginalia",
+            "web_engines",
         ],
         SearchCategory::Auto => {
             let joined = &joined_all;
@@ -229,8 +226,6 @@ pub fn route_providers(
             picks.push("bluesky");
             picks.push("marginalia");
             picks.push("web_engines");
-            picks.push("duckduckgo");
-            picks.push("mwmbl");
 
             if is_web_dev {
                 picks.push("mdn");
@@ -327,7 +322,14 @@ pub fn route_providers(
     ];
 
     let mut out = Vec::new();
-    for p in wanted {
+    let expanded = wanted.into_iter().flat_map(|p| {
+        if p == "web_engines" && category != SearchCategory::All {
+            web_routes.to_vec()
+        } else {
+            vec![p]
+        }
+    });
+    for p in expanded {
         if available.contains(&p)
             && !excluded.contains(p)
             && !out.iter().any(|x| x == p)
@@ -364,6 +366,7 @@ mod tests {
             &[],
             &[],
             &avail,
+            &[],
         );
         assert!(news.contains(&"gdelt".to_string()));
         assert!(news.contains(&"rss".to_string()));
@@ -375,6 +378,7 @@ mod tests {
             &[],
             &[],
             &avail,
+            &[],
         );
         assert!(acad.contains(&"openalex".to_string()));
 
@@ -385,9 +389,42 @@ mod tests {
             &[],
             &["openalex".into(), "rss".into()],
             &avail,
+            &[],
         );
         assert!(place.contains(&"osm".to_string()));
         assert!(!place.contains(&"openalex".to_string()));
         assert!(!place.contains(&"rss".to_string()));
+    }
+
+    fn route(category: SearchCategory, query: &str, avail: &[&str], web: &[&str]) -> Vec<String> {
+        route_providers(&[query.into()], category, Freshness::Any, &[], &[], avail, web)
+    }
+
+    #[test]
+    fn places_routes_web_engines_and_keeps_structured_providers() {
+        let avail = ["osm", "wikidata", "heritage", "wikipedia", "web_engines"];
+        let places = route(SearchCategory::Places, "Albarracín", &avail, &["web_engines"]);
+        assert_eq!(places, vec!["osm", "wikidata", "heritage", "wikipedia", "web_engines"]);
+
+        // `all` mode: the per-engine names of the places pool fill the slot.
+        let avail_all = ["osm", "wikidata", "heritage", "duckduckgo", "bing", "rightdao", "mwmbl"];
+        let places = route(SearchCategory::Places, "Albarracín", &avail_all, &["duckduckgo", "rightdao"]);
+        assert_eq!(places, vec!["osm", "wikidata", "heritage", "duckduckgo", "rightdao"]);
+    }
+
+    #[test]
+    fn web_slot_follows_the_given_routes() {
+        let avail = ["wikipedia", "duckduckgo", "bing", "mwmbl", "rightdao", "seznam"];
+        // No routes (add-on off or empty pool): no engine is routed even if registered.
+        let general = route(SearchCategory::General, "x", &avail, &[]);
+        assert_eq!(general, vec!["wikipedia"]);
+        let tech = route(SearchCategory::Tech, "rust", &avail, &["duckduckgo", "mwmbl", "rightdao"]);
+        assert_eq!(tech, vec!["wikipedia", "duckduckgo", "mwmbl", "rightdao"]);
+        // Category `all` takes every available provider regardless of routes.
+        let all = route(SearchCategory::All, "x", &avail, &[]);
+        assert_eq!(all.len(), avail.len());
+        // Academic has no web slot.
+        let acad = route(SearchCategory::Academic, "x", &avail, &["web_engines"]);
+        assert_eq!(acad, vec!["wikipedia"]);
     }
 }

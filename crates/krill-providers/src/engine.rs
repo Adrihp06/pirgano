@@ -651,6 +651,7 @@ impl SearchEngine {
         lang: &str,
     ) -> (mpsc::Receiver<RawBatch>, Vec<String>) {
         let avail = self.available_providers();
+        let web_routes = self.cfg.providers.web_engines.routed_providers(req.category);
         let selected = route_providers(
             queries,
             req.category,
@@ -658,6 +659,7 @@ impl SearchEngine {
             &req.providers,
             &req.exclude_providers,
             &avail,
+            &web_routes,
         );
 
         let (tx, rx) = mpsc::channel(32);
@@ -1042,8 +1044,9 @@ fn normalize_queries(raw: &[String]) -> Vec<String> {
 }
 
 /// Digest of the providers that can be queried: sorted registered names, plus the web engines
-/// add-on shape (mode, fanout, attempts, enabled members; the rotator hides its members behind
-/// one `web_engines` name) and each enabled HTTP plugin's endpoint and categories.
+/// add-on shape (mode, fanout, attempts, enabled members and the resolved per-category pools; the
+/// rotator hides its members behind one `web_engines` name) and each enabled HTTP plugin's
+/// endpoint and categories.
 fn provider_fingerprint(provider_names: &[&str], cfg: &KrillConfig) -> String {
     let mut names: Vec<&str> = provider_names.to_vec();
     names.sort_unstable();
@@ -1063,6 +1066,9 @@ fn provider_fingerprint(provider_names: &[&str], cfg: &KrillConfig) -> String {
             we.max_attempts,
             members.join(",")
         ));
+        for category in krill_core::config::SEARCH_CATEGORIES {
+            hasher.update(format!("|pool:{category:?}:{}", we.pool(category).join(",")));
+        }
     }
     for plugin in &cfg.providers.http_plugins {
         if plugin.enabled && !plugin.url.trim().is_empty() {
@@ -2299,6 +2305,15 @@ mod tests {
 
         // Rebuilding the same config gives the same key.
         assert_eq!(rotate_key, key(&with_we, &we_cfg.clone()));
+
+        // A different category pool: new key. Listing the default pool explicitly: same key.
+        let mut pool_cfg = we_cfg.clone();
+        pool_cfg.providers.web_engines.pools.travel = Some(vec!["bing".into()]);
+        assert_ne!(rotate_key, key(&with_we, &pool_cfg));
+        let mut same_pool_cfg = we_cfg.clone();
+        same_pool_cfg.providers.web_engines.pools.travel =
+            Some(vec!["duckduckgo".into(), "bing".into(), "rightdao".into()]);
+        assert_eq!(rotate_key, key(&with_we, &same_pool_cfg));
     }
 
     #[test]

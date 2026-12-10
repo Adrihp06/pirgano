@@ -221,6 +221,9 @@ enum EnginesAction {
         /// Language for Accept-Language and region (default: detected from the query)
         #[arg(long)]
         lang: Option<String>,
+        /// `rotate` only: category whose engine pool is rotated (default general)
+        #[arg(long, default_value = "general")]
+        category: String,
         #[arg(long)]
         json: bool,
     },
@@ -437,10 +440,19 @@ async fn main() -> Result<()> {
                     engine,
                     query,
                     lang,
+                    category,
                     json,
                 },
         } => {
-            cli::run_engines_test(&engine, &query, lang.as_deref(), json).await?;
+            cli::run_engines_test(
+                &cfg.providers.web_engines,
+                &engine,
+                &query,
+                lang.as_deref(),
+                cli::parse_category(&category),
+                json,
+            )
+            .await?;
         }
         Command::Mcp { http: Some(bind) } => {
             http::serve_http(engine, &bind, cfg.server.enable_metrics).await?;

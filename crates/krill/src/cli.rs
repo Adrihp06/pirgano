@@ -259,9 +259,11 @@ pub fn run_capabilities_cli(engine: &ResearchEngine, json: bool) {
 /// the first three URLs (or the block reason). Enable flags and pacing are deliberately ignored.
 #[cfg(feature = "web-engines")]
 pub async fn run_engines_test(
+    cfg: &krill_core::config::WebEnginesConfig,
     engine: &str,
     query: &str,
     lang: Option<&str>,
+    category: SearchCategory,
     json: bool,
 ) -> anyhow::Result<()> {
     use krill_providers::providers::web_engines::{ALL_ENGINES_NAMES, probe_engine, probe_rotation};
@@ -270,9 +272,10 @@ pub async fn run_engines_test(
         .map(str::to_string)
         .unwrap_or_else(|| krill_core::tokens::detect_language(query));
     if engine.eq_ignore_ascii_case("rotate") {
-        let steps = probe_rotation(query, &lang, 6, std::time::Duration::from_secs(2))
-            .await
-            .map_err(anyhow::Error::msg)?;
+        let (pool, steps) =
+            probe_rotation(cfg, query, &lang, category, 6, std::time::Duration::from_secs(2))
+                .await
+                .map_err(anyhow::Error::msg)?;
         if json {
             let rows: Vec<_> = steps
                 .iter()
@@ -290,7 +293,11 @@ pub async fn run_engines_test(
             println!("{}", serde_json::to_string_pretty(&rows)?);
             return Ok(());
         }
-        println!("query={query:?} lang={lang} (rotate mode, fanout=1, 6 searches)");
+        println!(
+            "query={query:?} lang={lang} category={category:?} pool={} (rotate mode, fanout={}, 6 searches)",
+            pool.join(","),
+            cfg.fanout.clamp(1, pool.len().max(1))
+        );
         for s in &steps {
             let served = if s.served.is_empty() {
                 "none".to_string()
