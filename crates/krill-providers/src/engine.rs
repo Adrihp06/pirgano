@@ -1793,10 +1793,18 @@ fn compute_entity_match(
             // Cross-script Japanese Katakana/Hiragana match (e.g. "Ladrio" <-> "ラドリオ" -> "radorio")
             dist_score_sum += 0.90;
             dist_matched_count += 1;
+        } else if fuzzy_word_in(&title_f, t) {
+            // One-letter spelling variant of a long word ("Donnolly" <-> "Donolly",
+            // "Druidibeag" <-> "Druidibeg", "Mediaval" <-> "Medieval").
+            dist_score_sum += 0.85;
+            dist_matched_count += 1;
         } else if body_f.contains(t.as_str())
             || (t.is_ascii() && t.len() >= 6 && t.ends_with('s') && body_f.contains(&t[..t.len() - 1]))
         {
             dist_score_sum += 0.55;
+            dist_matched_count += 1;
+        } else if fuzzy_word_in(&body_f, t) {
+            dist_score_sum += 0.50;
             dist_matched_count += 1;
         } else if let Some(stem) = cjk_prefix_stem(t) {
             // e.g. "梅宮神苑" (Umenomiya Garden) matching parent complex "梅宮大社" (Umenomiya Shrine)
@@ -1872,7 +1880,11 @@ fn compute_entity_match(
             title_f.contains(tok)
                 || sing.is_some_and(|s| title_f.contains(s))
                 || (!title_romaji.is_empty() && kana_matches_latin_token(&title_romaji, tok))
-                || (in_body && (body_f.contains(tok) || sing.is_some_and(|s| body_f.contains(s))))
+                || fuzzy_word_in(&title_f, tok)
+                || (in_body
+                    && (body_f.contains(tok)
+                        || sing.is_some_and(|s| body_f.contains(s))
+                        || fuzzy_word_in(&body_f, tok)))
         };
         let lead_in_title = profile
             .lead_distinctive
@@ -2215,6 +2227,25 @@ fn kana_matches_latin_token(romaji_title: &str, latin_token: &str) -> bool {
     false
 }
 
+/// Whether `hay` holds a word that is a one-letter spelling variant of the Latin token `tok`
+/// (an insertion, deletion or substitution): catalogue names and web pages often spell a
+/// place differently ("Donnolly Reservoir" / "Donolly Reservoir", Gaelic "Druidibeag" /
+/// "Druidibeg"). Only tokens of 7+ letters, with the same first letter, so short common
+/// words ("maria"/"marie", "porto"/"porta") never pass.
+fn fuzzy_word_in(hay: &str, tok: &str) -> bool {
+    if tok.len() < 7 || !tok.chars().all(|c| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    let first = tok.as_bytes()[0];
+    hay.split(|c: char| !c.is_alphanumeric()).any(|w| {
+        w.len().abs_diff(tok.len()) <= 1
+            && w.len() >= 6
+            && w.as_bytes().first() == Some(&first)
+            && w != tok
+            && levenshtein_bounded(w, tok, 1) <= 1
+    })
+}
+
 fn levenshtein_bounded(a: &str, b: &str, max_d: usize) -> usize {
     let ab: Vec<char> = a.chars().collect();
     let bb: Vec<char> = b.chars().collect();
@@ -2493,6 +2524,50 @@ mod tests {
         assert!(hints.iter().any(|h| h.contains("CJK")));
         assert!(hints.iter().any(|h| h.contains("Low entity match")));
         assert!(hints.iter().any(|h| h.contains("near:")));
+    }
+
+    #[test]
+    fn entity_match_accepts_one_letter_spelling_variants() {
+        // place-search bench 2026-12-10: the catalogue spells "Donnolly", the web "Donolly".
+        let batches = vec![(
+            "web_engines".to_string(),
+            vec![
+                RawHit::simple(
+                    "https://www.alltrails.com/poi/scotland/east-lothian/haddington/donolly-reservoir".into(),
+                    "Donolly Reservoir - hikes and trails to get you there | AllTrails".into(),
+                    "Donolly Reservoir near Haddington, East Lothian.".into(),
+                    None,
+                ),
+                RawHit::simple(
+                    "https://espc.com/property/3-tenterfield-house".into(),
+                    "3 Tenterfield House, Dunbar Road, Haddington, East Lothian".into(),
+                    "Property for sale.".into(),
+                    None,
+                ),
+            ],
+        )];
+        let fused = fuse_rrf(
+            batches,
+            &["Donnolly Reservoir Haddington East Lothian".into()],
+            krill_core::SearchCategory::Places,
+            None,
+            &[],
+            &[],
+            10,
+        );
+        assert!(fused[0].title.starts_with("Donolly Reservoir"));
+        assert!(fused[0].entity_match >= 0.6, "{}", fused[0].entity_match);
+        assert!(fused[1].entity_match <= 0.35);
+    }
+
+    #[test]
+    fn fuzzy_word_in_needs_long_words_and_one_edit() {
+        assert!(fuzzy_word_in("loch druidibeg", "druidibeag"));
+        assert!(fuzzy_word_in("feira medieval de canas", "mediaval"));
+        assert!(!fuzzy_word_in("santa marie", "maria"));
+        assert!(!fuzzy_word_in("rosemont gardens", "rosebank"));
+        assert!(!fuzzy_word_in("donnolly", "donnolly"));
+        assert!(!fuzzy_word_in("tonolly reservoir", "donolly"));
     }
 
     #[test]
