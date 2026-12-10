@@ -58,6 +58,9 @@ pub struct SearchEngine {
     providers: Arc<Vec<Arc<dyn SearchProvider>>>,
     wikidata: Option<Arc<WikidataProvider>>,
     breaker: Arc<CircuitBreaker>,
+    /// Stable digest of the registered provider set and the config that shapes provider
+    /// selection. Part of the search cache key, so toggling providers never serves a stale hit.
+    provider_fingerprint: Arc<str>,
 }
 
 #[derive(Debug, Clone)]
@@ -241,9 +244,13 @@ impl SearchEngine {
             cfg.search.circuit_breaker_cooldown_secs,
         ));
 
+        let names: Vec<&str> = providers.iter().map(|p| p.name()).collect();
+        let provider_fingerprint: Arc<str> = provider_fingerprint(&names, &cfg).into();
+
         Ok(Self {
             cfg,
             cache,
+            provider_fingerprint,
             providers: Arc::new(providers),
             wikidata: wikidata_provider,
             breaker,
@@ -374,7 +381,7 @@ impl SearchEngine {
         }
 
         // Check search cache
-        let cache_key = build_cache_key(&queries, req, &lang);
+        let cache_key = build_cache_key(&queries, req, &lang, &self.provider_fingerprint);
         if let Some(cached_json) = self.cache.get_kv(&cache_key).await {
             if let Ok(mut cached) = serde_json::from_str::<SearchResponse>(&cached_json) {
                 cached.latency_ms = start.elapsed().as_millis() as u64;
@@ -1034,8 +1041,48 @@ fn normalize_queries(raw: &[String]) -> Vec<String> {
     out
 }
 
-fn build_cache_key(queries: &[String], req: &SearchRequest, lang: &str) -> String {
+/// Digest of the providers that can be queried: sorted registered names, plus the web engines
+/// add-on shape (mode, fanout, attempts, enabled members; the rotator hides its members behind
+/// one `web_engines` name) and each enabled HTTP plugin's endpoint and categories.
+fn provider_fingerprint(provider_names: &[&str], cfg: &KrillConfig) -> String {
+    let mut names: Vec<&str> = provider_names.to_vec();
+    names.sort_unstable();
+    names.dedup();
     let mut hasher = Sha256::new();
+    hasher.update(names.join(",").as_bytes());
+    let we = &cfg.providers.web_engines;
+    if we.enabled {
+        let members: Vec<&str> = ["duckduckgo", "bing", "mwmbl", "seznam", "rightdao"]
+            .into_iter()
+            .filter(|n| we.engine(n).is_some_and(|e| e.enabled))
+            .collect();
+        hasher.update(format!(
+            "|we:{:?}:{}:{}:{}",
+            we.mode,
+            we.fanout,
+            we.max_attempts,
+            members.join(",")
+        ));
+    }
+    for plugin in &cfg.providers.http_plugins {
+        if plugin.enabled && !plugin.url.trim().is_empty() {
+            let mut cats = plugin.categories.clone();
+            cats.sort();
+            hasher.update(format!("|plugin:{}:{}:{}", plugin.name, plugin.url.trim(), cats.join(",")));
+        }
+    }
+    hex::encode(&hasher.finalize()[..16])
+}
+
+fn build_cache_key(
+    queries: &[String],
+    req: &SearchRequest,
+    lang: &str,
+    provider_fingerprint: &str,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(provider_fingerprint.as_bytes());
+    hasher.update(b"\0");
     hasher.update(queries.join("\0").as_bytes());
     let near_key = req
         .near
@@ -1058,7 +1105,7 @@ fn build_cache_key(queries: &[String], req: &SearchRequest, lang: &str) -> Strin
         req.output_format,
         req.verbosity
     ));
-    format!("search:{}", hex::encode(hasher.finalize()))
+    format!("search:v2:{}", hex::encode(hasher.finalize()))
 }
 
 /// Reciprocal Rank Fusion (RRF, k = 60) with canonical URL deduplication,
@@ -2191,6 +2238,68 @@ fn cjk_prefix_stem(tok: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cache_key_req() -> SearchRequest {
+        SearchRequest {
+            queries: vec!["Alhambra Granada".into()],
+            category: krill_core::SearchCategory::Travel,
+            lang: None,
+            max_results: 10,
+            freshness: krill_core::Freshness::Any,
+            allow_domains: vec![],
+            deny_domains: vec![],
+            providers: vec![],
+            exclude_providers: vec![],
+            near: None,
+            fetch_top: 0,
+            follow_place_links: false,
+            follow_links: 0,
+            max_per_domain: None,
+            min_entity_match: None,
+            require_dated: false,
+            output_format: krill_core::OutputFormat::Json,
+            verbosity: krill_core::OutputVerbosity::Standard,
+        }
+    }
+
+    #[test]
+    fn cache_key_tracks_the_provider_set() {
+        let req = cache_key_req();
+        let queries = normalize_queries(&req.queries);
+        let key = |names: &[&str], cfg: &KrillConfig| {
+            build_cache_key(&queries, &req, "es", &provider_fingerprint(names, cfg))
+        };
+        let base_cfg = KrillConfig::default();
+        let base = ["wikipedia", "osm", "wikivoyage"];
+
+        // Same provider set (any order) and config: same key.
+        assert_eq!(key(&base, &base_cfg), key(&["wikivoyage", "wikipedia", "osm"], &base_cfg));
+
+        // Web engines on (rotate): new `web_engines` provider, new key.
+        let mut we_cfg = KrillConfig::default();
+        we_cfg.providers.web_engines.enabled = true;
+        let with_we = ["wikipedia", "osm", "wikivoyage", "web_engines"];
+        let rotate_key = key(&with_we, &we_cfg);
+        assert_ne!(key(&base, &base_cfg), rotate_key);
+
+        // Same names but a different rotate shape (fanout, member set): new key.
+        let mut fanout_cfg = we_cfg.clone();
+        fanout_cfg.providers.web_engines.fanout = 2;
+        assert_ne!(rotate_key, key(&with_we, &fanout_cfg));
+        let mut member_cfg = we_cfg.clone();
+        member_cfg.providers.web_engines.bing.enabled = false;
+        assert_ne!(rotate_key, key(&with_we, &member_cfg));
+
+        // Mode `all`: per-engine providers and a different mode, new key.
+        let mut all_cfg = we_cfg.clone();
+        all_cfg.providers.web_engines.mode = krill_core::config::WebEnginesMode::All;
+        let with_all = ["wikipedia", "osm", "wikivoyage", "duckduckgo", "bing"];
+        assert_ne!(rotate_key, key(&with_all, &all_cfg));
+        assert_ne!(key(&with_we, &we_cfg), key(&with_we, &all_cfg));
+
+        // Rebuilding the same config gives the same key.
+        assert_eq!(rotate_key, key(&with_we, &we_cfg.clone()));
+    }
 
     #[test]
     fn rrf_boosts_cross_provider_agreement() {

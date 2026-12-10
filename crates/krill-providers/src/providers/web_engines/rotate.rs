@@ -1,9 +1,9 @@
 //! Rotate mode: one `web_engines` provider that spreads searches over the enabled engines.
 //!
 //! Each search starts at the shared round-robin cursor and walks the engines in order. Engines in
-//! cooldown are skipped without counting as an attempt. A failing engine (block, pacing skip,
-//! transport error) falls over to the next one, up to `max_attempts` real attempts. Searching stops
-//! once `fanout` engines have answered.
+//! cooldown or skipped by pacing do not count as an attempt, since no request was made. A failing
+//! engine (block, pacing skip, transport error) falls over to the next one, up to `max_attempts`
+//! real attempts. Searching stops once `fanout` engines have answered.
 
 use super::{ALL_ENGINES, Engine, WebEngineProvider, dedupe};
 use crate::providers::{ProviderQuery, RawHit, SearchProvider};
@@ -24,6 +24,9 @@ pub struct Rotation {
     /// Engines that were skipped or failed, with the reason.
     pub reasons: Vec<(&'static str, String)>,
 }
+
+/// Reason reported when a member skipped a call because of its minimum request interval.
+pub(crate) const PACING_SKIP: &str = "skipped by pacing";
 
 /// Start index for this search. Advances the shared cursor by `step` so the next search starts
 /// where this one's window ended.
@@ -56,13 +59,18 @@ where
             out.reasons.push((names[i], "cooldown active".to_string()));
             continue;
         }
-        attempts += 1;
         match attempt(i).await {
             Ok(hits) => {
+                attempts += 1;
                 out.served.push(names[i]);
                 out.hits.extend(hits);
             }
-            Err(msg) => out.reasons.push((names[i], msg)),
+            // Pacing skips happen before any request, so they leave the attempt budget alone.
+            Err(msg) if msg == PACING_SKIP => out.reasons.push((names[i], msg)),
+            Err(msg) => {
+                attempts += 1;
+                out.reasons.push((names[i], msg));
+            }
         }
     }
     if out.served.is_empty() {
@@ -92,7 +100,7 @@ fn reason_text(err: KrillError) -> String {
         other => other.to_string(),
     };
     if msg.starts_with("paced:") {
-        "skipped by pacing".to_string()
+        PACING_SKIP.to_string()
     } else {
         msg
     }
@@ -288,6 +296,28 @@ mod tests {
         assert_eq!(r.served, vec!["bing"]);
         assert_eq!(*calls.borrow(), vec![1]);
         assert_eq!(r.reasons, vec![("duckduckgo", "cooldown active".to_string())]);
+    }
+
+    #[test]
+    fn pacing_skip_does_not_consume_an_attempt() {
+        let cooling = [false; 5];
+        let calls = RefCell::new(Vec::new());
+        // Two paced engines, then a block, then success: with max_attempts = 2 the paced ones
+        // must not use up the budget, so the fourth engine still gets its turn.
+        let r = futures::executor::block_on(run_rotation(&NAMES, 0, &cooling, 1, 2, |i| {
+            calls.borrow_mut().push(i);
+            async move {
+                match i {
+                    0 | 1 => Err(PACING_SKIP.to_string()),
+                    2 => Err("blocked HTTP 403".to_string()),
+                    _ => Ok(vec![hit("https://seznam-ok.example/")]),
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(*calls.borrow(), vec![0, 1, 2, 3]);
+        assert_eq!(r.served, vec!["seznam"]);
+        assert_eq!(r.reasons.len(), 3);
     }
 
     #[test]
