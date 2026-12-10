@@ -330,6 +330,10 @@ pub struct ProviderStat {
     pub latency_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Underlying engines that answered, for aggregating providers (`web_engines` in rotate
+    /// mode). Empty, and omitted from JSON, for every other provider.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub served_by: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

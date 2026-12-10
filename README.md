@@ -108,6 +108,7 @@ mode = "rotate"                 # "rotate" (default) or "all"
 fanout = 1                      # rotate: engines queried per search
 max_attempts = 3                # rotate: engine attempts per search, including fallbacks
 cooldown_secs = 600             # cooldown after a block (429/403/202/captcha)
+pacing_wait_ms = 2000           # rotate: wait this long for a free engine when the pool is paced
 
 [providers.web_engines.duckduckgo]
 enabled = true
@@ -140,6 +141,10 @@ min_interval_ms = 2000
   queries `fanout` engines from the pool of its category (see below), chosen round-robin with one
   cursor per category, and skips engines in cooldown. If an engine is blocked, paced or
   unreachable, the search falls over to the next engine of the same pool, up to `max_attempts`.
+  When every usable engine is only paced (busy under concurrent searches), the search waits up to
+  `pacing_wait_ms` for the first free slot, queuing behind earlier waiters, instead of failing. A
+  search that finds no free engine is reported as `paced`, not `error`, and does not count
+  toward the circuit breaker. `provider_stats` lists the engines that answered in `served_by`.
   This keeps load per engine low.
 - **`all`:** every enabled engine is its own provider and the pool's engines run in parallel per
   search.

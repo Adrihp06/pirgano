@@ -101,6 +101,7 @@ impl ImageSearchEngine {
                                 hits: count,
                                 latency_ms: elapsed,
                                 error: None,
+                                served_by: Vec::new(),
                             },
                         )
                     }
@@ -112,6 +113,7 @@ impl ImageSearchEngine {
                             hits: 0,
                             latency_ms: elapsed,
                             error: Some(e.to_string()),
+                            served_by: Vec::new(),
                         },
                     ),
                     Err(_) => (
@@ -122,6 +124,7 @@ impl ImageSearchEngine {
                             hits: 0,
                             latency_ms: elapsed,
                             error: Some("provider timeout".into()),
+                            served_by: Vec::new(),
                         },
                     ),
                 }

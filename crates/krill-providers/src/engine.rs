@@ -666,6 +666,7 @@ impl SearchEngine {
         let providers = self.providers.clone();
         let breaker = self.breaker.clone();
         let timeout_ms = self.cfg.search.provider_timeout_ms;
+        let web_engines_wait_ms = self.cfg.providers.web_engines.pacing_wait_ms;
         let queries_owned = queries.to_vec();
         let lang_owned = lang.to_string();
         let lang_explicit = req.lang.is_some();
@@ -693,7 +694,7 @@ impl SearchEngine {
                     } else {
                         strip_search_operators(q_str)
                     };
-                    let pq = ProviderQuery {
+                    let mut pq = ProviderQuery {
                         query: effective_query,
                         lang: lang_owned.clone(),
                         lang_explicit,
@@ -701,6 +702,7 @@ impl SearchEngine {
                         category,
                         near,
                         limit: per_limit,
+                        deadline: None,
                     };
                     futs.push(async move {
                         let name = provider.name();
@@ -715,6 +717,7 @@ impl SearchEngine {
                                     hits: 0,
                                     latency_ms: 0,
                                     error: Some("skipped by circuit breaker".to_string()),
+                                    served_by: Vec::new(),
                                 },
                             };
                         }
@@ -725,20 +728,25 @@ impl SearchEngine {
                             timeout_ms.max(3_500)
                         } else if matches!(name, "wikipedia" | "wikidata" | "osm") {
                             timeout_ms.max(3_200)
+                        } else if name == "web_engines" {
+                            // Rotate mode may wait for a pacing slot before its request.
+                            timeout_ms + web_engines_wait_ms
                         } else {
                             timeout_ms
                         };
+                        pq.deadline = Some(t0 + Duration::from_millis(effective_timeout_ms));
                         let res = tokio::time::timeout(
                             Duration::from_millis(effective_timeout_ms),
-                            provider.search(&pq),
+                            provider.search_report(&pq),
                         )
                         .await;
                         let elapsed = t0.elapsed().as_millis() as u64;
 
                         match res {
-                            Ok(Ok(hits)) => {
+                            Ok(Ok(answer)) => {
                                 breaker.record_success(name);
                                 metrics::counter!("krill_provider_requests_total", "provider" => name, "status" => "ok").increment(1);
+                                let hits = answer.hits;
                                 let count = hits.len();
                                 RawBatch {
                                     provider: name.to_string(),
@@ -749,13 +757,20 @@ impl SearchEngine {
                                         hits: count,
                                         latency_ms: elapsed,
                                         error: None,
+                                        served_by: answer
+                                            .served_by
+                                            .iter()
+                                            .map(|e| e.to_string())
+                                            .collect(),
                                     },
                                 }
                             }
                             Ok(Err(e)) => {
                                 let msg = e.to_string();
-                                if msg.contains("paced:") {
+                                if record_provider_error(&breaker, name, &msg) == ErrorClass::Skip {
                                     metrics::counter!("krill_provider_requests_total", "provider" => name, "status" => "paced").increment(1);
+                                    // Aggregated skips (web_engines) say which engines were busy.
+                                    let detail = (name == "web_engines").then_some(msg);
                                     return RawBatch {
                                         provider: name.to_string(),
                                         raw_hits: Vec::new(),
@@ -764,14 +779,10 @@ impl SearchEngine {
                                             status: "paced".to_string(),
                                             hits: 0,
                                             latency_ms: elapsed,
-                                            error: None,
+                                            error: detail,
+                                            served_by: Vec::new(),
                                         },
                                     };
-                                }
-                                if msg.contains("rate_limited") {
-                                    breaker.trip_immediately(name);
-                                } else {
-                                    breaker.record_failure(name);
                                 }
                                 debug!("provider {name} error: {msg}");
                                 metrics::counter!("krill_provider_requests_total", "provider" => name, "status" => "error").increment(1);
@@ -784,6 +795,7 @@ impl SearchEngine {
                                         hits: 0,
                                         latency_ms: elapsed,
                                         error: Some(msg),
+                                        served_by: Vec::new(),
                                     },
                                 }
                             }
@@ -798,7 +810,8 @@ impl SearchEngine {
                                         status: "timeout".to_string(),
                                         hits: 0,
                                         latency_ms: elapsed,
-                                        error: Some(format!("exceeded {timeout_ms}ms")),
+                                        error: Some(format!("exceeded {effective_timeout_ms}ms")),
+                                        served_by: Vec::new(),
                                     },
                                 }
                             }
@@ -816,6 +829,37 @@ impl SearchEngine {
 
         (rx, selected)
     }
+}
+
+/// How a provider error affects the circuit breaker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ErrorClass {
+    /// No request was made (pacing, cooldown, quota guard): not a failure.
+    Skip,
+    /// The upstream answered 429: open the breaker now.
+    TripNow,
+    /// Any other real failure: counts toward the breaker threshold.
+    Failure,
+}
+
+/// Classifies a provider error and records it on the breaker. `paced:` messages are skips. A
+/// `rate_limited` reply trips a single provider at once, but not `web_engines`: there it is one
+/// engine's 429 inside an aggregated message, that engine is already in cooldown and the others
+/// still work, so it counts as one ordinary failure.
+fn record_provider_error(breaker: &CircuitBreaker, name: &str, msg: &str) -> ErrorClass {
+    let class = if msg.contains("paced:") {
+        ErrorClass::Skip
+    } else if msg.contains("rate_limited") && name != "web_engines" {
+        ErrorClass::TripNow
+    } else {
+        ErrorClass::Failure
+    };
+    match class {
+        ErrorClass::Skip => {}
+        ErrorClass::TripNow => breaker.trip_immediately(name),
+        ErrorClass::Failure => breaker.record_failure(name),
+    }
+    class
 }
 
 struct RawBatch {
@@ -2917,5 +2961,70 @@ mod tests {
             hints.iter().any(|h| h.contains("NATIVE-LANGUAGE RETRY") && h.contains("`fr`")),
             "expected French native-language retry hint, got: {hints:?}"
         );
+    }
+
+    #[test]
+    fn pacing_and_cooldown_skips_never_trip_the_breaker() {
+        let breaker = CircuitBreaker::new(5, 30);
+        let skips = [
+            "provider 'web_engines' failed: paced: no web engine free: bing: skipped by pacing; rightdao: cooldown active; duckduckgo: skipped by pacing; pacing: no free slot within 2000ms",
+            "provider 'web_engines' failed: paced: no web engine free: duckduckgo: cooldown active; bing: cooldown active; rightdao: cooldown active",
+            "provider 'bing' failed: paced: cooldown active, 512s left",
+            "provider 'bing' failed: paced: skipped non-blocking to preserve latency",
+        ];
+        for _ in 0..10 {
+            for msg in skips {
+                let name = if msg.contains("'bing'") { "bing" } else { "web_engines" };
+                assert_eq!(record_provider_error(&breaker, name, msg), ErrorClass::Skip, "{msg}");
+            }
+        }
+        assert!(breaker.allow("web_engines"));
+        assert!(breaker.allow("bing"));
+    }
+
+    #[test]
+    fn real_failures_still_trip_the_breaker() {
+        let breaker = CircuitBreaker::new(5, 30);
+        let msg = "provider 'web_engines' failed: all engines failed: duckduckgo: request failed: connection reset";
+        for _ in 0..4 {
+            assert_eq!(record_provider_error(&breaker, "web_engines", msg), ErrorClass::Failure);
+            assert!(breaker.allow("web_engines"));
+        }
+        record_provider_error(&breaker, "web_engines", msg);
+        assert!(!breaker.allow("web_engines"));
+    }
+
+    #[test]
+    fn one_engine_429_inside_web_engines_is_a_failure_not_an_instant_trip() {
+        let breaker = CircuitBreaker::new(5, 30);
+        let msg = "provider 'web_engines' failed: all engines failed: bing: skipped by pacing; rightdao: rate_limited HTTP 429; duckduckgo: skipped by pacing";
+        assert_eq!(record_provider_error(&breaker, "web_engines", msg), ErrorClass::Failure);
+        assert!(breaker.allow("web_engines"));
+        // A single provider's own 429 still opens its breaker at once.
+        let own = "provider 'bing' failed: rate_limited HTTP 429";
+        assert_eq!(record_provider_error(&breaker, "bing", own), ErrorClass::TripNow);
+        assert!(!breaker.allow("bing"));
+    }
+
+    #[test]
+    fn provider_stat_served_by_is_additive_json() {
+        let mut stat = ProviderStat {
+            provider: "web_engines".into(),
+            status: "ok".into(),
+            hits: 7,
+            latency_ms: 900,
+            error: None,
+            served_by: vec!["duckduckgo".into()],
+        };
+        let json = serde_json::to_value(&stat).unwrap();
+        assert_eq!(json["served_by"], serde_json::json!(["duckduckgo"]));
+        stat.served_by.clear();
+        assert!(serde_json::to_value(&stat).unwrap().get("served_by").is_none());
+        // Cached responses written before the field existed still load.
+        let old: ProviderStat = serde_json::from_str(
+            r#"{"provider":"osm","status":"ok","hits":3,"latency_ms":120}"#,
+        )
+        .unwrap();
+        assert!(old.served_by.is_empty());
     }
 }

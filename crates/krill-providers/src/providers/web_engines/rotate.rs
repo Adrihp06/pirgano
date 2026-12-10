@@ -5,9 +5,15 @@
 //! cooldown or skipped by pacing do not count as an attempt, since no request was made. A failing
 //! engine (block, pacing skip, transport error) falls over to the next one, up to `max_attempts`
 //! real attempts. Searching stops once `fanout` engines have answered.
+//!
+//! When nothing answered and the only obstacle was pacing (some engines paced, the rest cooling or
+//! failed within the attempt budget), the search waits for the first free slot of a paced engine,
+//! up to `pacing_wait_ms` and never past the provider deadline. Waiters queue in arrival order on a
+//! per-pool FIFO lock. A search that still finds no engine reports a `paced:` skip, which the
+//! engine does not count as a provider failure.
 
 use super::{ALL_ENGINES, Engine, WebEngineProvider, dedupe};
-use crate::providers::{ProviderQuery, RawHit, SearchProvider};
+use crate::providers::{ProviderAnswer, ProviderQuery, RawHit, SearchProvider};
 use async_trait::async_trait;
 use krill_core::config::{SEARCH_CATEGORIES, WebEnginesConfig};
 use krill_core::{Freshness, KrillError, Result, SearchCategory};
@@ -16,6 +22,24 @@ use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tracing::debug;
+
+/// One engine as the rotator sees it. Implemented by [`WebEngineProvider`]; tests use fakes.
+pub trait Member: Send + Sync {
+    fn engine_name(&self) -> &'static str;
+    fn is_cooling(&self) -> bool;
+    /// Non-blocking search: a pacing skip returns an error starting with `paced:`.
+    fn try_search<'a>(
+        &'a self,
+        q: &'a ProviderQuery,
+    ) -> impl Future<Output = std::result::Result<Vec<RawHit>, String>> + Send + 'a;
+    /// Resolves once a pacing slot has been taken for this engine.
+    fn until_ready(&self) -> impl Future<Output = ()> + Send + '_;
+    /// Real request, without a pacing check.
+    fn request<'a>(
+        &'a self,
+        q: &'a ProviderQuery,
+    ) -> impl Future<Output = std::result::Result<Vec<RawHit>, String>> + Send + 'a;
+}
 
 /// Outcome of one rotated search.
 #[derive(Debug, Clone, Default)]
@@ -29,6 +53,19 @@ pub struct Rotation {
 
 /// Reason reported when a member skipped a call because of its minimum request interval.
 pub(crate) const PACING_SKIP: &str = "skipped by pacing";
+/// Reason reported for a member in cooldown after a block.
+pub(crate) const COOLDOWN_SKIP: &str = "cooldown active";
+/// Engine-level prefix of a rotated search that made no real request: classified as a skip.
+pub(crate) const ROTATION_SKIP_PREFIX: &str = "paced: no web engine free";
+/// Time kept for the request itself when bounding the pacing wait by the deadline.
+const REQUEST_RESERVE: Duration = Duration::from_millis(1_500);
+
+/// True for a reason that involved no request (pacing, cooldown, wait budget exhausted).
+fn is_skip_reason(why: &str) -> bool {
+    why == PACING_SKIP || why == COOLDOWN_SKIP || why.starts_with(WAIT_EXHAUSTED)
+}
+
+const WAIT_EXHAUSTED: &str = "no free slot within";
 
 /// Start index for this search. Advances the shared cursor by `step` so the next search starts
 /// where this one's window ended.
@@ -58,7 +95,7 @@ where
         }
         let i = (start + k) % n;
         if cooling[i] {
-            out.reasons.push((names[i], "cooldown active".to_string()));
+            out.reasons.push((names[i], COOLDOWN_SKIP.to_string()));
             continue;
         }
         match attempt(i).await {
@@ -91,17 +128,19 @@ pub(crate) fn format_reasons(reasons: &[(&str, String)]) -> String {
         .iter()
         .map(|(name, why)| format!("{name}: {why}"))
         .collect();
-    format!("all engines failed: {}", parts.join("; "))
+    if reasons.iter().all(|(_, why)| is_skip_reason(why)) {
+        format!("{ROTATION_SKIP_PREFIX}: {}", parts.join("; "))
+    } else {
+        format!("all engines failed: {}", parts.join("; "))
+    }
 }
 
-/// Turns a provider error into a short reason. Pacing skips are reworded so the aggregated message
-/// cannot be mistaken for a single provider's `paced:` status by the engine.
-fn reason_text(err: KrillError) -> String {
-    let msg = match err {
-        KrillError::Provider { message, .. } => message,
-        other => other.to_string(),
-    };
-    if msg.starts_with("paced:") {
+/// Turns a member error into a short reason. Skips are reworded so an aggregated failure message
+/// cannot be mistaken for a `paced:` skip by the engine; only [`format_reasons`] decides that.
+fn reason_text(msg: String) -> String {
+    if msg.starts_with(super::COOLDOWN_SKIP_PREFIX) {
+        COOLDOWN_SKIP.to_string()
+    } else if msg.starts_with("paced:") {
         PACING_SKIP.to_string()
     } else {
         msg
@@ -114,18 +153,21 @@ struct Pool {
     members: Vec<usize>,
     names: Vec<&'static str>,
     cursor: AtomicUsize,
+    /// FIFO turn for searches waiting on a pacing slot (tokio's mutex is fair).
+    wait_turn: tokio::sync::Mutex<()>,
 }
 
-pub struct WebEnginesRotator {
-    members: Vec<WebEngineProvider>,
+pub struct WebEnginesRotator<M = WebEngineProvider> {
+    members: Vec<M>,
     pools: Vec<Pool>,
     fanout: usize,
     max_attempts: usize,
+    pacing_wait: Duration,
 }
 
-impl WebEnginesRotator {
+impl<M: Member> WebEnginesRotator<M> {
     /// `cfg` supplies the per-category pools; engines missing from `members` are dropped from them.
-    pub(crate) fn new(members: Vec<WebEngineProvider>, cfg: &WebEnginesConfig) -> Self {
+    pub(crate) fn new(members: Vec<M>, cfg: &WebEnginesConfig) -> Self {
         let pools = SEARCH_CATEGORIES
             .into_iter()
             .map(|category| {
@@ -144,6 +186,7 @@ impl WebEnginesRotator {
                     members: members_idx,
                     names,
                     cursor: AtomicUsize::new(0),
+                    wait_turn: tokio::sync::Mutex::new(()),
                 }
             })
             .collect();
@@ -152,6 +195,7 @@ impl WebEnginesRotator {
             pools,
             fanout: cfg.fanout,
             max_attempts: cfg.max_attempts,
+            pacing_wait: Duration::from_millis(cfg.pacing_wait_ms),
         }
     }
 
@@ -162,6 +206,18 @@ impl WebEnginesRotator {
             .find(|p| p.category == category)
             .map(|p| p.names.as_slice())
             .unwrap_or(&[])
+    }
+
+    /// How long this search may wait for a pacing slot: `pacing_wait_ms`, cut so the request
+    /// still has [`REQUEST_RESERVE`] before the caller's deadline.
+    fn wait_budget(&self, deadline: Option<Instant>) -> Duration {
+        match deadline {
+            Some(d) => self.pacing_wait.min(
+                d.saturating_duration_since(Instant::now())
+                    .saturating_sub(REQUEST_RESERVE),
+            ),
+            None => self.pacing_wait,
+        }
     }
 
     /// One rotated search over the query category's pool, reporting which engines served it.
@@ -177,6 +233,7 @@ impl WebEnginesRotator {
             return Err(Vec::new());
         }
         let fanout = self.fanout.clamp(1, n);
+        let max_attempts = self.max_attempts.max(1);
         let start = next_start(&pool.cursor, n, fanout);
         let cooling: Vec<bool> = pool
             .members
@@ -185,32 +242,85 @@ impl WebEnginesRotator {
             .collect();
         let attempt = |k: usize| {
             let member = &self.members[pool.members[k]];
-            async move { member.search(q).await.map_err(reason_text) }
+            async move { member.try_search(q).await.map_err(reason_text) }
         };
-        run_rotation(
-            &pool.names,
-            start,
-            &cooling,
-            fanout,
-            self.max_attempts.max(1),
-            attempt,
-        )
-        .await
+        let mut reasons =
+            match run_rotation(&pool.names, start, &cooling, fanout, max_attempts, attempt).await {
+                Ok(rotation) => return Ok(rotation),
+                Err(reasons) => reasons,
+            };
+
+        // Nothing answered. Wait for a paced engine only if the attempt budget is not spent.
+        let real_attempts = reasons.iter().filter(|(_, why)| !is_skip_reason(why)).count();
+        if real_attempts >= max_attempts {
+            return Err(reasons);
+        }
+        let paced: Vec<usize> = (0..n)
+            .filter(|&k| {
+                reasons.iter().any(|(name, why)| *name == pool.names[k] && why == PACING_SKIP)
+                    && !self.members[pool.members[k]].is_cooling()
+            })
+            .collect();
+        if paced.is_empty() {
+            return Err(reasons);
+        }
+        let budget = self.wait_budget(q.deadline);
+        if budget.is_zero() {
+            reasons.push(("pacing", format!("{WAIT_EXHAUSTED} 0ms")));
+            return Err(reasons);
+        }
+        let started = Instant::now();
+        let waited = tokio::time::timeout(budget, async {
+            let _turn = pool.wait_turn.lock().await;
+            let ready = paced
+                .iter()
+                .map(|&k| Box::pin(self.members[pool.members[k]].until_ready()));
+            let ((), idx, _) = futures::future::select_all(ready).await;
+            paced[idx]
+        })
+        .await;
+        let Ok(k) = waited else {
+            reasons.push(("pacing", format!("{WAIT_EXHAUSTED} {}ms", budget.as_millis())));
+            return Err(reasons);
+        };
+        debug!(
+            engine = pool.names[k],
+            waited_ms = started.elapsed().as_millis() as u64,
+            "web engines: pacing slot after wait"
+        );
+        match self.members[pool.members[k]].request(q).await {
+            Ok(hits) => Ok(Rotation {
+                served: vec![pool.names[k]],
+                hits: dedupe(hits),
+                reasons,
+            }),
+            Err(msg) => {
+                reasons.push((pool.names[k], msg));
+                Err(reasons)
+            }
+        }
     }
 }
 
 #[async_trait]
-impl SearchProvider for WebEnginesRotator {
+impl<M: Member + 'static> SearchProvider for WebEnginesRotator<M> {
     fn name(&self) -> &'static str {
         "web_engines"
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
+        Ok(self.search_report(q).await?.hits)
+    }
+
+    async fn search_report(&self, q: &ProviderQuery) -> Result<ProviderAnswer> {
         match self.search_with_report(q).await {
             Ok(mut rotation) => {
                 debug!(served_by = ?rotation.served, failed = rotation.reasons.len(), "web engines answered");
                 rotation.hits.truncate(q.limit.max(1));
-                Ok(rotation.hits)
+                Ok(ProviderAnswer {
+                    hits: rotation.hits,
+                    served_by: rotation.served,
+                })
             }
             Err(reasons) => Err(KrillError::Provider {
                 provider: "web_engines".into(),
@@ -272,6 +382,7 @@ pub async fn probe_rotation(
         category,
         near: None,
         limit: 10,
+        deadline: None,
     };
 
     let mut steps = Vec::with_capacity(searches);
@@ -447,11 +558,9 @@ mod tests {
 
     #[test]
     fn pacing_skips_are_reworded() {
-        let e = KrillError::Provider {
-            provider: "bing".into(),
-            message: "paced: skipped non-blocking to preserve latency".into(),
-        };
-        assert_eq!(reason_text(e), "skipped by pacing");
+        assert_eq!(reason_text(super::super::PACED_SKIP_MSG.into()), "skipped by pacing");
+        assert_eq!(reason_text("paced: cooldown active, 12s left".into()), "cooldown active");
+        assert_eq!(reason_text("HTTP 500".into()), "HTTP 500");
     }
 
     fn rotator(cfg: &WebEnginesConfig) -> WebEnginesRotator {
@@ -473,6 +582,7 @@ mod tests {
             category,
             near: None,
             limit: 10,
+            deadline: None,
         }
     }
 
@@ -546,5 +656,197 @@ mod tests {
         let err = futures::executor::block_on(r.search_with_report(&pq(SearchCategory::Places))).unwrap_err();
         assert!(err.is_empty());
         assert_eq!(format_reasons(&err), "no engine available in this category's pool");
+    }
+
+    /// Network-free engine: pacing with a fixed interval, scripted request outcome.
+    struct Fake {
+        name: &'static str,
+        interval: Duration,
+        next_free: std::sync::Mutex<Instant>,
+        cooling: bool,
+        fail_with: Option<&'static str>,
+        requests: AtomicUsize,
+    }
+
+    impl Fake {
+        /// `busy_for`: how long until its first pacing slot frees up.
+        fn new(name: &'static str, interval_ms: u64, busy_for_ms: u64) -> Self {
+            Self {
+                name,
+                interval: Duration::from_millis(interval_ms),
+                next_free: std::sync::Mutex::new(Instant::now() + Duration::from_millis(busy_for_ms)),
+                cooling: false,
+                fail_with: None,
+                requests: AtomicUsize::new(0),
+            }
+        }
+
+        fn take_slot(&self) -> std::result::Result<(), Duration> {
+            let mut next = self.next_free.lock().unwrap();
+            let now = Instant::now();
+            if now < *next {
+                return Err(*next - now);
+            }
+            *next = now + self.interval;
+            Ok(())
+        }
+
+        fn answer(&self) -> std::result::Result<Vec<RawHit>, String> {
+            self.requests.fetch_add(1, Ordering::SeqCst);
+            match self.fail_with {
+                Some(msg) => Err(msg.to_string()),
+                None => Ok(vec![hit(&format!("https://{}.example/", self.name))]),
+            }
+        }
+    }
+
+    impl Member for Fake {
+        fn engine_name(&self) -> &'static str {
+            self.name
+        }
+        fn is_cooling(&self) -> bool {
+            self.cooling
+        }
+        fn try_search<'a>(
+            &'a self,
+            _q: &'a ProviderQuery,
+        ) -> impl Future<Output = std::result::Result<Vec<RawHit>, String>> + Send + 'a {
+            async move {
+                if self.cooling {
+                    return Err(format!("{}, 600s left", super::super::COOLDOWN_SKIP_PREFIX));
+                }
+                match self.take_slot() {
+                    Ok(()) => self.answer(),
+                    Err(_) => Err(super::super::PACED_SKIP_MSG.to_string()),
+                }
+            }
+        }
+        fn until_ready(&self) -> impl Future<Output = ()> + Send + '_ {
+            async move {
+                while let Err(wait) = self.take_slot() {
+                    tokio::time::sleep(wait).await;
+                }
+            }
+        }
+        fn request<'a>(
+            &'a self,
+            _q: &'a ProviderQuery,
+        ) -> impl Future<Output = std::result::Result<Vec<RawHit>, String>> + Send + 'a {
+            async move { self.answer() }
+        }
+    }
+
+    fn fake_rotator(members: Vec<Fake>, pacing_wait_ms: u64) -> WebEnginesRotator<Fake> {
+        let cfg = WebEnginesConfig {
+            pacing_wait_ms,
+            ..WebEnginesConfig::default()
+        };
+        WebEnginesRotator::new(members, &cfg)
+    }
+
+    fn travel_fakes(busy_ms: [u64; 3]) -> Vec<Fake> {
+        vec![
+            Fake::new("duckduckgo", 4_000, busy_ms[0]),
+            Fake::new("bing", 4_000, busy_ms[1]),
+            Fake::new("rightdao", 2_000, busy_ms[2]),
+        ]
+    }
+
+    #[tokio::test]
+    async fn all_paced_waits_for_the_first_free_slot() {
+        // Every engine is busy; rightdao frees up first (150 ms), well inside the 2 s budget.
+        let r = fake_rotator(travel_fakes([5_000, 5_000, 150]), 2_000);
+        let t0 = Instant::now();
+        let rot = r.search_with_report(&pq(SearchCategory::Places)).await.unwrap();
+        assert!(t0.elapsed() >= Duration::from_millis(140), "did not wait");
+        assert_eq!(rot.served, vec!["rightdao"]);
+        assert_eq!(rot.hits.len(), 1);
+        assert_eq!(r.members[2].requests.load(Ordering::SeqCst), 1);
+        // The paced engines were skipped without a request.
+        assert_eq!(r.members[0].requests.load(Ordering::SeqCst), 0);
+        assert_eq!(r.members[1].requests.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn concurrent_searches_queue_for_slots_instead_of_failing() {
+        // Three engines free at 0 ms, 60 ms and 120 ms, each 100 ms interval: five concurrent
+        // searches all get served within the budget.
+        let members = vec![
+            Fake::new("duckduckgo", 100, 0),
+            Fake::new("bing", 100, 60),
+            Fake::new("rightdao", 100, 120),
+        ];
+        let r = fake_rotator(members, 1_000);
+        let q = pq(SearchCategory::Places);
+        let results = futures::future::join_all((0..5).map(|_| r.search_with_report(&q))).await;
+        let served: Vec<_> = results.into_iter().map(|res| res.expect("served").served[0]).collect();
+        assert_eq!(served.len(), 5);
+        let total: usize = r.members.iter().map(|m| m.requests.load(Ordering::SeqCst)).sum();
+        assert_eq!(total, 5);
+    }
+
+    #[tokio::test]
+    async fn wait_budget_exceeded_is_a_skip_not_a_failure() {
+        let r = fake_rotator(travel_fakes([5_000, 5_000, 5_000]), 100);
+        let err = r.search(&pq(SearchCategory::Places)).await.unwrap_err().to_string();
+        assert!(err.contains(ROTATION_SKIP_PREFIX), "{err}");
+        assert!(err.contains("no free slot within 100ms"), "{err}");
+        assert!(r.members.iter().all(|m| m.requests.load(Ordering::SeqCst) == 0));
+    }
+
+    #[tokio::test]
+    async fn all_cooling_is_a_skip_without_waiting() {
+        let mut members = travel_fakes([0, 0, 0]);
+        for m in &mut members {
+            m.cooling = true;
+        }
+        let r = fake_rotator(members, 2_000);
+        let t0 = Instant::now();
+        let err = r.search(&pq(SearchCategory::Places)).await.unwrap_err().to_string();
+        assert!(t0.elapsed() < Duration::from_millis(100), "waited on cooling engines");
+        assert!(err.contains("paced: no web engine free"), "{err}");
+        assert!(err.contains("rightdao: cooldown active"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn one_rate_limited_engine_does_not_stop_the_wait_for_the_others() {
+        // duckduckgo answers 429 (real failure), bing is paced and frees at 100 ms: wait for bing.
+        let mut members = travel_fakes([0, 100, 5_000]);
+        members[0].fail_with = Some("rate_limited HTTP 429");
+        let r = fake_rotator(members, 2_000);
+        let rot = r.search_with_report(&pq(SearchCategory::Places)).await.unwrap();
+        assert_eq!(rot.served, vec!["bing"]);
+        assert!(rot.reasons.contains(&("duckduckgo", "rate_limited HTTP 429".to_string())));
+    }
+
+    #[tokio::test]
+    async fn real_failures_still_fail() {
+        let mut members = travel_fakes([0, 0, 0]);
+        for m in &mut members {
+            m.fail_with = Some("request failed: connection reset");
+        }
+        let r = fake_rotator(members, 2_000);
+        let err = r.search(&pq(SearchCategory::Places)).await.unwrap_err().to_string();
+        assert!(err.contains("all engines failed"), "{err}");
+        assert!(!err.contains("paced:"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn served_by_names_the_answering_engine() {
+        let r = fake_rotator(travel_fakes([0, 0, 0]), 2_000);
+        let answer = r.search_report(&pq(SearchCategory::Places)).await.unwrap();
+        assert_eq!(answer.served_by, vec!["duckduckgo"]);
+        assert_eq!(answer.hits.len(), 1);
+    }
+
+    #[test]
+    fn wait_budget_respects_the_deadline() {
+        let r = fake_rotator(travel_fakes([0, 0, 0]), 2_000);
+        assert_eq!(r.wait_budget(None), Duration::from_millis(2_000));
+        let far = Instant::now() + Duration::from_secs(10);
+        assert_eq!(r.wait_budget(Some(far)), Duration::from_millis(2_000));
+        let near = Instant::now() + Duration::from_millis(2_000);
+        assert!(r.wait_budget(Some(near)) <= Duration::from_millis(500));
+        assert_eq!(r.wait_budget(Some(Instant::now())), Duration::ZERO);
     }
 }

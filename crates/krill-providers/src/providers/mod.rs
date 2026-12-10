@@ -38,6 +38,7 @@ pub mod web_engines;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use krill_core::{Freshness, GeoNear, PlaceMetadata, Result, SearchCategory};
+use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub struct ProviderQuery {
@@ -49,6 +50,16 @@ pub struct ProviderQuery {
     pub category: SearchCategory,
     pub near: Option<GeoNear>,
     pub limit: usize,
+    /// When the caller stops waiting for this provider. Providers that may wait (web engines
+    /// pacing) use it to bound the wait; `None` means no caller deadline.
+    pub deadline: Option<Instant>,
+}
+
+/// Hits plus, for aggregating providers, the underlying engines that answered.
+#[derive(Debug, Clone, Default)]
+pub struct ProviderAnswer {
+    pub hits: Vec<RawHit>,
+    pub served_by: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -101,4 +112,12 @@ pub fn strip_search_operators(raw: &str) -> String {
 pub trait SearchProvider: Send + Sync {
     fn name(&self) -> &'static str;
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>>;
+
+    /// Like [`search`](Self::search), also reporting which underlying engines served the call.
+    async fn search_report(&self, q: &ProviderQuery) -> Result<ProviderAnswer> {
+        Ok(ProviderAnswer {
+            hits: self.search(q).await?,
+            served_by: Vec::new(),
+        })
+    }
 }

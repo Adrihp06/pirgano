@@ -21,6 +21,7 @@ use krill_core::config::{WebEnginesConfig, WebEnginesMode};
 use krill_core::{KrillError, Result};
 use reqwest::{Client, RequestBuilder};
 use std::collections::HashSet;
+use std::future::Future;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -266,17 +267,74 @@ impl WebEngineProvider {
         until.checked_duration_since(Instant::now())
     }
 
-    pub(crate) fn engine_name(&self) -> &'static str {
-        self.engine.name()
-    }
-
-    pub(crate) fn is_cooling(&self) -> bool {
-        self.cooldown_left().is_some()
-    }
-
     fn enter_cooldown(&self) {
         let mut guard = self.blocked_until.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(Instant::now() + self.cooldown);
+    }
+}
+
+impl WebEngineProvider {
+    /// Cooldown and pacing checks (non-blocking), then the request. Skips start with `paced:` so
+    /// the engine reports them as `paced` and the circuit breaker ignores them.
+    async fn search_paced(&self, q: &ProviderQuery) -> std::result::Result<Vec<RawHit>, String> {
+        if let Some(left) = self.cooldown_left() {
+            return Err(format!("{COOLDOWN_SKIP_PREFIX}, {}s left", left.as_secs() + 1));
+        }
+        if self.limiter.check().is_err() {
+            return Err(PACED_SKIP_MSG.to_string());
+        }
+        self.request(q).await
+    }
+
+    /// One real request, without the pacing check (the caller already holds a slot). Blocks and
+    /// rate limits put the engine in cooldown.
+    async fn request(&self, q: &ProviderQuery) -> std::result::Result<Vec<RawHit>, String> {
+        let (status, body) = fetch(&self.client, self.engine, &q.query, &q.lang).await?;
+        match interpret(self.engine, status, &body) {
+            Ok(mut hits) => {
+                hits.truncate(q.limit.max(1));
+                Ok(hits)
+            }
+            Err(msg) => {
+                if msg.starts_with("rate_limited") || msg.starts_with("blocked") {
+                    self.enter_cooldown();
+                }
+                Err(msg)
+            }
+        }
+    }
+}
+
+/// Message of a pacing skip (no request made).
+pub(crate) const PACED_SKIP_MSG: &str = "paced: skipped non-blocking to preserve latency";
+/// Prefix of a cooldown skip (no request made).
+pub(crate) const COOLDOWN_SKIP_PREFIX: &str = "paced: cooldown active";
+
+impl rotate::Member for WebEngineProvider {
+    fn engine_name(&self) -> &'static str {
+        self.engine.name()
+    }
+
+    fn is_cooling(&self) -> bool {
+        self.cooldown_left().is_some()
+    }
+
+    fn try_search<'a>(
+        &'a self,
+        q: &'a ProviderQuery,
+    ) -> impl Future<Output = std::result::Result<Vec<RawHit>, String>> + Send + 'a {
+        self.search_paced(q)
+    }
+
+    fn until_ready(&self) -> impl Future<Output = ()> + Send + '_ {
+        self.limiter.until_ready()
+    }
+
+    fn request<'a>(
+        &'a self,
+        q: &'a ProviderQuery,
+    ) -> impl Future<Output = std::result::Result<Vec<RawHit>, String>> + Send + 'a {
+        WebEngineProvider::request(self, q)
     }
 }
 
@@ -287,35 +345,10 @@ impl SearchProvider for WebEngineProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
-        let name = self.engine.name();
-        let fail = |message: String| KrillError::Provider {
-            provider: name.into(),
+        self.search_paced(q).await.map_err(|message| KrillError::Provider {
+            provider: self.engine.name().into(),
             message,
-        };
-        if let Some(left) = self.cooldown_left() {
-            return Err(fail(format!(
-                "blocked: cooldown active, {}s left",
-                left.as_secs() + 1
-            )));
-        }
-        if self.limiter.check().is_err() {
-            return Err(fail("paced: skipped non-blocking to preserve latency".into()));
-        }
-        let (status, body) = fetch(&self.client, self.engine, &q.query, &q.lang)
-            .await
-            .map_err(&fail)?;
-        match interpret(self.engine, status, &body) {
-            Ok(mut hits) => {
-                hits.truncate(q.limit.max(1));
-                Ok(hits)
-            }
-            Err(msg) => {
-                if msg.starts_with("rate_limited") || msg.starts_with("blocked") {
-                    self.enter_cooldown();
-                }
-                Err(fail(msg))
-            }
-        }
+        })
     }
 }
 

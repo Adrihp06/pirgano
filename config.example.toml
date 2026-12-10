@@ -49,6 +49,7 @@ mode = "rotate"                 # "rotate" (default): one pooled provider; "all"
 fanout = 1                      # rotate: engines queried per search
 max_attempts = 3                # rotate: engine attempts per search, including fallbacks
 cooldown_secs = 600             # cooldown after a block (429/403/202/captcha)
+pacing_wait_ms = 2000           # rotate: wait this long for a free engine when the pool is paced
 
 [providers.web_engines.duckduckgo]
 enabled = true

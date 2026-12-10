@@ -133,8 +133,9 @@ pub struct ProvidersConfig {
 #[serde(default)]
 pub struct WebEngineConfig {
     pub enabled: bool,
-    /// Minimum spacing between two requests to this engine. Calls arriving sooner are skipped
-    /// (non-blocking, reported as `paced`) instead of sleeping.
+    /// Minimum spacing between two requests to this engine. In `all` mode calls arriving sooner
+    /// are skipped (non-blocking, reported as `paced`); in `rotate` mode they fall over to another
+    /// engine, or wait up to `pacing_wait_ms` when the whole pool is paced.
     pub min_interval_ms: u64,
     /// Overrides `[providers.web_engines] cooldown_secs` for this engine when set.
     pub cooldown_secs: Option<u64>,
@@ -242,6 +243,10 @@ pub struct WebEnginesConfig {
     pub max_attempts: usize,
     /// Cooldown after an engine answers with 429/403/202 or a captcha page (default 600s).
     pub cooldown_secs: u64,
+    /// Rotate mode: when every usable engine of the pool is paced, wait up to this long for the
+    /// first free slot instead of giving up (default 2000 ms; 0 disables waiting). Concurrent
+    /// searches queue in arrival order. Never extends past the provider deadline.
+    pub pacing_wait_ms: u64,
     pub duckduckgo: WebEngineConfig,
     pub bing: WebEngineConfig,
     pub mwmbl: WebEngineConfig,
@@ -349,6 +354,7 @@ impl Default for WebEnginesConfig {
             fanout: 1,
             max_attempts: 3,
             cooldown_secs: 600,
+            pacing_wait_ms: 2_000,
             duckduckgo: WebEngineConfig::with_interval(4_000),
             bing: WebEngineConfig::with_interval(4_000),
             mwmbl: WebEngineConfig::with_interval(1_500),
