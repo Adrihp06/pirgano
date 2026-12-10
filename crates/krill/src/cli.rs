@@ -294,9 +294,9 @@ pub async fn run_engines_test(
             return Ok(());
         }
         println!(
-            "query={query:?} lang={lang} category={category:?} pool={} (rotate mode, fanout={}, 6 searches)",
+            "query={query:?} lang={lang} category={category:?} pool={} (pooled mode, fanout={}, 6 searches)",
             pool.join(","),
-            cfg.fanout.clamp(1, pool.len().max(1))
+            cfg.fanout_for(category).clamp(1, pool.len().max(1))
         );
         for s in &steps {
             let served = if s.served.is_empty() {

@@ -104,11 +104,16 @@ provider fusion like any other provider.
 ```toml
 [providers.web_engines]
 enabled = true
-mode = "rotate"                 # "rotate" (default) or "all"
-fanout = 1                      # rotate: engines queried per search
-max_attempts = 3                # rotate: engine attempts per search, including fallbacks
+mode = "rotate"                 # "rotate" (default): one pooled provider; or "all"
+fanout = 1                      # rotate: engines asked per search where `fanouts` has no entry
+max_attempts = 3                # rotate: real engine requests per search, incl. fallbacks (>= fanout)
 cooldown_secs = 600             # cooldown after a block (429/403/202/captcha)
 pacing_wait_ms = 0              # rotate: ms to wait for a free engine when the pool is paced (0 = skip)
+
+[providers.web_engines.fanouts] # optional; engines asked per search, per category (0 = whole pool)
+# travel = 0                    # default: every engine of the pool
+# places = 0                    # default: every engine of the pool
+# tech = 1                      # other categories default to `fanout`
 
 [providers.web_engines.duckduckgo]
 enabled = true
@@ -137,17 +142,28 @@ min_interval_ms = 2000
 
 ### Rotate vs all
 
-- **`rotate` (default):** one provider named `web_engines` covers the enabled engines. Each search
-  queries `fanout` engines from the pool of its category (see below), chosen round-robin with one
-  cursor per category, and skips engines in cooldown. If an engine is blocked, paced or
-  unreachable, the search falls over to the next engine of the same pool, up to `max_attempts`.
+- **`rotate` (default):** one pooled provider named `web_engines` covers the enabled engines.
+  Each search asks the category's fanout of engines from the pool of its category (see below),
+  in parallel, starting at a round-robin cursor per category, and skips engines in cooldown.
+  - **`travel` and `places` ask every engine of the pool** (DuckDuckGo, Bing and RightDAO by
+    default). Each engine's result list enters the RRF fusion as its own source
+    (`web_engines:duckduckgo`, `web_engines:bing`, ...), so a page two engines agree on is
+    boosted. In a tourism eval, DuckDuckGo + Bing together reached 90% travel quality against
+    52% for one rotated engine; over ~950 real searches at 3 concurrent searches neither engine
+    ever blocked us. An engine that is paced or cooling down is skipped and the others still
+    answer: the provider only fails when no engine answered.
+  - **Other categories rotate one engine per search** (`fanout = 1`), which keeps load per engine
+    low. Set `[providers.web_engines.fanouts]` per category to change either (e.g. `places = 1`
+    brings rotation back for places, `0` means the whole pool).
+
+  If an engine is blocked, paced or unreachable, the search falls over to the next untried engine
+  of the same pool, up to `max_attempts` real requests (never fewer than the fanout).
   When every usable engine is only paced (busy under concurrent searches), the add-on is skipped
   for that search by default. Set `pacing_wait_ms` to wait for the first free slot instead,
   queuing behind earlier waiters; it costs latency (a 150-place bench went from 286 s to 435 s
   with 2000 ms and no quality gain). A search that finds no free engine is reported as `paced`,
   not `error`, and does not count
   toward the circuit breaker. `provider_stats` lists the engines that answered in `served_by`.
-  This keeps load per engine low.
 - **`all`:** every enabled engine is its own provider and the pool's engines run in parallel per
   search.
 
@@ -186,7 +202,29 @@ URLs in RRF fusion. In `all` mode a category whose pool has DuckDuckGo therefore
 Bing (`travel`/`places`: duckduckgo + rightdao; `tech`: duckduckgo + mwmbl + rightdao;
 `general`/`auto`/`news`: duckduckgo + rightdao + mwmbl). Bing is routed when DuckDuckGo is
 disabled or not in the pool, in the `all` category, or on request (`--provider bing`). Rotate mode
-uses Bing freely, since only one engine answers per search.
+uses Bing freely. When the pooled provider asks DuckDuckGo and Bing together (travel and places),
+their agreement is deliberate: in the tourism eval it was the strongest quality signal.
+
+### Places: the town at `near`
+
+A places search with `near` coordinates looks up the municipality at that point (Nominatim reverse
+geocoding, no key; on by default, `[providers.reverse_geocode] enabled = false` or
+`KRILL_REVERSE_GEOCODE=0` turns it off). The caller's query sometimes names a wrong or too broad
+area: in "Festa Dei Bambini - Lavina Rezzo Genoa" Rezzo is in the province of Imperia, and the
+engines answered with Genoa football pages. The town is used in two ways:
+
+- **Entity match:** the town (its local name, and its name in the search language when it differs,
+  e.g. Genova / Genoa) counts as a locality match, so a page naming it passes the locality check.
+  Query words that spell the town count as locality rather than as the place's distinctive name.
+- **Web engine queries only:** when the query does not name the town, the town is appended. When
+  it names the town followed by one or two other words (a broader or conflicting area, like
+  "Genoa" above), those words are dropped. Other providers get the query unchanged.
+
+The lookup runs in parallel with the providers; only the web engines wait for it, at most
+`budget_ms` (1500 ms; on timeout the search goes on without it). It shares the `osm` provider's
+1 request/s Nominatim limit, sends Krill's generic `[general] user_agent`, and every answer is
+cached by coordinates rounded to 3 decimals (~100 m) for `cache_ttl_secs` (30 days), so repeated
+places cost nothing.
 
 ### Probe it
 
@@ -196,8 +234,8 @@ config. Enable flags are ignored (so Seznam can be probed while off).
 ```sh
 krill engines test all "alhambra granada horarios"      # each engine once
 krill engines test bing "rust async trait" --json        # one engine
-krill engines test rotate "elecciones 2026"              # 6 rotated searches; shows who served each
-krill engines test rotate "Setenil de las Bodegas" --category travel   # rotate the travel pool
+krill engines test rotate "elecciones 2026"              # 6 pooled searches; shows who served each
+krill engines test rotate "Setenil de las Bodegas" --category travel   # the travel pool (all engines)
 ```
 
 `rotate` uses the pools from your config (default category `general`); the other forms probe the

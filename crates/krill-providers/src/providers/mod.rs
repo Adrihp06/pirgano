@@ -60,6 +60,10 @@ pub struct ProviderQuery {
 pub struct ProviderAnswer {
     pub hits: Vec<RawHit>,
     pub served_by: Vec<&'static str>,
+    /// Aggregating providers: each underlying engine's own ranked list. When not empty, fusion
+    /// ranks every list as a separate source (`<provider>:<engine>`) instead of `hits`, so two
+    /// engines agreeing on a URL boost it in RRF.
+    pub ranked_lists: Vec<(&'static str, Vec<RawHit>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -117,7 +121,7 @@ pub trait SearchProvider: Send + Sync {
     async fn search_report(&self, q: &ProviderQuery) -> Result<ProviderAnswer> {
         Ok(ProviderAnswer {
             hits: self.search(q).await?,
-            served_by: Vec::new(),
+            ..ProviderAnswer::default()
         })
     }
 }

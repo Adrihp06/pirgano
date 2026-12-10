@@ -1,5 +1,6 @@
 pub mod circuit;
 pub mod engine;
+pub mod geocode;
 pub mod images;
 pub mod providers;
 pub mod query_utils;

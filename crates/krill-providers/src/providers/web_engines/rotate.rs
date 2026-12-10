@@ -1,10 +1,13 @@
-//! Rotate mode: one `web_engines` provider that spreads searches over the enabled engines.
+//! Pooled mode (`mode = "rotate"`): one `web_engines` provider over the enabled engines.
 //!
 //! Each search uses only the engine pool of its category (`[providers.web_engines.pools]`), starts
-//! at that pool's round-robin cursor and walks the pool's engines in order. Engines in
-//! cooldown or skipped by pacing do not count as an attempt, since no request was made. A failing
-//! engine (block, pacing skip, transport error) falls over to the next one, up to `max_attempts`
-//! real attempts. Searching stops once `fanout` engines have answered.
+//! at that pool's round-robin cursor and walks the pool's engines in order, asking the category's
+//! fanout of engines at once (in parallel). By default travel and places ask every engine of the
+//! pool; other categories ask one (round-robin rotation). Engines in cooldown or skipped by
+//! pacing do not count as an attempt, since no request was made. A failing engine (block, pacing
+//! skip, transport error) falls over to the next untried one, up to `max_attempts` real attempts.
+//! Searching stops once `fanout` engines have answered. The search succeeds as soon as one engine
+//! answered; each answering engine's list goes to fusion as its own source.
 //!
 //! When nothing answered and the only obstacle was pacing (some engines paced, the rest cooling or
 //! failed within the attempt budget), the search waits for the first free slot of a paced engine,
@@ -41,12 +44,15 @@ pub trait Member: Send + Sync {
     ) -> impl Future<Output = std::result::Result<Vec<RawHit>, String>> + Send + 'a;
 }
 
-/// Outcome of one rotated search.
+/// Outcome of one pooled search.
 #[derive(Debug, Clone, Default)]
 pub struct Rotation {
     /// Engines that answered, in attempt order.
     pub served: Vec<&'static str>,
+    /// All answering engines' hits, deduplicated by URL.
     pub hits: Vec<RawHit>,
+    /// Each answering engine's own ranked list, in `served` order.
+    pub lists: Vec<(&'static str, Vec<RawHit>)>,
     /// Engines that were skipped or failed, with the reason.
     pub reasons: Vec<(&'static str, String)>,
 }
@@ -74,6 +80,9 @@ pub(crate) fn next_start(cursor: &AtomicUsize, n: usize, step: usize) -> usize {
 }
 
 /// Core rotation loop, free of I/O: `attempt(i)` performs the real search for engine `i`.
+/// Engines are asked in waves: each wave starts, in parallel, as many untried engines as are still
+/// needed to reach `fanout` (bounded by the attempts left), skipping cooling ones. With `fanout = 1`
+/// this is plain sequential fallover.
 pub(crate) async fn run_rotation<F, Fut>(
     names: &[&'static str],
     start: usize,
@@ -89,26 +98,40 @@ where
     let n = names.len();
     let mut out = Rotation::default();
     let mut attempts = 0usize;
-    for k in 0..n {
-        if out.served.len() >= fanout || attempts >= max_attempts {
+    let mut order = (0..n).map(|k| (start + k) % n);
+    loop {
+        let need = fanout.saturating_sub(out.served.len());
+        let wave_size = need.min(max_attempts.saturating_sub(attempts));
+        if wave_size == 0 {
             break;
         }
-        let i = (start + k) % n;
-        if cooling[i] {
-            out.reasons.push((names[i], COOLDOWN_SKIP.to_string()));
-            continue;
-        }
-        match attempt(i).await {
-            Ok(hits) => {
-                attempts += 1;
-                out.served.push(names[i]);
-                out.hits.extend(hits);
+        let mut wave = Vec::with_capacity(wave_size);
+        while wave.len() < wave_size {
+            let Some(i) = order.next() else { break };
+            if cooling[i] {
+                out.reasons.push((names[i], COOLDOWN_SKIP.to_string()));
+            } else {
+                wave.push(i);
             }
-            // Pacing skips happen before any request, so they leave the attempt budget alone.
-            Err(msg) if msg == PACING_SKIP => out.reasons.push((names[i], msg)),
-            Err(msg) => {
-                attempts += 1;
-                out.reasons.push((names[i], msg));
+        }
+        if wave.is_empty() {
+            break;
+        }
+        let results = futures::future::join_all(wave.iter().map(|&i| attempt(i))).await;
+        for (i, result) in wave.into_iter().zip(results) {
+            match result {
+                Ok(hits) => {
+                    attempts += 1;
+                    out.served.push(names[i]);
+                    out.hits.extend(hits.iter().cloned());
+                    out.lists.push((names[i], dedupe(hits)));
+                }
+                // Pacing skips happen before any request, so they leave the attempt budget alone.
+                Err(msg) if msg == PACING_SKIP => out.reasons.push((names[i], msg)),
+                Err(msg) => {
+                    attempts += 1;
+                    out.reasons.push((names[i], msg));
+                }
             }
         }
     }
@@ -152,6 +175,8 @@ struct Pool {
     category: SearchCategory,
     members: Vec<usize>,
     names: Vec<&'static str>,
+    /// Engines asked per search (`WebEnginesConfig::fanout_for`, unclamped).
+    fanout: usize,
     cursor: AtomicUsize,
     /// FIFO turn for searches waiting on a pacing slot (tokio's mutex is fair).
     wait_turn: tokio::sync::Mutex<()>,
@@ -160,7 +185,6 @@ struct Pool {
 pub struct WebEnginesRotator<M = WebEngineProvider> {
     members: Vec<M>,
     pools: Vec<Pool>,
-    fanout: usize,
     max_attempts: usize,
     pacing_wait: Duration,
 }
@@ -185,6 +209,7 @@ impl<M: Member> WebEnginesRotator<M> {
                     category,
                     members: members_idx,
                     names,
+                    fanout: cfg.fanout_for(category),
                     cursor: AtomicUsize::new(0),
                     wait_turn: tokio::sync::Mutex::new(()),
                 }
@@ -193,10 +218,17 @@ impl<M: Member> WebEnginesRotator<M> {
         Self {
             members,
             pools,
-            fanout: cfg.fanout,
             max_attempts: cfg.max_attempts,
             pacing_wait: Duration::from_millis(cfg.pacing_wait_ms),
         }
+    }
+
+    /// Engines asked per `category` search, clamped to the pool size (0 for an empty pool).
+    pub fn pool_fanout(&self, category: SearchCategory) -> usize {
+        self.pools
+            .iter()
+            .find(|p| p.category == category)
+            .map_or(0, |p| p.fanout.min(p.members.len()))
     }
 
     /// Engines that may answer a `category` search, in rotation order.
@@ -220,7 +252,7 @@ impl<M: Member> WebEnginesRotator<M> {
         }
     }
 
-    /// One rotated search over the query category's pool, reporting which engines served it.
+    /// One pooled search over the query category's pool, reporting which engines served it.
     pub async fn search_with_report(
         &self,
         q: &ProviderQuery,
@@ -232,8 +264,8 @@ impl<M: Member> WebEnginesRotator<M> {
         if n == 0 {
             return Err(Vec::new());
         }
-        let fanout = self.fanout.clamp(1, n);
-        let max_attempts = self.max_attempts.max(1);
+        let fanout = pool.fanout.clamp(1, n);
+        let max_attempts = self.max_attempts.max(fanout);
         let start = next_start(&pool.cursor, n, fanout);
         let cooling: Vec<bool> = pool
             .members
@@ -289,11 +321,15 @@ impl<M: Member> WebEnginesRotator<M> {
             "web engines: pacing slot after wait"
         );
         match self.members[pool.members[k]].request(q).await {
-            Ok(hits) => Ok(Rotation {
-                served: vec![pool.names[k]],
-                hits: dedupe(hits),
-                reasons,
-            }),
+            Ok(hits) => {
+                let hits = dedupe(hits);
+                Ok(Rotation {
+                    served: vec![pool.names[k]],
+                    lists: vec![(pool.names[k], hits.clone())],
+                    hits,
+                    reasons,
+                })
+            }
             Err(msg) => {
                 reasons.push((pool.names[k], msg));
                 Err(reasons)
@@ -316,10 +352,15 @@ impl<M: Member + 'static> SearchProvider for WebEnginesRotator<M> {
         match self.search_with_report(q).await {
             Ok(mut rotation) => {
                 debug!(served_by = ?rotation.served, failed = rotation.reasons.len(), "web engines answered");
-                rotation.hits.truncate(q.limit.max(1));
+                let limit = q.limit.max(1);
+                rotation.hits.truncate(limit);
+                for (_, list) in &mut rotation.lists {
+                    list.truncate(limit);
+                }
                 Ok(ProviderAnswer {
                     hits: rotation.hits,
                     served_by: rotation.served,
+                    ranked_lists: rotation.lists,
                 })
             }
             Err(reasons) => Err(KrillError::Provider {
@@ -341,7 +382,7 @@ pub struct RotateStep {
     pub latency_ms: u128,
 }
 
-/// Runs `searches` consecutive rotated searches over the `category` pool of `cfg`, with every
+/// Runs `searches` consecutive pooled searches over the `category` pool of `cfg`, with every
 /// engine enabled (the config enable flags are ignored, the pools and intervals are not). Waits
 /// `pause` between searches to stay polite. Returns the pool used and the steps.
 pub async fn probe_rotation(
@@ -608,8 +649,10 @@ mod tests {
     #[test]
     fn rotation_stays_within_the_pool_with_its_own_cursor() {
         // Every engine is cooling, so no request is made; the reasons show which engines the
-        // search walked, in which order.
-        let r = rotator(&WebEnginesConfig::default());
+        // search walked, in which order. Travel is set back to one engine per search (rotation).
+        let mut cfg = WebEnginesConfig::default();
+        cfg.fanouts.travel = Some(1);
+        let r = rotator(&cfg);
         for m in &r.members {
             m.enter_cooldown();
         }
@@ -833,10 +876,77 @@ mod tests {
 
     #[tokio::test]
     async fn served_by_names_the_answering_engine() {
-        let r = fake_rotator(travel_fakes([0, 0, 0]), 2_000);
-        let answer = r.search_report(&pq(SearchCategory::Places)).await.unwrap();
+        // Tech keeps one engine per search.
+        let members = vec![Fake::new("duckduckgo", 4_000, 0), Fake::new("bing", 4_000, 0)];
+        let r = fake_rotator(members, 2_000);
+        let answer = r.search_report(&pq(SearchCategory::Tech)).await.unwrap();
         assert_eq!(answer.served_by, vec!["duckduckgo"]);
         assert_eq!(answer.hits.len(), 1);
+        assert_eq!(answer.ranked_lists.len(), 1);
+        assert_eq!(answer.ranked_lists[0].0, "duckduckgo");
+    }
+
+    #[tokio::test]
+    async fn places_ask_every_engine_of_the_pool_in_parallel() {
+        let r = fake_rotator(travel_fakes([0, 0, 0]), 0);
+        assert_eq!(r.pool_fanout(SearchCategory::Places), 3);
+        assert_eq!(r.pool_fanout(SearchCategory::Travel), 3);
+        assert_eq!(r.pool_fanout(SearchCategory::Tech), 1);
+        let answer = r.search_report(&pq(SearchCategory::Places)).await.unwrap();
+        assert_eq!(answer.served_by, vec!["duckduckgo", "bing", "rightdao"]);
+        // One ranked list per engine, so fusion can count agreement between them.
+        let names: Vec<_> = answer.ranked_lists.iter().map(|(n, l)| (*n, l.len())).collect();
+        assert_eq!(names, vec![("duckduckgo", 1), ("bing", 1), ("rightdao", 1)]);
+        assert_eq!(answer.hits.len(), 3);
+        assert!(r.members.iter().all(|m| m.requests.load(Ordering::SeqCst) == 1));
+    }
+
+    #[tokio::test]
+    async fn paced_and_cooling_engines_are_skipped_while_the_others_answer() {
+        // bing is paced, rightdao is cooling: duckduckgo alone answers, without any wait.
+        let mut members = travel_fakes([0, 5_000, 0]);
+        members[2].cooling = true;
+        let r = fake_rotator(members, 2_000);
+        let t0 = Instant::now();
+        let rot = r.search_with_report(&pq(SearchCategory::Places)).await.unwrap();
+        assert!(t0.elapsed() < Duration::from_millis(100), "waited although an engine answered");
+        assert_eq!(rot.served, vec!["duckduckgo"]);
+        assert_eq!(rot.lists.len(), 1);
+        assert!(rot.reasons.contains(&("bing", "skipped by pacing".to_string())));
+        assert!(rot.reasons.contains(&("rightdao", "cooldown active".to_string())));
+        assert_eq!(r.members[1].requests.load(Ordering::SeqCst), 0);
+        assert_eq!(r.members[2].requests.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_failing_engine_does_not_fail_the_parallel_search() {
+        let mut members = travel_fakes([0, 0, 0]);
+        members[0].fail_with = Some("request failed: timed out");
+        let r = fake_rotator(members, 0);
+        let answer = r.search_report(&pq(SearchCategory::Places)).await.unwrap();
+        assert_eq!(answer.served_by, vec!["bing", "rightdao"]);
+    }
+
+    #[test]
+    fn parallel_wave_falls_over_to_untried_engines() {
+        // fanout 2 over 4 engines: the first wave asks 0 and 1; 0 is blocked, so a second wave
+        // asks 2 to reach two answers.
+        let cooling = [false; 4];
+        let calls = RefCell::new(Vec::new());
+        let r = futures::executor::block_on(run_rotation(&NAMES[..4], 0, &cooling, 2, 3, |i| {
+            calls.borrow_mut().push(i);
+            async move {
+                if i == 0 {
+                    Err("blocked HTTP 403".to_string())
+                } else {
+                    Ok(vec![hit(&format!("https://e{i}.example/"))])
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(*calls.borrow(), vec![0, 1, 2]);
+        assert_eq!(r.served, vec!["bing", "mwmbl"]);
+        assert_eq!(r.lists.len(), 2);
     }
 
     #[test]

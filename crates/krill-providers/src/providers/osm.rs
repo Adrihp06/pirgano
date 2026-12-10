@@ -42,9 +42,17 @@ impl OsmNominatimProvider {
         let quota = Quota::with_period(Duration::from_millis(1_100))
             .expect("valid period")
             .allow_burst(NonZeroU32::new(1).unwrap());
+        Self::with_nominatim_limiter(client, Arc::new(RateLimiter::direct(quota)))
+    }
+
+    /// Shares the Nominatim 1 req/s limit with other Nominatim callers (reverse geocoding).
+    pub fn with_nominatim_limiter(
+        client: Client,
+        nominatim_limiter: Arc<RateLimiter<NotKeyed, InMemoryState, DefaultClock>>,
+    ) -> Self {
         Self {
             client,
-            nominatim_limiter: Arc::new(RateLimiter::direct(quota)),
+            nominatim_limiter,
         }
     }
 }

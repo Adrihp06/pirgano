@@ -95,6 +95,8 @@ pub struct ProvidersConfig {
     pub wikivoyage: SimpleProviderConfig,
     pub wikinews: SimpleProviderConfig,
     pub osm: SimpleProviderConfig,
+    /// Town lookup at `near` for Places searches (Nominatim reverse geocoding).
+    pub reverse_geocode: ReverseGeocodeConfig,
     pub stackexchange: StackExchangeConfig,
     pub mdn: SimpleProviderConfig,
     pub github: SimpleProviderConfig,
@@ -126,6 +128,31 @@ pub struct ProvidersConfig {
     pub web_engines: WebEnginesConfig,
     /// Declarative local or remote HTTP plugin providers (e.g. Travel Ruter Places API, DuckDB Plane 1).
     pub http_plugins: Vec<HttpPluginConfig>,
+}
+
+/// Places searches with `near`: look up the municipality at those coordinates (Nominatim reverse,
+/// no key, shared 1 req/s limit with the `osm` provider, cached by coordinates rounded to 3
+/// decimals). The town counts as a locality match in `entity_match`, and web engine queries that
+/// do not name it get it added. On by default; env override `KRILL_REVERSE_GEOCODE=0`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReverseGeocodeConfig {
+    pub enabled: bool,
+    /// Time budget for the lookup, including the wait for a Nominatim slot (default 1500 ms).
+    /// On timeout the search goes on without the town.
+    pub budget_ms: u64,
+    /// How long a resolved town stays cached (default 30 days).
+    pub cache_ttl_secs: u64,
+}
+
+impl Default for ReverseGeocodeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            budget_ms: 1_500,
+            cache_ttl_secs: 30 * 24 * 3_600,
+        }
+    }
 }
 
 /// Per-engine settings for the opt-in web engines add-on.
@@ -161,8 +188,10 @@ impl Default for WebEngineConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WebEnginesMode {
-    /// One provider (`web_engines`) that asks `fanout` engines per search, round-robin, and
-    /// falls over to the next engine on a block, pacing skip or transport error.
+    /// One pooled provider (`web_engines`) over the category's engine pool. It asks the category's
+    /// fanout of engines per search in parallel (every engine for travel and places, one engine
+    /// round-robin elsewhere), falls over to the next engine on a block, pacing skip or transport
+    /// error, and hands each engine's list to fusion as its own source (`web_engines:<engine>`).
     #[default]
     Rotate,
     /// Each enabled engine is its own provider and all of them fan out in parallel.
@@ -172,24 +201,38 @@ pub enum WebEnginesMode {
 /// Engine names of the web engines add-on, in `krill engines test all` order.
 pub const WEB_ENGINE_NAMES: [&str; 5] = ["duckduckgo", "bing", "mwmbl", "seznam", "rightdao"];
 
-/// Per-category engine pools (`[providers.web_engines.pools]`). A pool lists the engines that may
-/// answer a search of that category: rotate mode picks only from it, `all` mode routes only its
-/// engines. Unset categories use the built-in defaults; unknown or disabled names are ignored.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// One optional value per search category. Used for `[providers.web_engines.pools]` (engine
+/// lists) and `[providers.web_engines.fanouts]` (engines asked per search).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct WebEnginePools {
-    pub auto: Option<Vec<String>>,
-    pub general: Option<Vec<String>>,
-    pub news: Option<Vec<String>>,
-    pub academic: Option<Vec<String>>,
-    pub tech: Option<Vec<String>>,
-    pub travel: Option<Vec<String>>,
-    pub places: Option<Vec<String>>,
-    pub all: Option<Vec<String>>,
+pub struct PerCategory<T> {
+    pub auto: Option<T>,
+    pub general: Option<T>,
+    pub news: Option<T>,
+    pub academic: Option<T>,
+    pub tech: Option<T>,
+    pub travel: Option<T>,
+    pub places: Option<T>,
+    pub all: Option<T>,
 }
 
-impl WebEnginePools {
-    fn configured(&self, category: SearchCategory) -> Option<&Vec<String>> {
+impl<T> Default for PerCategory<T> {
+    fn default() -> Self {
+        Self {
+            auto: None,
+            general: None,
+            news: None,
+            academic: None,
+            tech: None,
+            travel: None,
+            places: None,
+            all: None,
+        }
+    }
+}
+
+impl<T> PerCategory<T> {
+    pub fn get(&self, category: SearchCategory) -> Option<&T> {
         match category {
             SearchCategory::Auto => self.auto.as_ref(),
             SearchCategory::General => self.general.as_ref(),
@@ -201,7 +244,20 @@ impl WebEnginePools {
             SearchCategory::All => self.all.as_ref(),
         }
     }
+}
 
+/// Per-category engine pools (`[providers.web_engines.pools]`). A pool lists the engines that may
+/// answer a search of that category: the pooled provider picks only from it, `all` mode routes
+/// only its engines. Unset categories use the built-in defaults; unknown or disabled names are
+/// ignored.
+pub type WebEnginePools = PerCategory<Vec<String>>;
+
+/// Per-category fanout (`[providers.web_engines.fanouts]`): engines asked per search. `0` means
+/// every engine of the pool. Unset categories use the built-in default: the whole pool for
+/// `travel` and `places`, `fanout` for the rest.
+pub type WebEngineFanouts = PerCategory<usize>;
+
+impl PerCategory<Vec<String>> {
     /// Built-in pool for a category. Order matters: rotation walks it and the last engine is the
     /// last fallback. Seznam (Czech-centric index) is only in `general` and `all`.
     pub fn default_pool(category: SearchCategory) -> &'static [&'static str] {
@@ -237,9 +293,11 @@ pub struct WebEnginesConfig {
     pub enabled: bool,
     /// `rotate` (default) or `all`.
     pub mode: WebEnginesMode,
-    /// Rotate mode: engines queried per search (default 1).
+    /// Pooled mode: engines asked per search for categories without a `fanouts` entry or a
+    /// built-in default (default 1 = rotate). `0` = every engine of the pool.
     pub fanout: usize,
-    /// Rotate mode: maximum engine attempts per search, including fallbacks (default 3).
+    /// Pooled mode: maximum real engine requests per search, including fallbacks (default 3).
+    /// Never lower than the search's fanout.
     pub max_attempts: usize,
     /// Cooldown after an engine answers with 429/403/202 or a captcha page (default 600s).
     pub cooldown_secs: u64,
@@ -257,6 +315,8 @@ pub struct WebEnginesConfig {
     pub rightdao: WebEngineConfig,
     /// Per-category engine pools; see [`WebEnginePools`].
     pub pools: WebEnginePools,
+    /// Per-category fanout overrides; see [`WebEngineFanouts`].
+    pub fanouts: WebEngineFanouts,
 }
 
 fn seznam_default() -> WebEngineConfig {
@@ -306,7 +366,7 @@ impl WebEnginesConfig {
     /// Enabled engines that may answer a `category` search, in rotation order: the configured
     /// pool, or the built-in default, minus unknown, duplicate and disabled names.
     pub fn pool(&self, category: SearchCategory) -> Vec<&'static str> {
-        let wanted: Vec<String> = match self.pools.configured(category) {
+        let wanted: Vec<String> = match self.pools.get(category) {
             Some(list) => list.iter().map(|n| n.trim().to_ascii_lowercase()).collect(),
             None => WebEnginePools::default_pool(category)
                 .iter()
@@ -323,6 +383,18 @@ impl WebEnginesConfig {
             }
         }
         out
+    }
+
+    /// Engines the pooled provider asks per `category` search, before clamping to the pool size:
+    /// the `[fanouts]` entry, else every engine for `travel` and `places` (two engines agreeing on a
+    /// URL is the strongest quality signal there), else `fanout`. `0` means the whole pool.
+    pub fn fanout_for(&self, category: SearchCategory) -> usize {
+        let raw = match self.fanouts.get(category) {
+            Some(&n) => n,
+            None if matches!(category, SearchCategory::Travel | SearchCategory::Places) => 0,
+            None => self.fanout,
+        };
+        if raw == 0 { usize::MAX } else { raw }
     }
 
     /// Provider names the router should add for a `category` search. Rotate mode: `web_engines`
@@ -362,6 +434,7 @@ impl Default for WebEnginesConfig {
             seznam: seznam_default(),
             rightdao: WebEngineConfig::with_interval(2_000),
             pools: WebEnginePools::default(),
+            fanouts: WebEngineFanouts::default(),
         }
     }
 }
@@ -997,6 +1070,12 @@ impl KrillConfig {
             _ => {}
         }
 
+        match std::env::var("KRILL_REVERSE_GEOCODE").as_deref().map(str::trim) {
+            Ok("1" | "true" | "TRUE" | "yes") => cfg.providers.reverse_geocode.enabled = true,
+            Ok("0" | "false" | "FALSE" | "no") => cfg.providers.reverse_geocode.enabled = false,
+            _ => {}
+        }
+
         // Quick 1-line env plugin: `KRILL_PLUGIN_URL=http://127.0.0.1:9001/search`
         if let Some(plugin_url) = std::env::var("KRILL_PLUGIN_URL")
             .ok()
@@ -1097,6 +1176,35 @@ mod web_engines_tests {
         assert_eq!(cfg.pool(SearchCategory::Travel), vec!["bing"]);
         // Other categories keep their defaults (minus the disabled engine).
         assert_eq!(cfg.pool(SearchCategory::Tech), vec!["duckduckgo", "bing", "rightdao"]);
+    }
+
+    #[test]
+    fn fanout_defaults_to_the_whole_pool_for_travel_and_places() {
+        let cfg = WebEnginesConfig::default();
+        assert_eq!(cfg.fanout, 1);
+        assert_eq!(cfg.fanout_for(SearchCategory::Places), usize::MAX);
+        assert_eq!(cfg.fanout_for(SearchCategory::Travel), usize::MAX);
+        for c in [SearchCategory::General, SearchCategory::Tech, SearchCategory::News, SearchCategory::All] {
+            assert_eq!(cfg.fanout_for(c), 1, "{c:?}");
+        }
+        // Per-category overrides; 0 = whole pool; the global fanout covers the rest.
+        let cfg = parse(
+            "[providers.web_engines]\nfanout = 2\n[providers.web_engines.fanouts]\nplaces = 1\ntech = 0\n",
+        );
+        assert_eq!(cfg.fanout_for(SearchCategory::Places), 1);
+        assert_eq!(cfg.fanout_for(SearchCategory::Travel), usize::MAX);
+        assert_eq!(cfg.fanout_for(SearchCategory::Tech), usize::MAX);
+        assert_eq!(cfg.fanout_for(SearchCategory::General), 2);
+    }
+
+    #[test]
+    fn reverse_geocode_is_on_by_default() {
+        let cfg = KrillConfig::default().providers.reverse_geocode;
+        assert!(cfg.enabled);
+        assert_eq!(cfg.budget_ms, 1_500);
+        let off = toml::from_str::<KrillConfig>("[providers.reverse_geocode]\nenabled = false\n").unwrap();
+        assert!(!off.providers.reverse_geocode.enabled);
+        assert_eq!(off.providers.reverse_geocode.budget_ms, 1_500);
     }
 
     #[test]

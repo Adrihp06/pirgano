@@ -34,7 +34,10 @@ use crate::providers::wikinews::WikinewsProvider;
 use crate::providers::wikipedia::WikipediaProvider;
 use crate::providers::wikivoyage::WikivoyageProvider;
 use crate::providers::{ProviderQuery, RawHit, SearchProvider, strip_search_operators};
+use crate::geocode::{ReverseGeocoder, TownHint, localize_engine_query, new_nominatim_limiter};
 use crate::router::route_providers;
+use futures::FutureExt;
+use futures::future::{BoxFuture, Shared};
 use futures::stream::{FuturesUnordered, StreamExt};
 use krill_core::tokens::detect_language;
 use krill_core::url_norm::{domain_matches_filter, extract_domain, normalize_url};
@@ -58,6 +61,8 @@ pub struct SearchEngine {
     providers: Arc<Vec<Arc<dyn SearchProvider>>>,
     wikidata: Option<Arc<WikidataProvider>>,
     breaker: Arc<CircuitBreaker>,
+    /// Town lookup at `near` for Places searches (`[providers.reverse_geocode]`).
+    geocoder: Option<Arc<ReverseGeocoder>>,
     /// Stable digest of the registered provider set and the config that shapes provider
     /// selection. Part of the search cache key, so toggling providers never serves a stale hit.
     provider_fingerprint: Arc<str>,
@@ -115,9 +120,22 @@ impl SearchEngine {
         if cfg.providers.wikinews.enabled {
             providers.push(Arc::new(WikinewsProvider::new(client.clone())));
         }
+        // One Nominatim limit (1 req/s) for the osm fallback and the reverse geocoder.
+        let nominatim_limiter = new_nominatim_limiter();
         if cfg.providers.osm.enabled {
-            providers.push(Arc::new(OsmNominatimProvider::new(client.clone())));
+            providers.push(Arc::new(OsmNominatimProvider::with_nominatim_limiter(
+                client.clone(),
+                nominatim_limiter.clone(),
+            )));
         }
+        let geocoder = cfg.providers.reverse_geocode.enabled.then(|| {
+            Arc::new(ReverseGeocoder::new(
+                client.clone(),
+                nominatim_limiter.clone(),
+                cache.clone(),
+                cfg.providers.reverse_geocode.clone(),
+            ))
+        });
         if cfg.providers.stackexchange.enabled {
             providers.push(Arc::new(StackExchangeProvider::new(
                 client.clone(),
@@ -254,6 +272,7 @@ impl SearchEngine {
             providers: Arc::new(providers),
             wikidata: wikidata_provider,
             breaker,
+            geocoder,
         })
     }
 
@@ -302,7 +321,7 @@ impl SearchEngine {
                     "gemini_search" => "Official Google Gemini API Grounding with Google Search (opt-in via GEMINI_API_KEY or secrets/gemini.key, daily cap default 450 RPD, 0-byte HEAD redirect resolution & RRF priority)",
                     "marginalia" => "Independent non-commercial text web & technical blogs (requires personal free API key)",
                     "duckduckgo" => "Opt-in web engines add-on: DuckDuckGo HTML results fetched directly (no key, no Docker); general web discovery",
-                    "web_engines" => "Opt-in web engines add-on in rotate mode: one rotating pool of DuckDuckGo, Bing, Mwmbl, Seznam and RightDAO (no key, no Docker), one or more engines per search with fallback on blocks",
+                    "web_engines" => "Opt-in web engines add-on (pooled): DuckDuckGo, Bing, RightDAO, Mwmbl and Seznam (no key, no Docker); travel/places ask every pool engine in parallel (each engine ranked as its own source), other categories rotate one engine per search with fallback on blocks",
                     "bing" => "Opt-in web engines add-on: Bing web results fetched directly (no key, no Docker); explicit or all-mode only",
                     "mwmbl" => "Opt-in web engines add-on: Mwmbl open-web JSON API (no key); independent small-web index",
                     "seznam" => "Opt-in web engines add-on: Seznam.cz results fetched directly (no key); strong Czech and Central European coverage",
@@ -391,15 +410,22 @@ impl SearchEngine {
         }
         metrics::counter!("krill_search_cache_misses_total").increment(1);
 
-        let (mut rx, _selected) = self.spawn_federated(&queries, req, &lang);
+        let town_lookup = self.start_town_lookup(req, &lang);
+        let (mut rx, _selected) = self.spawn_federated(&queries, req, &lang, town_lookup.clone());
 
         let mut all_batches: Vec<(String, Vec<RawHit>)> = Vec::new();
         let mut stats: Vec<ProviderStat> = Vec::new();
 
         while let Some(batch) = rx.recv().await {
             stats.push(batch.stat);
-            all_batches.push((batch.provider, batch.raw_hits));
+            all_batches.extend(fusion_lists(batch.provider, batch.raw_hits, batch.lists));
         }
+        // Bounded by the geocoder budget, and normally resolved long before the providers end.
+        let town = town_lookup.await;
+        let town_names: Vec<String> = town
+            .as_deref()
+            .map(|t| t.names().into_iter().map(String::from).collect())
+            .unwrap_or_default();
 
         let has_post_filters = req.freshness != krill_core::Freshness::Any
             || req.max_per_domain.is_some()
@@ -411,7 +437,7 @@ impl SearchEngine {
         } else {
             req.max_results
         };
-        let mut results = fuse_rrf(
+        let mut results = fuse_rrf_with_town(
             all_batches.clone(),
             &queries,
             req.category,
@@ -419,6 +445,7 @@ impl SearchEngine {
             &req.allow_domains,
             &req.deny_domains,
             pre_limit,
+            &town_names,
         );
 
         // OSM -> Wikidata QID rescue: when an OSM POI already tags `wikidata=Q...` (high entity
@@ -470,7 +497,7 @@ impl SearchEngine {
                     {
                         if !qid_hits.is_empty() {
                             all_batches.push(("wikidata".to_string(), qid_hits));
-                            results = fuse_rrf(
+                            results = fuse_rrf_with_town(
                                 all_batches.clone(),
                                 &queries,
                                 req.category,
@@ -478,6 +505,7 @@ impl SearchEngine {
                                 &req.allow_domains,
                                 &req.deny_domains,
                                 pre_limit,
+                                &town_names,
                             );
                         }
                     }
@@ -515,16 +543,18 @@ impl SearchEngine {
             rescue_req.queries = vec![rescue_q.clone()];
             rescue_req.providers = rescue_providers;
             let rescue_lang = detect_language(&rescue_q);
-            let (mut rrx, _) = self.spawn_federated(&[rescue_q], &rescue_req, &rescue_lang);
+            let resolved_town = futures::future::ready(town.clone()).boxed().shared();
+            let (mut rrx, _) =
+                self.spawn_federated(&[rescue_q], &rescue_req, &rescue_lang, resolved_town);
             let rescue_fut = async {
                 while let Some(batch) = rrx.recv().await {
                     if !batch.raw_hits.is_empty() {
-                        all_batches.push((batch.provider, batch.raw_hits));
+                        all_batches.extend(fusion_lists(batch.provider, batch.raw_hits, batch.lists));
                     }
                 }
             };
             let _ = tokio::time::timeout(Duration::from_millis(2_400), rescue_fut).await;
-            results = fuse_rrf(
+            results = fuse_rrf_with_town(
                 all_batches,
                 &queries,
                 req.category,
@@ -532,6 +562,7 @@ impl SearchEngine {
                 &req.allow_domains,
                 &req.deny_domains,
                 pre_limit,
+                &town_names,
             );
         }
 
@@ -594,7 +625,8 @@ impl SearchEngine {
         let lang = req.lang.clone().unwrap_or_else(|| {
             resolve_effective_lang(&text_lang, req.category, req.near)
         });
-        let (mut raw_rx, _) = self.spawn_federated(&queries, req, &lang);
+        let town_lookup = self.start_town_lookup(req, &lang);
+        let (mut raw_rx, _) = self.spawn_federated(&queries, req, &lang, town_lookup.clone());
         let (tx, rx) = mpsc::channel(32);
 
         let allow = req.allow_domains.clone();
@@ -619,14 +651,22 @@ impl SearchEngine {
                 max_results.saturating_mul(3).max(30)
             };
             while let Some(raw_batch) = raw_rx.recv().await {
-                let mut hits = fuse_rrf(
-                    vec![(raw_batch.provider.clone(), raw_batch.raw_hits)],
+                // Never hold a streamed batch back for the town: use it once it is known.
+                let town_names: Vec<String> = town_lookup
+                    .clone()
+                    .now_or_never()
+                    .flatten()
+                    .map(|t| t.names().into_iter().map(String::from).collect())
+                    .unwrap_or_default();
+                let mut hits = fuse_rrf_with_town(
+                    fusion_lists(raw_batch.provider.clone(), raw_batch.raw_hits, raw_batch.lists),
                     &queries_for_stream,
                     category_for_stream,
                     near,
                     &allow,
                     &deny,
                     pre_limit,
+                    &town_names,
                 );
                 apply_freshness_ranking(&mut hits, freshness_for_stream);
                 apply_output_filters(&mut hits, max_per_domain, min_entity_match, require_dated);
@@ -644,11 +684,29 @@ impl SearchEngine {
         (rx, lang, queries)
     }
 
+    /// Starts the town lookup for a Places search with `near` (runs concurrently with the
+    /// providers); resolves to `None` at once for other searches or when the lookup is off.
+    fn start_town_lookup(&self, req: &SearchRequest, lang: &str) -> TownLookup {
+        match (&self.geocoder, req.near) {
+            (Some(geocoder), Some(near))
+                if matches!(req.category, krill_core::SearchCategory::Places) =>
+            {
+                let geocoder = geocoder.clone();
+                let lang = lang.to_string();
+                let task =
+                    tokio::spawn(async move { geocoder.town_at(near, &lang).await.map(Arc::new) });
+                async move { task.await.ok().flatten() }.boxed().shared()
+            }
+            _ => futures::future::ready(None).boxed().shared(),
+        }
+    }
+
     fn spawn_federated(
         &self,
         queries: &[String],
         req: &SearchRequest,
         lang: &str,
+        town: TownLookup,
     ) -> (mpsc::Receiver<RawBatch>, Vec<String>) {
         let avail = self.available_providers();
         let web_routes = self.cfg.providers.web_engines.routed_providers(req.category);
@@ -686,6 +744,7 @@ impl SearchEngine {
                 for q_str in &queries_owned {
                     let provider = provider.clone();
                     let breaker = breaker.clone();
+                    let town = town.clone();
                     // Preserve OURRS native search operators ("...", +word, -word, title:, host:)
                     // for OURRS providers, while stripping them to clean text for OSM/MediaWiki/etc.
                     let effective_query = if matches!(provider.name(), "ourrs" | "ourrs_conversations")
@@ -706,6 +765,14 @@ impl SearchEngine {
                     };
                     futs.push(async move {
                         let name = provider.name();
+                        if is_web_engine_provider(name)
+                            && matches!(category, krill_core::SearchCategory::Places)
+                            && let Some(town) = town.await
+                            && let Some(localized) = localize_engine_query(&pq.query, &town)
+                        {
+                            debug!(provider = name, query = %localized, "web engines query with town");
+                            pq.query = localized;
+                        }
                         let t0 = Instant::now();
                         if !breaker.allow(name) {
                             return RawBatch {
@@ -719,6 +786,7 @@ impl SearchEngine {
                                     error: Some("skipped by circuit breaker".to_string()),
                                     served_by: Vec::new(),
                                 },
+                                lists: Vec::new(),
                             };
                         }
 
@@ -748,7 +816,13 @@ impl SearchEngine {
                                 metrics::counter!("krill_provider_requests_total", "provider" => name, "status" => "ok").increment(1);
                                 let hits = answer.hits;
                                 let count = hits.len();
+                                let lists = answer
+                                    .ranked_lists
+                                    .into_iter()
+                                    .map(|(engine, list)| (format!("{name}:{engine}"), list))
+                                    .collect();
                                 RawBatch {
+                                    lists,
                                     provider: name.to_string(),
                                     raw_hits: hits,
                                     stat: ProviderStat {
@@ -782,6 +856,7 @@ impl SearchEngine {
                                             error: detail,
                                             served_by: Vec::new(),
                                         },
+                                        lists: Vec::new(),
                                     };
                                 }
                                 debug!("provider {name} error: {msg}");
@@ -797,6 +872,7 @@ impl SearchEngine {
                                         error: Some(msg),
                                         served_by: Vec::new(),
                                     },
+                                    lists: Vec::new(),
                                 }
                             }
                             Err(_) => {
@@ -813,6 +889,7 @@ impl SearchEngine {
                                         error: Some(format!("exceeded {effective_timeout_ms}ms")),
                                         served_by: Vec::new(),
                                     },
+                                    lists: Vec::new(),
                                 }
                             }
                         }
@@ -866,6 +943,30 @@ struct RawBatch {
     provider: String,
     raw_hits: Vec<RawHit>,
     stat: ProviderStat,
+    /// Per-engine ranked lists of an aggregating provider, already named `<provider>:<engine>`.
+    lists: Vec<(String, Vec<RawHit>)>,
+}
+
+/// Town at `near`, shared between the provider tasks that need it and the fusion.
+type TownLookup = Shared<BoxFuture<'static, Option<Arc<TownHint>>>>;
+
+/// True for the web engines add-on providers (`web_engines`, or one engine in `all` mode).
+fn is_web_engine_provider(name: &str) -> bool {
+    name == "web_engines" || krill_core::config::WEB_ENGINE_NAMES.contains(&name)
+}
+
+/// The ranked lists one provider batch contributes to RRF: each engine's own list for an
+/// aggregating provider (so agreement between engines counts), else the batch itself.
+fn fusion_lists(
+    provider: String,
+    raw_hits: Vec<RawHit>,
+    lists: Vec<(String, Vec<RawHit>)>,
+) -> Vec<(String, Vec<RawHit>)> {
+    if lists.is_empty() {
+        vec![(provider, raw_hits)]
+    } else {
+        lists
+    }
 }
 
 fn build_agent_hints(
@@ -1111,8 +1212,13 @@ fn provider_fingerprint(provider_names: &[&str], cfg: &KrillConfig) -> String {
             members.join(",")
         ));
         for category in krill_core::config::SEARCH_CATEGORIES {
-            hasher.update(format!("|pool:{category:?}:{}", we.pool(category).join(",")));
+            let pool = we.pool(category);
+            let fanout = we.fanout_for(category).min(pool.len());
+            hasher.update(format!("|pool:{category:?}:{}:{fanout}", pool.join(",")));
         }
+    }
+    if cfg.providers.reverse_geocode.enabled {
+        hasher.update("|revgeo");
     }
     for plugin in &cfg.providers.http_plugins {
         if plugin.enabled && !plugin.url.trim().is_empty() {
@@ -1169,8 +1275,27 @@ pub fn fuse_rrf(
     deny_domains: &[String],
     max_results: usize,
 ) -> Vec<SearchHit> {
+    fuse_rrf_with_town(batches, queries, category, near, allow_domains, deny_domains, max_results, &[])
+}
+
+/// [`fuse_rrf`] with the names of the town at `near` (Places only): they count as locality
+/// matches in `entity_match`.
+#[allow(clippy::too_many_arguments)]
+pub fn fuse_rrf_with_town(
+    batches: Vec<(String, Vec<RawHit>)>,
+    queries: &[String],
+    category: krill_core::SearchCategory,
+    near: Option<krill_core::GeoNear>,
+    allow_domains: &[String],
+    deny_domains: &[String],
+    max_results: usize,
+    town_names: &[String],
+) -> Vec<SearchHit> {
     const K: f64 = 60.0;
-    let profile = build_query_profile(queries, category);
+    let mut profile = build_query_profile(queries, category);
+    if matches!(category, krill_core::SearchCategory::Places) {
+        profile.apply_town(town_names);
+    }
     let mut map: HashMap<String, SearchHit> = HashMap::new();
 
     for (provider, hits) in batches {
@@ -1456,6 +1581,40 @@ const GENERIC_PLACE_TOKENS: &[&str] = &[
     "anfiteatro", "chalet", "portada", "romanica", "dins", "fachada", "interior", "escadas",
     "escadaria", "square", "rua",
 ];
+
+impl QueryProfile {
+    /// Adds the town at `near` (all its names) as locality aliases, so a page naming it passes
+    /// the locality check. Query words that spell the town move from the distinctive terms to the
+    /// locality, unless no non-generic distinctive word would be left ("Castello di Rezzo").
+    fn apply_town(&mut self, town_names: &[String]) {
+        let mut town_words: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for name in town_names {
+            let folded = fold_basic(name.trim());
+            if folded.is_empty() {
+                continue;
+            }
+            for w in folded.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3) {
+                town_words.insert(w.to_string());
+            }
+            if !self.locality_aliases.contains(&folded) {
+                self.locality_aliases.push(folded);
+            }
+        }
+        let remaining: Vec<String> = self
+            .distinctive_terms
+            .iter()
+            .filter(|t| !town_words.contains(t.as_str()))
+            .cloned()
+            .collect();
+        let keeps_a_name = remaining
+            .iter()
+            .any(|t| !GENERIC_PLACE_TOKENS.contains(&t.as_str()));
+        if keeps_a_name && remaining.len() < self.distinctive_terms.len() {
+            self.lead_distinctive = remaining.first().cloned();
+            self.distinctive_terms = remaining;
+        }
+    }
+}
 
 fn build_query_profile(queries: &[String], category: krill_core::SearchCategory) -> QueryProfile {
     let mut seen = std::collections::HashSet::new();
@@ -2389,6 +2548,98 @@ mod tests {
         same_pool_cfg.providers.web_engines.pools.travel =
             Some(vec!["duckduckgo".into(), "bing".into(), "rightdao".into()]);
         assert_eq!(rotate_key, key(&with_we, &same_pool_cfg));
+    }
+
+    fn web_hit(url: &str, title: &str, snippet: &str) -> RawHit {
+        RawHit::simple(url.into(), title.into(), snippet.into(), None)
+    }
+
+    #[test]
+    fn two_web_engines_agreeing_outrank_a_single_engine_hit() {
+        // The pooled provider's answer: bing ranks the "solo" page first, but duckduckgo and
+        // rightdao both list the "agreed" page. Each engine's list is its own RRF source.
+        let solo = web_hit("https://solo.example/festa", "Festa dei Bambini Lavina", "Rezzo");
+        let agreed = web_hit("https://agreed.example/festa", "Festa dei Bambini Lavina", "Rezzo");
+        let lists = vec![
+            ("web_engines:duckduckgo".to_string(), vec![web_hit("https://x.example/", "Other", ""), agreed.clone()]),
+            ("web_engines:bing".to_string(), vec![solo.clone()]),
+            ("web_engines:rightdao".to_string(), vec![web_hit("https://y.example/", "Other", ""), agreed.clone()]),
+        ];
+        let batches = fusion_lists("web_engines".into(), vec![solo.clone(), agreed.clone()], lists);
+        assert_eq!(batches.len(), 3);
+        let fused = fuse_rrf(
+            batches,
+            &["Festa dei Bambini Lavina Rezzo".into()],
+            krill_core::SearchCategory::Travel,
+            None,
+            &[],
+            &[],
+            10,
+        );
+        assert_eq!(fused[0].canonical_url, "https://agreed.example/festa");
+        assert_eq!(fused[0].sources, vec!["web_engines:duckduckgo", "web_engines:rightdao"]);
+        let solo_pos = fused.iter().position(|h| h.canonical_url == "https://solo.example/festa");
+        assert_eq!(solo_pos, Some(1));
+
+        // Without per-engine lists (one merged batch), there would be no agreement to count.
+        let merged = fusion_lists("web_engines".into(), vec![solo, agreed], Vec::new());
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].0, "web_engines");
+    }
+
+    #[test]
+    fn town_at_near_counts_as_locality_for_entity_match() {
+        // The caller says "Genoa", the point is in Rezzo (province of Imperia).
+        let queries = vec!["Festa Dei Bambini Lavina Rezzo Genoa".to_string()];
+        let page = || {
+            vec![(
+                "web_engines:bing".to_string(),
+                vec![web_hit(
+                    "https://comune.rezzo.im.it/festa",
+                    "Festa dei Bambini a Lavina",
+                    "La festa nella frazione di Rezzo, provincia di Imperia",
+                )],
+            )]
+        };
+        let near = Some(krill_core::GeoNear { lat: 44.027, lon: 7.904, radius_km: 2.0 });
+        let without = fuse_rrf(page(), &queries, krill_core::SearchCategory::Places, near, &[], &[], 10);
+        let with = fuse_rrf_with_town(
+            page(),
+            &queries,
+            krill_core::SearchCategory::Places,
+            near,
+            &[],
+            &[],
+            10,
+            &["Rezzo".to_string()],
+        );
+        assert!(
+            with[0].entity_match > without[0].entity_match,
+            "town did not help: {} vs {}",
+            with[0].entity_match,
+            without[0].entity_match
+        );
+
+        let mut profile = build_query_profile(&queries, krill_core::SearchCategory::Places);
+        assert!(profile.distinctive_terms.contains(&"rezzo".to_string()));
+        profile.apply_town(&["Rezzo".to_string()]);
+        assert!(profile.locality_aliases.contains(&"rezzo".to_string()));
+        assert!(!profile.distinctive_terms.contains(&"rezzo".to_string()));
+        assert!(profile.distinctive_terms.contains(&"lavina".to_string()));
+
+        // A place named after its town keeps the town as its distinctive word.
+        let mut castle = build_query_profile(&["Castello di Rezzo".to_string()], krill_core::SearchCategory::Places);
+        let before = castle.distinctive_terms.clone();
+        castle.apply_town(&["Rezzo".to_string()]);
+        assert_eq!(castle.distinctive_terms, before);
+    }
+
+    #[test]
+    fn only_web_engine_providers_get_the_town_query() {
+        assert!(is_web_engine_provider("web_engines"));
+        assert!(is_web_engine_provider("bing"));
+        assert!(!is_web_engine_provider("osm"));
+        assert!(!is_web_engine_provider("wikipedia"));
     }
 
     #[test]

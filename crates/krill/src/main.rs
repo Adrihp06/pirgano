@@ -215,13 +215,13 @@ enum Command {
 enum EnginesAction {
     /// Query one engine (or `all`) directly; works even when the add-on is disabled in config
     Test {
-        /// duckduckgo | bing | mwmbl | seznam | rightdao | all | rotate (6 rotated searches)
+        /// duckduckgo | bing | mwmbl | seznam | rightdao | all | rotate (6 pooled searches)
         engine: String,
         query: String,
         /// Language for Accept-Language and region (default: detected from the query)
         #[arg(long)]
         lang: Option<String>,
-        /// `rotate` only: category whose engine pool is rotated (default general)
+        /// `rotate` only: category whose engine pool is used, with its fanout (default general)
         #[arg(long, default_value = "general")]
         category: String,
         #[arg(long)]
