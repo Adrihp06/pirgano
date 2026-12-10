@@ -1,5 +1,6 @@
 use crate::providers::{ProviderQuery, RawHit, SearchProvider};
 use async_trait::async_trait;
+use futures::FutureExt;
 use futures::stream::{self, StreamExt};
 use governor::clock::DefaultClock;
 use governor::state::{InMemoryState, NotKeyed};
@@ -35,6 +36,10 @@ const COUNTRY_SUFFIXES: &[&str] = &[
 pub struct OsmNominatimProvider {
     client: Client,
     nominatim_limiter: Arc<RateLimiter<NotKeyed, InMemoryState, DefaultClock>>,
+    /// photon.komoot.io is a shared public instance: it refused all connections from the bench
+    /// host after a 1-4 searches/s ramp at 2 requests per search (2026-12-10). At most 1
+    /// request per second; a search without a slot goes without Photon.
+    photon_limiter: RateLimiter<NotKeyed, InMemoryState, DefaultClock>,
 }
 
 impl OsmNominatimProvider {
@@ -53,6 +58,11 @@ impl OsmNominatimProvider {
         Self {
             client,
             nominatim_limiter,
+            photon_limiter: RateLimiter::direct(
+                Quota::with_period(Duration::from_millis(1_000))
+                    .expect("valid period")
+                    .allow_burst(NonZeroU32::new(1).unwrap()),
+            ),
         }
     }
 }
@@ -103,6 +113,36 @@ struct PhotonProps {
     state: Option<String>,
     #[serde(default)]
     country: Option<String>,
+}
+
+/// Half side of the OSM 0.6 tiny bbox around `near` (~60 m).
+const BBOX_HALF_DEG: f64 = 0.000_55;
+
+/// The tiny-bbox lookup: matching hits, plus every tagged element by (type, id) so Photon
+/// features inside the box need no tag request of their own.
+#[derive(Default)]
+struct BboxResult {
+    hits: Vec<RawHit>,
+    tags: HashMap<(&'static str, u64), HashMap<String, String>>,
+}
+
+/// OSM element type and id of a Photon feature (`N`/`W`/`R` or full names).
+fn element_key(props: &PhotonProps) -> Option<(&'static str, u64)> {
+    let t = match props.osm_type.as_deref()? {
+        "N" | "node" => "node",
+        "W" | "way" => "way",
+        "R" | "relation" => "relation",
+        _ => return None,
+    };
+    Some((t, props.osm_id?))
+}
+
+/// Photon geometry is `[lon, lat]`.
+fn feature_lat_lon(feat: &PhotonFeature) -> Option<(f64, f64)> {
+    match feat.geometry.as_ref()?.coordinates.as_slice() {
+        [lon, lat, ..] => Some((*lat, *lon)),
+        _ => None,
+    }
 }
 
 #[derive(Deserialize)]
@@ -174,9 +214,21 @@ impl SearchProvider for OsmNominatimProvider {
         // 1. Fast fuzzy search via Photon (open-source OSM geocoder, zero keys).
         // When `near` is supplied, bias Photon to `(lat, lon)` and reject anything outside `radius_km`.
         let near = q.near;
+        // 1b. Exact OSM 0.6 tiny-bbox (±60 m) spatial lookup. It is needed whenever Photon finds
+        // nothing or nothing with a website/opening_hours (most searches), so it runs alongside
+        // Photon instead of after it (saves up to 1.4 s). Its elements also carry full tags, so
+        // a Photon feature inside the box takes its tags from there instead of its own request.
+        let bbox = async {
+            Arc::new(match near {
+                Some(n) => self.query_osm_bbox(&q.query, n).await,
+                None => BboxResult::default(),
+            })
+        }
+        .shared();
         let photon = async {
             let variant_results: Vec<Vec<PhotonFeature>> =
-                stream::iter(variants.iter().take(2).cloned())
+                stream::iter(variants.iter().take(1).cloned())
+                    .filter(|_| std::future::ready(self.photon_limiter.check().is_ok()))
                     .map(|v| async move {
                         self.query_photon(&v, 10, near)
                             .await
@@ -195,29 +247,40 @@ impl SearchProvider for OsmNominatimProvider {
             // Use `buffered(3)` to preserve relevance ranking order.
             let top: Vec<PhotonFeature> = features.into_iter().take(limit.min(4)).collect();
             let hydrated: Vec<Vec<RawHit>> = stream::iter(top.into_iter().enumerate())
-                .map(|(idx, feat)| async move {
-                    let tags = if idx < 3 {
-                        self.fetch_osm_tags(&feat.properties).await.unwrap_or_default()
-                    } else {
-                        HashMap::new()
-                    };
-                    photon_feature_to_hits(feat, tags, near)
+                .map(|(idx, feat)| {
+                    let bbox = bbox.clone();
+                    async move {
+                        let tags = if idx < 3 {
+                            let in_box = near.zip(feature_lat_lon(&feat)).is_some_and(
+                                |(n, (lat, lon))| {
+                                    (lat - n.lat).abs() <= BBOX_HALF_DEG
+                                        && (lon - n.lon).abs() <= BBOX_HALF_DEG
+                                },
+                            );
+                            let boxed = match (in_box, element_key(&feat.properties)) {
+                                (true, Some(key)) => bbox.await.tags.get(&key).cloned(),
+                                _ => None,
+                            };
+                            match boxed {
+                                Some(tags) => tags,
+                                None => self
+                                    .fetch_osm_tags(&feat.properties)
+                                    .await
+                                    .unwrap_or_default(),
+                            }
+                        } else {
+                            HashMap::new()
+                        };
+                        photon_feature_to_hits(feat, tags, near)
+                    }
                 })
                 .buffered(3)
                 .collect()
                 .await;
             hydrated.into_iter().flatten().take(limit + 2).collect::<Vec<RawHit>>()
         };
-        // 1b. Exact OSM 0.6 tiny-bbox (±60 m) spatial lookup. It is needed whenever Photon finds
-        // nothing or nothing with a website/opening_hours (most searches), so it runs alongside
-        // Photon instead of after it (saves up to 1.4 s).
-        let bbox = async {
-            match near {
-                Some(n) => self.query_osm_bbox(&q.query, n).await,
-                None => Vec::new(),
-            }
-        };
-        let (mut hits, bbox_hits) = tokio::join!(photon, bbox);
+        let (mut hits, bbox_out) = tokio::join!(photon, bbox.clone());
+        let bbox_hits = bbox_out.hits.clone();
 
         // Even if Photon returned hits, if none carries a website or opening_hours, supplement
         // with the bbox hits to catch name variants (e.g. "Chiesa di Zianigo" for "Parrocchia di
@@ -302,13 +365,7 @@ impl OsmNominatimProvider {
     }
 
     async fn fetch_osm_tags(&self, props: &PhotonProps) -> Option<HashMap<String, String>> {
-        let osm_type = match props.osm_type.as_deref()? {
-            "N" | "node" => "node",
-            "W" | "way" => "way",
-            "R" | "relation" => "relation",
-            _ => return None,
-        };
-        let id = props.osm_id?;
+        let (osm_type, id) = element_key(props)?;
         let url = format!("https://api.openstreetmap.org/api/0.6/{osm_type}/{id}.json");
         let fut = async {
             let resp = self.client.get(&url).send().await.ok()?;
@@ -327,8 +384,8 @@ impl OsmNominatimProvider {
     /// Official OSM 0.6 tiny-bbox (`±0.00055°`, ~60 m) spatial lookup returning nodes/ways with
     /// full tags (`website`, `opening_hours`, `phone`, `wikipedia`, `wikidata`) whose `name` matches
     /// at least one distinctive token (or CJK 2-char stem) of `query`. Always non-fatal.
-    async fn query_osm_bbox(&self, query: &str, near: GeoNear) -> Vec<RawHit> {
-        let d = 0.00055_f64;
+    async fn query_osm_bbox(&self, query: &str, near: GeoNear) -> BboxResult {
+        let d = BBOX_HALF_DEG;
         let url = format!(
             "https://api.openstreetmap.org/api/0.6/map.json?bbox={:.6},{:.6},{:.6},{:.6}",
             near.lon - d,
@@ -342,7 +399,24 @@ impl OsmNominatimProvider {
                 return None;
             }
             let body: OsmMapResp = resp.json().await.ok()?;
-            Some(parse_osm_bbox_elements(query, near, body.elements))
+            let tags = body
+                .elements
+                .iter()
+                .filter(|e| !e.tags.is_empty())
+                .filter_map(|e| {
+                    let t = match e.elem_type.as_str() {
+                        "node" => "node",
+                        "way" => "way",
+                        "relation" => "relation",
+                        _ => return None,
+                    };
+                    Some(((t, e.id), e.tags.clone()))
+                })
+                .collect();
+            Some(BboxResult {
+                hits: parse_osm_bbox_elements(query, near, body.elements),
+                tags,
+            })
         };
         tokio::time::timeout(Duration::from_millis(1_400), fut)
             .await

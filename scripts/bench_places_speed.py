@@ -209,6 +209,11 @@ def main() -> int:
                 "server_latency_ms": resp.get("latency_ms"),
                 "error": err,
                 "good_urls": good,
+                "good_sources": {
+                    h["url"]: h.get("sources", [])
+                    for h in resp.get("results", [])
+                    if h.get("entity_match", 0) >= GOOD
+                },
                 "provider_stats": resp.get("provider_stats", []),
             }
 
@@ -248,6 +253,21 @@ def main() -> int:
         "mean_ms": round(statistics.mean(lat)) if lat else 0,
         "places_with_good": sum(1 for r in rows if r["good_urls"]),
         "good_urls_total": sum(len(r["good_urls"]) for r in rows),
+        "good_only_from": dict(
+            Counter(
+                src[0].split(":")[0]
+                for r in rows
+                for src in r["good_sources"].values()
+                if len({x.split(":")[0] for x in src}) == 1
+            )
+        ),
+        "places_good_only_from": dict(
+            Counter(
+                next(iter({x.split(":")[0] for v in r["good_sources"].values() for x in v}))
+                for r in rows
+                if len({x.split(":")[0] for v in r["good_sources"].values() for x in v}) == 1
+            )
+        ),
         "providers": {
             p: {
                 "status": dict(c),
@@ -270,6 +290,8 @@ def main() -> int:
     )
     print(f"wall {s['wall_s']} s | p50 {s['p50_ms']} | p90 {s['p90_ms']} | max {s['max_ms']} ms")
     print(f"places with a good URL: {s['places_with_good']} | good URLs: {s['good_urls_total']}")
+    print(f"good URLs found by one provider only: {s['good_only_from']}")
+    print(f"places whose good URLs all come from one provider: {s['places_good_only_from']}")
     for p, d in s["providers"].items():
         st = " ".join(f"{k}={v}" for k, v in sorted(d["status"].items()))
         print(f"  {p:14} {st:48} ok p50/p90 {d['ok_p50_ms']}/{d['ok_p90_ms']} ms")

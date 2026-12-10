@@ -86,6 +86,7 @@ pub(crate) fn next_start(cursor: &AtomicUsize, n: usize, step: usize) -> usize {
 pub(crate) async fn run_rotation<F, Fut>(
     names: &[&'static str],
     start: usize,
+    span: usize,
     cooling: &[bool],
     fanout: usize,
     max_attempts: usize,
@@ -98,7 +99,9 @@ where
     let n = names.len();
     let mut out = Rotation::default();
     let mut attempts = 0usize;
-    let mut order = (0..n).map(|k| (start + k) % n);
+    // The first `span` engines in turn from `start`, then the rest in pool order.
+    let span = if span == 0 { n } else { span.min(n) };
+    let mut order = (0..span).map(|k| (start + k) % span).chain(span..n);
     loop {
         let need = fanout.saturating_sub(out.served.len());
         let wave_size = need.min(max_attempts.saturating_sub(attempts));
@@ -181,6 +184,8 @@ struct Pool {
     /// Round-robin over the pool (`WebEnginesConfig::rotate`); otherwise always the first
     /// engine, the rest as fallbacks in pool order.
     rotate: bool,
+    /// Engines the rotation spreads over (`WebEnginesConfig::rotate_over`, 0 = all).
+    span: usize,
     /// FIFO turn for searches waiting on a pacing slot (tokio's mutex is fair).
     wait_turn: tokio::sync::Mutex<()>,
 }
@@ -215,6 +220,7 @@ impl<M: Member> WebEnginesRotator<M> {
                     fanout: cfg.fanout_for(category),
                     cursor: AtomicUsize::new(0),
                     rotate: cfg.rotate,
+                    span: cfg.rotate_over,
                     wait_turn: tokio::sync::Mutex::new(()),
                 }
             })
@@ -270,7 +276,8 @@ impl<M: Member> WebEnginesRotator<M> {
         }
         let fanout = pool.fanout.clamp(1, n);
         let max_attempts = self.max_attempts.max(fanout);
-        let start = if pool.rotate { next_start(&pool.cursor, n, fanout) } else { 0 };
+        let span = if pool.span == 0 { n } else { pool.span.min(n) };
+        let start = if pool.rotate { next_start(&pool.cursor, span, fanout) } else { 0 };
         let cooling: Vec<bool> = pool
             .members
             .iter()
@@ -281,7 +288,7 @@ impl<M: Member> WebEnginesRotator<M> {
             async move { member.try_search(q).await.map_err(reason_text) }
         };
         let mut reasons =
-            match run_rotation(&pool.names, start, &cooling, fanout, max_attempts, attempt).await {
+            match run_rotation(&pool.names, start, span, &cooling, fanout, max_attempts, attempt).await {
                 Ok(rotation) => return Ok(rotation),
                 Err(reasons) => reasons,
             };
@@ -498,7 +505,7 @@ mod tests {
         let mut served = Vec::new();
         for _ in 0..6 {
             let start = next_start(&cursor, 5, 1);
-            let r = futures::executor::block_on(run_rotation(&NAMES, start, &cooling, 1, 3, |i| async move {
+            let r = futures::executor::block_on(run_rotation(&NAMES, start, 0, &cooling, 1, 3, |i| async move {
                 Ok(vec![hit(&format!("https://e{i}.example/"))])
             }))
             .unwrap();
@@ -508,10 +515,31 @@ mod tests {
     }
 
     #[test]
+    fn rotate_over_two_splits_the_start_and_keeps_the_rest_as_fallbacks() {
+        // NAMES[..3] = duckduckgo, bing, mwmbl; spread over the first two only.
+        let cursor = AtomicUsize::new(0);
+        let cooling = [false; 3];
+        let mut firsts = Vec::new();
+        for _ in 0..4 {
+            let start = next_start(&cursor, 2, 1);
+            let calls = RefCell::new(Vec::new());
+            let err = futures::executor::block_on(run_rotation(&NAMES[..3], start, 2, &cooling, 1, 3, |i| {
+                calls.borrow_mut().push(NAMES[i]);
+                async move { Err::<Vec<RawHit>, _>("blocked".to_string()) }
+            }));
+            assert!(err.is_err());
+            let calls = calls.into_inner();
+            firsts.push(calls[0]);
+            assert_eq!(calls[2], "mwmbl", "the engine outside the span is the last fallback");
+        }
+        assert_eq!(firsts, vec!["duckduckgo", "bing", "duckduckgo", "bing"]);
+    }
+
+    #[test]
     fn cooling_engine_is_skipped_without_an_attempt() {
         let cooling = [true, false, false, false, false];
         let calls = RefCell::new(Vec::new());
-        let r = futures::executor::block_on(run_rotation(&NAMES, 0, &cooling, 1, 3, |i| {
+        let r = futures::executor::block_on(run_rotation(&NAMES, 0, 0, &cooling, 1, 3, |i| {
             calls.borrow_mut().push(i);
             async move { Ok(vec![hit("https://ok.example/")]) }
         }))
@@ -527,7 +555,7 @@ mod tests {
         let calls = RefCell::new(Vec::new());
         // Two paced engines, then a block, then success: with max_attempts = 2 the paced ones
         // must not use up the budget, so the fourth engine still gets its turn.
-        let r = futures::executor::block_on(run_rotation(&NAMES, 0, &cooling, 1, 2, |i| {
+        let r = futures::executor::block_on(run_rotation(&NAMES, 0, 0, &cooling, 1, 2, |i| {
             calls.borrow_mut().push(i);
             async move {
                 match i {
@@ -546,7 +574,7 @@ mod tests {
     #[test]
     fn falls_over_to_next_engine_on_block() {
         let cooling = [false; 5];
-        let r = futures::executor::block_on(run_rotation(&NAMES, 0, &cooling, 1, 3, |i| async move {
+        let r = futures::executor::block_on(run_rotation(&NAMES, 0, 0, &cooling, 1, 3, |i| async move {
             if i == 0 {
                 Err("blocked HTTP 403".to_string())
             } else {
@@ -563,7 +591,7 @@ mod tests {
     fn respects_max_attempts() {
         let cooling = [false; 5];
         let calls = RefCell::new(0usize);
-        let err = futures::executor::block_on(run_rotation(&NAMES, 0, &cooling, 1, 2, |_| {
+        let err = futures::executor::block_on(run_rotation(&NAMES, 0, 0, &cooling, 1, 2, |_| {
             *calls.borrow_mut() += 1;
             async { Err("rate_limited HTTP 429".to_string()) }
         }))
@@ -575,7 +603,7 @@ mod tests {
     #[test]
     fn all_failures_list_every_reason() {
         let cooling = [false, true, false, false, false];
-        let err = futures::executor::block_on(run_rotation(&NAMES, 0, &cooling, 1, 3, |i| async move {
+        let err = futures::executor::block_on(run_rotation(&NAMES, 0, 0, &cooling, 1, 3, |i| async move {
             Err(match i {
                 0 => "rate_limited HTTP 429".to_string(),
                 _ => "HTTP 500".to_string(),
@@ -593,7 +621,7 @@ mod tests {
     #[test]
     fn fanout_collects_from_two_engines() {
         let cooling = [false; 5];
-        let r = futures::executor::block_on(run_rotation(&NAMES, 3, &cooling, 2, 5, |i| async move {
+        let r = futures::executor::block_on(run_rotation(&NAMES, 3, 0, &cooling, 2, 5, |i| async move {
             Ok(vec![hit(&format!("https://e{i}.example/"))])
         }))
         .unwrap();
@@ -686,7 +714,7 @@ mod tests {
         let mut served = Vec::new();
         for _ in 0..4 {
             let start = next_start(&pool.cursor, pool.names.len(), 1);
-            let rot = futures::executor::block_on(run_rotation(&pool.names, start, &cooling, 1, 3, |i| async move {
+            let rot = futures::executor::block_on(run_rotation(&pool.names, start, 0, &cooling, 1, 3, |i| async move {
                 Ok(vec![hit(&format!("https://e{i}.example/"))])
             }))
             .unwrap();
@@ -974,7 +1002,7 @@ mod tests {
         // asks 2 to reach two answers.
         let cooling = [false; 4];
         let calls = RefCell::new(Vec::new());
-        let r = futures::executor::block_on(run_rotation(&NAMES[..4], 0, &cooling, 2, 3, |i| {
+        let r = futures::executor::block_on(run_rotation(&NAMES[..4], 0, 0, &cooling, 2, 3, |i| {
             calls.borrow_mut().push(i);
             async move {
                 if i == 0 {

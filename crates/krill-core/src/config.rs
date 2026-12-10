@@ -96,7 +96,8 @@ impl Default for SearchConfig {
             cache_ttl_secs: 600,
             circuit_breaker_failures: 5,
             circuit_breaker_cooldown_secs: 30,
-            max_latency_ms: 1_500,
+            // 1 s kept the same places quality as 1.5 s at 1 search/s (bench 2026-12-10).
+            max_latency_ms: 1_000,
             grace_ms: 250,
             rescue_ms: 800,
             budget_categories: vec!["places".to_string()],
@@ -375,6 +376,11 @@ pub struct WebEnginesConfig {
     /// `true` spreads searches round-robin over the pool. Engines did not block a 150-place
     /// bench (2026-12-10), and the best engine first gives the steadiest results.
     pub rotate: bool,
+    /// With `rotate`: spread searches over only the first N engines of each pool; the rest are
+    /// fallbacks, asked in pool order after the rotated ones (default 0 = the whole pool). With
+    /// places = ["bing", "duckduckgo", "rightdao"] and `rotate_over = 2`, half the searches start
+    /// at Bing and half at DuckDuckGo, each falling back to the other, then Right Dao.
+    pub rotate_over: usize,
     pub duckduckgo: WebEngineConfig,
     pub bing: WebEngineConfig,
     pub mwmbl: WebEngineConfig,
@@ -494,6 +500,7 @@ impl Default for WebEnginesConfig {
             cooldown_secs: 600,
             pacing_wait_ms: 0,
             rotate: false,
+            rotate_over: 0,
             duckduckgo: WebEngineConfig::with_interval(4_000),
             // Bing took ~160 requests at 1/s from 40 concurrent place searches without a block;
             // DuckDuckGo and RightDAO answered 429 at that rate (bench 2026-12-10).

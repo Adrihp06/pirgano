@@ -110,6 +110,7 @@ max_attempts = 3                # rotate: real engine requests per search, incl.
 cooldown_secs = 600             # cooldown after a block (429/403/202/captcha)
 pacing_wait_ms = 0              # rotate: ms to wait for a free engine when the pool is paced (0 = skip)
 rotate = false                  # false: first engine of the pool, the rest as fallbacks; true: round-robin
+rotate_over = 0                 # rotate: spread over only the first N engines of each pool (0 = all)
 
 [providers.web_engines.fanouts] # optional; engines asked per search, per category (0 = whole pool)
 # places = 1                    # default `fanout`: one engine, the rest as fallbacks; 0 = whole pool
@@ -150,6 +151,11 @@ min_interval_ms = 2000
   RightDAO answered 429. Bing therefore leads with a 1 s interval.
   - `rotate = true` spreads searches round-robin over the pool instead of always starting at
     the first engine.
+  - `rotate_over = 2` (with `rotate = true`) spreads them over the first two engines only: with
+    places = `["bing", "duckduckgo", "rightdao"]`, half start at Bing and half at DuckDuckGo,
+    each falling back to the other, then RightDAO. A 0.5-4 searches/s ramp (2026-12-10, Bing
+    1 s, DuckDuckGo 4 s, RightDAO 2 s) drew no block; the pool served at most ~1.4 searches/s,
+    the rest went without web results (`paced`).
   - `[providers.web_engines.fanouts]` asks several engines per search in parallel (e.g.
     `places = 0` for the whole pool); each engine's list then enters the RRF fusion as its own
     source (`web_engines:bing`, ...), so pages two engines agree on are boosted.
@@ -257,7 +263,7 @@ captcha/challenge page`) instead of silently returning empty results.
 
 A places search does not wait for its slowest provider. Defaults (`[search]`):
 
-- **`max_latency_ms = 1500`:** the first pass returns by then. Providers still running are
+- **`max_latency_ms = 1000`:** the first pass returns by then. Providers still running are
   dropped and listed in `provider_stats` with status `late` (this does not count against the
   provider's circuit breaker). Providers made of several sources (heritage registries, Wikidata
   text search + Geo-SPARQL) hand over what they have just before the deadline.

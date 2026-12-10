@@ -48,6 +48,13 @@ pub struct WikidataProvider {
 }
 
 impl WikidataProvider {
+    /// Waits up to 650 ms for a `www.wikidata.org` request slot.
+    async fn slot(&self) -> bool {
+        tokio::time::timeout(Duration::from_millis(650), self.limiter.until_ready())
+            .await
+            .is_ok()
+    }
+
     pub fn new(client: Client) -> Self {
         // Polite pacing (~1.6 req/s, burst 2) so 50-place batch runs never trigger Wikimedia HTTP 429.
         let quota = Quota::with_period(Duration::from_millis(600))
@@ -108,19 +115,15 @@ impl SearchProvider for WikidataProvider {
             // silently dropping text search on back-to-back batch queries, while still avoiding
             // HTTP 429 bursts. Only the text search waits: the Geo-SPARQL query (another
             // service) runs meanwhile.
-            let text_allowed = tokio::time::timeout(
-                Duration::from_millis(650),
-                self.limiter.until_ready(),
-            )
-            .await
-            .is_ok();
-            if !text_allowed {
+            // Every `www.wikidata.org` request takes its own slot: one slot per search let a
+            // 0.8 searches/s bench send ~2.4 requests/s and drew HTTP 429 on 1 search in 5.
+            if !self.slot().await {
                 return Ok(Vec::new());
             }
-            // Strictly cap to at most 2 `www.wikidata.org` search requests per query so batch
-            // runs never trigger Wikimedia HTTP 429!
             let mut items = self.wb_search(&cleaned, &lang, 5).await?;
-            if items.is_empty() {
+            // With `near` the Geo-SPARQL query already covers the surroundings: skip the
+            // CirrusSearch retry (one more sequential request) there.
+            if items.is_empty() && q.near.is_none() && self.slot().await {
                 let cirrus_q = build_cirrus_fallback_query(&cleaned);
                 items = self.wb_cirrus_search(&cirrus_q, 5).await;
             }
@@ -147,10 +150,12 @@ impl SearchProvider for WikidataProvider {
             }
 
             let ids: Vec<String> = filtered.iter().map(|i| i.id.clone()).collect();
-            let entities = self
-                .wb_get_entities(&ids, &lang)
-                .await
-                .unwrap_or_default();
+            // No slot: keep the search hits, without the entity details.
+            let entities = if self.slot().await {
+                self.wb_get_entities(&ids, &lang).await.unwrap_or_default()
+            } else {
+                HashMap::new()
+            };
 
             let mut hits = Vec::new();
             for item in filtered {

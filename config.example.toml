@@ -28,7 +28,7 @@ circuit_breaker_cooldown_secs = 60
 # answered, the others get at most `grace_ms` more. Places second passes (Wikidata QID enrichment,
 # prose rescue when no page matched) then get at most `rescue_ms`. An answer missing late
 # providers is cached for 60 s only. 0 = wait for every provider (the behaviour before 2026-12).
-max_latency_ms = 1500
+max_latency_ms = 1000
 grace_ms = 250
 rescue_ms = 800
 budget_categories = ["places"]

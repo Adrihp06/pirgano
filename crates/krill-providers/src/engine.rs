@@ -3634,7 +3634,7 @@ mod tests {
     fn budget_applies_to_the_configured_categories_only() {
         let cfg = krill_core::config::SearchConfig::default();
         let (max_ms, grace_ms, early) = cfg.budget_for(krill_core::SearchCategory::Places).unwrap();
-        assert_eq!((max_ms, grace_ms), (1_500, 250));
+        assert_eq!((max_ms, grace_ms), (1_000, 250));
         assert!(early.contains(&"web_engines".to_string()));
         assert!(cfg.budget_for(krill_core::SearchCategory::Travel).is_none());
         let off = krill_core::config::SearchConfig {
