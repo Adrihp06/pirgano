@@ -617,7 +617,10 @@ mod tests {
         assert!((25..=30).contains(&left.as_secs()), "first block: 30 s");
         p.enter_cooldown();
         let left = p.cooldown_left().expect("cooldown active");
-        assert!((55..=60).contains(&left.as_secs()), "second block in a row: 60 s");
+        assert!(
+            (55..=60).contains(&left.as_secs()),
+            "second block in a row: 60 s"
+        );
     }
 
     #[test]

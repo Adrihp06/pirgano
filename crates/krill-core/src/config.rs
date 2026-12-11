@@ -213,14 +213,22 @@ impl Default for Fusion {
 }
 
 impl Fusion {
-    /// Weight of a fusion source (`web_engines:bing` counts as `web_engines`).
+    /// Weight of a fusion source (`web_engines:bing` counts as `web_engines`). Built-in defaults:
+    /// Gemini grounding 2.2, and DuckDuckGo 2.0 however it is routed (`duckduckgo` in `all` mode,
+    /// `web_engines:duckduckgo` in rotate mode): a full web index ranked by relevance, whose order
+    /// beat the rest of the fusion (replay of 139 searches, DCG@10 6.70 -> 7.16, 2026-12-11).
     pub fn weight(&self, source: &str) -> f64 {
         let base = source.split(':').next().unwrap_or(source);
+        let engine = source.rsplit(':').next().unwrap_or(source);
         self.weights
             .get(source)
             .or_else(|| self.weights.get(base))
             .copied()
-            .unwrap_or(if base == "gemini_search" { 2.2 } else { 1.0 })
+            .unwrap_or(match engine {
+                "gemini_search" => 2.2,
+                "duckduckgo" => 2.0,
+                _ => 1.0,
+            })
     }
 }
 
@@ -1502,6 +1510,27 @@ mod web_engines_tests {
         assert_eq!(
             all.routed_providers(SearchCategory::Travel),
             vec!["bing", "rightdao"]
+        );
+    }
+}
+
+#[cfg(test)]
+mod fusion_weight_tests {
+    use super::*;
+
+    #[test]
+    fn duckduckgo_weighs_double_however_it_is_routed() {
+        let f = Fusion::default();
+        assert_eq!(f.weight("duckduckgo"), 2.0);
+        assert_eq!(f.weight("web_engines:duckduckgo"), 2.0);
+        assert_eq!(f.weight("web_engines:bing"), 1.0);
+        assert_eq!(f.weight("wikipedia"), 1.0);
+        let mut custom = Fusion::default();
+        custom.weights.insert("duckduckgo".into(), 1.0);
+        assert_eq!(
+            custom.weight("duckduckgo"),
+            1.0,
+            "config overrides the default"
         );
     }
 }
