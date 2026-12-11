@@ -1,16 +1,18 @@
 //! Mwmbl JSON API (`api.mwmbl.org/api/v1/search/?s=...`). `title` and `extract` are arrays of
 //! `{value, is_bold}` segments that are concatenated back into plain text.
 
-use super::{browser_headers, clean_http_url, dedupe, squash};
+use super::{clean_http_url, dedupe, squash};
 use crate::providers::RawHit;
 use reqwest::{Client, RequestBuilder};
 use serde::Deserialize;
 
 pub(crate) fn request(client: &Client, query: &str, lang: &str) -> RequestBuilder {
-    let builder = client
+    // An open API: Krill's own User-Agent (the shared client's), no browser disguise.
+    let _ = lang;
+    client
         .get("https://api.mwmbl.org/api/v1/search/")
-        .query(&[("s", query)]);
-    browser_headers(builder, lang, false, "none")
+        .query(&[("s", query)])
+        .header("Accept", "application/json")
 }
 
 #[derive(Deserialize)]

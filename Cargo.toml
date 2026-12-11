@@ -16,6 +16,9 @@ repository = "https://github.com/krill-search/krill"
 description = "Hyper-lightweight, 100% open & legal AI-first federated web search, extraction, and reranking engine in Rust"
 
 [workspace.dependencies]
+# Browser-grade TLS/HTTP2 for the scraped web engines (builds BoringSSL: needs cmake and libclang).
+wreq = { version = "=0.16.5", default-features = false, features = ["webpki-roots", "tokio-rt", "gzip", "brotli", "zstd", "deflate"] }
+wreq-util = { version = "=0.2.1", default-features = false, features = ["emulation", "emulation-compression"] }
 # Internal crates
 krill-core = { path = "crates/krill-core" }
 krill-fetch = { path = "crates/krill-fetch" }

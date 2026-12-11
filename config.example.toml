@@ -101,14 +101,16 @@ enabled = false                 # master switch; env override: KRILL_ENABLE_WEB_
 mode = "rotate"                 # "rotate" (default): one pooled provider; "all": one provider per engine
 fanout = 1                      # rotate: engines asked per search where `fanouts` has no entry (0 = whole pool)
 max_attempts = 3                # rotate: real engine requests per search, incl. fallbacks (never below fanout)
-cooldown_secs = 600             # cooldown after a block (429/403/202/captcha)
+cooldown_secs = 600             # longest cooldown after blocks (429/403/202/captcha): 30 s, doubling per block in a row, up to this
 pacing_wait_ms = 0              # rotate: ms to wait for a free engine when the pool is paced (0 = skip)
 rotate = false                  # false (default): always the pool's first engine, the rest as fallbacks
                                 # in pool order (places: bing -> duckduckgo -> rightdao); true: round-robin
+impersonate = true              # scraped engines use a real Chrome TLS/HTTP2 fingerprint (needs the
+                                # `impersonate` build feature, on by default); Mwmbl never does
 
 [providers.web_engines.duckduckgo]
 enabled = true
-min_interval_ms = 4000
+min_interval_ms = 3000
 # cooldown_secs = 900           # optional per-engine override
 
 [providers.web_engines.bing]

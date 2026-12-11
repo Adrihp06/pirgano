@@ -504,6 +504,11 @@ pub struct WebEnginesConfig {
     /// places = ["bing", "duckduckgo", "rightdao"] and `rotate_over = 2`, half the searches start
     /// at Bing and half at DuckDuckGo, each falling back to the other, then Right Dao.
     pub rotate_over: usize,
+    /// Connect to the scraped engines (not Mwmbl) with a real Chrome TLS and HTTP/2 fingerprint
+    /// (default `true`; needs the `impersonate` build feature). A browser User-Agent over a
+    /// library TLS handshake is what bot checks flag first: DuckDuckGo answered 202 to every
+    /// search after ~45, and 200 again with the fingerprint (2026-12-11).
+    pub impersonate: bool,
     pub duckduckgo: WebEngineConfig,
     pub bing: WebEngineConfig,
     pub mwmbl: WebEngineConfig,
@@ -625,7 +630,9 @@ impl Default for WebEnginesConfig {
             pacing_wait_ms: 0,
             rotate: false,
             rotate_over: 0,
-            duckduckgo: WebEngineConfig::with_interval(4_000),
+            impersonate: true,
+            // 3 s: a 60-search burst at that pace got 52 answers, with blocks of ~10 s (2026-12-11).
+            duckduckgo: WebEngineConfig::with_interval(3_000),
             // Bing took ~160 requests at 1/s from 40 concurrent place searches without a block;
             // DuckDuckGo and RightDAO answered 429 at that rate (bench 2026-12-10).
             bing: WebEngineConfig::with_interval(1_000),

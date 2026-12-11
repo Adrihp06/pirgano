@@ -1,4 +1,4 @@
-//! DuckDuckGo HTML endpoint (`html.duckduckgo.com/html/`, POST form). Results link through
+//! DuckDuckGo HTML endpoint (`html.duckduckgo.com/html/?q=`, GET). Results link through
 //! `duckduckgo.com/l/?uddg=<target>` redirects, which are decoded here. Ads are skipped.
 
 use super::{browser_headers, clean_http_url, is_on_domain, squash};
@@ -8,31 +8,12 @@ use scraper::{ElementRef, Html, Selector};
 use url::Url;
 
 pub(crate) fn request(client: &Client, query: &str, lang: &str) -> RequestBuilder {
-    let body = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("q", query)
-        .append_pair("kl", region(lang))
-        .finish();
+    // GET with only `q`: with a browser fingerprint DuckDuckGo answers that with results, and the
+    // form POST or any `kl` region parameter with its 202 anomaly page (2026-12-11).
     let builder = client
-        .post("https://html.duckduckgo.com/html/")
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .header("Origin", "https://html.duckduckgo.com")
-        .header("Referer", "https://html.duckduckgo.com/")
-        .body(body);
-    browser_headers(builder, lang, true, "same-origin")
-}
-
-/// DuckDuckGo region code (`kl`) for a language; `wt-wt` means no region preference.
-fn region(lang: &str) -> &'static str {
-    match lang.trim().to_ascii_lowercase().as_str() {
-        "es" => "es-es",
-        "en" => "us-en",
-        "fr" => "fr-fr",
-        "de" => "de-de",
-        "it" => "it-it",
-        "pt" => "pt-pt",
-        "ja" => "jp-jp",
-        _ => "wt-wt",
-    }
+        .get("https://html.duckduckgo.com/html/")
+        .query(&[("q", query)]);
+    browser_headers(builder, lang, true, "none")
 }
 
 pub(crate) fn parse(body: &str) -> Vec<RawHit> {

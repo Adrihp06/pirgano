@@ -49,8 +49,12 @@ krill config                # what is on, what is off and how to enable it
 ## Quick Start
 
 ```bash
-# Build default hyper-lightweight binary
+# Build the default binary. The `impersonate` feature builds BoringSSL, so it needs cmake, a C
+# compiler and libclang (without a system libclang: `. scripts/build-env.sh`, see the script).
 cargo build --release
+
+# Without the browser fingerprint for the web engines (no cmake/libclang needed)
+cargo build --release --no-default-features --features web-engines
 
 # Or include SOTA static multilingual embeddings (model2vec-rs)
 cargo build --release --features static-embed
@@ -116,6 +120,11 @@ provider fusion like any other provider.
   (or `KRILL_ENABLE_WEB_ENGINES=1`).
 - **Compiled behind the `web-engines` cargo feature** (on by default). To leave it out entirely:
   `cargo build --release --no-default-features`.
+- **Browser fingerprint.** With the `impersonate` feature (on by default) the scraped engines are
+  reached with a real Chrome TLS and HTTP/2 fingerprint (`wreq`), so they see a normal browser
+  rather than a library claiming to be one. Without it DuckDuckGo flagged Krill after ~45
+  searches. Turn it off at runtime with `impersonate = false`. Mwmbl, an open API, always uses
+  Krill's own User-Agent.
 - **Caveat:** these engines' terms may not allow automated access, and they can block your IP.
   Keep the volume low and treat it as a personal-use tool.
 

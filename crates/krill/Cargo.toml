@@ -11,9 +11,11 @@ name = "krill"
 path = "src/main.rs"
 
 [features]
-default = ["web-engines"]
+default = ["web-engines", "impersonate"]
 # Secondary web engines add-on (still disabled at runtime until `[providers.web_engines] enabled = true`).
 web-engines = ["krill-providers/web-engines"]
+# Chrome TLS/HTTP2 fingerprint for the scraped engines. Needs cmake and libclang to build.
+impersonate = ["web-engines", "krill-providers/impersonate"]
 static-embed = ["krill-retrieval/static-embed"]
 neural = ["krill-retrieval/neural"]
 full = ["static-embed", "neural"]

@@ -5,9 +5,13 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["web-engines"]
+default = ["web-engines", "impersonate"]
 # Opt-in (config-gated) secondary web engines add-on: DuckDuckGo HTML, Bing, Mwmbl, Seznam, RightDAO.
 web-engines = ["dep:scraper"]
+# Scraped engines connect with Chrome's TLS and HTTP/2 fingerprint (wreq). Without it DuckDuckGo
+# flags the client within a few dozen searches. Needs cmake and libclang to build; turn it off
+# with --no-default-features --features web-engines.
+impersonate = ["web-engines", "dep:wreq", "dep:wreq-util"]
 
 [dependencies]
 krill-core.workspace = true
@@ -21,6 +25,8 @@ percent-encoding.workspace = true
 quick-xml.workspace = true
 reqwest.workspace = true
 scraper = { workspace = true, optional = true }
+wreq = { workspace = true, optional = true }
+wreq-util = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

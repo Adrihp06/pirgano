@@ -10,6 +10,7 @@ mod poison;
 pub mod rightdao;
 pub mod rotate;
 pub mod seznam;
+pub mod transport;
 
 pub use rotate::{RotateStep, Rotation, WebEnginesRotator, probe_rotation};
 
@@ -240,15 +241,22 @@ pub(crate) const POISONED_PREFIX: &str = "poisoned";
 /// Consecutive poisoned pages that put the engine in cooldown.
 const POISON_STRIKES: u32 = 3;
 
-/// Shared transport: one GET/POST, body read as text (reqwest decodes gzip/brotli).
+/// Shared transport: one GET/POST, body read as text. Scraped engines go through the
+/// browser-grade client when it is available (see `transport`); Mwmbl, an open API, never does.
 pub(crate) async fn fetch(
     client: &Client,
     engine: Engine,
     query: &str,
     lang: &str,
 ) -> std::result::Result<(u16, String), String> {
-    let resp = engine
-        .request(client, query, lang)
+    let builder = engine.request(client, query, lang);
+    if engine != Engine::Mwmbl && transport::active() {
+        let req = builder
+            .build()
+            .map_err(|e| format!("build request failed: {e}"))?;
+        return transport::send(req).await;
+    }
+    let resp = builder
         .send()
         .await
         .map_err(|e| format!("request failed: {e}"))?;
@@ -272,6 +280,19 @@ pub struct WebEngineProvider {
     cooldown: Duration,
     blocked_until: Mutex<Option<Instant>>,
     poison_streak: AtomicU32,
+    /// Blocks since the last clean answer; sets the cooldown step (see `cooldown_for`).
+    block_streak: AtomicU32,
+}
+
+/// First cooldown after a block. DuckDuckGo's 202 blocks are short: in a 60-search burst at one
+/// search per 3 s they lasted 2-3 searches (~10 s) every ~30 (2026-12-11), so a flat 10-minute
+/// cooldown lost the engine for most of a session.
+const FIRST_COOLDOWN: Duration = Duration::from_secs(30);
+
+/// Cooldown for the `streak`-th block in a row: 30 s, doubling each time, capped at `max`.
+fn cooldown_for(streak: u32, max: Duration) -> Duration {
+    let step = FIRST_COOLDOWN.saturating_mul(1u32 << streak.saturating_sub(1).min(10));
+    step.min(max)
 }
 
 impl WebEngineProvider {
@@ -287,6 +308,7 @@ impl WebEngineProvider {
             cooldown,
             blocked_until: Mutex::new(None),
             poison_streak: AtomicU32::new(0),
+            block_streak: AtomicU32::new(0),
         }
     }
 
@@ -308,8 +330,9 @@ impl WebEngineProvider {
     }
 
     fn enter_cooldown(&self) {
+        let streak = self.block_streak.fetch_add(1, Ordering::Relaxed) + 1;
         let mut guard = self.blocked_until.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = Some(Instant::now() + self.cooldown);
+        *guard = Some(Instant::now() + cooldown_for(streak, self.cooldown));
     }
 }
 
@@ -336,6 +359,7 @@ impl WebEngineProvider {
         match interpret(self.engine, status, &body, &q.query) {
             Ok(mut hits) => {
                 self.poison_streak.store(0, Ordering::Relaxed);
+                self.block_streak.store(0, Ordering::Relaxed);
                 hits.truncate(q.limit.max(1));
                 Ok(hits)
             }
@@ -426,6 +450,7 @@ const STANDALONE: &str = "mwmbl";
 /// master switch is on, one `web_engines` rotator over the other enabled engines (`rotate`) or
 /// one provider per engine (`all`).
 pub fn build_providers(client: &Client, cfg: &WebEnginesConfig) -> Vec<Arc<dyn SearchProvider>> {
+    transport::set_enabled(cfg.impersonate);
     let mut out: Vec<Arc<dyn SearchProvider>> = Vec::new();
     if cfg.mwmbl.enabled {
         let cooldown = Duration::from_secs(cfg.mwmbl.cooldown_secs.unwrap_or(cfg.cooldown_secs));
@@ -490,6 +515,19 @@ pub async fn probe_engine(
         hits,
         error,
     })
+}
+
+#[cfg(test)]
+mod cooldown_tests {
+    use super::*;
+
+    #[test]
+    fn cooldown_escalates_from_thirty_seconds_to_the_cap() {
+        let max = Duration::from_secs(600);
+        let steps: Vec<u64> = (1..=7).map(|n| cooldown_for(n, max).as_secs()).collect();
+        assert_eq!(steps, [30, 60, 120, 240, 480, 600, 600]);
+        assert_eq!(cooldown_for(1, Duration::from_secs(10)).as_secs(), 10);
+    }
 }
 
 #[cfg(test)]
@@ -576,7 +614,10 @@ mod tests {
         assert!(p.cooldown_left().is_none());
         p.enter_cooldown();
         let left = p.cooldown_left().expect("cooldown active");
-        assert!(left.as_secs() >= 590);
+        assert!((25..=30).contains(&left.as_secs()), "first block: 30 s");
+        p.enter_cooldown();
+        let left = p.cooldown_left().expect("cooldown active");
+        assert!((55..=60).contains(&left.as_secs()), "second block in a row: 60 s");
     }
 
     #[test]
