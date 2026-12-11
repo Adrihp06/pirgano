@@ -320,6 +320,11 @@ ranking reads. `replay` runs the same fusion and post-filters as a live search, 
 config it reproduces the live order exactly. Useful knobs: `[search.rrf_k_by_category]` and
 `[search.provider_weights.<category>]`.
 
+`cargo test` guards the general ranking: `crates/krill-providers/tests/ranking_regression.rs`
+replays 30 recorded searches (`tests/fixtures/ranking/general.json`, built with
+`scripts/make_ranking_fixtures.py` from records plus LLM grades) and fails if mean DCG@10 drops
+below its floor. Raise the floor when a change improves it.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
