@@ -33,6 +33,9 @@ struct Agent {
     name: &'static str,
     /// Program whose presence on PATH means the agent is installed.
     detect: Option<&'static str>,
+    /// The agent already has its own web search (usually better than Krill there): skipped by
+    /// `--detected` unless `--include-own-search`.
+    own_search: bool,
     how: How,
 }
 
@@ -41,6 +44,7 @@ const AGENTS: &[Agent] = &[
         id: "claude-code",
         name: "Claude Code",
         detect: Some("claude"),
+        own_search: true,
         how: How::Cli(&[
             "claude", "mcp", "add", "--scope", "user", "krill", "--", "{krill}", "mcp",
         ]),
@@ -49,24 +53,28 @@ const AGENTS: &[Agent] = &[
         id: "codex",
         name: "OpenAI Codex CLI",
         detect: Some("codex"),
+        own_search: true,
         how: How::Cli(&["codex", "mcp", "add", "krill", "--", "{krill}", "mcp"]),
     },
     Agent {
         id: "pi",
         name: "Pi",
         detect: Some("pi"),
+        own_search: false,
         how: How::Cli(&["pi", "mcp", "add", "krill", "--", "{krill}", "mcp"]),
     },
     Agent {
         id: "opencode",
         name: "OpenCode",
         detect: Some("opencode"),
+        own_search: false,
         how: How::Cli(&["opencode", "mcp", "add", "krill", "--", "{krill}", "mcp"]),
     },
     Agent {
         id: "cline",
         name: "Cline (CLI)",
         detect: Some("cline"),
+        own_search: false,
         how: How::Cli(&[
             "cline", "mcp", "add", "krill", "--yes", "--", "{krill}", "mcp",
         ]),
@@ -75,6 +83,7 @@ const AGENTS: &[Agent] = &[
         id: "crush",
         name: "Crush",
         detect: Some("crush"),
+        own_search: false,
         how: How::Cli(&[
             "crush",
             "mcp",
@@ -90,12 +99,14 @@ const AGENTS: &[Agent] = &[
         id: "amp",
         name: "Amp",
         detect: Some("amp"),
+        own_search: true,
         how: How::Cli(&["amp", "mcp", "add", "krill", "--", "{krill}", "mcp"]),
     },
     Agent {
         id: "qwen",
         name: "Qwen Code",
         detect: Some("qwen"),
+        own_search: false,
         how: How::Cli(&[
             "qwen", "mcp", "add", "--scope", "user", "krill", "{krill}", "mcp",
         ]),
@@ -104,6 +115,7 @@ const AGENTS: &[Agent] = &[
         id: "gemini",
         name: "Gemini CLI",
         detect: Some("gemini"),
+        own_search: true,
         how: How::JsonFile {
             path: ".gemini/settings.json",
             key: "mcpServers",
@@ -114,6 +126,7 @@ const AGENTS: &[Agent] = &[
         id: "cursor",
         name: "Cursor",
         detect: Some("cursor"),
+        own_search: true,
         how: How::JsonFile {
             path: ".cursor/mcp.json",
             key: "mcpServers",
@@ -124,6 +137,7 @@ const AGENTS: &[Agent] = &[
         id: "vscode",
         name: "VS Code Copilot / Copilot CLI",
         detect: Some("code"),
+        own_search: false,
         how: How::JsonFile {
             path: ".copilot/mcp-config.json",
             key: "mcpServers",
@@ -134,6 +148,7 @@ const AGENTS: &[Agent] = &[
         id: "warp",
         name: "Warp",
         detect: None,
+        own_search: false,
         how: How::JsonFile {
             path: ".warp/.mcp.json",
             key: "mcpServers",
@@ -144,6 +159,7 @@ const AGENTS: &[Agent] = &[
         id: "junie",
         name: "JetBrains Junie",
         detect: Some("junie"),
+        own_search: false,
         how: How::JsonFile {
             path: ".junie/mcp/mcp.json",
             key: "mcpServers",
@@ -154,6 +170,7 @@ const AGENTS: &[Agent] = &[
         id: "http",
         name: "Any HTTP-only MCP client (n8n, Dify, Open WebUI...)",
         detect: None,
+        own_search: false,
         how: How::Print(
             "Start Krill as a Streamable HTTP MCP server and point the client at it:\n{krill} mcp --http 127.0.0.1:8080\nURL: http://127.0.0.1:8080/mcp",
         ),
@@ -253,8 +270,13 @@ pub fn list() {
             How::JsonFile { .. } => "edits its config file",
             How::Print(_) => "prints the snippet",
         };
+        let own = if a.own_search {
+            "  (has its own web search)"
+        } else {
+            ""
+        };
         println!(
-            "  {:<14} {:<36} {}{}",
+            "  {:<14} {:<36} {}{}{own}",
             a.id,
             a.name,
             how,
@@ -405,20 +427,91 @@ pub fn install(id: &str, print_only: bool) -> Result<()> {
     Ok(())
 }
 
-/// Installs into every agent found on PATH that `krill install` can configure by itself.
-pub fn install_detected(print_only: bool) -> Result<()> {
+/// Installs into every agent found on PATH that `krill install` can configure by itself,
+/// except agents with their own web search unless `include_own_search`.
+pub fn install_detected(print_only: bool, include_own_search: bool) -> Result<()> {
     let mut done = 0;
     for a in AGENTS.iter().filter(|a| !matches!(a.how, How::Print(_))) {
-        if a.detect.is_some_and(on_path) {
-            if let Err(e) = install(a.id, print_only) {
-                eprintln!("{}: {e:#}", a.name);
-            } else {
-                done += 1;
-            }
+        if !a.detect.is_some_and(on_path) {
+            continue;
+        }
+        if a.own_search && !include_own_search {
+            println!(
+                "{}: skipped, it has its own web search (`krill install {}` to add Krill anyway)",
+                a.name, a.id
+            );
+            continue;
+        }
+        if let Err(e) = install(a.id, print_only) {
+            eprintln!("{}: {e:#}", a.name);
+        } else {
+            done += 1;
         }
     }
     if done == 0 {
-        println!("No supported agent found on PATH. `krill install` lists them all.");
+        println!("No agent to set up. `krill install` lists them all.");
+    }
+    Ok(())
+}
+
+/// The agent's own command to remove an MCP server, where one is known to work.
+fn remove_command(id: &str) -> Option<&'static [&'static str]> {
+    Some(match id {
+        "claude-code" => &["claude", "mcp", "remove", "--scope", "user", "krill"],
+        "codex" => &["codex", "mcp", "remove", "krill"],
+        "pi" => &["pi", "mcp", "remove", "krill"],
+        _ => return None,
+    })
+}
+
+/// `krill uninstall <agent>`: undoes `krill install <agent>`.
+pub fn uninstall(id: &str, print_only: bool) -> Result<()> {
+    if id == "skill" {
+        let dir = home()?.join(".agents/skills/krill");
+        println!("remove {}", dir.display());
+        if !print_only && dir.exists() {
+            std::fs::remove_dir_all(&dir)?;
+        }
+        return Ok(());
+    }
+    let Some(agent) = AGENTS.iter().find(|a| a.id == id) else {
+        bail!("`{id}` was not set up by `krill install`; remove Krill from its config by hand");
+    };
+    match (&agent.how, remove_command(id)) {
+        (_, Some(argv)) => {
+            println!("{}: {}", agent.name, argv.join(" "));
+            if !print_only {
+                let status = Command::new(argv[0]).args(&argv[1..]).status()?;
+                if !status.success() {
+                    bail!("`{}` failed ({status})", argv.join(" "));
+                }
+            }
+        }
+        (How::JsonFile { path, key, .. }, None) => {
+            let file = home()?.join(path);
+            println!(
+                "{}: remove krill from `{key}` in {}",
+                agent.name,
+                file.display()
+            );
+            if !print_only && file.exists() {
+                let raw = std::fs::read_to_string(&file)?;
+                let mut root: serde_json::Value =
+                    serde_json::from_str(&raw).with_context(|| {
+                        format!("{} is not plain JSON; edit it by hand", file.display())
+                    })?;
+                if let Some(servers) = root.get_mut(*key).and_then(|v| v.as_object_mut()) {
+                    servers.remove("krill");
+                }
+                std::fs::copy(&file, file.with_extension("json.krill-backup"))?;
+                std::fs::write(&file, serde_json::to_string_pretty(&root)? + "\n")?;
+            }
+        }
+        _ => println!(
+            "{}: remove the `krill` entry from its MCP config (or run `{} mcp remove krill` if it has one)",
+            agent.name,
+            agent.detect.unwrap_or(agent.id)
+        ),
     }
     Ok(())
 }

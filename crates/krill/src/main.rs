@@ -232,15 +232,27 @@ enum Command {
     /// agent found on PATH.
     Install {
         agent: Option<String>,
-        /// Every supported agent found on PATH
+        /// Every supported agent found on PATH, except those with their own web search
+        /// (Claude Code, Codex, Gemini CLI, Cursor, Amp)
         #[arg(long)]
         detected: bool,
+        /// With --detected: include agents that have their own web search
+        #[arg(long)]
+        include_own_search: bool,
         /// Show what would be done without changing anything
         #[arg(long)]
         print: bool,
         /// `skill` only: skills directory (default ~/.agents/skills)
         #[arg(long)]
         dir: Option<PathBuf>,
+    },
+
+    /// Remove Krill from an agent (undoes `krill install <agent>`; `skill` removes the skill)
+    Uninstall {
+        agent: String,
+        /// Show what would be done without changing anything
+        #[arg(long)]
+        print: bool,
     },
 
     /// What this install has and what can be configured: providers on/off, keys, paths.
@@ -331,15 +343,19 @@ async fn main() -> Result<()> {
     let is_stdio_mcp = matches!(&args.command, Command::Mcp { http: None, .. });
     init_tracing(args.log_json, is_stdio_mcp || true);
 
+    if let Command::Uninstall { agent, print } = &args.command {
+        return install::uninstall(agent, *print);
+    }
     if let Command::Install {
         agent,
         detected,
+        include_own_search,
         print,
         dir,
     } = &args.command
     {
         return match (agent.as_deref(), detected) {
-            (_, true) => install::install_detected(*print),
+            (_, true) => install::install_detected(*print, *include_own_search),
             (Some("skill"), _) if *print => {
                 println!("{}", install::SKILL);
                 Ok(())
@@ -583,7 +599,7 @@ async fn main() -> Result<()> {
                 .await?;
             service.waiting().await?;
         }
-        Command::Setup { .. } | Command::Install { .. } => {
+        Command::Setup { .. } | Command::Install { .. } | Command::Uninstall { .. } => {
             unreachable!("handled before loading the engine")
         }
         Command::Config { action, json } => match action {

@@ -16,7 +16,8 @@ The OURRS key is the main web source. Without it, general web results are thin.
 Then pick one:
 
 - **Quickest:** `krill install --detected` registers Krill in every supported agent it finds on
-  your `PATH`; `krill install <agent>` does one (`krill install` lists them). For agents with an
+  your `PATH`, except those with their own web search (Claude Code, Codex, Gemini CLI, Cursor,
+  Amp: add `--include-own-search`, or name one); `krill uninstall <agent>` undoes it; `krill install <agent>` does one (`krill install` lists them). For agents with an
   `mcp add` command (Claude Code, Codex, Pi, OpenCode, Cline, Crush, Amp, Qwen Code) it runs that
   command; for Gemini CLI, Cursor, VS Code Copilot, Warp and Junie it adds Krill to their JSON
   config (keeping a `.krill-backup`); for the rest, and for frameworks, it prints the snippet.

@@ -9,10 +9,14 @@ Index) unlocks the main web source; everything else works without keys.
 
 ```bash
 krill setup                 # store the free OURRS key (and optional Bluesky app password)
-krill install --detected    # register Krill in every agent found: Claude Code, Codex, Pi, OpenCode...
+krill install --detected    # register Krill in the agents found that lack web search (Pi, OpenCode...)
 krill config                # what is on, what is off and how to enable it
 ```
 
+- Krill shines where the agent has no web search of its own (Pi, OpenCode, Crush, Goose, local
+  models, your own agents). `--detected` skips agents that already search the web (Claude Code,
+  Codex, Gemini CLI, Cursor, Amp); `krill install <agent>` adds it anyway, `krill uninstall
+  <agent>` removes it.
 - `krill install` lists the supported agents; `krill install <agent>` does one, `--print` shows
   what it would change. Agents with an `mcp add` command get that command run; Gemini CLI, Cursor,
   VS Code Copilot, Warp and Junie get their JSON config edited (with a backup); the rest, and the
