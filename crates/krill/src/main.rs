@@ -1,6 +1,9 @@
 mod cli;
+mod config_cmd;
 mod http;
 mod mcp;
+mod mcp_lite;
+mod setup;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -203,6 +206,34 @@ enum Command {
         /// Optional bind address (e.g. 127.0.0.1:8080) to serve Streamable HTTP instead of stdio
         #[arg(long)]
         http: Option<String>,
+        /// Serve every tool with every option (web_search, web_fetch, web_research, web_map,
+        /// web_images, web_capabilities). Default: the light set (web_search, web_fetch,
+        /// krill_config) with short descriptions and compact answers.
+        #[arg(long)]
+        full: bool,
+    },
+
+    /// Store the free provider keys (OURRS, Bluesky) in the private keys dir
+    Setup {
+        /// OURRS API key (free at https://ourrs.eu)
+        #[arg(long)]
+        ourrs_key: Option<String>,
+        /// Bluesky credentials as handle:app-password
+        #[arg(long)]
+        bluesky: Option<String>,
+        /// Never prompt
+        #[arg(long)]
+        non_interactive: bool,
+    },
+
+    /// What this install has and what can be configured: providers on/off, keys, paths.
+    /// `krill config` alone prints the status.
+    Config {
+        #[command(subcommand)]
+        action: Option<ConfigAction>,
+        /// Status as JSON
+        #[arg(long)]
+        json: bool,
     },
 
     /// Re-rank searches recorded with KRILL_RECORD_DIR under the current config, offline.
@@ -219,6 +250,18 @@ enum Command {
         #[arg(long)]
         bind: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    /// Effective settings as TOML (keys are never printed)
+    Show,
+    /// Every setting with its default value
+    Defaults,
+    /// Annotated reference config (copy it to the config file and edit)
+    Example,
+    /// Where the config file, keys and cache live
+    Path,
 }
 
 #[cfg(feature = "web-engines")]
@@ -268,9 +311,12 @@ fn build_engine(cfg: Arc<KrillConfig>) -> Result<ResearchEngine> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
-    let is_stdio_mcp = matches!(&args.command, Command::Mcp { http: None });
+    let is_stdio_mcp = matches!(&args.command, Command::Mcp { http: None, .. });
     init_tracing(args.log_json, is_stdio_mcp || true);
 
+    if let Command::Setup { ourrs_key, bluesky, non_interactive } = args.command {
+        return setup::run(setup::SetupArgs { ourrs_key, bluesky, non_interactive });
+    }
     let cfg = Arc::new(KrillConfig::load(args.config.as_deref())?);
     let engine = build_engine(cfg.clone())?;
 
@@ -467,15 +513,46 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        Command::Mcp { http: Some(bind) } => {
+        Command::Mcp { http: Some(bind), .. } => {
             http::serve_http(engine, &bind, cfg.server.enable_metrics).await?;
         }
-        Command::Mcp { http: None } => {
+        Command::Mcp { http: None, full: true } => {
             let service = mcp::KrillMcp::new(engine)
                 .serve(rmcp::transport::stdio())
                 .await?;
             service.waiting().await?;
         }
+        Command::Mcp { http: None, full: false } => {
+            let service = mcp_lite::KrillMcpLite::new(engine, cfg.clone(), args.config.clone())
+                .serve(rmcp::transport::stdio())
+                .await?;
+            service.waiting().await?;
+        }
+        Command::Setup { .. } => unreachable!("handled before loading the engine"),
+        Command::Config { action, json } => match action {
+            None => {
+                let registered: Vec<String> = engine
+                    .search_engine()
+                    .capabilities()
+                    .providers
+                    .into_iter()
+                    .map(|p| p.name)
+                    .collect();
+                let status = config_cmd::status(&cfg, args.config.as_deref(), &registered);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&status)?);
+                } else {
+                    config_cmd::print_status(&status);
+                }
+            }
+            Some(ConfigAction::Show) => print!("{}", config_cmd::show(&cfg)),
+            Some(ConfigAction::Defaults) => print!("{}", config_cmd::defaults()),
+            Some(ConfigAction::Example) => print!("{}", config_cmd::EXAMPLE),
+            Some(ConfigAction::Path) => {
+                let p = krill_core::inventory::ConfigPaths::resolve(&cfg, args.config.as_deref());
+                println!("{}", serde_json::to_string_pretty(&p)?);
+            }
+        },
         Command::Replay { paths } => {
             let mut files = Vec::new();
             for p in paths {

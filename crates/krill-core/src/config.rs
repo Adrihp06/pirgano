@@ -1095,11 +1095,7 @@ impl KrillConfig {
         let candidate = path
             .map(PathBuf::from)
             .or_else(|| std::env::var("KRILL_CONFIG").ok().map(PathBuf::from))
-            .or_else(|| {
-                ProjectDirs::from("dev", "krill", "krill")
-                    .map(|d| d.config_dir().join("config.toml"))
-                    .filter(|p| p.exists())
-            });
+            .or_else(|| Self::default_config_file().filter(|p| p.exists()));
 
         let mut cfg = match candidate {
             Some(p) if p.exists() => {
@@ -1289,6 +1285,11 @@ impl KrillConfig {
         }
 
         Ok(cfg)
+    }
+
+    /// `config.toml` in the OS config dir (`~/.config/krill/` on Linux).
+    pub fn default_config_file() -> Option<PathBuf> {
+        ProjectDirs::from("dev", "krill", "krill").map(|d| d.config_dir().join("config.toml"))
     }
 
     pub fn secrets_dir() -> Option<PathBuf> {

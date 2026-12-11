@@ -1,5 +1,6 @@
 pub mod config;
 pub mod error;
+pub mod inventory;
 pub mod tokens;
 pub mod types;
 pub mod url_norm;
