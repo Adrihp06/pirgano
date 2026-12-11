@@ -30,7 +30,10 @@ pub async fn map_domain(fetcher: &Fetcher, req: &MapRequest) -> MapResponse {
                 llms_txt_preview = Some(body.chars().take(1_200).collect());
                 for cap in MD_LINK_RE.captures_iter(&body) {
                     let title = cap.get(1).map(|m| m.as_str().trim().to_string());
-                    let u = cap.get(2).map(|m| m.as_str().to_string()).unwrap_or_default();
+                    let u = cap
+                        .get(2)
+                        .map(|m| m.as_str().to_string())
+                        .unwrap_or_default();
                     if matches_filter(&u, &req.filter) && seen.insert(u.clone()) {
                         urls.push(MappedUrl {
                             url: u,
@@ -61,7 +64,10 @@ pub async fn map_domain(fetcher: &Fetcher, req: &MapRequest) -> MapResponse {
     let mut visited_sitemaps = HashSet::new();
     let mut queue: Vec<String> = sitemap_urls.into_iter().take(4).collect();
     while let Some(sm_url) = queue.pop() {
-        if urls.len() >= req.limit || !visited_sitemaps.insert(sm_url.clone()) || visited_sitemaps.len() > 6 {
+        if urls.len() >= req.limit
+            || !visited_sitemaps.insert(sm_url.clone())
+            || visited_sitemaps.len() > 6
+        {
             break;
         }
         if let Ok(Some(xml)) = fetcher.fetch_raw_text_prefix(&sm_url, 512 * 1024).await {
@@ -140,7 +146,9 @@ fn normalize_base(input: &str) -> Url {
 
 fn matches_filter(url: &str, filter: &Option<String>) -> bool {
     match filter {
-        Some(f) if !f.trim().is_empty() => url.to_ascii_lowercase().contains(&f.to_ascii_lowercase()),
+        Some(f) if !f.trim().is_empty() => {
+            url.to_ascii_lowercase().contains(&f.to_ascii_lowercase())
+        }
         _ => true,
     }
 }

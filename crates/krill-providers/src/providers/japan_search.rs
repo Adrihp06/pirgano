@@ -152,7 +152,11 @@ fn map_jps_items(items: Vec<JpsItem>, near: Option<GeoNear>) -> Vec<RawHit> {
                 if d > n.clamped_radius_km() {
                     continue;
                 }
-                (Some(co.lat), Some(co.lon), Some((d * 100.0).round() / 100.0))
+                (
+                    Some(co.lat),
+                    Some(co.lon),
+                    Some((d * 100.0).round() / 100.0),
+                )
             }
             (None, Some(co)) => (Some(co.lat), Some(co.lon), None),
             _ => (None, None, None),
@@ -189,7 +193,10 @@ mod tests {
     fn detects_japan_and_parses_jps_cross_items() {
         assert!(is_japan_query("梅宮神苑 京都市", None));
         assert!(!is_japan_query("Hola Coffee Madrid", None));
-        assert_eq!(extract_jp_search_term("梅宮神苑 京都市").as_deref(), Some("梅宮"));
+        assert_eq!(
+            extract_jp_search_term("梅宮神苑 京都市").as_deref(),
+            Some("梅宮")
+        );
 
         let resp: JpsResp = serde_json::from_str(
             r#"{"list":[{"common":{"id":"arc-1","title":"梅宮大社本殿","linkUrl":"https://www.dh-jac.net/item/1","database":"arc_photodb","coordinates":{"lat":35.0041,"lon":135.6949}}}]}"#,

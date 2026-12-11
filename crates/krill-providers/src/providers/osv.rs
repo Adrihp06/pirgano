@@ -61,8 +61,12 @@ struct OsvRef {
 }
 
 fn extract_vuln_id(query: &str) -> Option<String> {
-    for tok in query.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']')) {
-        let up = tok.trim_matches(|c: char| !c.is_alphanumeric() && c != '-').to_ascii_uppercase();
+    for tok in
+        query.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']'))
+    {
+        let up = tok
+            .trim_matches(|c: char| !c.is_alphanumeric() && c != '-')
+            .to_ascii_uppercase();
         if (up.starts_with("CVE-")
             || up.starts_with("GHSA-")
             || up.starts_with("RUSTSEC-")
@@ -78,9 +82,18 @@ fn extract_vuln_id(query: &str) -> Option<String> {
 
 fn extract_ecosystem_and_pkg(query: &str) -> Option<(&'static str, String)> {
     let lc = query.to_ascii_lowercase();
-    let wants_vuln = ["cve", "vuln", "vulnerab", "advisory", "security", "seguridad", "exploit", "osv"]
-        .iter()
-        .any(|k| lc.contains(k));
+    let wants_vuln = [
+        "cve",
+        "vuln",
+        "vulnerab",
+        "advisory",
+        "security",
+        "seguridad",
+        "exploit",
+        "osv",
+    ]
+    .iter()
+    .any(|k| lc.contains(k));
     if !wants_vuln {
         return None;
     }
@@ -89,7 +102,11 @@ fn extract_ecosystem_and_pkg(query: &str) -> Option<(&'static str, String)> {
         "crates.io"
     } else if lc.contains("python") || lc.contains("pypi") || lc.contains("pip") {
         "PyPI"
-    } else if lc.contains("npm") || lc.contains("node") || lc.contains("javascript") || lc.contains("typescript") {
+    } else if lc.contains("npm")
+        || lc.contains("node")
+        || lc.contains("javascript")
+        || lc.contains("typescript")
+    {
         "npm"
     } else if lc.contains("golang") || lc.contains(" go ") {
         "Go"
@@ -98,10 +115,39 @@ fn extract_ecosystem_and_pkg(query: &str) -> Option<(&'static str, String)> {
     };
 
     const SKIP: &[&str] = &[
-        "rust", "crate", "crates", "cargo", "python", "pypi", "pip", "npm", "node", "nodejs",
-        "javascript", "typescript", "golang", "cve", "vuln", "vulnerability", "vulnerabilities",
-        "vulnerabilidad", "advisory", "security", "seguridad", "exploit", "osv", "latest", "recent",
-        "package", "library", "lib", "the", "and", "for", "with", "check",
+        "rust",
+        "crate",
+        "crates",
+        "cargo",
+        "python",
+        "pypi",
+        "pip",
+        "npm",
+        "node",
+        "nodejs",
+        "javascript",
+        "typescript",
+        "golang",
+        "cve",
+        "vuln",
+        "vulnerability",
+        "vulnerabilities",
+        "vulnerabilidad",
+        "advisory",
+        "security",
+        "seguridad",
+        "exploit",
+        "osv",
+        "latest",
+        "recent",
+        "package",
+        "library",
+        "lib",
+        "the",
+        "and",
+        "for",
+        "with",
+        "check",
     ];
     let pkg = lc
         .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_' && c != '@')
@@ -120,16 +166,17 @@ impl SearchProvider for OsvProvider {
 
         if let Some(vuln_id) = extract_vuln_id(&cleaned) {
             let url = format!("https://api.osv.dev/v1/vulns/{vuln_id}");
-            let resp = tokio::time::timeout(Duration::from_millis(1_400), self.client.get(&url).send())
-                .await
-                .map_err(|_| KrillError::Provider {
-                    provider: "osv".into(),
-                    message: "timeout".into(),
-                })?
-                .map_err(|e| KrillError::Provider {
-                    provider: "osv".into(),
-                    message: e.to_string(),
-                })?;
+            let resp =
+                tokio::time::timeout(Duration::from_millis(1_400), self.client.get(&url).send())
+                    .await
+                    .map_err(|_| KrillError::Provider {
+                        provider: "osv".into(),
+                        message: "timeout".into(),
+                    })?
+                    .map_err(|e| KrillError::Provider {
+                        provider: "osv".into(),
+                        message: e.to_string(),
+                    })?;
             if resp.status().as_u16() == 404 {
                 return Ok(Vec::new());
             }
@@ -205,11 +252,7 @@ fn map_vuln(v: OsvVuln) -> RawHit {
         .find(|r| r.url.starts_with("http"))
         .map(|r| format!(" · ref: {}", r.url))
         .unwrap_or_default();
-    let details = v
-        .details
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let details = v.details.split_whitespace().collect::<Vec<_>>().join(" ");
     let snippet = format!(
         "{}{}",
         details.chars().take(300).collect::<String>(),
@@ -232,7 +275,10 @@ mod tests {
 
     #[test]
     fn extracts_cve_and_ecosystem_pkg() {
-        assert_eq!(extract_vuln_id("details on CVE-2024-3094 xz"), Some("CVE-2024-3094".into()));
+        assert_eq!(
+            extract_vuln_id("details on CVE-2024-3094 xz"),
+            Some("CVE-2024-3094".into())
+        );
         assert_eq!(
             extract_ecosystem_and_pkg("rust tokio vulnerability"),
             Some(("crates.io", "tokio".into()))

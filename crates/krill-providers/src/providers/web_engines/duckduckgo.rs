@@ -91,17 +91,23 @@ fn resolve_redirect(href: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    const FIXTURE: &str = include_str!("../../../tests/fixtures/web_engines/duckduckgo_alhambra.html");
+    const FIXTURE: &str =
+        include_str!("../../../tests/fixtures/web_engines/duckduckgo_alhambra.html");
 
     #[test]
     fn decodes_uddg_redirects() {
         assert_eq!(
-            resolve_redirect("//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fa%3Fb%3D1&rut=x")
-                .as_deref(),
+            resolve_redirect(
+                "//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fa%3Fb%3D1&rut=x"
+            )
+            .as_deref(),
             Some("https://example.org/a?b=1")
         );
         assert_eq!(resolve_redirect("//duckduckgo.com/y.js?ad_domain=x"), None);
-        assert_eq!(resolve_redirect("https://example.org/plain").as_deref(), Some("https://example.org/plain"));
+        assert_eq!(
+            resolve_redirect("https://example.org/plain").as_deref(),
+            Some("https://example.org/plain")
+        );
     }
 
     #[test]

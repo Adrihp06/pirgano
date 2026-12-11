@@ -1,5 +1,5 @@
 use crate::chunker::CandidateChunk;
-use crate::lexical::{score_bm25f, simhash64, simhash_similarity};
+use crate::lexical::{score_bm25f, simhash_similarity, simhash64};
 use crate::semantic::{try_neural_cross_encoder, try_static_embed, vector_cosine};
 use krill_core::config::RetrievalConfig;
 use krill_core::{ContextChunk, Freshness, RerankMode};
@@ -249,9 +249,24 @@ mod tests {
     fn mmr_deduplicates_and_respects_token_budget() {
         let cfg = RetrievalConfig::default();
         let cands = vec![
-            mk("https://a.com/1", "a.com", "Rust Search", "Rust enables fast memory safe web search engines and rerankers."),
-            mk("https://b.com/1", "b.com", "Rust Search Copy", "Rust enables fast memory safe web search engines and rerankers."),
-            mk("https://c.com/1", "c.com", "Rust Benchmarks", "Benchmarks show Rust HTTP clients achieve low tail latency under high concurrency."),
+            mk(
+                "https://a.com/1",
+                "a.com",
+                "Rust Search",
+                "Rust enables fast memory safe web search engines and rerankers.",
+            ),
+            mk(
+                "https://b.com/1",
+                "b.com",
+                "Rust Search Copy",
+                "Rust enables fast memory safe web search engines and rerankers.",
+            ),
+            mk(
+                "https://c.com/1",
+                "c.com",
+                "Rust Benchmarks",
+                "Benchmarks show Rust HTTP clients achieve low tail latency under high concurrency.",
+            ),
         ];
         let out = rerank_and_pack(
             &["rust web search benchmarks".into()],

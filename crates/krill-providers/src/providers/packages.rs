@@ -88,8 +88,23 @@ struct PypiInfo {
 
 fn strip_lang_words(q: &str) -> String {
     const DROP: &[&str] = &[
-        "rust", "crate", "crates", "cargo", "npm", "node", "nodejs", "javascript", "typescript",
-        "python", "pypi", "pip", "package", "library", "lib", "sdk", "framework",
+        "rust",
+        "crate",
+        "crates",
+        "cargo",
+        "npm",
+        "node",
+        "nodejs",
+        "javascript",
+        "typescript",
+        "python",
+        "pypi",
+        "pip",
+        "package",
+        "library",
+        "lib",
+        "sdk",
+        "framework",
     ];
     let kept: Vec<&str> = q
         .split_whitespace()
@@ -238,12 +253,7 @@ impl SearchProvider for PackagesProvider {
                 .as_deref()
                 .map(|d| format!(" · docs: {d}"))
                 .unwrap_or_default();
-            let snippet = format!(
-                "{} ({} downloads{})",
-                desc.trim(),
-                c.downloads,
-                docs
-            );
+            let snippet = format!("{} ({} downloads{})", desc.trim(), c.downloads, docs);
             let published_at = c
                 .updated_at
                 .as_deref()

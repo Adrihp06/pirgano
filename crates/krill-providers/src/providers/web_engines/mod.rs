@@ -30,7 +30,8 @@ use std::time::{Duration, Instant};
 use url::Url;
 
 const CHROME_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
-const SEC_CH_UA: &str = "\"Chromium\";v=\"142\", \"Google Chrome\";v=\"142\", \"Not_A Brand\";v=\"99\"";
+const SEC_CH_UA: &str =
+    "\"Chromium\";v=\"142\", \"Google Chrome\";v=\"142\", \"Not_A Brand\";v=\"99\"";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Engine {
@@ -86,7 +87,12 @@ impl Engine {
 }
 
 /// Browser-like headers. `navigation` pages get document headers, JSON APIs get fetch headers.
-fn browser_headers(builder: RequestBuilder, lang: &str, navigation: bool, site: &str) -> RequestBuilder {
+fn browser_headers(
+    builder: RequestBuilder,
+    lang: &str,
+    navigation: bool,
+    site: &str,
+) -> RequestBuilder {
     let b = builder
         .header("User-Agent", CHROME_UA)
         .header("Accept-Language", accept_language(lang))
@@ -216,11 +222,15 @@ pub(crate) fn interpret(
     if hits.is_empty() {
         let lower = body.to_ascii_lowercase();
         if let Some(marker) = CAPTCHA_MARKERS.iter().find(|m| lower.contains(*m)) {
-            return Err(format!("blocked: captcha/challenge page (marker '{marker}')"));
+            return Err(format!(
+                "blocked: captcha/challenge page (marker '{marker}')"
+            ));
         }
     }
     if poison::looks_poisoned(query, &hits) {
-        return Err(format!("{POISONED_PREFIX} results (top hits unrelated to the query)"));
+        return Err(format!(
+            "{POISONED_PREFIX} results (top hits unrelated to the query)"
+        ));
     }
     Ok(hits)
 }
@@ -308,7 +318,10 @@ impl WebEngineProvider {
     /// the engine reports them as `paced` and the circuit breaker ignores them.
     async fn search_paced(&self, q: &ProviderQuery) -> std::result::Result<Vec<RawHit>, String> {
         if let Some(left) = self.cooldown_left() {
-            return Err(format!("{COOLDOWN_SKIP_PREFIX}, {}s left", left.as_secs() + 1));
+            return Err(format!(
+                "{COOLDOWN_SKIP_PREFIX}, {}s left",
+                left.as_secs() + 1
+            ));
         }
         if self.limiter.check().is_err() {
             return Err(PACED_SKIP_MSG.to_string());
@@ -379,10 +392,12 @@ impl SearchProvider for WebEngineProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
-        self.search_paced(q).await.map_err(|message| KrillError::Provider {
-            provider: self.engine.name().into(),
-            message,
-        })
+        self.search_paced(q)
+            .await
+            .map_err(|message| KrillError::Provider {
+                provider: self.engine.name().into(),
+                message,
+            })
     }
 }
 
@@ -429,8 +444,13 @@ pub struct ProbeReport {
 }
 
 /// Fetch and parse one engine directly. Builds its own client (15s timeout).
-pub async fn probe_engine(engine: &str, query: &str, lang: &str) -> std::result::Result<ProbeReport, String> {
-    let engine_kind = Engine::from_name(engine).ok_or_else(|| format!("unknown engine '{engine}'"))?;
+pub async fn probe_engine(
+    engine: &str,
+    query: &str,
+    lang: &str,
+) -> std::result::Result<ProbeReport, String> {
+    let engine_kind =
+        Engine::from_name(engine).ok_or_else(|| format!("unknown engine '{engine}'"))?;
     let client = Client::builder()
         .timeout(Duration::from_secs(15))
         .build()
@@ -456,15 +476,27 @@ pub async fn probe_engine(engine: &str, query: &str, lang: &str) -> std::result:
 mod tests {
     use super::*;
 
-    const DDG_OK: &str = include_str!("../../../tests/fixtures/web_engines/duckduckgo_alhambra.html");
+    const DDG_OK: &str =
+        include_str!("../../../tests/fixtures/web_engines/duckduckgo_alhambra.html");
 
     #[test]
     fn rate_limit_and_soft_blocks_are_flagged() {
         let e = interpret(Engine::DuckDuckGo, 429, "", "").unwrap_err();
         assert!(e.starts_with("rate_limited"), "{e}");
-        assert!(interpret(Engine::DuckDuckGo, 202, "", "").unwrap_err().starts_with("blocked"));
-        assert!(interpret(Engine::Bing, 403, "", "").unwrap_err().starts_with("blocked"));
-        assert_eq!(interpret(Engine::Seznam, 500, "", "").unwrap_err(), "HTTP 500");
+        assert!(
+            interpret(Engine::DuckDuckGo, 202, "", "")
+                .unwrap_err()
+                .starts_with("blocked")
+        );
+        assert!(
+            interpret(Engine::Bing, 403, "", "")
+                .unwrap_err()
+                .starts_with("blocked")
+        );
+        assert_eq!(
+            interpret(Engine::Seznam, 500, "", "").unwrap_err(),
+            "HTTP 500"
+        );
     }
 
     #[test]
@@ -477,7 +509,11 @@ mod tests {
     #[test]
     fn empty_results_page_is_not_an_error() {
         let page = "<html><body><p>No results.</p></body></html>";
-        assert!(interpret(Engine::RightDao, 200, page, "").unwrap().is_empty());
+        assert!(
+            interpret(Engine::RightDao, 200, page, "")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -485,7 +521,11 @@ mod tests {
         // Captcha markers only count when no results were parsed.
         let mut page = DDG_OK.to_string();
         page.push_str("<p>g-recaptcha is a Google product</p>");
-        assert!(!interpret(Engine::DuckDuckGo, 200, &page, "").unwrap().is_empty());
+        assert!(
+            !interpret(Engine::DuckDuckGo, 200, &page, "")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -501,7 +541,8 @@ mod tests {
 
     #[test]
     fn third_poisoned_page_in_a_row_enters_cooldown() {
-        let p = WebEngineProvider::new(Engine::Bing, Client::new(), 1_000, Duration::from_secs(600));
+        let p =
+            WebEngineProvider::new(Engine::Bing, Client::new(), 1_000, Duration::from_secs(600));
         assert!(!p.poison_strike());
         assert!(!p.poison_strike());
         assert!(p.poison_strike());

@@ -45,10 +45,7 @@ mod static_impl {
 
         let q_vec = &vecs[0];
         let chunk_vectors: Vec<Vec<f32>> = vecs[1..].to_vec();
-        let query_similarities = chunk_vectors
-            .iter()
-            .map(|v| cosine_sim(q_vec, v))
-            .collect();
+        let query_similarities = chunk_vectors.iter().map(|v| cosine_sim(q_vec, v)).collect();
 
         Ok(StaticEmbedOutput {
             query_similarities,
@@ -158,9 +155,10 @@ pub fn try_neural_cross_encoder(
     };
 
     let mut scores = Vec::with_capacity(passages.len());
-    let mut sess = st.session.lock().map_err(|_| {
-        krill_core::KrillError::Retrieval("neural reranker mutex poisoned".into())
-    })?;
+    let mut sess = st
+        .session
+        .lock()
+        .map_err(|_| krill_core::KrillError::Retrieval("neural reranker mutex poisoned".into()))?;
 
     for passage in passages {
         let encoding = st

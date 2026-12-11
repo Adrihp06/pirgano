@@ -36,8 +36,8 @@ fn dcg10(urls: &[String], grades: &HashMap<String, u8>) -> f64 {
 
 #[test]
 fn general_ranking_does_not_regress() {
-    let fixture: Fixture =
-        serde_json::from_str(include_str!("fixtures/ranking/general.json")).expect("fixture parses");
+    let fixture: Fixture = serde_json::from_str(include_str!("fixtures/ranking/general.json"))
+        .expect("fixture parses");
     let cfg = SearchConfig::default();
     let mut total = 0.0;
     let mut worst: Vec<(f64, String)> = Vec::new();
@@ -50,7 +50,11 @@ fn general_ranking_does_not_regress() {
     }
     let mean = total / fixture.cases.len() as f64;
     worst.sort_by(|a, b| a.0.total_cmp(&b.0));
-    eprintln!("general ranking DCG@10 = {mean:.3} over {} cases; lowest: {:?}", fixture.cases.len(), &worst[..3]);
+    eprintln!(
+        "general ranking DCG@10 = {mean:.3} over {} cases; lowest: {:?}",
+        fixture.cases.len(),
+        &worst[..3]
+    );
     assert!(
         mean >= FLOOR,
         "general ranking DCG@10 dropped to {mean:.3} (floor {FLOOR}); lowest: {:?}",

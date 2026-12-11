@@ -26,8 +26,23 @@ const PATH_SET: &AsciiSet = &CONTROLS
     .add(b'}');
 
 const COUNTRY_SUFFIXES: &[&str] = &[
-    "españa", "espana", "spain", "italia", "italy", "france", "francia", "germany", "alemania",
-    "portugal", "japan", "japón", "japon", "uk", "united kingdom", "usa", "united states",
+    "españa",
+    "espana",
+    "spain",
+    "italia",
+    "italy",
+    "france",
+    "francia",
+    "germany",
+    "alemania",
+    "portugal",
+    "japan",
+    "japón",
+    "japon",
+    "uk",
+    "united kingdom",
+    "usa",
+    "united states",
 ];
 
 /// OpenStreetMap POI provider powered by **Photon** (Komoot's open-source fuzzy OSM search, ~150ms,
@@ -257,12 +272,12 @@ impl SearchProvider for OsmNominatimProvider {
                     let bbox = bbox.clone();
                     async move {
                         let tags = if idx < 3 {
-                            let in_box = near.zip(feature_lat_lon(&feat)).is_some_and(
-                                |(n, (lat, lon))| {
-                                    (lat - n.lat).abs() <= BBOX_HALF_DEG
-                                        && (lon - n.lon).abs() <= BBOX_HALF_DEG
-                                },
-                            );
+                            let in_box =
+                                near.zip(feature_lat_lon(&feat))
+                                    .is_some_and(|(n, (lat, lon))| {
+                                        (lat - n.lat).abs() <= BBOX_HALF_DEG
+                                            && (lon - n.lon).abs() <= BBOX_HALF_DEG
+                                    });
                             let boxed = match (in_box, element_key(&feat.properties)) {
                                 (true, Some(key)) => bbox.await.tags.get(&key).cloned(),
                                 _ => None,
@@ -283,7 +298,11 @@ impl SearchProvider for OsmNominatimProvider {
                 .buffered(3)
                 .collect()
                 .await;
-            hydrated.into_iter().flatten().take(limit + 2).collect::<Vec<RawHit>>()
+            hydrated
+                .into_iter()
+                .flatten()
+                .take(limit + 2)
+                .collect::<Vec<RawHit>>()
         };
         let (mut hits, bbox_out) = tokio::join!(photon, bbox.clone());
         let bbox_hits = bbox_out.hits.clone();
@@ -330,10 +349,8 @@ impl OsmNominatimProvider {
         near: Option<GeoNear>,
     ) -> Result<Vec<PhotonFeature>> {
         let fut = async {
-            let mut params: Vec<(&str, String)> = vec![
-                ("q", query.to_string()),
-                ("limit", limit.to_string()),
-            ];
+            let mut params: Vec<(&str, String)> =
+                vec![("q", query.to_string()), ("limit", limit.to_string())];
             if let Some(n) = near {
                 params.push(("lat", format!("{:.6}", n.lat)));
                 params.push(("lon", format!("{:.6}", n.lon)));
@@ -842,9 +859,31 @@ fn tokenize_folded(s: &str) -> Vec<String> {
         .filter(|w| {
             !matches!(
                 *w,
-                "del" | "las" | "los" | "una" | "uno" | "con" | "por" | "para" | "the" | "and"
-                    | "for" | "della" | "delle" | "degli" | "dei" | "nel" | "nella" | "tutte"
-                    | "des" | "les" | "aux" | "und" | "der" | "die" | "das"
+                "del"
+                    | "las"
+                    | "los"
+                    | "una"
+                    | "uno"
+                    | "con"
+                    | "por"
+                    | "para"
+                    | "the"
+                    | "and"
+                    | "for"
+                    | "della"
+                    | "delle"
+                    | "degli"
+                    | "dei"
+                    | "nel"
+                    | "nella"
+                    | "tutte"
+                    | "des"
+                    | "les"
+                    | "aux"
+                    | "und"
+                    | "der"
+                    | "die"
+                    | "das"
             )
         })
         .map(String::from)
@@ -943,10 +982,20 @@ fn filter_and_rank_photon(
         if osm_val == "fire_station" && !q_lc.contains("bombero") && !q_lc.contains("fire") {
             continue;
         }
-        if matches!(osm_val, "hotel" | "hostel" | "motel" | "guest_house" | "apartment")
-            && !["hotel", "hostal", "hostel", "inn", "resort", "alojamiento", "apartamento"]
-                .iter()
-                .any(|w| q_lc.contains(w))
+        if matches!(
+            osm_val,
+            "hotel" | "hostel" | "motel" | "guest_house" | "apartment"
+        ) && ![
+            "hotel",
+            "hostal",
+            "hostel",
+            "inn",
+            "resort",
+            "alojamiento",
+            "apartamento",
+        ]
+        .iter()
+        .any(|w| q_lc.contains(w))
         {
             continue;
         }
@@ -1040,12 +1089,62 @@ fn parse_osm_bbox_elements(
     }
 
     const GENERIC_BBOX_WORDS: &[&str] = &[
-        "casa", "palacio", "palazzo", "calle", "via", "plaza", "piazza", "parque", "parco",
-        "park", "church", "iglesia", "chiesa", "esglesia", "igreja", "parrocchia", "parroquia",
-        "cafe", "caffe", "coffee", "bar", "pub", "hotel", "hostal", "hostel", "praia", "playa",
-        "beach", "mount", "pico", "torre", "rocca", "santa", "san", "santo", "saint", "the",
-        "del", "las", "los", "una", "della", "espana", "spain", "italia", "italy", "portugal",
-        "scotland", "united", "kingdom", "japan", "japon", "roastery", "old", "town", "memorial",
+        "casa",
+        "palacio",
+        "palazzo",
+        "calle",
+        "via",
+        "plaza",
+        "piazza",
+        "parque",
+        "parco",
+        "park",
+        "church",
+        "iglesia",
+        "chiesa",
+        "esglesia",
+        "igreja",
+        "parrocchia",
+        "parroquia",
+        "cafe",
+        "caffe",
+        "coffee",
+        "bar",
+        "pub",
+        "hotel",
+        "hostal",
+        "hostel",
+        "praia",
+        "playa",
+        "beach",
+        "mount",
+        "pico",
+        "torre",
+        "rocca",
+        "santa",
+        "san",
+        "santo",
+        "saint",
+        "the",
+        "del",
+        "las",
+        "los",
+        "una",
+        "della",
+        "espana",
+        "spain",
+        "italia",
+        "italy",
+        "portugal",
+        "scotland",
+        "united",
+        "kingdom",
+        "japan",
+        "japon",
+        "roastery",
+        "old",
+        "town",
+        "memorial",
     ];
 
     let q_low = query.to_lowercase();
@@ -1061,7 +1160,9 @@ fn parse_osm_bbox_elements(
             ordered_tokens.push(tok.to_string());
         }
     }
-    let last_tok = (ordered_tokens.len() >= 2).then(|| ordered_tokens.last().cloned()).flatten();
+    let last_tok = (ordered_tokens.len() >= 2)
+        .then(|| ordered_tokens.last().cloned())
+        .flatten();
     let mut dist_tokens: Vec<String> = ordered_tokens
         .iter()
         .filter(|t| {
@@ -1082,9 +1183,18 @@ fn parse_osm_bbox_elements(
         return Vec::new();
     }
 
-    let wants_lodging = ["hotel", "hostel", "hostal", "albergue", "ryokan", "b&b", "apartamento", "inn"]
-        .iter()
-        .any(|w| q_low.contains(w));
+    let wants_lodging = [
+        "hotel",
+        "hostel",
+        "hostal",
+        "albergue",
+        "ryokan",
+        "b&b",
+        "apartamento",
+        "inn",
+    ]
+    .iter()
+    .any(|w| q_low.contains(w));
 
     let mut scored: Vec<(i32, Vec<RawHit>)> = Vec::new();
     for el in elements {
@@ -1168,7 +1278,11 @@ fn parse_osm_bbox_elements(
         if let Some(oh) = el.tags.get("opening_hours") {
             details.push(format!("Hours: {oh}"));
         }
-        if let Some(ph) = el.tags.get("phone").or_else(|| el.tags.get("contact:phone")) {
+        if let Some(ph) = el
+            .tags
+            .get("phone")
+            .or_else(|| el.tags.get("contact:phone"))
+        {
             details.push(format!("Phone: {ph}"));
         }
         if let Some(w) = &official_web {
@@ -1205,8 +1319,16 @@ fn parse_osm_bbox_elements(
 
         let richness = (matched as i32) * 10
             + if official_web.is_some() { 8 } else { 0 }
-            + if el.tags.contains_key("opening_hours") { 8 } else { 0 }
-            + if el.tags.contains_key("wikidata") || el.tags.contains_key("wikipedia") { 4 } else { 0 };
+            + if el.tags.contains_key("opening_hours") {
+                8
+            } else {
+                0
+            }
+            + if el.tags.contains_key("wikidata") || el.tags.contains_key("wikipedia") {
+                4
+            } else {
+                0
+            };
         scored.push((richness, group));
     }
 

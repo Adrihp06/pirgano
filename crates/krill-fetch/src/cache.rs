@@ -148,9 +148,7 @@ impl CacheStore {
             last_modified: last_modified.clone(),
             expires_at,
         };
-        self.page_l1
-            .insert(canonical_url.to_string(), entry)
-            .await;
+        self.page_l1.insert(canonical_url.to_string(), entry).await;
 
         let Ok(json) = serde_json::to_string(page) else {
             return;

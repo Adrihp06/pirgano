@@ -101,7 +101,11 @@ fn snippet(s: &str) -> String {
 
 #[tool_router]
 impl KrillMcpLite {
-    pub fn new(engine: ResearchEngine, cfg: Arc<KrillConfig>, config_path: Option<PathBuf>) -> Self {
+    pub fn new(
+        engine: ResearchEngine,
+        cfg: Arc<KrillConfig>,
+        config_path: Option<PathBuf>,
+    ) -> Self {
         Self {
             engine,
             cfg,
@@ -142,8 +146,11 @@ impl KrillMcpLite {
                             phone: p.phone,
                             address: p.address,
                         };
-                        (f.website.is_some() || f.opening_hours.is_some() || f.phone.is_some() || f.address.is_some())
-                            .then_some(f)
+                        (f.website.is_some()
+                            || f.opening_hours.is_some()
+                            || f.phone.is_some()
+                            || f.address.is_some())
+                        .then_some(f)
                     }),
                 })
                 .collect(),
@@ -152,7 +159,10 @@ impl KrillMcpLite {
         to_text(&SearchOut { results })
     }
 
-    #[tool(name = "web_fetch", description = "Read a web page (HTML, PDF, Wikipedia...) as clean Markdown.")]
+    #[tool(
+        name = "web_fetch",
+        description = "Read a web page (HTML, PDF, Wikipedia...) as clean Markdown."
+    )]
     async fn web_fetch(&self, Parameters(a): Parameters<FetchArgs>) -> String {
         let mut req = serde_json::json!({
             "urls": [a.url.clone()],
@@ -174,9 +184,16 @@ impl KrillMcpLite {
             Some(p) => FetchOut {
                 url: p.final_url,
                 title: p.title,
-                content: format!("could not read the page ({:?}, HTTP {:?})", p.status, p.http_status),
+                content: format!(
+                    "could not read the page ({:?}, HTTP {:?})",
+                    p.status, p.http_status
+                ),
             },
-            None => FetchOut { url: a.url, title: None, content: "could not read the page".into() },
+            None => FetchOut {
+                url: a.url,
+                title: None,
+                content: "could not read the page".into(),
+            },
         })
     }
 
@@ -193,7 +210,11 @@ impl KrillMcpLite {
             .into_iter()
             .map(|p| p.name)
             .collect();
-        to_text(&config_cmd::status(&self.cfg, self.config_path.as_deref(), &registered))
+        to_text(&config_cmd::status(
+            &self.cfg,
+            self.config_path.as_deref(),
+            &registered,
+        ))
     }
 }
 

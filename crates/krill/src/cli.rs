@@ -54,7 +54,10 @@ pub fn parse_orientation(s: &str) -> Option<ImageOrientation> {
 pub async fn run_search_cli(engine: &ResearchEngine, req: SearchRequest, json: bool) {
     let resp = engine.search_with_fetch(&req).await;
     if json {
-        println!("{}", serde_json::to_string_pretty(&resp).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&resp).unwrap_or_default()
+        );
         return;
     }
 
@@ -114,7 +117,10 @@ pub async fn run_search_cli(engine: &ResearchEngine, req: SearchRequest, json: b
 pub async fn run_fetch_cli(engine: &ResearchEngine, req: FetchRequest, json: bool) {
     let resp = engine.fetch(&req).await;
     if json {
-        println!("{}", serde_json::to_string_pretty(&resp).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&resp).unwrap_or_default()
+        );
         return;
     }
 
@@ -146,7 +152,10 @@ pub async fn run_fetch_cli(engine: &ResearchEngine, req: FetchRequest, json: boo
 pub async fn run_research_cli(engine: &ResearchEngine, req: ResearchRequest, json: bool) {
     let resp = engine.research(&req).await;
     if json {
-        println!("{}", serde_json::to_string_pretty(&resp).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&resp).unwrap_or_default()
+        );
         return;
     }
 
@@ -179,7 +188,10 @@ pub async fn run_research_cli(engine: &ResearchEngine, req: ResearchRequest, jso
 pub async fn run_map_cli(engine: &ResearchEngine, req: MapRequest, json: bool) {
     let resp = engine.fetcher().map_domain(&req).await;
     if json {
-        println!("{}", serde_json::to_string_pretty(&resp).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&resp).unwrap_or_default()
+        );
         return;
     }
 
@@ -208,7 +220,10 @@ pub async fn run_map_cli(engine: &ResearchEngine, req: MapRequest, json: bool) {
 pub async fn run_images_cli(engine: &ResearchEngine, req: ImageSearchRequest, json: bool) {
     let resp = engine.search_images(&req).await;
     if json {
-        println!("{}", serde_json::to_string_pretty(&resp).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&resp).unwrap_or_default()
+        );
         return;
     }
 
@@ -241,7 +256,10 @@ pub async fn run_images_cli(engine: &ResearchEngine, req: ImageSearchRequest, js
 pub fn run_capabilities_cli(engine: &ResearchEngine, json: bool) {
     let caps = engine.search_engine().capabilities();
     if json {
-        println!("{}", serde_json::to_string_pretty(&caps).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&caps).unwrap_or_default()
+        );
         return;
     }
 
@@ -266,16 +284,24 @@ pub async fn run_engines_test(
     category: SearchCategory,
     json: bool,
 ) -> anyhow::Result<()> {
-    use krill_providers::providers::web_engines::{ALL_ENGINES_NAMES, probe_engine, probe_rotation};
+    use krill_providers::providers::web_engines::{
+        ALL_ENGINES_NAMES, probe_engine, probe_rotation,
+    };
 
     let lang = lang
         .map(str::to_string)
         .unwrap_or_else(|| krill_core::tokens::detect_language(query));
     if engine.eq_ignore_ascii_case("rotate") {
-        let (pool, steps) =
-            probe_rotation(cfg, query, &lang, category, 6, std::time::Duration::from_secs(2))
-                .await
-                .map_err(anyhow::Error::msg)?;
+        let (pool, steps) = probe_rotation(
+            cfg,
+            query,
+            &lang,
+            category,
+            6,
+            std::time::Duration::from_secs(2),
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
         if json {
             let rows: Vec<_> = steps
                 .iter()
@@ -352,9 +378,15 @@ pub async fn run_engines_test(
     }
 
     println!("query={query:?} lang={lang}");
-    println!("{:<11} {:>6} {:>5} {:>9}  result", "engine", "status", "hits", "ms");
+    println!(
+        "{:<11} {:>6} {:>5} {:>9}  result",
+        "engine", "status", "hits", "ms"
+    );
     for r in &reports {
-        let status = r.status.map(|s| s.to_string()).unwrap_or_else(|| "-".into());
+        let status = r
+            .status
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "-".into());
         let outcome = r.error.clone().unwrap_or_else(|| "ok".into());
         println!(
             "{:<11} {:>6} {:>5} {:>9}  {}",

@@ -292,9 +292,15 @@ mod tests {
 
     #[test]
     fn simhash_detects_near_duplicates() {
-        let a = simhash64("Rust is a fast memory safe systems programming language built for performance and concurrency.");
-        let b = simhash64("Rust is a fast memory safe systems programming language built for high performance and concurrency.");
-        let c = simhash64("Traditional Mediterranean recipes use olive oil, tomatoes, basil, and fresh garlic.");
+        let a = simhash64(
+            "Rust is a fast memory safe systems programming language built for performance and concurrency.",
+        );
+        let b = simhash64(
+            "Rust is a fast memory safe systems programming language built for high performance and concurrency.",
+        );
+        let c = simhash64(
+            "Traditional Mediterranean recipes use olive oil, tomatoes, basil, and fresh garlic.",
+        );
         assert!(simhash_similarity(a, b) > 0.85);
         assert!(simhash_similarity(a, c) < 0.70);
     }

@@ -34,7 +34,9 @@ impl HttpPluginProvider {
     }
 
     fn matches_category(&self, cat: SearchCategory) -> bool {
-        if self.cfg.categories.is_empty() || matches!(cat, SearchCategory::All | SearchCategory::Auto) {
+        if self.cfg.categories.is_empty()
+            || matches!(cat, SearchCategory::All | SearchCategory::Auto)
+        {
             return true;
         }
         let cat_s = match cat {
@@ -103,7 +105,13 @@ impl SearchProvider for HttpPluginProvider {
 
         let fut = async {
             let mut req_builder = self.client.post(endpoint).json(&payload);
-            if let Some(key) = self.cfg.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            if let Some(key) = self
+                .cfg
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+            {
                 if let Some(hdr) = self
                     .cfg
                     .auth_header
@@ -116,13 +124,10 @@ impl SearchProvider for HttpPluginProvider {
                     req_builder = req_builder.bearer_auth(key);
                 }
             }
-            let resp = req_builder
-                .send()
-                .await
-                .map_err(|e| KrillError::Provider {
-                    provider: self.static_name.into(),
-                    message: e.to_string(),
-                })?;
+            let resp = req_builder.send().await.map_err(|e| KrillError::Provider {
+                provider: self.static_name.into(),
+                message: e.to_string(),
+            })?;
 
             if !resp.status().is_success() {
                 return Err(KrillError::Provider {

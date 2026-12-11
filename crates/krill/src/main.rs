@@ -331,7 +331,13 @@ async fn main() -> Result<()> {
     let is_stdio_mcp = matches!(&args.command, Command::Mcp { http: None, .. });
     init_tracing(args.log_json, is_stdio_mcp || true);
 
-    if let Command::Install { agent, detected, print, dir } = &args.command {
+    if let Command::Install {
+        agent,
+        detected,
+        print,
+        dir,
+    } = &args.command
+    {
         return match (agent.as_deref(), detected) {
             (_, true) => install::install_detected(*print),
             (Some("skill"), _) if *print => {
@@ -346,8 +352,17 @@ async fn main() -> Result<()> {
             }
         };
     }
-    if let Command::Setup { ourrs_key, bluesky, non_interactive } = args.command {
-        return setup::run(setup::SetupArgs { ourrs_key, bluesky, non_interactive });
+    if let Command::Setup {
+        ourrs_key,
+        bluesky,
+        non_interactive,
+    } = args.command
+    {
+        return setup::run(setup::SetupArgs {
+            ourrs_key,
+            bluesky,
+            non_interactive,
+        });
     }
     let cfg = Arc::new(KrillConfig::load(args.config.as_deref())?);
     let engine = build_engine(cfg.clone())?;
@@ -545,22 +560,32 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        Command::Mcp { http: Some(bind), .. } => {
+        Command::Mcp {
+            http: Some(bind), ..
+        } => {
             http::serve_http(engine, &bind, cfg.server.enable_metrics).await?;
         }
-        Command::Mcp { http: None, full: true } => {
+        Command::Mcp {
+            http: None,
+            full: true,
+        } => {
             let service = mcp::KrillMcp::new(engine)
                 .serve(rmcp::transport::stdio())
                 .await?;
             service.waiting().await?;
         }
-        Command::Mcp { http: None, full: false } => {
+        Command::Mcp {
+            http: None,
+            full: false,
+        } => {
             let service = mcp_lite::KrillMcpLite::new(engine, cfg.clone(), args.config.clone())
                 .serve(rmcp::transport::stdio())
                 .await?;
             service.waiting().await?;
         }
-        Command::Setup { .. } | Command::Install { .. } => unreachable!("handled before loading the engine"),
+        Command::Setup { .. } | Command::Install { .. } => {
+            unreachable!("handled before loading the engine")
+        }
         Command::Config { action, json } => match action {
             None => {
                 let registered: Vec<String> = engine

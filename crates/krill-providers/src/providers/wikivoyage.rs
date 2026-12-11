@@ -78,7 +78,9 @@ impl SearchProvider for WikivoyageProvider {
             }
             let focused = extract_focused_terms(&q.query, 3).join(" ");
             if !focused.is_empty()
-                && !search_variants.iter().any(|v| v.eq_ignore_ascii_case(&focused))
+                && !search_variants
+                    .iter()
+                    .any(|v| v.eq_ignore_ascii_case(&focused))
             {
                 search_variants.push(focused);
             }

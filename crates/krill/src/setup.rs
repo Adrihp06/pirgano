@@ -29,7 +29,9 @@ pub fn write_secret(dir: &Path, file: &str, value: &str) -> Result<PathBuf> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut f = opts.open(&path).with_context(|| format!("writing {}", path.display()))?;
+    let mut f = opts
+        .open(&path)
+        .with_context(|| format!("writing {}", path.display()))?;
     f.write_all(value.trim().as_bytes())?;
     f.write_all(b"\n")?;
     #[cfg(unix)]
@@ -56,9 +58,15 @@ pub fn run(args: SetupArgs) -> Result<()> {
     let ourrs = match args.ourrs_key {
         Some(k) => Some(k),
         None if interactive => {
-            println!("OURRS (European Open Web Index) is Krill's main web source. The key is free:");
+            println!(
+                "OURRS (European Open Web Index) is Krill's main web source. The key is free:"
+            );
             println!("  sign up at https://ourrs.eu and copy your API key.");
-            let current = if has("ourrs.key") { " (Enter keeps the current one)" } else { " (Enter skips)" };
+            let current = if has("ourrs.key") {
+                " (Enter keeps the current one)"
+            } else {
+                " (Enter skips)"
+            };
             Some(ask(&format!("OURRS API key{current}: "))?).filter(|k| !k.is_empty())
         }
         None => None,
@@ -72,7 +80,9 @@ pub fn run(args: SetupArgs) -> Result<()> {
         Some(v) => Some(v),
         None if interactive => {
             println!();
-            println!("Optional: Bluesky adds news and the articles people link. Free app password:");
+            println!(
+                "Optional: Bluesky adds news and the articles people link. Free app password:"
+            );
             println!("  https://bsky.app/settings/app-passwords");
             let handle = ask("Bluesky handle, e.g. you.bsky.social (Enter skips): ")?;
             if handle.is_empty() {
@@ -93,10 +103,14 @@ pub fn run(args: SetupArgs) -> Result<()> {
     }
 
     if !interactive && !has("ourrs.key") {
-        println!("No OURRS key yet: run `krill setup` in a terminal, or `krill setup --ourrs-key KEY`.");
+        println!(
+            "No OURRS key yet: run `krill setup` in a terminal, or `krill setup --ourrs-key KEY`."
+        );
     }
     println!();
-    println!("Check what is on with `krill config`; connect an agent with `krill install <agent>`.");
+    println!(
+        "Check what is on with `krill config`; connect an agent with `krill install <agent>`."
+    );
     Ok(())
 }
 
@@ -112,7 +126,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         std::fs::remove_dir_all(&dir).ok();
     }

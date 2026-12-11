@@ -6,20 +6,134 @@ use std::collections::HashSet;
 
 const FILLER_WORDS: &[&str] = &[
     // Spanish conversational / travel / question fillers
-    "que", "qué", "cual", "cuál", "cuales", "cuáles", "como", "cómo", "donde", "dónde", "cuando",
-    "cuándo", "quien", "quién", "por", "para", "con", "sin", "sobre", "entre", "desde", "hasta",
-    "ver", "hacer", "visitar", "mejor", "mejores", "buenos", "buenas", "dia", "día", "dias",
-    "días", "hora", "horas", "semana", "mes", "ano", "año", "guia", "guía", "ruta", "plan",
-    "ultimas", "últimas", "ultimos", "últimos", "recientes", "reciente", "actual", "actuales",
-    "avances", "noticias", "noticia", "hoy", "tecnicas", "técnicas", "historia", "del", "los",
-    "las", "una", "uno", "unos", "unas", "este", "esta", "estos", "estas", "todo", "toda",
+    "que",
+    "qué",
+    "cual",
+    "cuál",
+    "cuales",
+    "cuáles",
+    "como",
+    "cómo",
+    "donde",
+    "dónde",
+    "cuando",
+    "cuándo",
+    "quien",
+    "quién",
+    "por",
+    "para",
+    "con",
+    "sin",
+    "sobre",
+    "entre",
+    "desde",
+    "hasta",
+    "ver",
+    "hacer",
+    "visitar",
+    "mejor",
+    "mejores",
+    "buenos",
+    "buenas",
+    "dia",
+    "día",
+    "dias",
+    "días",
+    "hora",
+    "horas",
+    "semana",
+    "mes",
+    "ano",
+    "año",
+    "guia",
+    "guía",
+    "ruta",
+    "plan",
+    "ultimas",
+    "últimas",
+    "ultimos",
+    "últimos",
+    "recientes",
+    "reciente",
+    "actual",
+    "actuales",
+    "avances",
+    "noticias",
+    "noticia",
+    "hoy",
+    "tecnicas",
+    "técnicas",
+    "historia",
+    "del",
+    "los",
+    "las",
+    "una",
+    "uno",
+    "unos",
+    "unas",
+    "este",
+    "esta",
+    "estos",
+    "estas",
+    "todo",
+    "toda",
     // English conversational / travel / question fillers
-    "what", "which", "where", "when", "who", "how", "does", "do", "did", "can", "could", "should",
-    "best", "top", "good", "great", "guide", "day", "days", "trip", "from", "near", "around",
-    "things", "visit", "see", "latest", "recent", "new", "news", "world", "today", "current",
-    "breakthrough", "breakthroughs", "work", "works", "working", "explain", "about", "into",
-    "with", "without", "for", "and", "the", "that", "this", "these", "those", "your", "our",
-    "mechanism", "overview", "introduction", "intro",
+    "what",
+    "which",
+    "where",
+    "when",
+    "who",
+    "how",
+    "does",
+    "do",
+    "did",
+    "can",
+    "could",
+    "should",
+    "best",
+    "top",
+    "good",
+    "great",
+    "guide",
+    "day",
+    "days",
+    "trip",
+    "from",
+    "near",
+    "around",
+    "things",
+    "visit",
+    "see",
+    "latest",
+    "recent",
+    "new",
+    "news",
+    "world",
+    "today",
+    "current",
+    "breakthrough",
+    "breakthroughs",
+    "work",
+    "works",
+    "working",
+    "explain",
+    "about",
+    "into",
+    "with",
+    "without",
+    "for",
+    "and",
+    "the",
+    "that",
+    "this",
+    "these",
+    "those",
+    "your",
+    "our",
+    "mechanism",
+    "overview",
+    "introduction",
+    "intro",
 ];
 
 #[derive(Debug, Clone)]
@@ -36,10 +150,39 @@ struct RankedTerm {
 /// - Dot-separated redundant town prefixes: `Sant Esteve de Palautordera. Circ Cric.` -> keeps clean words.
 pub fn normalize_place_abbreviations(query: &str) -> String {
     const FEM_SAINTS: &[&str] = &[
-        "maria", "lucia", "chiara", "teresa", "rita", "anna", "ana", "caterina", "catalina",
-        "sofia", "barbara", "elena", "agnese", "ines", "inés", "clara", "rosa", "marta",
-        "margarita", "margherita", "cecilia", "eulalia", "cristina", "isabel", "elisabetta",
-        "madalena", "maddalena", "justa", "rufina", "croce", "cruz", "fe", "fede",
+        "maria",
+        "lucia",
+        "chiara",
+        "teresa",
+        "rita",
+        "anna",
+        "ana",
+        "caterina",
+        "catalina",
+        "sofia",
+        "barbara",
+        "elena",
+        "agnese",
+        "ines",
+        "inés",
+        "clara",
+        "rosa",
+        "marta",
+        "margarita",
+        "margherita",
+        "cecilia",
+        "eulalia",
+        "cristina",
+        "isabel",
+        "elisabetta",
+        "madalena",
+        "maddalena",
+        "justa",
+        "rufina",
+        "croce",
+        "cruz",
+        "fe",
+        "fede",
     ];
     let mut out = Vec::new();
     for raw in query.split_whitespace() {
@@ -176,7 +319,8 @@ pub fn localize_place_query_for_lang(query: &str, target_lang: &str) -> String {
             let repl = match target_lang {
                 "fr" => match lc.as_str() {
                     "castle" | "castillo" | "castello" | "castelo" | "castell" => Some("Château"),
-                    "church" | "iglesia" | "chiesa" | "igreja" | "església" | "esglesia" | "kirche" => Some("Église"),
+                    "church" | "iglesia" | "chiesa" | "igreja" | "església" | "esglesia"
+                    | "kirche" => Some("Église"),
                     "cathedral" | "catedral" | "cattedrale" => Some("Cathédrale"),
                     "abbey" | "abadía" | "abadia" | "abbazia" => Some("Abbaye"),
                     "chapel" | "capilla" | "capella" | "cappella" | "capela" => Some("Chapelle"),
@@ -185,7 +329,9 @@ pub fn localize_place_query_for_lang(query: &str, target_lang: &str) -> String {
                     "square" | "plaza" | "piazza" | "praça" | "plaça" | "platz" => Some("Place"),
                     "museum" | "museo" | "museu" => Some("Musée"),
                     "palace" | "palacio" | "palazzo" | "palácio" | "palau" => Some("Palais"),
-                    "garden" | "jardín" | "jardin" | "jardim" | "giardino" | "garten" => Some("Jardin"),
+                    "garden" | "jardín" | "jardin" | "jardim" | "giardino" | "garten" => {
+                        Some("Jardin")
+                    }
                     "tower" | "torre" | "turm" => Some("Tour"),
                     "fountain" | "fuente" | "fontana" | "fonte" => Some("Fontaine"),
                     "street" | "calle" | "via" | "rua" | "carrer" => Some("Rue"),
@@ -255,7 +401,9 @@ pub fn localize_place_query_for_lang(query: &str, target_lang: &str) -> String {
                     _ => None,
                 },
                 "es" => match lc.as_str() {
-                    "esglesia" | "església" | "igrexa" | "igreja" | "church" | "église" => Some("Iglesia"),
+                    "esglesia" | "església" | "igrexa" | "igreja" | "church" | "église" => {
+                        Some("Iglesia")
+                    }
                     "praia" | "platja" | "beach" | "plage" => Some("Playa"),
                     "castle" | "château" | "castello" | "castell" => Some("Castillo"),
                     "bridge" | "pont" | "ponte" => Some("Puente"),
@@ -269,7 +417,8 @@ pub fn localize_place_query_for_lang(query: &str, target_lang: &str) -> String {
                 },
                 _ => None,
             };
-            repl.map(ToString::to_string).unwrap_or_else(|| w.to_string())
+            repl.map(ToString::to_string)
+                .unwrap_or_else(|| w.to_string())
         })
         .collect();
     mapped.join(" ")
@@ -280,7 +429,8 @@ pub fn clean_query(query: &str) -> String {
     let norm = normalize_catalogue_place_query(query);
     let mut out = Vec::new();
     for raw in norm.split_whitespace() {
-        let tok = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_' && c != '.');
+        let tok =
+            raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_' && c != '.');
         if tok.len() < 2 {
             continue;
         }
@@ -318,9 +468,11 @@ pub fn extract_focused_terms(query: &str, max_terms: usize) -> Vec<String> {
             continue;
         }
 
-        let is_all_caps = tok.len() >= 2 && tok.chars().all(|c| !c.is_alphabetic() || c.is_uppercase());
+        let is_all_caps =
+            tok.len() >= 2 && tok.chars().all(|c| !c.is_alphabetic() || c.is_uppercase());
         let has_upper_mid = !is_all_caps && tok.chars().skip(1).any(|c| c.is_uppercase());
-        let is_capitalized = pos > 0 && !is_all_caps && tok.chars().next().is_some_and(|c| c.is_uppercase());
+        let is_capitalized =
+            pos > 0 && !is_all_caps && tok.chars().next().is_some_and(|c| c.is_uppercase());
         let has_digit_and_alpha =
             tok.chars().any(|c| c.is_ascii_digit()) && tok.chars().any(|c| c.is_alphabetic());
 
@@ -385,8 +537,25 @@ pub fn extract_proper_nouns(query: &str) -> Vec<String> {
 fn is_common_short(s: &str) -> bool {
     matches!(
         s,
-        "para" | "como" | "pero" | "solo" | "mas" | "más" | "muy" | "bien" | "todo" | "from"
-            | "that" | "this" | "with" | "have" | "been" | "will" | "into" | "more" | "some"
+        "para"
+            | "como"
+            | "pero"
+            | "solo"
+            | "mas"
+            | "más"
+            | "muy"
+            | "bien"
+            | "todo"
+            | "from"
+            | "that"
+            | "this"
+            | "with"
+            | "have"
+            | "been"
+            | "will"
+            | "into"
+            | "more"
+            | "some"
     )
 }
 
@@ -414,11 +583,14 @@ mod tests {
             "Saint Georges Square Glasgow"
         );
         assert_eq!(
-            normalize_catalogue_place_query("Jardim Antero de Figueiredo Aldoar, Foz do Douro e Nevogilde"),
+            normalize_catalogue_place_query(
+                "Jardim Antero de Figueiredo Aldoar, Foz do Douro e Nevogilde"
+            ),
             "Jardim Antero de Figueiredo Aldoar, Foz do Douro e Nevogilde"
         );
         assert_eq!(
-            extract_parent_monument_query("Portada Romànica Dins l'Església de Sant Hilari").as_deref(),
+            extract_parent_monument_query("Portada Romànica Dins l'Església de Sant Hilari")
+                .as_deref(),
             Some("Església de Sant Hilari")
         );
         assert_eq!(

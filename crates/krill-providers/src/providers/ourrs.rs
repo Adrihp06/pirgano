@@ -253,23 +253,79 @@ impl OurrsProvider {
 }
 
 const LODGING_QUERY_CUES: &[&str] = &[
-    "hotel", "hostal", "hostel", "alojamiento", "resort", "camping", "parador", "ryokan",
-    "b&b", "bed and breakfast", "motel", "inn", "guest house", "guesthouse", "pousada",
-    "albergo", "pension", "pensión", "apartamento", "apartment", "villa ",
+    "hotel",
+    "hostal",
+    "hostel",
+    "alojamiento",
+    "resort",
+    "camping",
+    "parador",
+    "ryokan",
+    "b&b",
+    "bed and breakfast",
+    "motel",
+    "inn",
+    "guest house",
+    "guesthouse",
+    "pousada",
+    "albergo",
+    "pension",
+    "pensión",
+    "apartamento",
+    "apartment",
+    "villa ",
 ];
 
 const LODGING_SPAM_DOMAINS: &[&str] = &[
-    "booking.com", "airbnb.", "kayak.", "hostelworld.", "expedia.", "hotels.com", "agoda.",
-    "trivago.", "vrbo.", "ubereats.", "babysits.", "toptata.", "dansommer.", "mediavacation",
-    "mediavacanze", "mediavacaciones", "bedroomvillas.", "sunnysteve.", "hotelmar.",
-    "hotelcosta.", "ohotel.", "quehoteles.", "secretplaces.", "sunotel.", "theweatheroutlook.",
-    "free2move.", "navitime.", "trip.com", "hoteles.com", "logitravel.", "destinia.",
+    "booking.com",
+    "airbnb.",
+    "kayak.",
+    "hostelworld.",
+    "expedia.",
+    "hotels.com",
+    "agoda.",
+    "trivago.",
+    "vrbo.",
+    "ubereats.",
+    "babysits.",
+    "toptata.",
+    "dansommer.",
+    "mediavacation",
+    "mediavacanze",
+    "mediavacaciones",
+    "bedroomvillas.",
+    "sunnysteve.",
+    "hotelmar.",
+    "hotelcosta.",
+    "ohotel.",
+    "quehoteles.",
+    "secretplaces.",
+    "sunotel.",
+    "theweatheroutlook.",
+    "free2move.",
+    "navitime.",
+    "trip.com",
+    "hoteles.com",
+    "logitravel.",
+    "destinia.",
 ];
 
 const LODGING_SPAM_TITLE_CUES: &[&str] = &[
-    "vacation rental", "alquiler vacaciones", "ferienhaus", "case vacanze", "3-bedroom",
-    "2-bedroom", "1-bedroom", "apartamento a ", "apartment near", "weather forecast",
-    "canguro en ", "babysitting", "adults friendly", "boutique hotel", "hostal ",
+    "vacation rental",
+    "alquiler vacaciones",
+    "ferienhaus",
+    "case vacanze",
+    "3-bedroom",
+    "2-bedroom",
+    "1-bedroom",
+    "apartamento a ",
+    "apartment near",
+    "weather forecast",
+    "canguro en ",
+    "babysitting",
+    "adults friendly",
+    "boutique hotel",
+    "hostal ",
 ];
 
 /// Filter OURRS web hits for `category == Places`:
@@ -307,11 +363,7 @@ fn filter_places_web_hits(raw_query: &str, has_near: bool, hits: Vec<RawHit>) ->
                 }
             }
             if let Some(ref loc) = locality_hint {
-                let has_verified_coords = h
-                    .place
-                    .as_ref()
-                    .and_then(|p| p.distance_km)
-                    .is_some();
+                let has_verified_coords = h.place.as_ref().and_then(|p| p.distance_km).is_some();
                 if !has_verified_coords {
                     let hay = fold_ascii_simple(&format!("{} {} {}", h.title, h.snippet, h.url));
                     if !hay.contains(loc.as_str()) {
@@ -467,10 +519,18 @@ fn format_ourrs_general_query(raw: &str) -> String {
         let digits = w.chars().all(|c| c.is_ascii_digit());
         let capital = w.chars().next().is_some_and(char::is_uppercase);
         if len >= 3 || digits || (len == 1 && capital) {
-            out.push(if capital && len >= 3 && !contains_cjk(w) { format!("+{w}") } else { w.to_string() });
+            out.push(if capital && len >= 3 && !contains_cjk(w) {
+                format!("+{w}")
+            } else {
+                w.to_string()
+            });
         }
     }
-    if out.is_empty() { raw.to_string() } else { out.join(" ") }
+    if out.is_empty() {
+        raw.to_string()
+    } else {
+        out.join(" ")
+    }
 }
 
 fn sanitize_reqwest_err(e: &reqwest::Error) -> String {
@@ -492,7 +552,11 @@ fn freshness_to_iso_date(f: Freshness) -> Option<String> {
         Freshness::Month => 32,
         Freshness::Any => return None,
     };
-    Some((Utc::now() - ChronoDuration::days(days)).format("%Y-%m-%d").to_string())
+    Some(
+        (Utc::now() - ChronoDuration::days(days))
+            .format("%Y-%m-%d")
+            .to_string(),
+    )
 }
 
 /// Extract trailing country name into ISO 3166-1 alpha-2 code for `/api/public/v1/places`.
@@ -501,7 +565,10 @@ fn extract_country_filter(raw: &str) -> (String, Option<&'static str>) {
     if words.len() < 2 {
         return (raw.trim().to_string(), None);
     }
-    let last = words.last().unwrap().trim_matches(|c: char| !c.is_alphanumeric());
+    let last = words
+        .last()
+        .unwrap()
+        .trim_matches(|c: char| !c.is_alphanumeric());
     let iso = match last.to_lowercase().as_str() {
         "españa" | "espana" | "spain" => Some("ES"),
         "italia" | "italy" => Some("IT"),
@@ -593,12 +660,14 @@ fn parse_ourrs_hits(body: &Value, near: Option<GeoNear>) -> Vec<RawHit> {
         // Enrich place entity hits with structured address/coords/hours/phone from OURRS `spatial`
         let mut meta = Vec::new();
         let mut address_opt: Option<String> = None;
-        if let Some(addr_obj) = obj
-            .get("spatial")
-            .and_then(|s| s.get("primary_address"))
-        {
+        if let Some(addr_obj) = obj.get("spatial").and_then(|s| s.get("primary_address")) {
             let mut addr_parts = Vec::new();
-            for k in ["street_address", "postal_code", "address_locality", "address_country"] {
+            for k in [
+                "street_address",
+                "postal_code",
+                "address_locality",
+                "address_country",
+            ] {
                 if let Some(v) = addr_obj.get(k).and_then(Value::as_str).map(str::trim) {
                     if !v.is_empty() {
                         addr_parts.push(v.to_string());
@@ -612,9 +681,11 @@ fn parse_ourrs_hits(body: &Value, near: Option<GeoNear>) -> Vec<RawHit> {
             }
         } else {
             let mut parts = Vec::new();
-            if let Some(addr) =
-                pick_str(obj, item, &["address", "street_address", "formatted_address"])
-            {
+            if let Some(addr) = pick_str(
+                obj,
+                item,
+                &["address", "street_address", "formatted_address"],
+            ) {
                 parts.push(addr);
             }
             if let Some(loc) =
@@ -622,9 +693,11 @@ fn parse_ourrs_hits(body: &Value, near: Option<GeoNear>) -> Vec<RawHit> {
             {
                 parts.push(loc);
             }
-            if let Some(cc) =
-                pick_str(obj, item, &["spatial_address_country", "country", "country_code"])
-            {
+            if let Some(cc) = pick_str(
+                obj,
+                item,
+                &["spatial_address_country", "country", "country_code"],
+            ) {
                 parts.push(cc);
             }
             if !parts.is_empty() {
@@ -642,8 +715,14 @@ fn parse_ourrs_hits(body: &Value, near: Option<GeoNear>) -> Vec<RawHit> {
             .and_then(|s| s.get("primary_location"))
             .or_else(|| obj.get("geo_position"))
         {
-            let lat = loc.get("latitude").or_else(|| loc.get("lat")).and_then(Value::as_f64);
-            let lon = loc.get("longitude").or_else(|| loc.get("lng")).and_then(Value::as_f64);
+            let lat = loc
+                .get("latitude")
+                .or_else(|| loc.get("lat"))
+                .and_then(Value::as_f64);
+            let lon = loc
+                .get("longitude")
+                .or_else(|| loc.get("lng"))
+                .and_then(Value::as_f64);
             if let (Some(la), Some(lo)) = (lat, lon) {
                 if let Some(n) = near {
                     let d = n.distance_km(la, lo);
@@ -686,7 +765,13 @@ fn parse_ourrs_hits(body: &Value, near: Option<GeoNear>) -> Vec<RawHit> {
         let published_at = pick_str(
             obj,
             item,
-            &["published_at", "published", "date_published", "date", "modified_at"],
+            &[
+                "published_at",
+                "published",
+                "date_published",
+                "date",
+                "modified_at",
+            ],
         )
         .and_then(|d| parse_date_loose(&d));
 
@@ -755,95 +840,266 @@ mod tests {
     fn general_queries_drop_function_words_and_require_capitalised_words() {
         // The rewrites replayed in the 2026-12-11 bench (80 general queries).
         let cases = [
-            ("best hiking trails in the Dolomites", "hiking trails +Dolomites"),
+            (
+                "best hiking trails in the Dolomites",
+                "hiking trails +Dolomites",
+            ),
             ("how does a heat pump work", "heat pump work"),
             ("history of the Ottoman empire", "history +Ottoman empire"),
-            ("elecciones generales españa 2027 encuestas", "elecciones generales españa 2027 encuestas"),
-            ("rust async runtime comparison tokio", "rust async runtime comparison tokio"),
-            ("mejores restaurantes de ramen en Tokio", "restaurantes ramen +Tokio"),
+            (
+                "elecciones generales españa 2027 encuestas",
+                "elecciones generales españa 2027 encuestas",
+            ),
+            (
+                "rust async runtime comparison tokio",
+                "rust async runtime comparison tokio",
+            ),
+            (
+                "mejores restaurantes de ramen en Tokio",
+                "restaurantes ramen +Tokio",
+            ),
             ("what causes northern lights", "causes northern lights"),
-            ("Lisbon public transport card", "+Lisbon public transport card"),
-            ("climate change effects on coral reefs", "climate change effects coral reefs"),
-            ("receta paella valenciana original", "receta paella valenciana original"),
+            (
+                "Lisbon public transport card",
+                "+Lisbon public transport card",
+            ),
+            (
+                "climate change effects on coral reefs",
+                "climate change effects coral reefs",
+            ),
+            (
+                "receta paella valenciana original",
+                "receta paella valenciana original",
+            ),
             ("Kyoto temples free entry", "+Kyoto temples free entry"),
             ("sourdough starter not rising", "sourdough starter rising"),
-            ("cómo funciona la hipoteca variable", "funciona hipoteca variable"),
-            ("best budget mechanical keyboard 2026", "budget mechanical keyboard 2026"),
-            ("symptoms of vitamin D deficiency", "symptoms vitamin D deficiency"),
-            ("Roman aqueduct of Segovia construction", "+Roman aqueduct +Segovia construction"),
-            ("how to renew spanish passport abroad", "renew spanish passport abroad"),
-            ("impressionism vs post-impressionism", "impressionism post-impressionism"),
-            ("electric car battery recycling", "electric car battery recycling"),
+            (
+                "cómo funciona la hipoteca variable",
+                "funciona hipoteca variable",
+            ),
+            (
+                "best budget mechanical keyboard 2026",
+                "budget mechanical keyboard 2026",
+            ),
+            (
+                "symptoms of vitamin D deficiency",
+                "symptoms vitamin D deficiency",
+            ),
+            (
+                "Roman aqueduct of Segovia construction",
+                "+Roman aqueduct +Segovia construction",
+            ),
+            (
+                "how to renew spanish passport abroad",
+                "renew spanish passport abroad",
+            ),
+            (
+                "impressionism vs post-impressionism",
+                "impressionism post-impressionism",
+            ),
+            (
+                "electric car battery recycling",
+                "electric car battery recycling",
+            ),
             ("qué ver en Oporto en dos días", "+Oporto días"),
-            ("how to get from Naples to the Amalfi coast", "get +Naples +Amalfi coast"),
-            ("Alhambra tickets sold out what to do", "+Alhambra tickets sold out"),
-            ("best time to visit Iceland for whales", "time visit +Iceland whales"),
-            ("Japan Rail Pass worth it 2026", "+Japan +Rail +Pass worth 2026"),
-            ("Camino de Santiago francés etapas", "+Camino +Santiago francés etapas"),
-            ("dónde comer en San Sebastián pintxos", "comer +San +Sebastián pintxos"),
+            (
+                "how to get from Naples to the Amalfi coast",
+                "get +Naples +Amalfi coast",
+            ),
+            (
+                "Alhambra tickets sold out what to do",
+                "+Alhambra tickets sold out",
+            ),
+            (
+                "best time to visit Iceland for whales",
+                "time visit +Iceland whales",
+            ),
+            (
+                "Japan Rail Pass worth it 2026",
+                "+Japan +Rail +Pass worth 2026",
+            ),
+            (
+                "Camino de Santiago francés etapas",
+                "+Camino +Santiago francés etapas",
+            ),
+            (
+                "dónde comer en San Sebastián pintxos",
+                "comer +San +Sebastián pintxos",
+            ),
             ("qué hacer en Lisboa con niños", "+Lisboa niños"),
-            ("Mont Saint-Michel tides schedule", "+Mont +Saint-Michel tides schedule"),
-            ("Sintra palaces which one to visit", "+Sintra palaces one visit"),
-            ("Cinque Terre hiking path closed", "+Cinque +Terre hiking path closed"),
-            ("horario Museo del Prado gratis", "horario +Museo +Prado gratis"),
-            ("Berlin Wall memorial history", "+Berlin +Wall memorial history"),
-            ("how do vaccines train the immune system", "vaccines train immune system"),
-            ("causes of the 2008 financial crisis", "causes 2008 financial crisis"),
+            (
+                "Mont Saint-Michel tides schedule",
+                "+Mont +Saint-Michel tides schedule",
+            ),
+            (
+                "Sintra palaces which one to visit",
+                "+Sintra palaces one visit",
+            ),
+            (
+                "Cinque Terre hiking path closed",
+                "+Cinque +Terre hiking path closed",
+            ),
+            (
+                "horario Museo del Prado gratis",
+                "horario +Museo +Prado gratis",
+            ),
+            (
+                "Berlin Wall memorial history",
+                "+Berlin +Wall memorial history",
+            ),
+            (
+                "how do vaccines train the immune system",
+                "vaccines train immune system",
+            ),
+            (
+                "causes of the 2008 financial crisis",
+                "causes 2008 financial crisis",
+            ),
             ("what is quantitative easing", "quantitative easing"),
             ("how does photosynthesis work", "photosynthesis work"),
             ("fall of the Berlin Wall 1989", "fall +Berlin +Wall 1989"),
             ("Battle of Lepanto 1571", "+Battle +Lepanto 1571"),
             ("who built Machu Picchu", "built +Machu +Picchu"),
-            ("síntomas de la gripe aviar en humanos", "síntomas gripe aviar humanos"),
+            (
+                "síntomas de la gripe aviar en humanos",
+                "síntomas gripe aviar humanos",
+            ),
             ("cómo se forma un huracán", "forma huracán"),
             ("historia de la Reconquista", "historia +Reconquista"),
             ("qué es la inflación subyacente", "inflación subyacente"),
             ("how to fix a leaking tap", "fix leaking tap"),
-            ("how to remove rust from cast iron pan", "remove rust cast iron pan"),
-            ("best way to learn Japanese kanji", "way learn +Japanese kanji"),
+            (
+                "how to remove rust from cast iron pan",
+                "remove rust cast iron pan",
+            ),
+            (
+                "best way to learn Japanese kanji",
+                "way learn +Japanese kanji",
+            ),
             ("postgres vacuum explained", "postgres vacuum explained"),
-            ("kubernetes pod crashloopbackoff fix", "kubernetes pod crashloopbackoff fix"),
-            ("python asyncio gather vs wait", "python asyncio gather wait"),
-            ("difference between TCP and UDP", "difference between +TCP +UDP"),
+            (
+                "kubernetes pod crashloopbackoff fix",
+                "kubernetes pod crashloopbackoff fix",
+            ),
+            (
+                "python asyncio gather vs wait",
+                "python asyncio gather wait",
+            ),
+            (
+                "difference between TCP and UDP",
+                "difference between +TCP +UDP",
+            ),
             ("how does git rebase work", "git rebase work"),
-            ("WebAssembly use cases outside the browser", "+WebAssembly use cases outside browser"),
-            ("SQLite WAL mode concurrency", "+SQLite +WAL mode concurrency"),
-            ("React server components explained", "+React server components explained"),
-            ("benefits of intermittent fasting evidence", "benefits intermittent fasting evidence"),
-            ("how much protein per day to build muscle", "much protein day build muscle"),
-            ("magnesium supplement sleep evidence", "magnesium supplement sleep evidence"),
+            (
+                "WebAssembly use cases outside the browser",
+                "+WebAssembly use cases outside browser",
+            ),
+            (
+                "SQLite WAL mode concurrency",
+                "+SQLite +WAL mode concurrency",
+            ),
+            (
+                "React server components explained",
+                "+React server components explained",
+            ),
+            (
+                "benefits of intermittent fasting evidence",
+                "benefits intermittent fasting evidence",
+            ),
+            (
+                "how much protein per day to build muscle",
+                "much protein day build muscle",
+            ),
+            (
+                "magnesium supplement sleep evidence",
+                "magnesium supplement sleep evidence",
+            ),
             ("plantar fasciitis stretches", "plantar fasciitis stretches"),
-            ("James Webb telescope discoveries", "+James +Webb telescope discoveries"),
+            (
+                "James Webb telescope discoveries",
+                "+James +Webb telescope discoveries",
+            ),
             ("how do black holes evaporate", "black holes evaporate"),
             ("CRISPR gene editing ethics", "+CRISPR gene editing ethics"),
-            ("microplastics in drinking water health", "microplastics drinking water health"),
-            ("Great Barrier Reef bleaching 2024", "+Great +Barrier +Reef bleaching 2024"),
+            (
+                "microplastics in drinking water health",
+                "microplastics drinking water health",
+            ),
+            (
+                "Great Barrier Reef bleaching 2024",
+                "+Great +Barrier +Reef bleaching 2024",
+            ),
             ("how to grow tomatoes on a balcony", "grow tomatoes balcony"),
-            ("olive oil harvest Spain prices", "olive oil harvest +Spain prices"),
-            ("best electric bike for commuting", "electric bike commuting"),
+            (
+                "olive oil harvest Spain prices",
+                "olive oil harvest +Spain prices",
+            ),
+            (
+                "best electric bike for commuting",
+                "electric bike commuting",
+            ),
             ("how to choose a road bike size", "choose road bike size"),
             ("tapas typiques espagnoles", "tapas typiques espagnoles"),
             ("que voir à Séville en deux jours", "+Séville deux jours"),
             ("histoire de la tour Eiffel", "histoire tour +Eiffel"),
-            ("Neuschwanstein Schloss Tickets", "+Neuschwanstein +Schloss +Tickets"),
+            (
+                "Neuschwanstein Schloss Tickets",
+                "+Neuschwanstein +Schloss +Tickets",
+            ),
             ("beste Wanderwege Schwarzwald", "+Wanderwege +Schwarzwald"),
             ("o que visitar no Porto", "visitar +Porto"),
-            ("melhor época para visitar os Açores", "época visitar +Açores"),
-            ("Gaudí Casa Batlló vs Casa Milà", "+Gaudí +Casa +Batlló +Casa +Milà"),
-            ("Prague old town astronomical clock", "+Prague old town astronomical clock"),
-            ("Venice acqua alta MOSE barrier", "+Venice acqua alta +MOSE barrier"),
-            ("Dubrovnik city walls ticket price", "+Dubrovnik city walls ticket price"),
-            ("Istanbul Hagia Sophia entry rules", "+Istanbul +Hagia +Sophia entry rules"),
-            ("Marrakech medina souks tips", "+Marrakech medina souks tips"),
+            (
+                "melhor época para visitar os Açores",
+                "época visitar +Açores",
+            ),
+            (
+                "Gaudí Casa Batlló vs Casa Milà",
+                "+Gaudí +Casa +Batlló +Casa +Milà",
+            ),
+            (
+                "Prague old town astronomical clock",
+                "+Prague old town astronomical clock",
+            ),
+            (
+                "Venice acqua alta MOSE barrier",
+                "+Venice acqua alta +MOSE barrier",
+            ),
+            (
+                "Dubrovnik city walls ticket price",
+                "+Dubrovnik city walls ticket price",
+            ),
+            (
+                "Istanbul Hagia Sophia entry rules",
+                "+Istanbul +Hagia +Sophia entry rules",
+            ),
+            (
+                "Marrakech medina souks tips",
+                "+Marrakech medina souks tips",
+            ),
         ];
         let mismatches: Vec<_> = cases
             .iter()
             .filter(|(q, want)| format_ourrs_general_query(q) != *want)
-            .map(|(q, want)| format!("{q:?}: got {:?}, want {want:?}", format_ourrs_general_query(q)))
+            .map(|(q, want)| {
+                format!(
+                    "{q:?}: got {:?}, want {want:?}",
+                    format_ourrs_general_query(q)
+                )
+            })
             .collect();
-        assert!(mismatches.is_empty(), "{}", mismatches.join("
-"));
-        assert_eq!(format_ourrs_general_query("how to"), "how to", "nothing left: raw query");
+        assert!(
+            mismatches.is_empty(),
+            "{}",
+            mismatches.join(
+                "
+"
+            )
+        );
+        assert_eq!(
+            format_ourrs_general_query("how to"),
+            "how to",
+            "nothing left: raw query"
+        );
     }
 
     #[test]

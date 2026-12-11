@@ -115,7 +115,10 @@ fn parse_arxiv_atom(xml: &str, limit: usize) -> Vec<RawHit> {
                     buf.clear();
                     continue;
                 }
-                let txt = e.unescape().map(|s| s.trim().to_string()).unwrap_or_default();
+                let txt = e
+                    .unescape()
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
                 if txt.is_empty() {
                     buf.clear();
                     continue;

@@ -20,7 +20,11 @@ pub struct Status {
 
 /// Status of this install. `registered` is the provider list the search engine actually built;
 /// it decides `active`, the inventory adds keys and how to enable.
-pub fn status(cfg: &KrillConfig, explicit: Option<&std::path::Path>, registered: &[String]) -> Status {
+pub fn status(
+    cfg: &KrillConfig,
+    explicit: Option<&std::path::Path>,
+    registered: &[String],
+) -> Status {
     let mut providers = inventory::providers(cfg);
     for p in &mut providers {
         p.active = registered.iter().any(|r| r == p.name);
@@ -37,7 +41,10 @@ pub fn status(cfg: &KrillConfig, explicit: Option<&std::path::Path>, registered:
         );
     }
     if providers.iter().any(|p| p.name == "bluesky" && !p.active) {
-        next_steps.push("Optional: a free Bluesky app password adds news and linked articles (`krill setup`).".to_string());
+        next_steps.push(
+            "Optional: a free Bluesky app password adds news and linked articles (`krill setup`)."
+                .to_string(),
+        );
     }
     Status {
         version: env!("CARGO_PKG_VERSION"),
@@ -98,7 +105,9 @@ pub fn print_status(s: &Status) {
         }
     }
     println!();
-    println!("More: `krill config show` (effective settings), `krill config defaults` (every setting),");
+    println!(
+        "More: `krill config show` (effective settings), `krill config defaults` (every setting),"
+    );
     println!("      `krill config example` (annotated reference), `krill config path`.");
 }
 
@@ -125,7 +134,10 @@ mod tests {
         let full: toml::Value = toml::from_str(&show(&parsed)).unwrap();
         let mut unknown = Vec::new();
         check(&example, &full, String::new(), &mut unknown);
-        assert!(unknown.is_empty(), "keys in config.example.toml that Krill does not read: {unknown:?}");
+        assert!(
+            unknown.is_empty(),
+            "keys in config.example.toml that Krill does not read: {unknown:?}"
+        );
     }
 
     /// The example says every value shown is the default: keep that true.
@@ -135,13 +147,22 @@ mod tests {
         let defaults: toml::Value = toml::from_str(&defaults()).unwrap();
         let mut diff = Vec::new();
         same(&example, &defaults, String::new(), &mut diff);
-        assert!(diff.is_empty(), "config.example.toml values that are not the defaults: {diff:?}");
+        assert!(
+            diff.is_empty(),
+            "config.example.toml values that are not the defaults: {diff:?}"
+        );
     }
 
     fn same(ex: &toml::Value, d: &toml::Value, path: String, out: &mut Vec<String>) {
-        let (toml::Value::Table(ex), toml::Value::Table(d)) = (ex, d) else { return };
+        let (toml::Value::Table(ex), toml::Value::Table(d)) = (ex, d) else {
+            return;
+        };
         for (k, v) in ex {
-            let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+            let p = if path.is_empty() {
+                k.clone()
+            } else {
+                format!("{path}.{k}")
+            };
             match (v, d.get(k)) {
                 (toml::Value::Table(_), Some(dv)) => same(v, dv, p, out),
                 (toml::Value::Table(_), None) => {}
@@ -156,7 +177,11 @@ mod tests {
             return;
         };
         for (k, v) in ex {
-            let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+            let p = if path.is_empty() {
+                k.clone()
+            } else {
+                format!("{path}.{k}")
+            };
             match real.get(k) {
                 None if !is_secret_or_map_entry(&p) => out.push(p),
                 None => {}
@@ -174,7 +199,13 @@ mod tests {
     fn status_marks_only_registered_providers_active() {
         let cfg = KrillConfig::default();
         let s = status(&cfg, None, &["wikipedia".to_string()]);
-        assert!(s.providers.iter().find(|p| p.name == "wikipedia").unwrap().active);
+        assert!(
+            s.providers
+                .iter()
+                .find(|p| p.name == "wikipedia")
+                .unwrap()
+                .active
+        );
         assert!(!s.providers.iter().find(|p| p.name == "osm").unwrap().active);
         assert!(s.next_steps.iter().any(|n| n.contains("OURRS")));
     }

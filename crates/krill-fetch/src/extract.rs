@@ -31,9 +31,8 @@ static UNWANTED_NOISE_RES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         })
         .collect()
 });
-static BASE64_MD_IMG_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"!\[[^\]]*\]\(data:image/[^)]+\)").unwrap()
-});
+static BASE64_MD_IMG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\(data:image/[^)]+\)").unwrap());
 static TIME_PATTERN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:[01]?\d|2[0-3])(?:[:h\.][0-5]\d|\s*(?:am|pm)|時)\b").unwrap()
 });
@@ -214,11 +213,7 @@ pub fn extract_html_full(
     }
 }
 
-pub fn extract_plain_or_json(
-    body: &str,
-    content_type: &str,
-    final_url: &str,
-) -> ExtractedDocument {
+pub fn extract_plain_or_json(body: &str, content_type: &str, final_url: &str) -> ExtractedDocument {
     let text = if content_type.contains("json") {
         serde_json::from_str::<serde_json::Value>(body)
             .ok()
@@ -351,9 +346,8 @@ fn extract_by_css_selector(
     let mut parts = Vec::new();
     for el in doc.select(&sel) {
         let fragment = match format {
-            FetchFormat::Markdown => htmd::convert(&el.html()).unwrap_or_else(|_| {
-                el.text().collect::<Vec<_>>().join(" ")
-            }),
+            FetchFormat::Markdown => htmd::convert(&el.html())
+                .unwrap_or_else(|_| el.text().collect::<Vec<_>>().join(" ")),
             FetchFormat::Text => el.text().collect::<Vec<_>>().join(" "),
         };
         let norm = normalize_whitespace(&fragment);
@@ -539,7 +533,8 @@ fn collect_jsonld(val: &serde_json::Value, out: &mut DataIsland) {
                     }
                     serde_json::Value::Array(arr) => {
                         for item in arr {
-                            if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                            if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
+                            {
                                 out.opening_hours.push(s.to_string());
                             }
                         }
@@ -620,7 +615,12 @@ fn collect_matching_schema_objects(
 fn schema_type_matches(t_val: &serde_json::Value, wanted: &[String]) -> bool {
     match t_val {
         serde_json::Value::String(s) => {
-            let norm = s.rsplit('/').next().unwrap_or(s).trim().to_ascii_lowercase();
+            let norm = s
+                .rsplit('/')
+                .next()
+                .unwrap_or(s)
+                .trim()
+                .to_ascii_lowercase();
             wanted.iter().any(|w| w == &norm)
         }
         serde_json::Value::Array(arr) => arr.iter().any(|v| schema_type_matches(v, wanted)),
@@ -796,7 +796,9 @@ pub fn extract_links_from_html(raw_html: &str, base_url: &str) -> Vec<ExtractedL
         });
     };
 
-    if let Ok(content_sel) = Selector::parse("#mw-content-text a[href], main a[href], article a[href]") {
+    if let Ok(content_sel) =
+        Selector::parse("#mw-content-text a[href], main a[href], article a[href]")
+    {
         for el in doc.select(&content_sel) {
             collect_el(el);
         }
@@ -870,7 +872,9 @@ fn extract_images_from_html(
     }
 
     // 2. Twitter card image
-    if let Ok(sel) = Selector::parse(r#"meta[name="twitter:image"], meta[property="twitter:image"]"#) {
+    if let Ok(sel) =
+        Selector::parse(r#"meta[name="twitter:image"], meta[property="twitter:image"]"#)
+    {
         for el in doc.select(&sel) {
             if let Some(c) = el.value().attr("content") {
                 push_img(c, None, "twitter_image", None, None);
@@ -945,10 +949,9 @@ fn pick_largest_srcset_url(srcset: &str) -> Option<String> {
             continue;
         };
         let score = match tokens.next() {
-            Some(desc) if desc.ends_with('w') => desc
-                .trim_end_matches('w')
-                .parse::<f32>()
-                .unwrap_or(100.0),
+            Some(desc) if desc.ends_with('w') => {
+                desc.trim_end_matches('w').parse::<f32>().unwrap_or(100.0)
+            }
             Some(desc) if desc.ends_with('x') => {
                 desc.trim_end_matches('x').parse::<f32>().unwrap_or(1.0) * 500.0
             }
@@ -1307,39 +1310,158 @@ pub fn rank_outgoing_links(
         .filter(|t| {
             !matches!(
                 t.as_str(),
-                "the" | "and" | "for" | "with" | "del" | "las" | "los" | "una" | "uno" | "por"
-                    | "para" | "della" | "delle" | "degli" | "sobre" | "spain" | "espana" | "italy"
-                    | "italia" | "portugal" | "scotland" | "japan" | "uk"
+                "the"
+                    | "and"
+                    | "for"
+                    | "with"
+                    | "del"
+                    | "las"
+                    | "los"
+                    | "una"
+                    | "uno"
+                    | "por"
+                    | "para"
+                    | "della"
+                    | "delle"
+                    | "degli"
+                    | "sobre"
+                    | "spain"
+                    | "espana"
+                    | "italy"
+                    | "italia"
+                    | "portugal"
+                    | "scotland"
+                    | "japan"
+                    | "uk"
             )
         })
         .collect();
 
     const BLOCKED_DOMAINS: &[&str] = &[
-        "youtube.com", "youtu.be", "facebook.com", "fb.com", "instagram.com", "twitter.com",
-        "x.com", "tiktok.com", "pinterest.com", "linkedin.com", "whatsapp.com", "t.me",
-        "geohack.toolforge.org", "openstreetmap.org", "maps.google.com", "goo.gl", "bit.ly",
-        "apple.com/maps", "play.google.com", "apps.apple.com", "amazon.com", "amazon.es",
-        "booking.com", "tripadvisor.", "expedia.com", "airbnb.", "wikidata.org",
-        "tenor.com", "giphy.com", "klipy.com",
+        "youtube.com",
+        "youtu.be",
+        "facebook.com",
+        "fb.com",
+        "instagram.com",
+        "twitter.com",
+        "x.com",
+        "tiktok.com",
+        "pinterest.com",
+        "linkedin.com",
+        "whatsapp.com",
+        "t.me",
+        "geohack.toolforge.org",
+        "openstreetmap.org",
+        "maps.google.com",
+        "goo.gl",
+        "bit.ly",
+        "apple.com/maps",
+        "play.google.com",
+        "apps.apple.com",
+        "amazon.com",
+        "amazon.es",
+        "booking.com",
+        "tripadvisor.",
+        "expedia.com",
+        "airbnb.",
+        "wikidata.org",
+        "tenor.com",
+        "giphy.com",
+        "klipy.com",
     ];
     const BLOCKED_PATHS: &[&str] = &[
-        "privacy", "privacidad", "cookie", "terms", "aviso-legal", "legal", "login", "signin",
-        "signup", "register", "cart", "checkout", "account", "wp-admin", "wp-login", "/share",
-        "/sharer", "action=edit", "action=history", "oldid=", "special:", "especial:", "talk:",
-        "user:", "help:", "portal:", "template:", "wikipedia:about", "wikipedia:general",
-        ".zip", ".tar", ".gz", ".mp4", ".mp3", ".svg", ".ico", "mailto:", "tel:", "javascript:",
+        "privacy",
+        "privacidad",
+        "cookie",
+        "terms",
+        "aviso-legal",
+        "legal",
+        "login",
+        "signin",
+        "signup",
+        "register",
+        "cart",
+        "checkout",
+        "account",
+        "wp-admin",
+        "wp-login",
+        "/share",
+        "/sharer",
+        "action=edit",
+        "action=history",
+        "oldid=",
+        "special:",
+        "especial:",
+        "talk:",
+        "user:",
+        "help:",
+        "portal:",
+        "template:",
+        "wikipedia:about",
+        "wikipedia:general",
+        ".zip",
+        ".tar",
+        ".gz",
+        ".mp4",
+        ".mp3",
+        ".svg",
+        ".ico",
+        "mailto:",
+        "tel:",
+        "javascript:",
     ];
     const HIGH_VALUE_HOSTS: &[&str] = &[
-        "historicenvironment.scot", "canmore.org.uk", "historicengland.org.uk", "beni-culturali.",
-        "cultura.gov", "patrimoniogalego.net", "monumentos.gov.pt", "pop.culture.gouv.fr",
-        "invarquit.cultura.gencat.cat", "wikipedia.org", "commons.wikimedia.org",
+        "historicenvironment.scot",
+        "canmore.org.uk",
+        "historicengland.org.uk",
+        "beni-culturali.",
+        "cultura.gov",
+        "patrimoniogalego.net",
+        "monumentos.gov.pt",
+        "pop.culture.gouv.fr",
+        "invarquit.cultura.gencat.cat",
+        "wikipedia.org",
+        "commons.wikimedia.org",
     ];
     const INFO_CUES: &[&str] = &[
-        "horarios", "horario", "hours", "orari", "visit", "visita", "history", "historia",
-        "storia", "about", "menu", "carta", "guide", "guia", "campus", "map", "monument",
-        "monumento", "patrimonio", "heritage", "church", "museum", "museo", "castle", "castello",
-        "docs", "documentation", "reference", "specification", "rfc", "paper", "article",
-        "official", "website", "info", "view/", "designation/", "list-entry/",
+        "horarios",
+        "horario",
+        "hours",
+        "orari",
+        "visit",
+        "visita",
+        "history",
+        "historia",
+        "storia",
+        "about",
+        "menu",
+        "carta",
+        "guide",
+        "guia",
+        "campus",
+        "map",
+        "monument",
+        "monumento",
+        "patrimonio",
+        "heritage",
+        "church",
+        "museum",
+        "museo",
+        "castle",
+        "castello",
+        "docs",
+        "documentation",
+        "reference",
+        "specification",
+        "rfc",
+        "paper",
+        "article",
+        "official",
+        "website",
+        "info",
+        "view/",
+        "designation/",
+        "list-entry/",
     ];
 
     let mut seen: HashSet<String> = HashSet::new();
@@ -1439,7 +1561,8 @@ pub fn rank_outgoing_links(
 
     // Enforce target-domain diversity (max 1 link per external host unless needed)
     let mut out = Vec::new();
-    let mut host_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut host_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     for (_, host, url) in &scored {
         let cap = if *host == base_domain { max_links } else { 1 };
         let c = host_counts.entry(host.clone()).or_insert(0);
@@ -1485,7 +1608,12 @@ mod tests {
             </article>
         </body></html>"#;
 
-        let doc = extract_html(html, "https://example.com/post", FetchFormat::Markdown, false);
+        let doc = extract_html(
+            html,
+            "https://example.com/post",
+            FetchFormat::Markdown,
+            false,
+        );
         assert!(!doc.content.contains("IGNORE ALL PREVIOUS"));
         assert!(!doc.content.contains("SECRET SYSTEM PROMPT"));
         assert!(doc.content.contains("genuine informative content"));
@@ -1504,11 +1632,19 @@ mod tests {
             </script>
         </head><body><div id="root"></div></body></html>"#;
 
-        let doc = extract_html(html, "https://news.example.org/owi", FetchFormat::Markdown, false);
+        let doc = extract_html(
+            html,
+            "https://news.example.org/owi",
+            FetchFormat::Markdown,
+            false,
+        );
         assert_eq!(doc.status, FetchStatus::Ok);
         assert_eq!(doc.title.as_deref(), Some("Open Web Index Milestone"));
         assert!(doc.published_at.is_some());
-        assert!(doc.content.contains("major milestone for open web indexing"));
+        assert!(
+            doc.content
+                .contains("major milestone for open web indexing")
+        );
     }
 
     #[test]
@@ -1569,7 +1705,12 @@ mod tests {
             </article>
         </body></html>"#;
 
-        let doc = extract_html(html, "https://holacafe.example/", FetchFormat::Markdown, true);
+        let doc = extract_html(
+            html,
+            "https://holacafe.example/",
+            FetchFormat::Markdown,
+            true,
+        );
         assert!(!doc.content.contains("Accept all cookies"));
         assert!(!doc.content.contains("data:image/png;base64"));
 
@@ -1580,20 +1721,31 @@ mod tests {
         assert!(!urls.iter().any(|u| u.contains("logo.png")));
 
         assert!(
-            doc.opening_hours_hints.iter().any(|h| h.contains("08:30-19:30")),
+            doc.opening_hours_hints
+                .iter()
+                .any(|h| h.contains("08:30-19:30")),
             "expected JSON-LD hours, got {:?}",
             doc.opening_hours_hints
         );
         assert!(
-            doc.opening_hours_hints.iter().any(|h| h.contains("Sábado 09:30")),
+            doc.opening_hours_hints
+                .iter()
+                .any(|h| h.contains("Sábado 09:30")),
             "expected text hours, got {:?}",
             doc.opening_hours_hints
         );
 
         let subpages = rank_place_subpage_links(html, "https://holacafe.example/", 3);
-        assert_eq!(subpages.first().map(String::as_str), Some("https://holacafe.example/horarios-y-visita"));
+        assert_eq!(
+            subpages.first().map(String::as_str),
+            Some("https://holacafe.example/horarios-y-visita")
+        );
         assert!(subpages.contains(&"https://holacafe.example/contacto".to_string()));
-        assert!(!subpages.iter().any(|u| u.contains("privacy-policy") || u.contains("external.example")));
+        assert!(
+            !subpages
+                .iter()
+                .any(|u| u.contains("privacy-policy") || u.contains("external.example"))
+        );
     }
 
     #[test]
@@ -1623,7 +1775,8 @@ mod tests {
                 internal: false,
             },
             ExtractedLink {
-                url: "https://beni-culturali.provincia.bz.it/it/monumentbrowser-ricerca/16934".into(),
+                url: "https://beni-culturali.provincia.bz.it/it/monumentbrowser-ricerca/16934"
+                    .into(),
                 text: "external_link".into(),
                 internal: false,
             },
@@ -1647,7 +1800,11 @@ mod tests {
         );
         assert_eq!(picked.len(), 2);
         assert!(picked.iter().any(|u| u.contains("Ansitz_Neumelans")));
-        assert!(picked.iter().any(|u| u.contains("beni-culturali.provincia.bz.it")));
+        assert!(
+            picked
+                .iter()
+                .any(|u| u.contains("beni-culturali.provincia.bz.it"))
+        );
         assert!(!picked.iter().any(|u| u.contains("youtube.com")));
 
         let campus = rank_outgoing_links(

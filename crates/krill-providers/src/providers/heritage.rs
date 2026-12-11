@@ -131,7 +131,6 @@ fn nearest_commons_pages(answers: Vec<CommonsNearResp>, limit: usize) -> Vec<Com
     hits
 }
 
-
 fn is_galicia_area(near: Option<GeoNear>, query: &str) -> bool {
     if let Some(n) = near {
         if (41.75..=43.85).contains(&n.lat) && (-9.40..=-6.70).contains(&n.lon) {
@@ -140,8 +139,21 @@ fn is_galicia_area(near: Option<GeoNear>, query: &str) -> bool {
     }
     let ql = query.to_ascii_lowercase();
     [
-        "galicia", "galego", "lugo", "coruña", "coruna", "ourense", "orense", "pontevedra",
-        "begonte", "santiago de compostela", "vigo", "ferrol", "betanzos", "ribadeo", "cambados",
+        "galicia",
+        "galego",
+        "lugo",
+        "coruña",
+        "coruna",
+        "ourense",
+        "orense",
+        "pontevedra",
+        "begonte",
+        "santiago de compostela",
+        "vigo",
+        "ferrol",
+        "betanzos",
+        "ribadeo",
+        "cambados",
     ]
     .iter()
     .any(|k| ql.contains(k))
@@ -154,9 +166,20 @@ fn is_scotland_area(near: Option<GeoNear>, query: &str) -> bool {
         }
     }
     let ql = query.to_ascii_lowercase();
-    ["scotland", "edinburgh", "glasgow", "aberdeen", "inverness", "argyll", "islay", "orkney", "perth", "ayrshire"]
-        .iter()
-        .any(|k| ql.contains(k))
+    [
+        "scotland",
+        "edinburgh",
+        "glasgow",
+        "aberdeen",
+        "inverness",
+        "argyll",
+        "islay",
+        "orkney",
+        "perth",
+        "ayrshire",
+    ]
+    .iter()
+    .any(|k| ql.contains(k))
 }
 
 fn is_uk_ireland_area(near: Option<GeoNear>, query: &str) -> bool {
@@ -166,9 +189,16 @@ fn is_uk_ireland_area(near: Option<GeoNear>, query: &str) -> bool {
         }
     }
     is_scotland_area(near, query)
-        || ["united kingdom", "england", "wales", "ireland", "cornwall", "yorkshire"]
-            .iter()
-            .any(|k| query.to_ascii_lowercase().contains(k))
+        || [
+            "united kingdom",
+            "england",
+            "wales",
+            "ireland",
+            "cornwall",
+            "yorkshire",
+        ]
+        .iter()
+        .any(|k| query.to_ascii_lowercase().contains(k))
 }
 
 fn is_catalonia_area(near: Option<GeoNear>, query: &str) -> bool {
@@ -179,9 +209,26 @@ fn is_catalonia_area(near: Option<GeoNear>, query: &str) -> bool {
     }
     let ql = query.to_ascii_lowercase();
     [
-        "catalunya", "cataluña", "cataluna", "barcelona", "girona", "tarragona", "lleida",
-        "berguedà", "bergueda", "ripoll", "puig-reig", "sant hilari", "selva", "osona", "empordà",
-        "emporda", "vallès", "valles", "bages", "garrotxa",
+        "catalunya",
+        "cataluña",
+        "cataluna",
+        "barcelona",
+        "girona",
+        "tarragona",
+        "lleida",
+        "berguedà",
+        "bergueda",
+        "ripoll",
+        "puig-reig",
+        "sant hilari",
+        "selva",
+        "osona",
+        "empordà",
+        "emporda",
+        "vallès",
+        "valles",
+        "bages",
+        "garrotxa",
     ]
     .iter()
     .any(|k| ql.contains(k))
@@ -195,8 +242,21 @@ fn is_basque_area(near: Option<GeoNear>, query: &str) -> bool {
     }
     let ql = query.to_ascii_lowercase();
     [
-        "euskadi", "euskal", "bilbao", "donostia", "san sebastián", "san sebastian", "vitoria",
-        "gasteiz", "gipuzkoa", "bizkaia", "araba", "soraluze", "eibar", "durango", "gernika",
+        "euskadi",
+        "euskal",
+        "bilbao",
+        "donostia",
+        "san sebastián",
+        "san sebastian",
+        "vitoria",
+        "gasteiz",
+        "gipuzkoa",
+        "bizkaia",
+        "araba",
+        "soraluze",
+        "eibar",
+        "durango",
+        "gernika",
         "batzoki",
     ]
     .iter()
@@ -214,8 +274,23 @@ fn is_portugal_area(near: Option<GeoNear>, query: &str) -> bool {
     }
     let ql = query.to_ascii_lowercase();
     [
-        "portugal", "lisboa", "lisbon", "porto", "coimbra", "braga", "faro", "évora", "evora",
-        "sintra", "oeiras", "gaia", "ponta delgada", "açores", "azores", "madeira", "funchal",
+        "portugal",
+        "lisboa",
+        "lisbon",
+        "porto",
+        "coimbra",
+        "braga",
+        "faro",
+        "évora",
+        "evora",
+        "sintra",
+        "oeiras",
+        "gaia",
+        "ponta delgada",
+        "açores",
+        "azores",
+        "madeira",
+        "funchal",
     ]
     .iter()
     .any(|k| ql.contains(k))
@@ -231,18 +306,50 @@ fn is_iberia_area(near: Option<GeoNear>, query: &str) -> bool {
         || is_catalonia_area(near, query)
         || is_galicia_area(near, query)
         || is_basque_area(near, query)
-        || ["españa", "espana", "spain", "madrid", "segovia", "valencia", "sevilla", "granada", "burgos", "valladolid"]
-            .iter()
-            .any(|k| query.to_ascii_lowercase().contains(k))
+        || [
+            "españa",
+            "espana",
+            "spain",
+            "madrid",
+            "segovia",
+            "valencia",
+            "sevilla",
+            "granada",
+            "burgos",
+            "valladolid",
+        ]
+        .iter()
+        .any(|k| query.to_ascii_lowercase().contains(k))
 }
 
 fn has_catalan_heritage_cue(query: &str) -> bool {
     let ql = format!(" {} ", query.to_lowercase());
     [
-        " església ", " esglesia ", " iglesia ", " ermita ", " capella ", " capilla ",
-        " castell ", " castillo ", " torre ", " pont ", " puente ", " monestir ", " monasterio ",
-        " sant ", " santa ", " portada ", " romànic", " romanic", " parròquia ", " parroquia ",
-        " convent ", " casa ", " masia ", " muralla ", " palau ",
+        " església ",
+        " esglesia ",
+        " iglesia ",
+        " ermita ",
+        " capella ",
+        " capilla ",
+        " castell ",
+        " castillo ",
+        " torre ",
+        " pont ",
+        " puente ",
+        " monestir ",
+        " monasterio ",
+        " sant ",
+        " santa ",
+        " portada ",
+        " romànic",
+        " romanic",
+        " parròquia ",
+        " parroquia ",
+        " convent ",
+        " casa ",
+        " masia ",
+        " muralla ",
+        " palau ",
     ]
     .iter()
     .any(|k| ql.contains(k))
@@ -251,10 +358,32 @@ fn has_catalan_heritage_cue(query: &str) -> bool {
 fn has_iberian_arch_cue(query: &str) -> bool {
     let ql = format!(" {} ", query.to_lowercase());
     [
-        " iglesia ", " igreja ", " església ", " parroquia ", " edificio ", " casa ", " palacio ",
-        " pabellón ", " pabellon ", " mercado ", " teatro ", " cine ", " colegio ", " facultad ",
-        " estación ", " estacion ", " museo ", " museu ", " hospital ", " iglesia de los ",
-        " misioneros ", " fundación ", " fundacion ", " cooperativa ", " viviendas ", " conjunto ",
+        " iglesia ",
+        " igreja ",
+        " església ",
+        " parroquia ",
+        " edificio ",
+        " casa ",
+        " palacio ",
+        " pabellón ",
+        " pabellon ",
+        " mercado ",
+        " teatro ",
+        " cine ",
+        " colegio ",
+        " facultad ",
+        " estación ",
+        " estacion ",
+        " museo ",
+        " museu ",
+        " hospital ",
+        " iglesia de los ",
+        " misioneros ",
+        " fundación ",
+        " fundacion ",
+        " cooperativa ",
+        " viviendas ",
+        " conjunto ",
     ]
     .iter()
     .any(|k| ql.contains(k))
@@ -267,24 +396,60 @@ fn is_italy_area(near: Option<GeoNear>, query: &str) -> bool {
         }
     }
     let ql = query.to_ascii_lowercase();
-    ["italia", "italy", "milano", "roma", "venezia", "firenze", "torino", "napoli", "lombardia", "piemonte", "toscana"]
-        .iter()
-        .any(|k| ql.contains(k))
+    [
+        "italia",
+        "italy",
+        "milano",
+        "roma",
+        "venezia",
+        "firenze",
+        "torino",
+        "napoli",
+        "lombardia",
+        "piemonte",
+        "toscana",
+    ]
+    .iter()
+    .any(|k| ql.contains(k))
 }
 
 fn has_uk_church_cue(query: &str) -> bool {
     let ql = format!(" {} ", query.to_ascii_lowercase());
-    [" church ", " kirk ", " abbey ", " chapel ", " cathedral ", " priory ", " parish ", " st ", " saint ", " all saints "]
-        .iter()
-        .any(|k| ql.contains(k))
+    [
+        " church ",
+        " kirk ",
+        " abbey ",
+        " chapel ",
+        " cathedral ",
+        " priory ",
+        " parish ",
+        " st ",
+        " saint ",
+        " all saints ",
+    ]
+    .iter()
+    .any(|k| ql.contains(k))
 }
 
 fn has_megalith_cue(query: &str) -> bool {
     let ql = format!(" {} ", query.to_ascii_lowercase());
     [
-        " cairn ", " stone circle ", " standing stone", " menhir", " dolmen ", " tomb ",
-        " chambered ", " broch ", " henge ", " barrow ", " crannog ", " megalith", " stone row ",
-        " cist ", " ring ", " stones ",
+        " cairn ",
+        " stone circle ",
+        " standing stone",
+        " menhir",
+        " dolmen ",
+        " tomb ",
+        " chambered ",
+        " broch ",
+        " henge ",
+        " barrow ",
+        " crannog ",
+        " megalith",
+        " stone row ",
+        " cist ",
+        " ring ",
+        " stones ",
     ]
     .iter()
     .any(|k| ql.contains(k))
@@ -293,9 +458,22 @@ fn has_megalith_cue(query: &str) -> bool {
 fn has_italy_church_cue(query: &str) -> bool {
     let ql = format!(" {} ", query.to_ascii_lowercase());
     [
-        " chiesa ", " parrocchia ", " santuario ", " cappella ", " basilica ", " duomo ",
-        " oratorio ", " abbazia ", " convento ", " monastero ", " pieve ", " san ", " santa ",
-        " santo ", " madonna ", " maria ",
+        " chiesa ",
+        " parrocchia ",
+        " santuario ",
+        " cappella ",
+        " basilica ",
+        " duomo ",
+        " oratorio ",
+        " abbazia ",
+        " convento ",
+        " monastero ",
+        " pieve ",
+        " san ",
+        " santa ",
+        " santo ",
+        " madonna ",
+        " maria ",
     ]
     .iter()
     .any(|k| ql.contains(k))
@@ -303,9 +481,9 @@ fn has_italy_church_cue(query: &str) -> bool {
 
 fn strip_country_words(q: &str) -> String {
     const DROP: &[&str] = &[
-        "spain", "españa", "espana", "portugal", "italy", "italia", "scotland", "escocia",
-        "uk", "united", "kingdom", "reino", "unido", "states", "estados", "unidos", "england",
-        "wales", "france", "francia", "germany", "alemania", "japan", "japón", "japon",
+        "spain", "españa", "espana", "portugal", "italy", "italia", "scotland", "escocia", "uk",
+        "united", "kingdom", "reino", "unido", "states", "estados", "unidos", "england", "wales",
+        "france", "francia", "germany", "alemania", "japan", "japón", "japon",
     ];
     let kept: Vec<String> = q
         .split_whitespace()
@@ -344,7 +522,8 @@ impl SearchProvider for HeritageProvider {
         let want_scot_church = is_scotland_area(q.near, &q.query) && has_uk_church_cue(&cleaned);
         let want_megalith = is_uk_ireland_area(q.near, &q.query) && has_megalith_cue(&cleaned);
         let want_beweb = is_italy_area(q.near, &q.query) && has_italy_church_cue(&cleaned);
-        let want_cat_med = is_catalonia_area(q.near, &q.query) && has_catalan_heritage_cue(&cleaned);
+        let want_cat_med =
+            is_catalonia_area(q.near, &q.query) && has_catalan_heritage_cue(&cleaned);
         let want_encic_cat = is_catalonia_area(q.near, &q.query);
         let want_docomomo = is_iberia_area(q.near, &q.query) && has_iberian_arch_cue(&cleaned);
         let want_portugal = is_portugal_area(q.near, &q.query);
@@ -513,10 +692,37 @@ impl SearchProvider for HeritageProvider {
 
 fn strip_generic_place_type_words(q: &str) -> String {
     const GENERIC: &[&str] = &[
-        "parròquia", "parroquia", "església", "esglesia", "iglesia", "capella", "capilla",
-        "ermita", "chiesa", "igreja", "church", "residenza", "palazzo", "castello", "castillo",
-        "museo", "museu", "museum", "casa", "parc", "parque", "jardim", "jardin", "jardín",
-        "de", "del", "de la", "da", "do", "di", "d'",
+        "parròquia",
+        "parroquia",
+        "església",
+        "esglesia",
+        "iglesia",
+        "capella",
+        "capilla",
+        "ermita",
+        "chiesa",
+        "igreja",
+        "church",
+        "residenza",
+        "palazzo",
+        "castello",
+        "castillo",
+        "museo",
+        "museu",
+        "museum",
+        "casa",
+        "parc",
+        "parque",
+        "jardim",
+        "jardin",
+        "jardín",
+        "de",
+        "del",
+        "de la",
+        "da",
+        "do",
+        "di",
+        "d'",
     ];
     let kept: Vec<&str> = q
         .split_whitespace()
@@ -753,8 +959,22 @@ async fn query_patrimonio_galego(client: &Client, query: &str, limit: usize) -> 
         .filter(|w| {
             !matches!(
                 w.to_lowercase().as_str(),
-                "casa" | "museo" | "de" | "del" | "da" | "do" | "iglesia" | "igrexa" | "capela"
-                    | "ponte" | "castelo" | "castillo" | "torre" | "parroquia" | "pazo" | "cruceiro"
+                "casa"
+                    | "museo"
+                    | "de"
+                    | "del"
+                    | "da"
+                    | "do"
+                    | "iglesia"
+                    | "igrexa"
+                    | "capela"
+                    | "ponte"
+                    | "castelo"
+                    | "castillo"
+                    | "torre"
+                    | "parroquia"
+                    | "pazo"
+                    | "cruceiro"
             )
         })
         .collect();
@@ -819,7 +1039,10 @@ fn parse_wp_rss(xml: &str, limit: usize) -> Vec<RawHit> {
                 tag = name;
             }
             Ok(Event::Text(e)) if in_item => {
-                let txt = e.unescape().map(|s| s.trim().to_string()).unwrap_or_default();
+                let txt = e
+                    .unescape()
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
                 match tag.as_str() {
                     "title" if title.is_empty() => title = txt,
                     "link" if link.is_empty() => link = txt,
@@ -999,9 +1222,27 @@ async fn query_megalithic_portal(client: &Client, query: &str, limit: usize) -> 
             wl.len() >= 3
                 && !matches!(
                     wl.as_str(),
-                    "menhir" | "menhire" | "von" | "the" | "and" | "stone" | "stones" | "circle"
-                        | "standing" | "cairn" | "tomb" | "clyde" | "chambered" | "dolmen"
-                        | "broch" | "henge" | "barrow" | "row" | "castle" | "garden" | "gardens"
+                    "menhir"
+                        | "menhire"
+                        | "von"
+                        | "the"
+                        | "and"
+                        | "stone"
+                        | "stones"
+                        | "circle"
+                        | "standing"
+                        | "cairn"
+                        | "tomb"
+                        | "clyde"
+                        | "chambered"
+                        | "dolmen"
+                        | "broch"
+                        | "henge"
+                        | "barrow"
+                        | "row"
+                        | "castle"
+                        | "garden"
+                        | "gardens"
                 )
         })
         .take(2)
@@ -1196,14 +1437,81 @@ fn parse_beweb_html(html: &str, limit: usize) -> Vec<RawHit> {
 
 fn extract_core_heritage_terms(query: &str, max_terms: usize) -> Vec<String> {
     const STOP: &[&str] = &[
-        "de", "del", "de la", "da", "do", "dos", "das", "di", "la", "el", "los", "las", "les",
-        "els", "dels", "en", "a", "al", "y", "e", "i", "o", "dins", "d'en", "l'església",
-        "l'esglesia", "església", "esglesia", "iglesia", "igreja", "igrexa", "ermita", "ermida",
-        "capella", "capilla", "capela", "parròquia", "parroquia", "santa", "sant", "san", "santo",
-        "maria", "portada", "romànica", "romanica", "castell", "castillo", "castelo", "torre",
-        "pont", "puente", "ponte", "casa", "palau", "palacio", "escadas", "escadaria", "rua",
-        "calle", "carrer", "plaza", "plaça", "praça", "praza", "playa", "praia", "platja",
-        "jardim", "jardin", "jardín", "parque", "parc", "museo", "museu",
+        "de",
+        "del",
+        "de la",
+        "da",
+        "do",
+        "dos",
+        "das",
+        "di",
+        "la",
+        "el",
+        "los",
+        "las",
+        "les",
+        "els",
+        "dels",
+        "en",
+        "a",
+        "al",
+        "y",
+        "e",
+        "i",
+        "o",
+        "dins",
+        "d'en",
+        "l'església",
+        "l'esglesia",
+        "església",
+        "esglesia",
+        "iglesia",
+        "igreja",
+        "igrexa",
+        "ermita",
+        "ermida",
+        "capella",
+        "capilla",
+        "capela",
+        "parròquia",
+        "parroquia",
+        "santa",
+        "sant",
+        "san",
+        "santo",
+        "maria",
+        "portada",
+        "romànica",
+        "romanica",
+        "castell",
+        "castillo",
+        "castelo",
+        "torre",
+        "pont",
+        "puente",
+        "ponte",
+        "casa",
+        "palau",
+        "palacio",
+        "escadas",
+        "escadaria",
+        "rua",
+        "calle",
+        "carrer",
+        "plaza",
+        "plaça",
+        "praça",
+        "praza",
+        "playa",
+        "praia",
+        "platja",
+        "jardim",
+        "jardin",
+        "jardín",
+        "parque",
+        "parc",
+        "museo",
+        "museu",
     ];
     let norm = crate::query_utils::extract_parent_monument_query(query)
         .unwrap_or_else(|| query.to_string());
@@ -1320,7 +1628,11 @@ fn parse_catalunya_medieval_html(html: &str, limit: usize) -> Vec<RawHit> {
         } else {
             format!(
                 "Catalunya Medieval: {}",
-                snippet_parts.join(" | ").chars().take(340).collect::<String>()
+                snippet_parts
+                    .join(" | ")
+                    .chars()
+                    .take(340)
+                    .collect::<String>()
             )
         };
         out.push(RawHit {
@@ -1388,7 +1700,9 @@ fn parse_enciclopedia_cat_html(html: &str, limit: usize) -> Vec<RawHit> {
     let mut rest = html;
     while let Some(pos) = rest.find("class=\"views-row\"") {
         rest = &rest[pos + 17..];
-        let next_row = rest.find("class=\"views-row\"").unwrap_or(rest.len().min(3_000));
+        let next_row = rest
+            .find("class=\"views-row\"")
+            .unwrap_or(rest.len().min(3_000));
         let block = &rest[..next_row];
 
         let Some(h2_pos) = block.find("<h2>") else {
@@ -1799,7 +2113,10 @@ mod tests {
         let mega_html = r#"<h6 class="card-title mb-1"><a href="article.php?sid=429"><mark>Ballinaby</mark></a>. Stone Row / Alignment in Isle of Islay</h6>"#;
         let mg = parse_megalithic_html(mega_html, 4);
         assert_eq!(mg.len(), 1);
-        assert_eq!(mg[0].url, "https://www.megalithic.co.uk/article.php?sid=429");
+        assert_eq!(
+            mg[0].url,
+            "https://www.megalithic.co.uk/article.php?sid=429"
+        );
         assert_eq!(mg[0].title, "Ballinaby");
 
         let beweb_html = r#"<a href="https://www.beweb.chiesacattolica.it/edificidiculto/edificio/15082/Chiesa+di+Santa+Maria+Ausiliatrice#action=ricerca">"#;
@@ -1819,10 +2136,7 @@ mod tests {
         assert_eq!(cm.len(), 1);
         assert_eq!(cm[0].title, "Església del Carme de Periques");
         assert!(cm[0].snippet.contains("Santa Maria de Periques"));
-        assert_eq!(
-            cm[0].place.as_ref().map(|p| p.images.len()).unwrap_or(0),
-            1
-        );
+        assert_eq!(cm[0].place.as_ref().map(|p| p.images.len()).unwrap_or(0), 1);
 
         let ec_html = r#"<div class="views-row"><h2><a href="/catalunya-romanica/santa-maria-de-periques-puig-reig" hreflang="ca">Santa Maria de Periques (Puig-reig)</a></h2><div class="views-field views-field-body">Aquesta església romànica es troba vora el poble de Puig-reig.</div></div>"#;
         let ec = parse_enciclopedia_cat_html(ec_html, 4);
@@ -1847,7 +2161,8 @@ mod tests {
         );
         assert!(pt[0].snippet.contains("porto"));
 
-        let sora_json = r#"{"query":{"search":[{"title":"Batzokia (eu)","snippet":"Soraluzeko batzokia"}]}}"#;
+        let sora_json =
+            r#"{"query":{"search":[{"title":"Batzokia (eu)","snippet":"Soraluzeko batzokia"}]}}"#;
         let sr = parse_sorapedia_json(sora_json, 4);
         assert_eq!(sr.len(), 1);
         assert_eq!(sr[0].url, "https://www.sorapedia.eus/wiki/Batzokia_(eu)");

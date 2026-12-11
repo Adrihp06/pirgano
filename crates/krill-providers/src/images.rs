@@ -14,10 +14,34 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const SPACE_SCIENCE_HINTS: &[&str] = &[
-    "nasa", "space", "espacio", "nebula", "galaxy", "galaxia", "planet", "planeta", "mars",
-    "marte", "moon", "luna", "earth", "tierra", "solar", "telescope", "telescopio", "jwst",
-    "hubble", "apollo", "astronaut", "satellite", "eclipse", "cosmos", "jupiter", "saturn",
-    "comet", "asteroid",
+    "nasa",
+    "space",
+    "espacio",
+    "nebula",
+    "galaxy",
+    "galaxia",
+    "planet",
+    "planeta",
+    "mars",
+    "marte",
+    "moon",
+    "luna",
+    "earth",
+    "tierra",
+    "solar",
+    "telescope",
+    "telescopio",
+    "jwst",
+    "hubble",
+    "apollo",
+    "astronaut",
+    "satellite",
+    "eclipse",
+    "cosmos",
+    "jupiter",
+    "saturn",
+    "comet",
+    "asteroid",
 ];
 
 #[derive(Clone)]
@@ -30,7 +54,9 @@ pub struct ImageSearchEngine {
 impl ImageSearchEngine {
     pub fn new(cfg: Arc<KrillConfig>, cache: CacheStore) -> Result<Self> {
         let client = Client::builder()
-            .timeout(Duration::from_millis(cfg.search.provider_timeout_ms + 2_000))
+            .timeout(Duration::from_millis(
+                cfg.search.provider_timeout_ms + 2_000,
+            ))
             .user_agent(&cfg.general.user_agent)
             .build()
             .map_err(|e| KrillError::Http(format!("image http client: {e}")))?;
@@ -502,10 +528,7 @@ async fn search_wikimedia_commons(
         if !info.url.starts_with("http") {
             continue;
         }
-        let mime_type = info
-            .mime
-            .clone()
-            .or_else(|| infer_mime_from_url(&info.url));
+        let mime_type = info.mime.clone().or_else(|| infer_mime_from_url(&info.url));
         // Skip non-image files in File: namespace (e.g. PDFs, audio, video)
         if let Some(m) = &mime_type {
             if !m.starts_with("image/") {
@@ -702,7 +725,9 @@ async fn search_nasa(client: &Client, query: &str, limit: usize) -> Result<Vec<I
 
 fn calc_aspect_ratio(width: Option<u32>, height: Option<u32>) -> Option<f64> {
     match (width, height) {
-        (Some(w), Some(h)) if w > 0 && h > 0 => Some(((w as f64 / h as f64) * 100.0).round() / 100.0),
+        (Some(w), Some(h)) if w > 0 && h > 0 => {
+            Some(((w as f64 / h as f64) * 100.0).round() / 100.0)
+        }
         _ => None,
     }
 }

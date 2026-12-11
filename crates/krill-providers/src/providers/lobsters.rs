@@ -190,7 +190,10 @@ fn score_and_map(stories: Vec<LobsterStory>, terms: &[String], limit: usize) -> 
         })
         .collect();
 
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.created_at.cmp(&a.1.created_at)));
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.created_at.cmp(&a.1.created_at))
+    });
 
     scored
         .into_iter()

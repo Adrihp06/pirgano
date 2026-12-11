@@ -68,7 +68,9 @@ pub async fn serve_http(
     let app = build_router(engine, enable_metrics);
     let listener = TcpListener::bind(bind).await?;
     info!("krill HTTP + MCP Streamable HTTP server listening on http://{bind}");
-    info!("endpoints: /v1/capabilities, /v1/search, /v1/fetch, /v1/research, /v1/research/stream (SSE), /v1/map, /v1/images, /mcp, /metrics, /health");
+    info!(
+        "endpoints: /v1/capabilities, /v1/search, /v1/fetch, /v1/research, /v1/research/stream (SSE), /v1/map, /v1/images, /mcp, /metrics, /health"
+    );
     axum::serve(listener, app).await?;
     Ok(())
 }
@@ -109,10 +111,7 @@ async fn api_research(
     Json(st.engine.research(&req).await)
 }
 
-async fn api_map(
-    State(st): State<AppState>,
-    Json(req): Json<MapRequest>,
-) -> Json<MapResponse> {
+async fn api_map(State(st): State<AppState>, Json(req): Json<MapRequest>) -> Json<MapResponse> {
     Json(st.engine.fetcher().map_domain(&req).await)
 }
 

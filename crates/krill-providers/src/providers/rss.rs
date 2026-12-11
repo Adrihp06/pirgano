@@ -3,8 +3,8 @@ use crate::query_utils::clean_query;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures::stream::{self, StreamExt};
-use krill_core::config::RssProviderConfig;
 use krill_core::Result;
+use krill_core::config::RssProviderConfig;
 use krill_fetch::CacheStore;
 use krill_fetch::extract::parse_date_flexible;
 use quick_xml::Reader;
@@ -56,7 +56,9 @@ impl RssProvider {
 
         let entries = parse_feed_xml(&xml);
         if let Ok(json) = serde_json::to_string(&entries) {
-            self.cache.put_kv(&key, &json, self.cfg.cache_ttl_secs).await;
+            self.cache
+                .put_kv(&key, &json, self.cfg.cache_ttl_secs)
+                .await;
         }
         entries
     }
@@ -128,7 +130,10 @@ impl SearchProvider for RssProvider {
             })
             .collect();
 
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.published_at.cmp(&a.1.published_at)));
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.published_at.cmp(&a.1.published_at))
+        });
 
         Ok(scored
             .into_iter()
@@ -144,11 +149,7 @@ impl SearchProvider for RssProvider {
     }
 }
 
-fn select_feeds(
-    feeds: &[String],
-    lang: &str,
-    category: krill_core::SearchCategory,
-) -> Vec<String> {
+fn select_feeds(feeds: &[String], lang: &str, category: krill_core::SearchCategory) -> Vec<String> {
     let is_es = lang.eq_ignore_ascii_case("es");
     let is_tech = matches!(category, krill_core::SearchCategory::Tech);
     let mut picked: Vec<String> = feeds
@@ -244,7 +245,8 @@ fn parse_feed_xml(xml: &str) -> Vec<FeedEntry> {
             }
             Ok(Event::Empty(e)) => {
                 if in_entry {
-                    let name = String::from_utf8_lossy(e.local_name().as_ref()).to_ascii_lowercase();
+                    let name =
+                        String::from_utf8_lossy(e.local_name().as_ref()).to_ascii_lowercase();
                     if name == "link" {
                         for attr in e.attributes().flatten() {
                             if attr.key.as_ref() == b"href" {
@@ -262,13 +264,27 @@ fn parse_feed_xml(xml: &str) -> Vec<FeedEntry> {
                         .unescape()
                         .map(|s| s.trim().to_string())
                         .unwrap_or_default();
-                    assign_field(&current_tag, txt, &mut title, &mut link, &mut summary, &mut date);
+                    assign_field(
+                        &current_tag,
+                        txt,
+                        &mut title,
+                        &mut link,
+                        &mut summary,
+                        &mut date,
+                    );
                 }
             }
             Ok(Event::CData(e)) => {
                 if in_entry {
                     let txt = String::from_utf8_lossy(e.as_ref()).trim().to_string();
-                    assign_field(&current_tag, txt, &mut title, &mut link, &mut summary, &mut date);
+                    assign_field(
+                        &current_tag,
+                        txt,
+                        &mut title,
+                        &mut link,
+                        &mut summary,
+                        &mut date,
+                    );
                 }
             }
             Ok(Event::End(e)) => {

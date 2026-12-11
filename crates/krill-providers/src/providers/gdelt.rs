@@ -44,7 +44,13 @@ impl SearchProvider for GdeltProvider {
         let clean_q: String = q
             .query
             .chars()
-            .map(|c| if c.is_alphanumeric() || c.is_whitespace() { c } else { ' ' })
+            .map(|c| {
+                if c.is_alphanumeric() || c.is_whitespace() {
+                    c
+                } else {
+                    ' '
+                }
+            })
             .collect();
         let terms: Vec<&str> = clean_q
             .split_whitespace()
@@ -99,10 +105,11 @@ impl SearchProvider for GdeltProvider {
                 return Ok(Vec::new());
             }
 
-            let body: GdeltResp = serde_json::from_str(&text).map_err(|e| KrillError::Provider {
-                provider: "gdelt".into(),
-                message: format!("decode json: {e}"),
-            })?;
+            let body: GdeltResp =
+                serde_json::from_str(&text).map_err(|e| KrillError::Provider {
+                    provider: "gdelt".into(),
+                    message: format!("decode json: {e}"),
+                })?;
 
             Ok(body
                 .articles

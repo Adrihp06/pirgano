@@ -113,16 +113,15 @@ impl BlueskyProvider {
         Ok(jwt)
     }
 
-    async fn search_with_jwt(&self, jwt: &str, q: &ProviderQuery) -> std::result::Result<Vec<RawHit>, u16> {
+    async fn search_with_jwt(
+        &self,
+        jwt: &str,
+        q: &ProviderQuery,
+    ) -> std::result::Result<Vec<RawHit>, u16> {
         let base = self.cfg.service_url.trim_end_matches('/');
         let url = format!("{base}/xrpc/app.bsky.feed.searchPosts");
         let links_only = matches!(q.category, krill_core::SearchCategory::Places);
-        let limit = if links_only {
-            15
-        } else {
-            q.limit.clamp(5, 15)
-        }
-        .to_string();
+        let limit = if links_only { 15 } else { q.limit.clamp(5, 15) }.to_string();
         let sort_mode = if links_only || q.freshness != krill_core::Freshness::Any {
             "latest"
         } else {
@@ -186,17 +185,12 @@ impl BlueskyProvider {
                 let url = hits[idx].url.clone();
                 let client = self.no_redirect_client.clone();
                 async move {
-                    let loc = client
-                        .head(&url)
-                        .send()
-                        .await
-                        .ok()
-                        .and_then(|r| {
-                            r.headers()
-                                .get(reqwest::header::LOCATION)
-                                .and_then(|v| v.to_str().ok())
-                                .map(String::from)
-                        });
+                    let loc = client.head(&url).send().await.ok().and_then(|r| {
+                        r.headers()
+                            .get(reqwest::header::LOCATION)
+                            .and_then(|v| v.to_str().ok())
+                            .map(String::from)
+                    });
                     (idx, loc)
                 }
             })
@@ -272,12 +266,12 @@ impl SearchProvider for BlueskyProvider {
                 Ok(hits) => Ok(hits),
                 Err(401) => {
                     let fresh = self.get_access_jwt(true).await?;
-                    self.search_with_jwt(&fresh, q).await.map_err(|code| {
-                        KrillError::Provider {
+                    self.search_with_jwt(&fresh, q)
+                        .await
+                        .map_err(|code| KrillError::Provider {
                             provider: "bluesky".into(),
                             message: format!("HTTP {code}"),
-                        }
-                    })
+                        })
                 }
                 Err(429) => Err(KrillError::Provider {
                     provider: "bluesky".into(),
@@ -314,10 +308,28 @@ fn is_valid_external_article_url(raw: &str) -> bool {
     }
     let ul = u.to_ascii_lowercase();
     const BLOCKED: &[&str] = &[
-        "bsky.app/", "bsky.social/", "tenor.com/", "giphy.com/", "c.org/", "change.org/",
-        "gofundme.com/", "ko-fi.com/", "patreon.com/", "youtube.com/", "youtu.be/",
-        "tiktok.com/", "instagram.com/", "facebook.com/", "fb.com/", "twitter.com/",
-        "x.com/", "t.co/", "amzn.to/", "amazon.com/", "amazon.es/", "open.spotify.com/",
+        "bsky.app/",
+        "bsky.social/",
+        "tenor.com/",
+        "giphy.com/",
+        "c.org/",
+        "change.org/",
+        "gofundme.com/",
+        "ko-fi.com/",
+        "patreon.com/",
+        "youtube.com/",
+        "youtu.be/",
+        "tiktok.com/",
+        "instagram.com/",
+        "facebook.com/",
+        "fb.com/",
+        "twitter.com/",
+        "x.com/",
+        "t.co/",
+        "amzn.to/",
+        "amazon.com/",
+        "amazon.es/",
+        "open.spotify.com/",
     ];
     !BLOCKED.iter().any(|b| ul.contains(b))
 }
@@ -486,7 +498,12 @@ fn map_bsky_posts(
         let Some(post_url) = at_uri_to_web_url(&p.uri, &p.author.handle) else {
             continue;
         };
-        let clean_text: String = p.record.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let clean_text: String = p
+            .record
+            .text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         let ext = extract_best_external_link(&p);
         let (img_urls, img_alts) = extract_embed_images_and_alts(p.embed.as_ref());
         let quoted_text = extract_quoted_post_text(p.embed.as_ref());
@@ -602,8 +619,11 @@ mod tests {
     #[test]
     fn maps_at_uri_and_bsky_posts() {
         assert_eq!(
-            at_uri_to_web_url("at://did:plc:abc123/app.bsky.feed.post/3kxyz", "alice.bsky.social")
-                .as_deref(),
+            at_uri_to_web_url(
+                "at://did:plc:abc123/app.bsky.feed.post/3kxyz",
+                "alice.bsky.social"
+            )
+            .as_deref(),
             Some("https://bsky.app/profile/alice.bsky.social/post/3kxyz")
         );
         let raw: BskySearchResp = serde_json::from_str(
@@ -621,7 +641,10 @@ mod tests {
         .unwrap();
         let hits = map_bsky_posts(raw.posts, false, false);
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].url, "https://bsky.app/profile/alice.bsky.social/post/3kxyz");
+        assert_eq!(
+            hits[0].url,
+            "https://bsky.app/profile/alice.bsky.social/post/3kxyz"
+        );
         assert!(hits[0].snippet.contains("likes: 14"));
     }
 
@@ -662,7 +685,10 @@ mod tests {
         let hits = map_bsky_posts(raw.posts, true, true);
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].url, "https://ama-industry.jp/jimbocho");
-        assert_eq!(hits[1].url, "https://www.ilfattoquotidiano.it/2025/08/11/quintilio");
+        assert_eq!(
+            hits[1].url,
+            "https://www.ilfattoquotidiano.it/2025/08/11/quintilio"
+        );
         assert_eq!(hits[1].title, "Quintilio Alghero article");
     }
 
@@ -691,8 +717,16 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title, "Johnny's Karaage Bar Restaurant Shinsekai");
         assert!(hits[0].snippet.contains("ジョニーのからあげ"));
-        assert!(hits[0].snippet.contains("Photo alt: Plate of fresh karaage"));
-        assert!(hits[0].snippet.contains("Quoted: \"Looking for Osaka food recs!\""));
+        assert!(
+            hits[0]
+                .snippet
+                .contains("Photo alt: Plate of fresh karaage")
+        );
+        assert!(
+            hits[0]
+                .snippet
+                .contains("Quoted: \"Looking for Osaka food recs!\"")
+        );
         assert!(hits[0].snippet.contains("1 Chome-4-6 Ebisuhigashi"));
         let place = hits[0].place.as_ref().expect("place metadata populated");
         assert_eq!(

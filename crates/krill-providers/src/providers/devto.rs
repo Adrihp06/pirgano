@@ -57,7 +57,11 @@ impl SearchProvider for DevToProvider {
             let resp = self
                 .client
                 .get("https://dev.to/api/articles")
-                .query(&[("tag", primary_tag.as_str()), ("per_page", "25"), ("top", "365")])
+                .query(&[
+                    ("tag", primary_tag.as_str()),
+                    ("per_page", "25"),
+                    ("top", "365"),
+                ])
                 .send()
                 .await
                 .map_err(|e| KrillError::Provider {
@@ -131,9 +135,35 @@ impl SearchProvider for DevToProvider {
 
 fn pick_devto_tag(tokens: &[String]) -> Option<String> {
     const KNOWN_TAGS: &[&str] = &[
-        "rust", "python", "typescript", "javascript", "react", "nextjs", "docker", "kubernetes",
-        "postgres", "postgresql", "sql", "linux", "wasm", "webdev", "ai", "llm", "mcp", "devops",
-        "go", "golang", "aws", "git", "css", "html", "node", "nodejs", "svelte", "vue", "security",
+        "rust",
+        "python",
+        "typescript",
+        "javascript",
+        "react",
+        "nextjs",
+        "docker",
+        "kubernetes",
+        "postgres",
+        "postgresql",
+        "sql",
+        "linux",
+        "wasm",
+        "webdev",
+        "ai",
+        "llm",
+        "mcp",
+        "devops",
+        "go",
+        "golang",
+        "aws",
+        "git",
+        "css",
+        "html",
+        "node",
+        "nodejs",
+        "svelte",
+        "vue",
+        "security",
     ];
     for t in tokens {
         if KNOWN_TAGS.contains(&t.as_str()) {

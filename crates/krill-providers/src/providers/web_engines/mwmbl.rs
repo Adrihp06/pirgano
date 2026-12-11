@@ -30,7 +30,12 @@ struct Segment {
 }
 
 fn join(segments: &[Segment]) -> String {
-    squash(&segments.iter().map(|s| s.value.as_str()).collect::<String>())
+    squash(
+        &segments
+            .iter()
+            .map(|s| s.value.as_str())
+            .collect::<String>(),
+    )
 }
 
 pub(crate) fn parse(body: &str) -> Vec<RawHit> {
@@ -41,7 +46,12 @@ pub(crate) fn parse(body: &str) -> Vec<RawHit> {
         .into_iter()
         .filter_map(|item| {
             let url = clean_http_url(&item.url)?;
-            Some(RawHit::simple(url, join(&item.title), join(&item.extract), None))
+            Some(RawHit::simple(
+                url,
+                join(&item.title),
+                join(&item.extract),
+                None,
+            ))
         })
         .collect();
     dedupe(hits)
@@ -51,7 +61,8 @@ pub(crate) fn parse(body: &str) -> Vec<RawHit> {
 mod tests {
     use super::*;
 
-    const FIXTURE: &str = include_str!("../../../tests/fixtures/web_engines/mwmbl_rust_async_trait.json");
+    const FIXTURE: &str =
+        include_str!("../../../tests/fixtures/web_engines/mwmbl_rust_async_trait.json");
 
     #[test]
     fn concatenates_segments() {

@@ -40,11 +40,7 @@ pub(crate) fn parse(body: &str) -> Vec<RawHit> {
                 .next()
                 .map(|d| {
                     d.children()
-                        .filter(|n| {
-                            n.value()
-                                .as_element()
-                                .is_none_or(|e| e.name() != "span")
-                        })
+                        .filter(|n| n.value().as_element().is_none_or(|e| e.name() != "span"))
                         .filter_map(|n| n.value().as_text().map(|t| t.to_string()))
                         .collect::<String>()
                 })
@@ -59,7 +55,8 @@ pub(crate) fn parse(body: &str) -> Vec<RawHit> {
 mod tests {
     use super::*;
 
-    const FIXTURE: &str = include_str!("../../../tests/fixtures/web_engines/rightdao_rust_async_trait.html");
+    const FIXTURE: &str =
+        include_str!("../../../tests/fixtures/web_engines/rightdao_rust_async_trait.html");
 
     #[test]
     fn parses_items() {

@@ -27,10 +27,7 @@ impl KrillMcp {
         name = "web_search",
         description = "Fast federated search across 29+ legal, 0 EUR open providers (web, press RSS, HN, Lobsters, Bluesky, Mastodon, Lemmy, Discourse, GitHub, IETF, HuggingFace, OSV CVEs, crates/npm/PyPI, arXiv, Crossref, OpenAlex, OpenLibrary, OSM, Wikidata, Wikipedia, Wikivoyage, Japan Search, regional heritage registries). ALWAYS set `category` ('places'|'travel'|'tech'|'academic'|'news'|'general'). For `places`, write the place name in the NATIVE LOCAL LANGUAGE of the country/region (e.g. French in France, Italian in Italy, German in Germany, Portuguese in Portugal, Japanese in Japan) for maximum Wikipedia & local registry recall, and pass `near: {lat, lon, radius_km}` while omitting `lang`. Supports deterministic output control: `max_per_domain`, `min_entity_match`, `require_dated`, `output_format` ('json'|'compact_markdown'|'xml_citations'), and `verbosity` ('minimal'|'standard'|'full'). Set `fetch_top: 1..=3` (+ `follow_place_links: true` for places) to search AND read top pages in 1 call."
     )]
-    async fn web_search(
-        &self,
-        Parameters(req): Parameters<SearchRequest>,
-    ) -> Json<SearchResponse> {
+    async fn web_search(&self, Parameters(req): Parameters<SearchRequest>) -> Json<SearchResponse> {
         Json(self.engine.search_with_fetch(&req).await)
     }
 

@@ -1,4 +1,5 @@
 use crate::circuit::CircuitBreaker;
+use crate::geocode::{ReverseGeocoder, TownHint, localize_engine_query, new_nominatim_limiter};
 use crate::providers::archive_org::ArchiveOrgProvider;
 use crate::providers::arxiv::ArxivProvider;
 use crate::providers::bluesky::BlueskyProvider;
@@ -25,7 +26,9 @@ use crate::providers::openalex::OpenAlexProvider;
 use crate::providers::openlibrary::OpenLibraryProvider;
 use crate::providers::osm::OsmNominatimProvider;
 use crate::providers::osv::OsvProvider;
-use crate::providers::ourrs::{OurrsConversationsProvider, OurrsProvider, new_shared_ourrs_limiter};
+use crate::providers::ourrs::{
+    OurrsConversationsProvider, OurrsProvider, new_shared_ourrs_limiter,
+};
 use crate::providers::packages::PackagesProvider;
 use crate::providers::rss::RssProvider;
 use crate::providers::stackexchange::StackExchangeProvider;
@@ -34,7 +37,6 @@ use crate::providers::wikinews::WikinewsProvider;
 use crate::providers::wikipedia::WikipediaProvider;
 use crate::providers::wikivoyage::WikivoyageProvider;
 use crate::providers::{ProviderQuery, RawHit, SearchProvider, strip_search_operators};
-use crate::geocode::{ReverseGeocoder, TownHint, localize_engine_query, new_nominatim_limiter};
 use crate::router::route_providers;
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
@@ -203,7 +205,10 @@ impl SearchEngine {
             )));
         }
         if cfg.providers.lobsters.enabled {
-            providers.push(Arc::new(LobstersProvider::new(client.clone(), cache.clone())));
+            providers.push(Arc::new(LobstersProvider::new(
+                client.clone(),
+                cache.clone(),
+            )));
         }
         if cfg.providers.mastodon.enabled {
             providers.push(Arc::new(MastodonProvider::new(
@@ -384,9 +389,10 @@ impl SearchEngine {
         let start = Instant::now();
         let queries = normalize_queries(&req.queries);
         let text_lang = detect_language(&queries.join(" "));
-        let lang = req.lang.clone().unwrap_or_else(|| {
-            resolve_effective_lang(&text_lang, req.category, req.near)
-        });
+        let lang = req
+            .lang
+            .clone()
+            .unwrap_or_else(|| resolve_effective_lang(&text_lang, req.category, req.near));
 
         if queries.is_empty() {
             return SearchResponse {
@@ -414,20 +420,18 @@ impl SearchEngine {
         metrics::counter!("krill_search_cache_misses_total").increment(1);
 
         let town_lookup = self.start_town_lookup(req, &lang);
-        let budget = self
-            .cfg
-            .search
-            .budget_for(req.category)
-            .map(|(max_ms, grace_ms, early)| SearchBudget {
-                deadline: start + Duration::from_millis(max_ms),
-                grace: Duration::from_millis(grace_ms),
-                early_exit: early,
-                extension: self
-                    .cfg
-                    .search
-                    .extension_for(req.category)
-                    .map(|(ms, providers)| (start + Duration::from_millis(max_ms + ms), providers)),
-            });
+        let budget =
+            self.cfg
+                .search
+                .budget_for(req.category)
+                .map(|(max_ms, grace_ms, early)| SearchBudget {
+                    deadline: start + Duration::from_millis(max_ms),
+                    grace: Duration::from_millis(grace_ms),
+                    early_exit: early,
+                    extension: self.cfg.search.extension_for(req.category).map(
+                        |(ms, providers)| (start + Duration::from_millis(max_ms + ms), providers),
+                    ),
+                });
         let (mut rx, spawned) = self.spawn_federated(
             &queries,
             req,
@@ -455,7 +459,9 @@ impl SearchEngine {
                 status: "late".to_string(),
                 hits: 0,
                 latency_ms: elapsed_ms,
-                error: Some(format!("still running at the {elapsed_ms}ms search budget; dropped")),
+                error: Some(format!(
+                    "still running at the {elapsed_ms}ms search budget; dropped"
+                )),
                 served_by: Vec::new(),
             });
         }
@@ -464,7 +470,10 @@ impl SearchEngine {
         // grace period, never past the deadline (it goes on in the background and is cached).
         let town = match &budget {
             Some(b) => {
-                let left = b.deadline.saturating_duration_since(Instant::now()).min(b.grace);
+                let left = b
+                    .deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(b.grace);
                 tokio::time::timeout(left, town_lookup).await.ok().flatten()
             }
             None => town_lookup.await,
@@ -613,11 +622,16 @@ impl SearchEngine {
             let rescue_fut = async {
                 while let Some(batch) = rrx.recv().await {
                     if !batch.raw_hits.is_empty() {
-                        all_batches.extend(fusion_lists(batch.provider, batch.raw_hits, batch.lists));
+                        all_batches.extend(fusion_lists(
+                            batch.provider,
+                            batch.raw_hits,
+                            batch.lists,
+                        ));
                     }
                 }
             };
-            let _ = tokio::time::timeout(rescue_cap(Duration::from_millis(2_400)), rescue_fut).await;
+            let _ =
+                tokio::time::timeout(rescue_cap(Duration::from_millis(2_400)), rescue_fut).await;
             results = fuse_rrf_with_town(
                 all_batches.clone(),
                 &queries,
@@ -708,12 +722,12 @@ impl SearchEngine {
     ) -> (mpsc::Receiver<StreamedBatch>, String, Vec<String>) {
         let queries = normalize_queries(&req.queries);
         let text_lang = detect_language(&queries.join(" "));
-        let lang = req.lang.clone().unwrap_or_else(|| {
-            resolve_effective_lang(&text_lang, req.category, req.near)
-        });
+        let lang = req
+            .lang
+            .clone()
+            .unwrap_or_else(|| resolve_effective_lang(&text_lang, req.category, req.near));
         let town_lookup = self.start_town_lookup(req, &lang);
-        let (mut raw_rx, _) =
-            self.spawn_federated(&queries, req, &lang, town_lookup.clone(), None);
+        let (mut raw_rx, _) = self.spawn_federated(&queries, req, &lang, town_lookup.clone(), None);
         let (tx, rx) = mpsc::channel(32);
 
         let allow = req.allow_domains.clone();
@@ -747,7 +761,11 @@ impl SearchEngine {
                     .map(|t| t.names().into_iter().map(String::from).collect())
                     .unwrap_or_default();
                 let mut hits = fuse_rrf_with_town(
-                    fusion_lists(raw_batch.provider.clone(), raw_batch.raw_hits, raw_batch.lists),
+                    fusion_lists(
+                        raw_batch.provider.clone(),
+                        raw_batch.raw_hits,
+                        raw_batch.lists,
+                    ),
                     &queries_for_stream,
                     category_for_stream,
                     near,
@@ -778,7 +796,9 @@ impl SearchEngine {
     fn start_town_lookup(&self, req: &SearchRequest, lang: &str) -> TownLookup {
         let is_places = matches!(req.category, krill_core::SearchCategory::Places);
         if is_places && let Some(town) = caller_town(req.locality.as_deref()) {
-            return futures::future::ready(Some(Arc::new(town))).boxed().shared();
+            return futures::future::ready(Some(Arc::new(town)))
+                .boxed()
+                .shared();
         }
         match (&self.geocoder, req.near) {
             (Some(geocoder), Some(near))
@@ -803,7 +823,11 @@ impl SearchEngine {
         search_deadline: Option<Instant>,
     ) -> (mpsc::Receiver<RawBatch>, Vec<String>) {
         let avail = self.available_providers();
-        let web_routes = self.cfg.providers.web_engines.routed_providers(req.category);
+        let web_routes = self
+            .cfg
+            .providers
+            .web_engines
+            .routed_providers(req.category);
         let selected = route_providers(
             queries,
             req.category,
@@ -847,12 +871,12 @@ impl SearchEngine {
                     let town = town.clone();
                     // Preserve OURRS native search operators ("...", +word, -word, title:, host:)
                     // for OURRS providers, while stripping them to clean text for OSM/MediaWiki/etc.
-                    let effective_query = if matches!(provider.name(), "ourrs" | "ourrs_conversations")
-                    {
-                        q_str.clone()
-                    } else {
-                        strip_search_operators(q_str)
-                    };
+                    let effective_query =
+                        if matches!(provider.name(), "ourrs" | "ourrs_conversations") {
+                            q_str.clone()
+                        } else {
+                            strip_search_operators(q_str)
+                        };
                     let mut pq = ProviderQuery {
                         query: effective_query,
                         lang: lang_owned.clone(),
@@ -1079,7 +1103,11 @@ async fn collect_batches(
                         .collect();
                     // Only the main deadline extends (not the early-exit grace), and only once.
                     let at_deadline = budget.is_some_and(|b| at >= b.deadline);
-                    if extended.is_some() || running.is_empty() || !at_deadline || Instant::now() >= *hard {
+                    if extended.is_some()
+                        || running.is_empty()
+                        || !at_deadline
+                        || Instant::now() >= *hard
+                    {
                         break;
                     }
                     extended = Some(running);
@@ -1103,13 +1131,17 @@ async fn collect_batches(
         }
         batches.push(batch);
         if let Some(waited) = &extended
-            && waited.iter().all(|p| pending.get(p).copied().unwrap_or(0) == 0)
+            && waited
+                .iter()
+                .all(|p| pending.get(p).copied().unwrap_or(0) == 0)
         {
             break;
         }
         if !early_done
             && let Some(b) = budget
-            && early.iter().all(|p| pending.get(p).copied().unwrap_or(0) == 0)
+            && early
+                .iter()
+                .all(|p| pending.get(p).copied().unwrap_or(0) == 0)
         {
             early_done = true;
             let grace_end = Instant::now() + b.grace;
@@ -1322,8 +1354,8 @@ fn build_agent_hints(
             if !has_prose_hit || max_entity_match < 0.65 {
                 let q_lang = detect_language(&queries.join(" "));
                 if let Some((native_code, region_label)) = infer_geo_country_lang(near) {
-                    let is_regional_spain = native_code == "es"
-                        && matches!(q_lang.as_str(), "es" | "ca" | "gl" | "eu");
+                    let is_regional_spain =
+                        native_code == "es" && matches!(q_lang.as_str(), "es" | "ca" | "gl" | "eu");
                     let is_south_tyrol_de = native_code == "it"
                         && q_lang == "de"
                         && (46.2..=47.15).contains(&near.lat)
@@ -1458,7 +1490,12 @@ fn provider_fingerprint(provider_names: &[&str], cfg: &KrillConfig) -> String {
         if plugin.enabled && !plugin.url.trim().is_empty() {
             let mut cats = plugin.categories.clone();
             cats.sort();
-            hasher.update(format!("|plugin:{}:{}:{}", plugin.name, plugin.url.trim(), cats.join(",")));
+            hasher.update(format!(
+                "|plugin:{}:{}:{}",
+                plugin.name,
+                plugin.url.trim(),
+                cats.join(",")
+            ));
         }
     }
     hex::encode(&hasher.finalize()[..16])
@@ -1610,7 +1647,12 @@ pub fn fuse_rrf_with_town(
         category,
         krill_core::SearchCategory::General | krill_core::SearchCategory::Auto
     )
-    .then(|| crate::general_rank::GeneralTerms::new(queries.first().map(String::as_str).unwrap_or(""), fold_basic))
+    .then(|| {
+        crate::general_rank::GeneralTerms::new(
+            queries.first().map(String::as_str).unwrap_or(""),
+            fold_basic,
+        )
+    })
     .filter(|t| !t.is_empty());
     for hit in &mut out {
         let (em, penalty) = compute_entity_match(hit, &profile, near, is_places);
@@ -1629,9 +1671,9 @@ pub fn fuse_rrf_with_town(
     // when real web/Wikipedia hits with decent entity_match are present. Their structured `place`
     // metadata remains available in the returned list.
     if is_places {
-        let has_real_web_hit = out.iter().any(|h| {
-            !h.domain.ends_with("openstreetmap.org") && h.entity_match >= 0.55
-        });
+        let has_real_web_hit = out
+            .iter()
+            .any(|h| !h.domain.ends_with("openstreetmap.org") && h.entity_match >= 0.55);
         if has_real_web_hit {
             for hit in &mut out {
                 if hit.domain.ends_with("openstreetmap.org") {
@@ -1780,10 +1822,10 @@ fn build_prose_rescue_query(queries: &[String], results: &[SearchHit]) -> Option
     let orig = queries.first()?.trim();
     // 1. If OSM/Wikidata matched a clean native name that differs from the query (e.g. "ラドリオ"
     //    or "Neumelans" or "Casa Museo Víctor Corral"), search with that exact discovered label!
-    if let Some(best_stub) = results
-        .iter()
-        .find(|h| h.entity_match >= 0.50 && (h.domain.ends_with("openstreetmap.org") || h.domain.ends_with("wikidata.org")))
-    {
+    if let Some(best_stub) = results.iter().find(|h| {
+        h.entity_match >= 0.50
+            && (h.domain.ends_with("openstreetmap.org") || h.domain.ends_with("wikidata.org"))
+    }) {
         let clean_title = best_stub
             .title
             .split(&['—', '|', '('][..])
@@ -1796,15 +1838,32 @@ fn build_prose_rescue_query(queries: &[String], results: &[SearchHit]) -> Option
     }
     // 2. Otherwise strip descriptive architectural sub-part prefix, leading generic place prefix,
     //    or trailing regional noise word
-    let stripped = crate::query_utils::normalize_catalogue_place_query(&strip_search_operators(orig));
+    let stripped =
+        crate::query_utils::normalize_catalogue_place_query(&strip_search_operators(orig));
     if let Some(parent) = crate::query_utils::extract_parent_monument_query(&stripped) {
         return Some(parent);
     }
     const PREFIXES: &[&str] = &[
-        "residenza ", "parroquia de ", "parròquia de ", "parroquia ", "parròquia ",
-        "casa museo ", "antic convent ", "iglesia de ", "iglesia ", "chiesa di ", "chiesa ",
-        "església de ", "esglesia de ", "ermita de ", "ermita ", "playa de ", "playa ",
-        "escadas da ", "museo ", "ponte ",
+        "residenza ",
+        "parroquia de ",
+        "parròquia de ",
+        "parroquia ",
+        "parròquia ",
+        "casa museo ",
+        "antic convent ",
+        "iglesia de ",
+        "iglesia ",
+        "chiesa di ",
+        "chiesa ",
+        "església de ",
+        "esglesia de ",
+        "ermita de ",
+        "ermita ",
+        "playa de ",
+        "playa ",
+        "escadas da ",
+        "museo ",
+        "ponte ",
     ];
     let lc = stripped.to_lowercase();
     for p in PREFIXES {
@@ -1874,21 +1933,129 @@ struct QueryProfile {
 }
 
 const GENERIC_PLACE_TOKENS: &[&str] = &[
-    "casa", "palacio", "palazzo", "calle", "carrer", "via", "plaza", "piazza", "parque", "parco",
-    "park", "monumento", "monument", "memorial", "church", "iglesia", "chiesa", "esglesia",
-    "igreja", "parrocchia", "parroquia", "paroquial", "cafe", "caffe", "coffee", "bar", "pub",
-    "hotel", "hostal", "hostel", "praia", "playa", "spiaggia", "beach", "mount", "pico", "lago",
-    "ponte", "torre", "rocca", "fundacion", "pintor", "santa", "san", "santo", "saint", "old",
-    "town", "roastery", "abrigo", "panoramica", "storia", "tutte", "guerre", "baia",
-    "atrio", "chafariz", "arvore", "isolada", "cruzamento", "museo", "museum", "villa",
-    "monastero", "romana", "medieval", "jardim", "jardin", "garden", "station", "residenza",
-    "ansitz", "castello", "castillo", "castle", "convent", "convento", "faro", "lighthouse",
-    "antic", "antiguo", "antigua", "roman", "catholic", "parish", "baptist", "methodist",
-    "presbyterian", "episcopal", "lutheran", "evangelical", "orthodox", "catolica", "cattolica",
-    "cave", "cueva", "gruta", "grotta", "grotte", "tomb", "cairn", "dolmen", "menhir", "menhire",
-    "chapel", "capella", "capilla", "ermita", "ermida", "bandstand", "onsen", "amphitheatre",
-    "anfiteatro", "chalet", "portada", "romanica", "dins", "fachada", "interior", "escadas",
-    "escadaria", "square", "rua",
+    "casa",
+    "palacio",
+    "palazzo",
+    "calle",
+    "carrer",
+    "via",
+    "plaza",
+    "piazza",
+    "parque",
+    "parco",
+    "park",
+    "monumento",
+    "monument",
+    "memorial",
+    "church",
+    "iglesia",
+    "chiesa",
+    "esglesia",
+    "igreja",
+    "parrocchia",
+    "parroquia",
+    "paroquial",
+    "cafe",
+    "caffe",
+    "coffee",
+    "bar",
+    "pub",
+    "hotel",
+    "hostal",
+    "hostel",
+    "praia",
+    "playa",
+    "spiaggia",
+    "beach",
+    "mount",
+    "pico",
+    "lago",
+    "ponte",
+    "torre",
+    "rocca",
+    "fundacion",
+    "pintor",
+    "santa",
+    "san",
+    "santo",
+    "saint",
+    "old",
+    "town",
+    "roastery",
+    "abrigo",
+    "panoramica",
+    "storia",
+    "tutte",
+    "guerre",
+    "baia",
+    "atrio",
+    "chafariz",
+    "arvore",
+    "isolada",
+    "cruzamento",
+    "museo",
+    "museum",
+    "villa",
+    "monastero",
+    "romana",
+    "medieval",
+    "jardim",
+    "jardin",
+    "garden",
+    "station",
+    "residenza",
+    "ansitz",
+    "castello",
+    "castillo",
+    "castle",
+    "convent",
+    "convento",
+    "faro",
+    "lighthouse",
+    "antic",
+    "antiguo",
+    "antigua",
+    "roman",
+    "catholic",
+    "parish",
+    "baptist",
+    "methodist",
+    "presbyterian",
+    "episcopal",
+    "lutheran",
+    "evangelical",
+    "orthodox",
+    "catolica",
+    "cattolica",
+    "cave",
+    "cueva",
+    "gruta",
+    "grotta",
+    "grotte",
+    "tomb",
+    "cairn",
+    "dolmen",
+    "menhir",
+    "menhire",
+    "chapel",
+    "capella",
+    "capilla",
+    "ermita",
+    "ermida",
+    "bandstand",
+    "onsen",
+    "amphitheatre",
+    "anfiteatro",
+    "chalet",
+    "portada",
+    "romanica",
+    "dins",
+    "fachada",
+    "interior",
+    "escadas",
+    "escadaria",
+    "square",
+    "rua",
 ];
 
 impl QueryProfile {
@@ -1902,7 +2069,10 @@ impl QueryProfile {
             if folded.is_empty() {
                 continue;
             }
-            for w in folded.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3) {
+            for w in folded
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| w.chars().count() >= 3)
+            {
                 town_words.insert(w.to_string());
             }
             if !self.locality_aliases.contains(&folded) {
@@ -1972,9 +2142,24 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
                     .filter(|t| {
                         !matches!(
                             *t,
-                            "espana" | "spain" | "italia" | "italy" | "portugal" | "scotland"
-                                | "escocia" | "japan" | "japon" | "united" | "kingdom" | "france"
-                                | "francia" | "germany" | "alemania" | "del" | "las" | "los"
+                            "espana"
+                                | "spain"
+                                | "italia"
+                                | "italy"
+                                | "portugal"
+                                | "scotland"
+                                | "escocia"
+                                | "japan"
+                                | "japon"
+                                | "united"
+                                | "kingdom"
+                                | "france"
+                                | "francia"
+                                | "germany"
+                                | "alemania"
+                                | "del"
+                                | "las"
+                                | "los"
                         )
                     })
                     .map(String::from)
@@ -2014,7 +2199,8 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
         }) {
             query_is_cjk = true;
         }
-        let stripped = crate::query_utils::normalize_catalogue_place_query(&strip_search_operators(q));
+        let stripped =
+            crate::query_utils::normalize_catalogue_place_query(&strip_search_operators(q));
         for tok in fold_basic(&stripped).split(|c: char| !c.is_alphanumeric()) {
             let is_non_latin = tok.chars().any(|c| c as u32 > 0x024F);
             let min_len = if is_non_latin { 2 } else { 3 };
@@ -2023,11 +2209,39 @@ fn build_query_profile(queries: &[String], category: krill_core::SearchCategory)
             }
             if matches!(
                 tok,
-                "del" | "las" | "los" | "una" | "uno" | "con" | "por" | "para" | "the" | "and"
-                    | "for" | "von" | "bei" | "sur" | "della" | "delle" | "degli" | "dei"
-                    | "espana" | "spain" | "italia" | "italy" | "portugal" | "scotland"
-                    | "escocia" | "japan" | "japon" | "united" | "kingdom" | "france"
-                    | "francia" | "germany" | "alemania"
+                "del"
+                    | "las"
+                    | "los"
+                    | "una"
+                    | "uno"
+                    | "con"
+                    | "por"
+                    | "para"
+                    | "the"
+                    | "and"
+                    | "for"
+                    | "von"
+                    | "bei"
+                    | "sur"
+                    | "della"
+                    | "delle"
+                    | "degli"
+                    | "dei"
+                    | "espana"
+                    | "spain"
+                    | "italia"
+                    | "italy"
+                    | "portugal"
+                    | "scotland"
+                    | "escocia"
+                    | "japan"
+                    | "japon"
+                    | "united"
+                    | "kingdom"
+                    | "france"
+                    | "francia"
+                    | "germany"
+                    | "alemania"
             ) {
                 continue;
             }
@@ -2157,38 +2371,93 @@ fn is_unwanted_lodging_hit(hit: &SearchHit) -> bool {
     let u = hit.canonical_url.to_ascii_lowercase();
     let t = hit.title.to_lowercase();
     const DOMAINS: &[&str] = &[
-        "booking.com", "airbnb.", "kayak.", "hostelworld.", "expedia.", "hotels.com", "agoda.",
-        "trivago.", "vrbo.", "ubereats.", "babysits.", "toptata.", "dansommer.", "mediavacation",
-        "mediavacanze", "mediavacaciones", "bedroomvillas.", "sunnysteve.", "hotelmar.",
-        "hotelcosta.", "ohotel.", "quehoteles.", "secretplaces.", "sunotel.", "theweatheroutlook.",
-        "free2move.", "navitime.", "eurostarshotels.", "easyjet.com", "casa.sapo.pt", "idealista.",
-        "imovirtual.", "fotocasa.", "habitaclia.", "pisos.com", "rightmove.", "zoopla.",
-        "immobiliare.it", "casa.it", "seloger.com", "holidu.", "hometogo.",
+        "booking.com",
+        "airbnb.",
+        "kayak.",
+        "hostelworld.",
+        "expedia.",
+        "hotels.com",
+        "agoda.",
+        "trivago.",
+        "vrbo.",
+        "ubereats.",
+        "babysits.",
+        "toptata.",
+        "dansommer.",
+        "mediavacation",
+        "mediavacanze",
+        "mediavacaciones",
+        "bedroomvillas.",
+        "sunnysteve.",
+        "hotelmar.",
+        "hotelcosta.",
+        "ohotel.",
+        "quehoteles.",
+        "secretplaces.",
+        "sunotel.",
+        "theweatheroutlook.",
+        "free2move.",
+        "navitime.",
+        "eurostarshotels.",
+        "easyjet.com",
+        "casa.sapo.pt",
+        "idealista.",
+        "imovirtual.",
+        "fotocasa.",
+        "habitaclia.",
+        "pisos.com",
+        "rightmove.",
+        "zoopla.",
+        "immobiliare.it",
+        "casa.it",
+        "seloger.com",
+        "holidu.",
+        "hometogo.",
     ];
     const TITLES: &[&str] = &[
-        "vacation rental", "alquiler vacaciones", "ferienhaus", "case vacanze", "3-bedroom",
-        "2-bedroom", "1-bedroom", "apartamento a ", "apartment near", "weather forecast",
-        "canguro en ", "babysitting", "adults friendly", "boutique hotel", "hostal ", "hotel ",
-        " suites", "guesthouse", "guest house", "motel ", "b&b", "casas para venda",
-        "comprar-apartamentos", "imobiliário", "imobiliario", "inmobiliaria", "real estate",
+        "vacation rental",
+        "alquiler vacaciones",
+        "ferienhaus",
+        "case vacanze",
+        "3-bedroom",
+        "2-bedroom",
+        "1-bedroom",
+        "apartamento a ",
+        "apartment near",
+        "weather forecast",
+        "canguro en ",
+        "babysitting",
+        "adults friendly",
+        "boutique hotel",
+        "hostal ",
+        "hotel ",
+        " suites",
+        "guesthouse",
+        "guest house",
+        "motel ",
+        "b&b",
+        "casas para venda",
+        "comprar-apartamentos",
+        "imobiliário",
+        "imobiliario",
+        "inmobiliaria",
+        "real estate",
     ];
-    let has_lodging_word = t
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|w| {
-            matches!(
-                w,
-                "hotel"
-                    | "hostel"
-                    | "hostal"
-                    | "motel"
-                    | "ryokan"
-                    | "albergo"
-                    | "apartamento"
-                    | "apartamentos"
-                    | "apartment"
-                    | "apartments"
-            )
-        });
+    let has_lodging_word = t.split(|c: char| !c.is_alphanumeric()).any(|w| {
+        matches!(
+            w,
+            "hotel"
+                | "hostel"
+                | "hostal"
+                | "motel"
+                | "ryokan"
+                | "albergo"
+                | "apartamento"
+                | "apartamentos"
+                | "apartment"
+                | "apartments"
+        )
+    });
     DOMAINS.iter().any(|d| u.contains(d))
         || TITLES.iter().any(|c| t.contains(c))
         || has_lodging_word
@@ -2253,7 +2522,11 @@ fn compute_entity_match(
         if title_f.contains(t.as_str()) {
             dist_score_sum += 1.0;
             dist_matched_count += 1;
-        } else if t.is_ascii() && t.len() >= 6 && t.ends_with('s') && title_f.contains(&t[..t.len() - 1]) {
+        } else if t.is_ascii()
+            && t.len() >= 6
+            && t.ends_with('s')
+            && title_f.contains(&t[..t.len() - 1])
+        {
             // Plural / possessive spelling match (e.g. "Georges" <-> "George", "Covenanters" <-> "Covenanter")
             dist_score_sum += 0.85;
             dist_matched_count += 1;
@@ -2267,7 +2540,10 @@ fn compute_entity_match(
             dist_score_sum += 0.85;
             dist_matched_count += 1;
         } else if body_f.contains(t.as_str())
-            || (t.is_ascii() && t.len() >= 6 && t.ends_with('s') && body_f.contains(&t[..t.len() - 1]))
+            || (t.is_ascii()
+                && t.len() >= 6
+                && t.ends_with('s')
+                && body_f.contains(&t[..t.len() - 1]))
         {
             dist_score_sum += 0.55;
             dist_matched_count += 1;
@@ -2306,8 +2582,14 @@ fn compute_entity_match(
         .and_then(|p| p.distance_km)
         .is_some_and(|d| d <= 0.15);
     if dist_matched_count == 0 {
-        let is_commons_file = hit.canonical_url.contains("commons.wikimedia.org/wiki/File:");
-        if is_places && !is_commons_file && (profile.query_is_cjk != hit_is_cjk) && ultra_close_verified {
+        let is_commons_file = hit
+            .canonical_url
+            .contains("commons.wikimedia.org/wiki/File:");
+        if is_places
+            && !is_commons_file
+            && (profile.query_is_cjk != hit_is_cjk)
+            && ultra_close_verified
+        {
             return (0.72, 1.0);
         }
         // Hard cap: without ANY distinctive entity token match, never inflate score via distance!
@@ -2397,11 +2679,7 @@ fn compute_entity_match(
 
     // 3. Locality verification when no coordinates are present on a Places hit
     //    (skip when scripts differ, e.g. Latin "Tokyo" vs Japanese "東京/千代田区").
-    let has_verified_geo = hit
-        .place
-        .as_ref()
-        .and_then(|p| p.distance_km)
-        .is_some();
+    let has_verified_geo = hit.place.as_ref().and_then(|p| p.distance_km).is_some();
     if is_places && !has_verified_geo && (profile.query_is_cjk == hit_is_cjk) {
         if !profile.locality_aliases.is_empty() {
             let full_hay = format!("{title_f} {body_f}");
@@ -2519,11 +2797,33 @@ fn is_conflicting_place_institution(
         return false;
     }
     const CONFLICTING_INSTITUTIONS: &[&str] = &[
-        "colegio", "col·legi", "collegi", "ceip", "escuela", "instituto", "primary school",
-        "high school", "academy", "educacio infantil", "educacion infantil", "mestreacasa",
-        "sanitas", "clinica", "centro medico", "hospital", "farmacia", "dentista",
-        "inmobiliaria", "abogados", "notaria", "peluqueria", "supermercado", "aparcamiento",
-        "parking", "guarderia", "autoescuela",
+        "colegio",
+        "col·legi",
+        "collegi",
+        "ceip",
+        "escuela",
+        "instituto",
+        "primary school",
+        "high school",
+        "academy",
+        "educacio infantil",
+        "educacion infantil",
+        "mestreacasa",
+        "sanitas",
+        "clinica",
+        "centro medico",
+        "hospital",
+        "farmacia",
+        "dentista",
+        "inmobiliaria",
+        "abogados",
+        "notaria",
+        "peluqueria",
+        "supermercado",
+        "aparcamiento",
+        "parking",
+        "guarderia",
+        "autoescuela",
     ];
     // Never penalize if the query itself asked for a school/clinic/parking (exact word match,
     // not substring — otherwise "san" would match "sanitas"!).
@@ -2543,7 +2843,9 @@ fn is_conflicting_place_institution(
     }
     // Only keep if the title/URL explicitly confirms a REAL place type (exclude honorifics like
     // "san"/"santa"/"saint" so "Colegio San José" doesn't satisfy "Parroquia San José"!).
-    const HONORIFICS: &[&str] = &["san", "santa", "santo", "saint", "old", "town", "romana", "medieval"];
+    const HONORIFICS: &[&str] = &[
+        "san", "santa", "santo", "saint", "old", "town", "romana", "medieval",
+    ];
     let real_types: Vec<&String> = profile
         .generic_type_terms
         .iter()
@@ -2564,13 +2866,31 @@ fn is_conflicting_place_institution(
 fn is_bureaucratic_municipal_hit(hit: &SearchHit, title_f: &str) -> bool {
     let u = hit.canonical_url.to_ascii_lowercase();
     const URL_NOISE: &[&str] = &[
-        "/mocion", "/mociones", "/pleno", "/actas/", "/boletin", "/bop/", "/licitacion",
-        "/contratacion", "/expediente", "/ordenanza", "/resolucion", "/decreto",
-        "/propuestas-grupos-politicos", "/grupo-municipal-",
+        "/mocion",
+        "/mociones",
+        "/pleno",
+        "/actas/",
+        "/boletin",
+        "/bop/",
+        "/licitacion",
+        "/contratacion",
+        "/expediente",
+        "/ordenanza",
+        "/resolucion",
+        "/decreto",
+        "/propuestas-grupos-politicos",
+        "/grupo-municipal-",
     ];
     const TITLE_NOISE: &[&str] = &[
-        "mocion ", "pleno ordinario", "orden del dia", "sesion ordinaria", "boletin oficial",
-        "licitacion", "expediente de contratacion", "acuerdo de pleno", "pregunta:",
+        "mocion ",
+        "pleno ordinario",
+        "orden del dia",
+        "sesion ordinaria",
+        "boletin oficial",
+        "licitacion",
+        "expediente de contratacion",
+        "acuerdo de pleno",
+        "pregunta:",
         "pregunta conjunta",
     ];
     URL_NOISE.iter().any(|p| u.contains(p)) || TITLE_NOISE.iter().any(|p| title_f.contains(p))
@@ -2591,7 +2911,10 @@ fn kana_to_romaji(s: &str) -> String {
             }
         })
         .collect();
-    if !chars.iter().any(|&c| (0x3041..=0x3096).contains(&(c as u32))) {
+    if !chars
+        .iter()
+        .any(|&c| (0x3041..=0x3096).contains(&(c as u32)))
+    {
         return String::new();
     }
 
@@ -2613,20 +2936,50 @@ fn kana_to_romaji(s: &str) -> String {
         // Digraphs (きゃ, しゅ, ちょ, ふぁ, てぃ, でぃ, etc.)
         if let Some(n) = next {
             let dig = match (c, n) {
-                ('き', 'ゃ') => Some("kya"), ('き', 'ゅ') => Some("kyu"), ('き', 'ょ') => Some("kyo"),
-                ('し', 'ゃ') => Some("sha"), ('し', 'ゅ') => Some("shu"), ('し', 'ょ') => Some("sho"),
-                ('ち', 'ゃ') => Some("cha"), ('ち', 'ゅ') => Some("chu"), ('ち', 'ょ') => Some("cho"),
-                ('に', 'ゃ') => Some("nya"), ('に', 'ゅ') => Some("nyu"), ('に', 'ょ') => Some("nyo"),
-                ('ひ', 'ゃ') => Some("hya"), ('ひ', 'ゅ') => Some("hyu"), ('ひ', 'ょ') => Some("hyo"),
-                ('み', 'ゃ') => Some("mya"), ('み', 'ゅ') => Some("myu"), ('み', 'ょ') => Some("myo"),
-                ('り', 'ゃ') => Some("rya"), ('り', 'ゅ') => Some("ryu"), ('り', 'ょ') => Some("ryo"),
-                ('ぎ', 'ゃ') => Some("gya"), ('ぎ', 'ゅ') => Some("gyu"), ('ぎ', 'ょ') => Some("gyo"),
-                ('じ', 'ゃ') => Some("ja"),  ('じ', 'ゅ') => Some("ju"),  ('じ', 'ょ') => Some("jo"),
-                ('び', 'ゃ') => Some("bya"), ('び', 'ゅ') => Some("byu"), ('び', 'ょ') => Some("byo"),
-                ('ぴ', 'ゃ') => Some("pya"), ('ぴ', 'ゅ') => Some("pyu"), ('ぴ', 'ょ') => Some("pyo"),
-                ('ふ', 'ぁ') => Some("fa"),  ('ふ', 'ぃ') => Some("fi"),  ('ふ', 'ぇ') => Some("fe"), ('ふ', 'ぉ') => Some("fo"),
-                ('て', 'ぃ') => Some("ti"),  ('で', 'ぃ') => Some("di"),  ('と', 'ぅ') => Some("tu"), ('ど', 'ぅ') => Some("du"),
-                ('う', 'ぃ') => Some("wi"),  ('う', 'ぇ') => Some("we"),  ('う', 'ぉ') => Some("wo"),
+                ('き', 'ゃ') => Some("kya"),
+                ('き', 'ゅ') => Some("kyu"),
+                ('き', 'ょ') => Some("kyo"),
+                ('し', 'ゃ') => Some("sha"),
+                ('し', 'ゅ') => Some("shu"),
+                ('し', 'ょ') => Some("sho"),
+                ('ち', 'ゃ') => Some("cha"),
+                ('ち', 'ゅ') => Some("chu"),
+                ('ち', 'ょ') => Some("cho"),
+                ('に', 'ゃ') => Some("nya"),
+                ('に', 'ゅ') => Some("nyu"),
+                ('に', 'ょ') => Some("nyo"),
+                ('ひ', 'ゃ') => Some("hya"),
+                ('ひ', 'ゅ') => Some("hyu"),
+                ('ひ', 'ょ') => Some("hyo"),
+                ('み', 'ゃ') => Some("mya"),
+                ('み', 'ゅ') => Some("myu"),
+                ('み', 'ょ') => Some("myo"),
+                ('り', 'ゃ') => Some("rya"),
+                ('り', 'ゅ') => Some("ryu"),
+                ('り', 'ょ') => Some("ryo"),
+                ('ぎ', 'ゃ') => Some("gya"),
+                ('ぎ', 'ゅ') => Some("gyu"),
+                ('ぎ', 'ょ') => Some("gyo"),
+                ('じ', 'ゃ') => Some("ja"),
+                ('じ', 'ゅ') => Some("ju"),
+                ('じ', 'ょ') => Some("jo"),
+                ('び', 'ゃ') => Some("bya"),
+                ('び', 'ゅ') => Some("byu"),
+                ('び', 'ょ') => Some("byo"),
+                ('ぴ', 'ゃ') => Some("pya"),
+                ('ぴ', 'ゅ') => Some("pyu"),
+                ('ぴ', 'ょ') => Some("pyo"),
+                ('ふ', 'ぁ') => Some("fa"),
+                ('ふ', 'ぃ') => Some("fi"),
+                ('ふ', 'ぇ') => Some("fe"),
+                ('ふ', 'ぉ') => Some("fo"),
+                ('て', 'ぃ') => Some("ti"),
+                ('で', 'ぃ') => Some("di"),
+                ('と', 'ぅ') => Some("tu"),
+                ('ど', 'ぅ') => Some("du"),
+                ('う', 'ぃ') => Some("wi"),
+                ('う', 'ぇ') => Some("we"),
+                ('う', 'ぉ') => Some("wo"),
                 _ => None,
             };
             if let Some(r) = dig {
@@ -2636,21 +2989,77 @@ fn kana_to_romaji(s: &str) -> String {
             }
         }
         let mono = match c {
-            'あ' | 'ぁ' => "a", 'い' | 'ぃ' => "i", 'う' | 'ぅ' => "u", 'え' | 'ぇ' => "e", 'お' | 'ぉ' => "o",
-            'か' => "ka", 'き' => "ki", 'く' => "ku", 'け' => "ke", 'こ' => "ko",
-            'さ' => "sa", 'し' => "shi", 'す' => "su", 'せ' => "se", 'そ' => "so",
-            'た' => "ta", 'ち' => "chi", 'つ' => "tsu", 'て' => "te", 'と' => "to",
-            'な' => "na", 'に' => "ni", 'ぬ' => "nu", 'ね' => "ne", 'の' => "no",
-            'は' => "ha", 'ひ' => "hi", 'ふ' => "fu", 'へ' => "he", 'ほ' => "ho",
-            'ま' => "ma", 'み' => "mi", 'む' => "mu", 'め' => "me", 'も' => "mo",
-            'や' | 'ゃ' => "ya", 'ゆ' | 'ゅ' => "yu", 'よ' | 'ょ' => "yo",
-            'ら' => "ra", 'り' => "ri", 'る' => "ru", 'れ' => "re", 'ろ' => "ro",
-            'わ' => "wa", 'を' => "wo", 'ん' => "n",
-            'が' => "ga", 'ぎ' => "gi", 'ぐ' => "gu", 'げ' => "ge", 'ご' => "go",
-            'ざ' => "za", 'じ' => "ji", 'ず' => "zu", 'ぜ' => "ze", 'ぞ' => "zo",
-            'だ' => "da", 'ぢ' => "ji", 'づ' => "zu", 'で' => "de", 'ど' => "do",
-            'ば' => "ba", 'び' => "bi", 'ぶ' => "bu", 'べ' => "be", 'ぼ' => "bo",
-            'ぱ' => "pa", 'ぴ' => "pi", 'ぷ' => "pu", 'ぺ' => "pe", 'ぽ' => "po",
+            'あ' | 'ぁ' => "a",
+            'い' | 'ぃ' => "i",
+            'う' | 'ぅ' => "u",
+            'え' | 'ぇ' => "e",
+            'お' | 'ぉ' => "o",
+            'か' => "ka",
+            'き' => "ki",
+            'く' => "ku",
+            'け' => "ke",
+            'こ' => "ko",
+            'さ' => "sa",
+            'し' => "shi",
+            'す' => "su",
+            'せ' => "se",
+            'そ' => "so",
+            'た' => "ta",
+            'ち' => "chi",
+            'つ' => "tsu",
+            'て' => "te",
+            'と' => "to",
+            'な' => "na",
+            'に' => "ni",
+            'ぬ' => "nu",
+            'ね' => "ne",
+            'の' => "no",
+            'は' => "ha",
+            'ひ' => "hi",
+            'ふ' => "fu",
+            'へ' => "he",
+            'ほ' => "ho",
+            'ま' => "ma",
+            'み' => "mi",
+            'む' => "mu",
+            'め' => "me",
+            'も' => "mo",
+            'や' | 'ゃ' => "ya",
+            'ゆ' | 'ゅ' => "yu",
+            'よ' | 'ょ' => "yo",
+            'ら' => "ra",
+            'り' => "ri",
+            'る' => "ru",
+            'れ' => "re",
+            'ろ' => "ro",
+            'わ' => "wa",
+            'を' => "wo",
+            'ん' => "n",
+            'が' => "ga",
+            'ぎ' => "gi",
+            'ぐ' => "gu",
+            'げ' => "ge",
+            'ご' => "go",
+            'ざ' => "za",
+            'じ' => "ji",
+            'ず' => "zu",
+            'ぜ' => "ze",
+            'ぞ' => "zo",
+            'だ' => "da",
+            'ぢ' => "ji",
+            'づ' => "zu",
+            'で' => "de",
+            'ど' => "do",
+            'ば' => "ba",
+            'び' => "bi",
+            'ぶ' => "bu",
+            'べ' => "be",
+            'ぼ' => "bo",
+            'ぱ' => "pa",
+            'ぴ' => "pi",
+            'ぷ' => "pu",
+            'ぺ' => "pe",
+            'ぽ' => "po",
             'ゔ' => "v",
             _ if c.is_ascii_alphanumeric() => {
                 out.push(c.to_ascii_lowercase());
@@ -2745,8 +3154,31 @@ fn place_type_matches(hay: &str, generic_term: &str) -> bool {
         return true;
     }
     const EQUIV_GROUPS: &[&[&str]] = &[
-        &["cafe", "caffe", "coffee", "cafeteria", "pastelaria", "roastery"],
-        &["church", "iglesia", "chiesa", "esglesia", "igreja", "igrexa", "parrocchia", "parroquia", "paroquial", "kirk", "chapel", "ermita", "ermida", "capella", "capilla"],
+        &[
+            "cafe",
+            "caffe",
+            "coffee",
+            "cafeteria",
+            "pastelaria",
+            "roastery",
+        ],
+        &[
+            "church",
+            "iglesia",
+            "chiesa",
+            "esglesia",
+            "igreja",
+            "igrexa",
+            "parrocchia",
+            "parroquia",
+            "paroquial",
+            "kirk",
+            "chapel",
+            "ermita",
+            "ermida",
+            "capella",
+            "capilla",
+        ],
         &["parque", "parco", "park", "jardim", "jardin", "garden"],
         &["pub", "bar", "inn", "taverna", "taberna", "tasca"],
         &["praia", "playa", "spiaggia", "beach", "baia"],
@@ -2823,7 +3255,10 @@ mod tests {
         let base = ["wikipedia", "osm", "wikivoyage"];
 
         // Same provider set (any order) and config: same key.
-        assert_eq!(key(&base, &base_cfg), key(&["wikivoyage", "wikipedia", "osm"], &base_cfg));
+        assert_eq!(
+            key(&base, &base_cfg),
+            key(&["wikivoyage", "wikipedia", "osm"], &base_cfg)
+        );
 
         // Web engines on (rotate): new `web_engines` provider, new key.
         let mut we_cfg = KrillConfig::default();
@@ -2868,14 +3303,32 @@ mod tests {
     fn two_web_engines_agreeing_outrank_a_single_engine_hit() {
         // The pooled provider's answer: bing ranks the "solo" page first, but duckduckgo and
         // rightdao both list the "agreed" page. Each engine's list is its own RRF source.
-        let solo = web_hit("https://solo.example/festa", "Festa dei Bambini Lavina", "Rezzo");
-        let agreed = web_hit("https://agreed.example/festa", "Festa dei Bambini Lavina", "Rezzo");
+        let solo = web_hit(
+            "https://solo.example/festa",
+            "Festa dei Bambini Lavina",
+            "Rezzo",
+        );
+        let agreed = web_hit(
+            "https://agreed.example/festa",
+            "Festa dei Bambini Lavina",
+            "Rezzo",
+        );
         let lists = vec![
-            ("web_engines:duckduckgo".to_string(), vec![web_hit("https://x.example/", "Other", ""), agreed.clone()]),
+            (
+                "web_engines:duckduckgo".to_string(),
+                vec![web_hit("https://x.example/", "Other", ""), agreed.clone()],
+            ),
             ("web_engines:bing".to_string(), vec![solo.clone()]),
-            ("web_engines:rightdao".to_string(), vec![web_hit("https://y.example/", "Other", ""), agreed.clone()]),
+            (
+                "web_engines:rightdao".to_string(),
+                vec![web_hit("https://y.example/", "Other", ""), agreed.clone()],
+            ),
         ];
-        let batches = fusion_lists("web_engines".into(), vec![solo.clone(), agreed.clone()], lists);
+        let batches = fusion_lists(
+            "web_engines".into(),
+            vec![solo.clone(), agreed.clone()],
+            lists,
+        );
         assert_eq!(batches.len(), 3);
         let fused = fuse_rrf(
             batches,
@@ -2887,8 +3340,13 @@ mod tests {
             10,
         );
         assert_eq!(fused[0].canonical_url, "https://agreed.example/festa");
-        assert_eq!(fused[0].sources, vec!["web_engines:duckduckgo", "web_engines:rightdao"]);
-        let solo_pos = fused.iter().position(|h| h.canonical_url == "https://solo.example/festa");
+        assert_eq!(
+            fused[0].sources,
+            vec!["web_engines:duckduckgo", "web_engines:rightdao"]
+        );
+        let solo_pos = fused
+            .iter()
+            .position(|h| h.canonical_url == "https://solo.example/festa");
         assert_eq!(solo_pos, Some(1));
 
         // Without per-engine lists (one merged batch), there would be no agreement to count.
@@ -2911,8 +3369,20 @@ mod tests {
                 )],
             )]
         };
-        let near = Some(krill_core::GeoNear { lat: 44.027, lon: 7.904, radius_km: 2.0 });
-        let without = fuse_rrf(page(), &queries, krill_core::SearchCategory::Places, near, &[], &[], 10);
+        let near = Some(krill_core::GeoNear {
+            lat: 44.027,
+            lon: 7.904,
+            radius_km: 2.0,
+        });
+        let without = fuse_rrf(
+            page(),
+            &queries,
+            krill_core::SearchCategory::Places,
+            near,
+            &[],
+            &[],
+            10,
+        );
         let with = fuse_rrf_with_town(
             page(),
             &queries,
@@ -2939,7 +3409,10 @@ mod tests {
         assert!(profile.distinctive_terms.contains(&"lavina".to_string()));
 
         // A place named after its town keeps the town as its distinctive word.
-        let mut castle = build_query_profile(&["Castello di Rezzo".to_string()], krill_core::SearchCategory::Places);
+        let mut castle = build_query_profile(
+            &["Castello di Rezzo".to_string()],
+            krill_core::SearchCategory::Places,
+        );
         let before = castle.distinctive_terms.clone();
         castle.apply_town(&["Rezzo".to_string()]);
         assert_eq!(castle.distinctive_terms, before);
@@ -3234,7 +3707,10 @@ mod tests {
     #[test]
     fn matches_latin_ladrio_against_katakana_title() {
         assert_eq!(kana_to_romaji("ラドリオ"), "radorio");
-        assert!(kana_matches_latin_token(&kana_to_romaji("ラドリオ"), "ladrio"));
+        assert!(kana_matches_latin_token(
+            &kana_to_romaji("ラドリオ"),
+            "ladrio"
+        ));
         let batches = vec![(
             "wikipedia".to_string(),
             vec![RawHit::simple(
@@ -3405,7 +3881,11 @@ mod tests {
 
         assert_eq!(order_a[0].title, "鹿児島ホルモン 屋久島店");
         assert_eq!(order_b[0].title, "鹿児島ホルモン 屋久島店");
-        assert!(order_a[0].entity_match >= 0.90, "got {}", order_a[0].entity_match);
+        assert!(
+            order_a[0].entity_match >= 0.90,
+            "got {}",
+            order_a[0].entity_match
+        );
         assert_eq!(order_a[0].entity_match, order_b[0].entity_match);
     }
 
@@ -3416,7 +3896,8 @@ mod tests {
             vec![(
                 "wikidata".into(),
                 vec![RawHit {
-                    url: "https://commons.wikimedia.org/wiki/Category:Quintilio_(restaurant)".into(),
+                    url: "https://commons.wikimedia.org/wiki/Category:Quintilio_(restaurant)"
+                        .into(),
                     title: "Quintilio".into(),
                     snippet: "restaurant in Alghero".into(),
                     published_at: None,
@@ -3428,12 +3909,20 @@ mod tests {
             )],
             &["Quintilio l'Alguer/Alghero Italia".into()],
             krill_core::SearchCategory::Places,
-            Some(krill_core::GeoNear { lat: 40.5441, lon: 8.3210, radius_km: 5.0 }),
+            Some(krill_core::GeoNear {
+                lat: 40.5441,
+                lon: 8.3210,
+                radius_km: 5.0,
+            }),
             &[],
             &[],
             5,
         );
-        assert!(quintilio[0].entity_match >= 0.90, "quintilio em={}", quintilio[0].entity_match);
+        assert!(
+            quintilio[0].entity_match >= 0.90,
+            "quintilio em={}",
+            quintilio[0].entity_match
+        );
 
         // 2. Multi-word civil parish ("Nossa Senhora da Conceição e São Bartolomeu"):
         //    real Pelourinho at 0.0km wins >= 0.90, unrelated parish church capped <= 0.30!
@@ -3465,8 +3954,16 @@ mod tests {
             5,
         );
         assert!(pelourinho[0].url.contains("Pelourinho"));
-        assert!(pelourinho[0].entity_match >= 0.90, "pelourinho em={}", pelourinho[0].entity_match);
-        assert!(pelourinho[1].entity_match <= 0.35, "church em={}", pelourinho[1].entity_match);
+        assert!(
+            pelourinho[0].entity_match >= 0.90,
+            "pelourinho em={}",
+            pelourinho[0].entity_match
+        );
+        assert!(
+            pelourinho[1].entity_match <= 0.35,
+            "church em={}",
+            pelourinho[1].entity_match
+        );
 
         // 3. Real-estate apartment listing & parish page rejected for Jardim Antero de Figueiredo
         let antero = fuse_rrf(
@@ -3495,7 +3992,12 @@ mod tests {
             5,
         );
         for bad in &antero {
-            assert!(bad.entity_match <= 0.35, "bad {} em={}", bad.url, bad.entity_match);
+            assert!(
+                bad.entity_match <= 0.35,
+                "bad {} em={}",
+                bad.url,
+                bad.entity_match
+            );
         }
     }
 
@@ -3514,12 +4016,20 @@ mod tests {
             )],
             &["Cave Furninha Peniche Portugal".into()],
             krill_core::SearchCategory::Places,
-            Some(krill_core::GeoNear { lat: 39.3560, lon: -9.4008, radius_km: 5.0 }),
+            Some(krill_core::GeoNear {
+                lat: 39.3560,
+                lon: -9.4008,
+                radius_km: 5.0,
+            }),
             &[],
             &[],
             5,
         );
-        assert!(furninha[0].entity_match >= 0.85, "furninha em={}", furninha[0].entity_match);
+        assert!(
+            furninha[0].entity_match >= 0.85,
+            "furninha em={}",
+            furninha[0].entity_match
+        );
 
         // Gemini Search Grounding receives priority weight in RRF over standard single-provider hits
         let prioritized = fuse_rrf(
@@ -3538,7 +4048,8 @@ mod tests {
                     vec![RawHit::simple(
                         "https://dunbarsclose.co.uk/".into(),
                         "Dunbar's Close Garden Edinburgh".into(),
-                        "Official site for Dunbar's Close Garden on the Royal Mile in Edinburgh.".into(),
+                        "Official site for Dunbar's Close Garden on the Royal Mile in Edinburgh."
+                            .into(),
                         None,
                     )],
                 ),
@@ -3597,7 +4108,9 @@ mod tests {
         };
         let hints = build_agent_hints(&req, &req.queries, &[], &[]);
         assert!(
-            hints.iter().any(|h| h.contains("NATIVE-LANGUAGE RETRY") && h.contains("`fr`")),
+            hints
+                .iter()
+                .any(|h| h.contains("NATIVE-LANGUAGE RETRY") && h.contains("`fr`")),
             "expected French native-language retry hint, got: {hints:?}"
         );
     }
@@ -3613,8 +4126,16 @@ mod tests {
         ];
         for _ in 0..10 {
             for msg in skips {
-                let name = if msg.contains("'bing'") { "bing" } else { "web_engines" };
-                assert_eq!(record_provider_error(&breaker, name, msg), ErrorClass::Skip, "{msg}");
+                let name = if msg.contains("'bing'") {
+                    "bing"
+                } else {
+                    "web_engines"
+                };
+                assert_eq!(
+                    record_provider_error(&breaker, name, msg),
+                    ErrorClass::Skip,
+                    "{msg}"
+                );
             }
         }
         assert!(breaker.allow("web_engines"));
@@ -3626,7 +4147,10 @@ mod tests {
         let breaker = CircuitBreaker::new(5, 30);
         let msg = "provider 'web_engines' failed: all engines failed: duckduckgo: request failed: connection reset";
         for _ in 0..4 {
-            assert_eq!(record_provider_error(&breaker, "web_engines", msg), ErrorClass::Failure);
+            assert_eq!(
+                record_provider_error(&breaker, "web_engines", msg),
+                ErrorClass::Failure
+            );
             assert!(breaker.allow("web_engines"));
         }
         record_provider_error(&breaker, "web_engines", msg);
@@ -3637,11 +4161,17 @@ mod tests {
     fn one_engine_429_inside_web_engines_is_a_failure_not_an_instant_trip() {
         let breaker = CircuitBreaker::new(5, 30);
         let msg = "provider 'web_engines' failed: all engines failed: bing: skipped by pacing; rightdao: rate_limited HTTP 429; duckduckgo: skipped by pacing";
-        assert_eq!(record_provider_error(&breaker, "web_engines", msg), ErrorClass::Failure);
+        assert_eq!(
+            record_provider_error(&breaker, "web_engines", msg),
+            ErrorClass::Failure
+        );
         assert!(breaker.allow("web_engines"));
         // A single provider's own 429 still opens its breaker at once.
         let own = "provider 'bing' failed: rate_limited HTTP 429";
-        assert_eq!(record_provider_error(&breaker, "bing", own), ErrorClass::TripNow);
+        assert_eq!(
+            record_provider_error(&breaker, "bing", own),
+            ErrorClass::TripNow
+        );
         assert!(!breaker.allow("bing"));
     }
 
@@ -3658,12 +4188,16 @@ mod tests {
         let json = serde_json::to_value(&stat).unwrap();
         assert_eq!(json["served_by"], serde_json::json!(["duckduckgo"]));
         stat.served_by.clear();
-        assert!(serde_json::to_value(&stat).unwrap().get("served_by").is_none());
+        assert!(
+            serde_json::to_value(&stat)
+                .unwrap()
+                .get("served_by")
+                .is_none()
+        );
         // Cached responses written before the field existed still load.
-        let old: ProviderStat = serde_json::from_str(
-            r#"{"provider":"osm","status":"ok","hits":3,"latency_ms":120}"#,
-        )
-        .unwrap();
+        let old: ProviderStat =
+            serde_json::from_str(r#"{"provider":"osm","status":"ok","hits":3,"latency_ms":120}"#)
+                .unwrap();
         assert!(old.served_by.is_empty());
     }
 
@@ -3738,8 +4272,10 @@ mod tests {
         let mut cfg = KrillConfig::default();
         cfg.search.max_latency_ms = max_ms;
         cfg.search.grace_ms = grace_ms;
-        cfg.search.early_exit =
-            HashMap::from([("places".to_string(), early.iter().map(|s| s.to_string()).collect())]);
+        cfg.search.early_exit = HashMap::from([(
+            "places".to_string(),
+            early.iter().map(|s| s.to_string()).collect(),
+        )]);
         cfg
     }
 
@@ -3789,7 +4325,10 @@ mod tests {
         );
         let t0 = Instant::now();
         let resp = engine
-            .search(&places_req("Parque Baena Madrid", &["osm", "wikipedia", "heritage"]))
+            .search(&places_req(
+                "Parque Baena Madrid",
+                &["osm", "wikipedia", "heritage"],
+            ))
             .await;
         let took = t0.elapsed();
         assert!(took < Duration::from_millis(1_000), "took {took:?}");
@@ -3797,7 +4336,12 @@ mod tests {
         assert_eq!(status_of(&resp, "wikipedia"), ["ok"]);
         assert_eq!(status_of(&resp, "heritage"), ["late"]);
         assert!(resp.results.iter().any(|h| h.domain == "osm.example.org"));
-        assert!(!resp.results.iter().any(|h| h.domain == "heritage.example.org"));
+        assert!(
+            !resp
+                .results
+                .iter()
+                .any(|h| h.domain == "heritage.example.org")
+        );
     }
 
     #[tokio::test]
@@ -3811,7 +4355,10 @@ mod tests {
             ],
         );
         let resp = engine
-            .search(&places_req("Parque Baena Madrid", &["osm", "web_engines", "wikipedia"]))
+            .search(&places_req(
+                "Parque Baena Madrid",
+                &["osm", "web_engines", "wikipedia"],
+            ))
             .await;
         assert_eq!(status_of(&resp, "wikipedia"), ["ok"]);
     }
@@ -3821,11 +4368,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("krill-record-test-{}", std::process::id()));
         let mut engine = fake_engine(
             KrillConfig::default(),
-            vec![FakeProvider::new("osm", 5), FakeProvider::new("wikipedia", 5)],
+            vec![
+                FakeProvider::new("osm", 5),
+                FakeProvider::new("wikipedia", 5),
+            ],
         );
         engine.record_dir = Some(dir.clone());
-        let resp = engine.search(&places_req("Parque Baena Madrid", &["osm", "wikipedia"])).await;
-        let file = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        let resp = engine
+            .search(&places_req("Parque Baena Madrid", &["osm", "wikipedia"]))
+            .await;
+        let file = std::fs::read_dir(&dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
         let rec = crate::replay::FusionRecord::load(&file).unwrap();
         let replayed = rec.rank(&engine.cfg.search.fusion_for(rec.category));
         std::fs::remove_dir_all(&dir).ok();
@@ -3839,10 +4396,15 @@ mod tests {
         // The early-exit provider itself is slow: only the deadline ends the wait.
         let engine = fake_engine(
             budget_cfg(300, 100, &["wikidata"]),
-            vec![FakeProvider::new("osm", 10), FakeProvider::new("wikidata", 3_000)],
+            vec![
+                FakeProvider::new("osm", 10),
+                FakeProvider::new("wikidata", 3_000),
+            ],
         );
         let t0 = Instant::now();
-        let resp = engine.search(&places_req("Parque Baena Madrid", &["osm", "wikidata"])).await;
+        let resp = engine
+            .search(&places_req("Parque Baena Madrid", &["osm", "wikidata"]))
+            .await;
         let took = t0.elapsed();
         assert!(took >= Duration::from_millis(290), "took {took:?}");
         assert!(took < Duration::from_millis(1_200), "took {took:?}");
@@ -3856,7 +4418,10 @@ mod tests {
     async fn categories_without_a_budget_wait_for_every_provider() {
         let engine = fake_engine(
             budget_cfg(100, 10, &["osm"]),
-            vec![FakeProvider::new("osm", 10), FakeProvider::new("wikipedia", 400)],
+            vec![
+                FakeProvider::new("osm", 10),
+                FakeProvider::new("wikipedia", 400),
+            ],
         );
         let mut req = places_req("Parque Baena Madrid", &["osm", "wikipedia"]);
         req.category = krill_core::SearchCategory::Travel;
@@ -3877,7 +4442,11 @@ mod tests {
         let t0 = Instant::now();
         let second = engine.search(&req).await;
         assert!(t0.elapsed() < Duration::from_millis(100));
-        assert_eq!(osm.seen.lock().unwrap().len(), 1, "second answer comes from the cache");
+        assert_eq!(
+            osm.seen.lock().unwrap().len(),
+            1,
+            "second answer comes from the cache"
+        );
         let urls = |r: &SearchResponse| r.results.iter().map(|h| h.url.clone()).collect::<Vec<_>>();
         assert_eq!(urls(&first), urls(&second));
     }
@@ -3943,25 +4512,39 @@ mod tests {
         );
         let t0 = Instant::now();
         let resp = engine
-            .search(&general_req("heat pump", &["ourrs", "wikipedia", "bluesky"]))
+            .search(&general_req(
+                "heat pump",
+                &["ourrs", "wikipedia", "bluesky"],
+            ))
             .await;
         let took = t0.elapsed();
         assert_eq!(status_of(&resp, "ourrs"), ["ok"]);
         assert_eq!(status_of(&resp, "bluesky"), ["late"]);
-        assert!(took < Duration::from_millis(700), "ended when ourrs answered, took {took:?}");
+        assert!(
+            took < Duration::from_millis(700),
+            "ended when ourrs answered, took {took:?}"
+        );
     }
 
     #[tokio::test]
     async fn the_extension_is_capped() {
         let engine = fake_engine(
             extension_cfg(150, 150),
-            vec![FakeProvider::new("ourrs", 3_000), FakeProvider::new("wikipedia", 10)],
+            vec![
+                FakeProvider::new("ourrs", 3_000),
+                FakeProvider::new("wikipedia", 10),
+            ],
         );
         let t0 = Instant::now();
-        let resp = engine.search(&general_req("heat pump", &["ourrs", "wikipedia"])).await;
+        let resp = engine
+            .search(&general_req("heat pump", &["ourrs", "wikipedia"]))
+            .await;
         let took = t0.elapsed();
         assert_eq!(status_of(&resp, "ourrs"), ["late"]);
-        assert!(took >= Duration::from_millis(290) && took < Duration::from_millis(900), "took {took:?}");
+        assert!(
+            took >= Duration::from_millis(290) && took < Duration::from_millis(900),
+            "took {took:?}"
+        );
     }
 
     #[tokio::test]
@@ -3985,7 +4568,10 @@ mod tests {
         let batch = rx.recv().await.unwrap();
         assert!(t0.elapsed() < Duration::from_millis(1_000));
         assert_eq!(batch.stat.status, "ok");
-        assert_eq!(web.seen.lock().unwrap().as_slice(), ["Festa Dei Bambini Lavina"]);
+        assert_eq!(
+            web.seen.lock().unwrap().as_slice(),
+            ["Festa Dei Bambini Lavina"]
+        );
 
         // A town that is ready (cached, or given by the caller) is used.
         let ready: TownLookup = futures::future::ready(Some(Arc::new(TownHint {
@@ -3996,7 +4582,10 @@ mod tests {
         .shared();
         let (mut rx, _) = engine.spawn_federated(&req.queries, &req, "it", ready, None);
         rx.recv().await.unwrap();
-        assert_eq!(web.seen.lock().unwrap()[1], "Festa Dei Bambini Lavina Rezzo");
+        assert_eq!(
+            web.seen.lock().unwrap()[1],
+            "Festa Dei Bambini Lavina Rezzo"
+        );
     }
 
     #[tokio::test]
@@ -4007,7 +4596,10 @@ mod tests {
         req.locality = Some("  Rezzo ".into());
         let resp = engine.search(&req).await;
         assert_eq!(status_of(&resp, "web_engines"), ["ok"]);
-        assert_eq!(web.seen.lock().unwrap().as_slice(), ["Festa Dei Bambini Lavina Rezzo"]);
+        assert_eq!(
+            web.seen.lock().unwrap().as_slice(),
+            ["Festa Dei Bambini Lavina Rezzo"]
+        );
 
         // Blank means "not given"; other categories ignore it.
         assert!(caller_town(Some("   ")).is_none());

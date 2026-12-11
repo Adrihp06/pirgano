@@ -83,7 +83,11 @@ pub fn providers(cfg: &KrillConfig) -> Vec<ProviderStatus> {
             format!("set `[providers.{name}] enabled = true`")
         },
     };
-    let ourrs_key = p.ourrs.api_key.as_deref().is_some_and(|k| !k.trim().is_empty());
+    let ourrs_key = p
+        .ourrs
+        .api_key
+        .as_deref()
+        .is_some_and(|k| !k.trim().is_empty());
     let bsky_key = p.bluesky.handle.is_some() && p.bluesky.app_password.is_some();
     let se_key = p.stackexchange.api_key.is_some();
     let marg_key = p.marginalia.has_personal_key();
@@ -108,9 +112,17 @@ pub fn providers(cfg: &KrillConfig) -> Vec<ProviderStatus> {
             active: p.ourrs.enabled && ourrs_key,
             key: KeyNeed::Required,
             key_set: ourrs_key,
-            how_to_enable: if ourrs_key { String::new() } else { "comes with the OURRS key".into() },
+            how_to_enable: if ourrs_key {
+                String::new()
+            } else {
+                "comes with the OURRS key".into()
+            },
         },
-        simple("domain_probe", "Checks a place's likely official site directly", true),
+        simple(
+            "domain_probe",
+            "Checks a place's likely official site directly",
+            true,
+        ),
         ProviderStatus {
             name: "bluesky",
             what: "Bluesky posts and the articles they link (news, local and live topics)",
@@ -123,13 +135,37 @@ pub fn providers(cfg: &KrillConfig) -> Vec<ProviderStatus> {
                 "free app password from https://bsky.app/settings/app-passwords; put `handle:app-password` in the secrets dir as `bluesky.key` (`krill setup` does it) or set BLUESKY_HANDLE and BLUESKY_APP_PASSWORD".into()
             },
         },
-        simple("wikipedia", "Encyclopedia articles, any language", p.wikipedia.enabled),
-        simple("wikidata", "Structured facts: official sites, coordinates, identifiers", p.wikidata.enabled),
-        simple("osm", "OpenStreetMap places: address, hours, phone, website", p.osm.enabled),
-        simple("wikivoyage", "Travel guides for cities and regions", p.wikivoyage.enabled),
+        simple(
+            "wikipedia",
+            "Encyclopedia articles, any language",
+            p.wikipedia.enabled,
+        ),
+        simple(
+            "wikidata",
+            "Structured facts: official sites, coordinates, identifiers",
+            p.wikidata.enabled,
+        ),
+        simple(
+            "osm",
+            "OpenStreetMap places: address, hours, phone, website",
+            p.osm.enabled,
+        ),
+        simple(
+            "wikivoyage",
+            "Travel guides for cities and regions",
+            p.wikivoyage.enabled,
+        ),
         simple("wikinews", "Open news archive", p.wikinews.enabled),
-        simple("heritage", "Official heritage registries (monuments)", p.heritage.enabled),
-        simple("japan_search", "Japanese cultural heritage", p.japan_search.enabled),
+        simple(
+            "heritage",
+            "Official heritage registries (monuments)",
+            p.heritage.enabled,
+        ),
+        simple(
+            "japan_search",
+            "Japanese cultural heritage",
+            p.japan_search.enabled,
+        ),
         ProviderStatus {
             name: "stackexchange",
             what: "Stack Overflow and other Q&A sites",
@@ -141,29 +177,53 @@ pub fn providers(cfg: &KrillConfig) -> Vec<ProviderStatus> {
             } else {
                 format!(
                     "works without a key (300 requests/day); {}",
-                    secret("stackexchange.key", "STACKEXCHANGE_API_KEY", "https://stackapps.com/apps/oauth/register")
+                    secret(
+                        "stackexchange.key",
+                        "STACKEXCHANGE_API_KEY",
+                        "https://stackapps.com/apps/oauth/register"
+                    )
                 )
             },
         },
         simple("github", "Code repositories", p.github.enabled),
         simple("mdn", "MDN web docs (JavaScript, CSS, HTTP)", p.mdn.enabled),
         simple("devto", "DEV.to developer articles", p.devto.enabled),
-        simple("hackernews", "Hacker News discussions", p.hackernews.enabled),
+        simple(
+            "hackernews",
+            "Hacker News discussions",
+            p.hackernews.enabled,
+        ),
         simple("lobsters", "Lobsters tech discussions", p.lobsters.enabled),
         simple("lemmy", "Lemmy communities", p.lemmy.enabled),
         simple("discourse", "Public Discourse forums", p.discourse.enabled),
         simple("mastodon", "Mastodon posts", p.mastodon.enabled),
         simple("gdelt", "Global news index", p.gdelt.enabled),
-        simple("rss", "Curated press, science and security feeds", p.rss.enabled),
+        simple(
+            "rss",
+            "Curated press, science and security feeds",
+            p.rss.enabled,
+        ),
         simple("openalex", "Scientific papers", p.openalex.enabled),
         simple("arxiv", "arXiv preprints", p.arxiv.enabled),
         simple("crossref", "Publication metadata", p.crossref.enabled),
         simple("openlibrary", "Books", p.openlibrary.enabled),
-        simple("archive_org", "Internet Archive collections", p.archive_org.enabled),
+        simple(
+            "archive_org",
+            "Internet Archive collections",
+            p.archive_org.enabled,
+        ),
         simple("ietf", "IETF RFCs and drafts", p.ietf.enabled),
-        simple("huggingface", "Hugging Face models and datasets", p.huggingface.enabled),
+        simple(
+            "huggingface",
+            "Hugging Face models and datasets",
+            p.huggingface.enabled,
+        ),
         simple("osv", "Open source vulnerabilities", p.osv.enabled),
-        simple("packages", "Package registries (crates, npm, PyPI...)", p.packages.enabled),
+        simple(
+            "packages",
+            "Package registries (crates, npm, PyPI...)",
+            p.packages.enabled,
+        ),
         ProviderStatus {
             name: "marginalia",
             what: "Independent small-web search engine",
@@ -173,7 +233,11 @@ pub fn providers(cfg: &KrillConfig) -> Vec<ProviderStatus> {
             how_to_enable: if marg_key {
                 String::new()
             } else {
-                secret("marginalia.key", "MARGINALIA_API_KEY", "https://about.marginalia-search.com/article/api/")
+                secret(
+                    "marginalia.key",
+                    "MARGINALIA_API_KEY",
+                    "https://about.marginalia-search.com/article/api/",
+                )
             },
         },
         ProviderStatus {
@@ -185,7 +249,11 @@ pub fn providers(cfg: &KrillConfig) -> Vec<ProviderStatus> {
             how_to_enable: if hp_key {
                 String::new()
             } else {
-                secret("hotpepper.key", "HOTPEPPER_API_KEY", "https://webservice.recruit.co.jp/register/")
+                secret(
+                    "hotpepper.key",
+                    "HOTPEPPER_API_KEY",
+                    "https://webservice.recruit.co.jp/register/",
+                )
             },
         },
         ProviderStatus {
@@ -226,7 +294,11 @@ mod tests {
         assert!(!get("ourrs").active && get("ourrs").key == KeyNeed::Required);
         assert!(get("wikipedia").active);
         assert!(!get("web_engines").active, "web engines are off by default");
-        assert!(get("web_engines").how_to_enable.contains("KRILL_ENABLE_WEB_ENGINES"));
+        assert!(
+            get("web_engines")
+                .how_to_enable
+                .contains("KRILL_ENABLE_WEB_ENGINES")
+        );
         assert!(!get("gemini_search").active);
     }
 

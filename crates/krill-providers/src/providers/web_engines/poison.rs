@@ -27,8 +27,7 @@ const STOPWORDS: &[&str] = &[
     // en
     "the", "and", "for", "with", "from", "into", "how", "what", "why", "when", "where", "who",
     "which", "does", "are", "was", "were", "this", "that", "best", "top", "near", "about", "can",
-    "you", "your", "not", "vs", "its",
-    // es / pt / it / fr / de
+    "you", "your", "not", "vs", "its", // es / pt / it / fr / de
     "que", "qué", "como", "cómo", "los", "las", "del", "una", "uno", "por", "para", "con", "sin",
     "sus", "mas", "más", "mejores", "mejor", "dónde", "donde", "cuál", "cual", "cuando", "cuándo",
     "das", "dos", "uma", "nos", "nas", "não", "com", "para", "della", "delle", "degli", "nel",
@@ -48,7 +47,8 @@ pub(crate) fn looks_poisoned(query: &str, hits: &[RawHit]) -> bool {
     let related = |h: &RawHit| {
         let text = fold(&format!("{} {} {}", h.title, h.url, h.snippet));
         let matched: Vec<&String> = terms.iter().filter(|t| text.contains(t.as_str())).collect();
-        matched.iter().any(|t| t.chars().count() >= LONG_TERM_CHARS) || matched.len() * 2 >= terms.len()
+        matched.iter().any(|t| t.chars().count() >= LONG_TERM_CHARS)
+            || matched.len() * 2 >= terms.len()
     };
     !hits.iter().take(TOP).any(related)
 }
@@ -99,7 +99,9 @@ mod tests {
 
     fn hits(rows: &[(&str, &str)]) -> Vec<RawHit> {
         rows.iter()
-            .map(|(title, url)| RawHit::simple(url.to_string(), title.to_string(), String::new(), None))
+            .map(|(title, url)| {
+                RawHit::simple(url.to_string(), title.to_string(), String::new(), None)
+            })
             .collect()
     }
 
@@ -107,9 +109,18 @@ mod tests {
     fn unrelated_results_are_poisoned() {
         // Real Bing answer to a flagged client (2026-12-10).
         let page = hits(&[
-            ("Walmart | Save Money. Live Better.", "https://www.walmart.com/"),
-            ("HBO Max | Stream Series and Movies", "https://www.hbomax.com/"),
-            ("Amazon.com. Spend less. Smile more.", "https://www.amazon.com/"),
+            (
+                "Walmart | Save Money. Live Better.",
+                "https://www.walmart.com/",
+            ),
+            (
+                "HBO Max | Stream Series and Movies",
+                "https://www.hbomax.com/",
+            ),
+            (
+                "Amazon.com. Spend less. Smile more.",
+                "https://www.amazon.com/",
+            ),
             ("Weather forecast", "https://weather.com/"),
         ]);
         assert!(looks_poisoned("Kyoto temples free entry", &page));
@@ -119,7 +130,10 @@ mod tests {
     fn a_shared_common_word_does_not_save_a_poisoned_page() {
         // "ver" is the only overlap: 1 of 4 terms.
         let page = hits(&[
-            ("Netflix España - Ver series en línea, ver películas en línea", "https://www.netflix.com/es/"),
+            (
+                "Netflix España - Ver series en línea, ver películas en línea",
+                "https://www.netflix.com/es/",
+            ),
             ("YouTube", "https://www.youtube.com/"),
             ("Google Maps", "https://maps.google.com/"),
         ]);
@@ -131,12 +145,21 @@ mod tests {
         let page = hits(&[
             ("Kyoto - Wikipedia", "https://en.wikipedia.org/wiki/Kyoto"),
             ("Kioto - Wikipedia", "https://es.wikipedia.org/wiki/Kioto"),
-            ("Kyoto City Official Travel Guide", "https://kyoto.travel/en/"),
+            (
+                "Kyoto City Official Travel Guide",
+                "https://kyoto.travel/en/",
+            ),
         ]);
         assert!(!looks_poisoned("Kyoto temples free entry", &page));
         let page = hits(&[
-            ("Ottoman Empire - Wikipedia", "https://en.wikipedia.org/wiki/Ottoman_Empire"),
-            ("Ottoman Empire | Facts, History, & Map | Britannica", "https://www.britannica.com/place/Ottoman-Empire"),
+            (
+                "Ottoman Empire - Wikipedia",
+                "https://en.wikipedia.org/wiki/Ottoman_Empire",
+            ),
+            (
+                "Ottoman Empire | Facts, History, & Map | Britannica",
+                "https://www.britannica.com/place/Ottoman-Empire",
+            ),
             ("History", "https://example.com/"),
         ]);
         assert!(!looks_poisoned("history of the Ottoman empire", &page));

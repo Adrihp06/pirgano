@@ -19,7 +19,11 @@ enum How {
     /// Run the agent's own command; `{krill}` is replaced by Krill's absolute path.
     Cli(&'static [&'static str]),
     /// Merge `{ <key>: { "krill": entry } }` into a JSON file under the home directory.
-    JsonFile { path: &'static str, key: &'static str, stdio_type: bool },
+    JsonFile {
+        path: &'static str,
+        key: &'static str,
+        stdio_type: bool,
+    },
     /// Print instructions (config snippet or code).
     Print(&'static str),
 }
@@ -33,20 +37,127 @@ struct Agent {
 }
 
 const AGENTS: &[Agent] = &[
-    Agent { id: "claude-code", name: "Claude Code", detect: Some("claude"), how: How::Cli(&["claude", "mcp", "add", "--scope", "user", "krill", "--", "{krill}", "mcp"]) },
-    Agent { id: "codex", name: "OpenAI Codex CLI", detect: Some("codex"), how: How::Cli(&["codex", "mcp", "add", "krill", "--", "{krill}", "mcp"]) },
-    Agent { id: "pi", name: "Pi", detect: Some("pi"), how: How::Cli(&["pi", "mcp", "add", "krill", "--", "{krill}", "mcp"]) },
-    Agent { id: "opencode", name: "OpenCode", detect: Some("opencode"), how: How::Cli(&["opencode", "mcp", "add", "krill", "--", "{krill}", "mcp"]) },
-    Agent { id: "cline", name: "Cline (CLI)", detect: Some("cline"), how: How::Cli(&["cline", "mcp", "add", "krill", "--yes", "--", "{krill}", "mcp"]) },
-    Agent { id: "crush", name: "Crush", detect: Some("crush"), how: How::Cli(&["crush", "mcp", "add", "krill", "--command", "{krill}", "--args", "mcp"]) },
-    Agent { id: "amp", name: "Amp", detect: Some("amp"), how: How::Cli(&["amp", "mcp", "add", "krill", "--", "{krill}", "mcp"]) },
-    Agent { id: "qwen", name: "Qwen Code", detect: Some("qwen"), how: How::Cli(&["qwen", "mcp", "add", "--scope", "user", "krill", "{krill}", "mcp"]) },
-    Agent { id: "gemini", name: "Gemini CLI", detect: Some("gemini"), how: How::JsonFile { path: ".gemini/settings.json", key: "mcpServers", stdio_type: false } },
-    Agent { id: "cursor", name: "Cursor", detect: Some("cursor"), how: How::JsonFile { path: ".cursor/mcp.json", key: "mcpServers", stdio_type: true } },
-    Agent { id: "vscode", name: "VS Code Copilot / Copilot CLI", detect: Some("code"), how: How::JsonFile { path: ".copilot/mcp-config.json", key: "mcpServers", stdio_type: true } },
-    Agent { id: "warp", name: "Warp", detect: None, how: How::JsonFile { path: ".warp/.mcp.json", key: "mcpServers", stdio_type: false } },
-    Agent { id: "junie", name: "JetBrains Junie", detect: Some("junie"), how: How::JsonFile { path: ".junie/mcp/mcp.json", key: "mcpServers", stdio_type: false } },
-    Agent { id: "http", name: "Any HTTP-only MCP client (n8n, Dify, Open WebUI...)", detect: None, how: How::Print("Start Krill as a Streamable HTTP MCP server and point the client at it:\n{krill} mcp --http 127.0.0.1:8080\nURL: http://127.0.0.1:8080/mcp") },
+    Agent {
+        id: "claude-code",
+        name: "Claude Code",
+        detect: Some("claude"),
+        how: How::Cli(&[
+            "claude", "mcp", "add", "--scope", "user", "krill", "--", "{krill}", "mcp",
+        ]),
+    },
+    Agent {
+        id: "codex",
+        name: "OpenAI Codex CLI",
+        detect: Some("codex"),
+        how: How::Cli(&["codex", "mcp", "add", "krill", "--", "{krill}", "mcp"]),
+    },
+    Agent {
+        id: "pi",
+        name: "Pi",
+        detect: Some("pi"),
+        how: How::Cli(&["pi", "mcp", "add", "krill", "--", "{krill}", "mcp"]),
+    },
+    Agent {
+        id: "opencode",
+        name: "OpenCode",
+        detect: Some("opencode"),
+        how: How::Cli(&["opencode", "mcp", "add", "krill", "--", "{krill}", "mcp"]),
+    },
+    Agent {
+        id: "cline",
+        name: "Cline (CLI)",
+        detect: Some("cline"),
+        how: How::Cli(&[
+            "cline", "mcp", "add", "krill", "--yes", "--", "{krill}", "mcp",
+        ]),
+    },
+    Agent {
+        id: "crush",
+        name: "Crush",
+        detect: Some("crush"),
+        how: How::Cli(&[
+            "crush",
+            "mcp",
+            "add",
+            "krill",
+            "--command",
+            "{krill}",
+            "--args",
+            "mcp",
+        ]),
+    },
+    Agent {
+        id: "amp",
+        name: "Amp",
+        detect: Some("amp"),
+        how: How::Cli(&["amp", "mcp", "add", "krill", "--", "{krill}", "mcp"]),
+    },
+    Agent {
+        id: "qwen",
+        name: "Qwen Code",
+        detect: Some("qwen"),
+        how: How::Cli(&[
+            "qwen", "mcp", "add", "--scope", "user", "krill", "{krill}", "mcp",
+        ]),
+    },
+    Agent {
+        id: "gemini",
+        name: "Gemini CLI",
+        detect: Some("gemini"),
+        how: How::JsonFile {
+            path: ".gemini/settings.json",
+            key: "mcpServers",
+            stdio_type: false,
+        },
+    },
+    Agent {
+        id: "cursor",
+        name: "Cursor",
+        detect: Some("cursor"),
+        how: How::JsonFile {
+            path: ".cursor/mcp.json",
+            key: "mcpServers",
+            stdio_type: true,
+        },
+    },
+    Agent {
+        id: "vscode",
+        name: "VS Code Copilot / Copilot CLI",
+        detect: Some("code"),
+        how: How::JsonFile {
+            path: ".copilot/mcp-config.json",
+            key: "mcpServers",
+            stdio_type: true,
+        },
+    },
+    Agent {
+        id: "warp",
+        name: "Warp",
+        detect: None,
+        how: How::JsonFile {
+            path: ".warp/.mcp.json",
+            key: "mcpServers",
+            stdio_type: false,
+        },
+    },
+    Agent {
+        id: "junie",
+        name: "JetBrains Junie",
+        detect: Some("junie"),
+        how: How::JsonFile {
+            path: ".junie/mcp/mcp.json",
+            key: "mcpServers",
+            stdio_type: false,
+        },
+    },
+    Agent {
+        id: "http",
+        name: "Any HTTP-only MCP client (n8n, Dify, Open WebUI...)",
+        detect: None,
+        how: How::Print(
+            "Start Krill as a Streamable HTTP MCP server and point the client at it:\n{krill} mcp --http 127.0.0.1:8080\nURL: http://127.0.0.1:8080/mcp",
+        ),
+    },
 ];
 
 fn krill_path() -> String {
@@ -58,7 +169,9 @@ fn krill_path() -> String {
 }
 
 fn on_path(program: &str) -> bool {
-    let Some(paths) = std::env::var_os("PATH") else { return false };
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
     std::env::split_paths(&paths).any(|dir| {
         let p = dir.join(program);
         p.is_file() || p.with_extension("exe").is_file()
@@ -106,7 +219,10 @@ fn slug(title: &str) -> String {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
+    s.split('-')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 /// Guide sections matching `id`: exact slug, else slugs that start with or contain it.
@@ -114,11 +230,17 @@ fn find_guide(id: &str) -> Vec<(String, String, String)> {
     let want = slug(id).replace("-", "");
     let all = guide_sections();
     let flat = |s: &str| s.replace('-', "");
-    let exact: Vec<_> = all.iter().filter(|(s, _, _)| flat(s) == want).cloned().collect();
+    let exact: Vec<_> = all
+        .iter()
+        .filter(|(s, _, _)| flat(s) == want)
+        .cloned()
+        .collect();
     if !exact.is_empty() {
         return exact;
     }
-    all.into_iter().filter(|(s, _, _)| flat(s).starts_with(&want) || flat(s).contains(&want)).collect()
+    all.into_iter()
+        .filter(|(s, _, _)| flat(s).starts_with(&want) || flat(s).contains(&want))
+        .collect()
 }
 
 pub fn list() {
@@ -131,16 +253,31 @@ pub fn list() {
             How::JsonFile { .. } => "edits its config file",
             How::Print(_) => "prints the snippet",
         };
-        println!("  {:<14} {:<36} {}{}", a.id, a.name, how, if found { "  [installed]" } else { "" });
+        println!(
+            "  {:<14} {:<36} {}{}",
+            a.id,
+            a.name,
+            how,
+            if found { "  [installed]" } else { "" }
+        );
     }
-    println!("  {:<14} {:<36} {}", "skill", "Agent Skill in ~/.agents/skills", "writes SKILL.md");
+    println!(
+        "  {:<14} {:<36} {}",
+        "skill", "Agent Skill in ~/.agents/skills", "writes SKILL.md"
+    );
     println!("\nPrints the setup (config snippet or code) from the integration guide:");
     let names: Vec<String> = guide_sections()
         .into_iter()
         .filter(|(s, _, _)| {
             // Agents configured automatically are listed above under their short id.
             !AGENTS.iter().any(|a| a.id == s.as_str())
-                && !["openai-codex-cli", "gemini-cli", "vs-code-github-copilot", "jetbrains-junie-cli-acp-ide"].contains(&s.as_str())
+                && ![
+                    "openai-codex-cli",
+                    "gemini-cli",
+                    "vs-code-github-copilot",
+                    "jetbrains-junie-cli-acp-ide",
+                ]
+                .contains(&s.as_str())
         })
         .map(|(s, _, _)| s)
         .collect();
@@ -171,7 +308,10 @@ fn merge_json(path: &Path, key: &str, stdio_type: bool, krill: &str) -> Result<(
             serde_json::json!({})
         } else {
             serde_json::from_str(&raw).with_context(|| {
-                format!("{} is not plain JSON (comments?); add the entry by hand", path.display())
+                format!(
+                    "{} is not plain JSON (comments?); add the entry by hand",
+                    path.display()
+                )
             })?
         }
     } else {
@@ -181,7 +321,9 @@ fn merge_json(path: &Path, key: &str, stdio_type: bool, krill: &str) -> Result<(
     if stdio_type {
         entry["type"] = serde_json::json!("stdio");
     }
-    let obj = root.as_object_mut().context("config root is not a JSON object")?;
+    let obj = root
+        .as_object_mut()
+        .context("config root is not a JSON object")?;
     let servers = obj.entry(key).or_insert_with(|| serde_json::json!({}));
     servers
         .as_object_mut()
@@ -208,7 +350,10 @@ pub fn install(id: &str, print_only: bool) -> Result<()> {
                 let (_, title, body) = &found[0];
                 println!("{title}\n\n{body}\n");
                 if !on_path("krill") {
-                    println!("(krill is not on your PATH: use {} as the command)", krill_path());
+                    println!(
+                        "(krill is not on your PATH: use {} as the command)",
+                        krill_path()
+                    );
                 }
             }
             _ => {
@@ -227,16 +372,28 @@ pub fn install(id: &str, print_only: bool) -> Result<()> {
                 return Ok(());
             }
             if !on_path(&argv[0]) {
-                bail!("`{}` is not on PATH; install {} first or run the command above later", argv[0], agent.name);
+                bail!(
+                    "`{}` is not on PATH; install {} first or run the command above later",
+                    argv[0],
+                    agent.name
+                );
             }
             let status = Command::new(&argv[0]).args(&argv[1..]).status()?;
             if !status.success() {
                 bail!("`{}` failed ({status})", argv.join(" "));
             }
         }
-        How::JsonFile { path, key, stdio_type } => {
+        How::JsonFile {
+            path,
+            key,
+            stdio_type,
+        } => {
             let file = home()?.join(path);
-            println!("{}: add krill under `{key}` in {}", agent.name, file.display());
+            println!(
+                "{}: add krill under `{key}` in {}",
+                agent.name,
+                file.display()
+            );
             if !print_only {
                 merge_json(&file, key, *stdio_type, &krill)?;
             }
@@ -275,9 +432,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("krill-install-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("mcp.json");
-        std::fs::write(&file, r#"{"mcpServers": {"other": {"command": "x"}}, "theme": "dark"}"#).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"mcpServers": {"other": {"command": "x"}}, "theme": "dark"}"#,
+        )
+        .unwrap();
         merge_json(&file, "mcpServers", true, "/bin/krill").unwrap();
-        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(v["mcpServers"]["other"]["command"], "x");
         assert_eq!(v["mcpServers"]["krill"]["args"][0], "mcp");
         assert_eq!(v["mcpServers"]["krill"]["type"], "stdio");
@@ -299,8 +461,23 @@ mod tests {
 
     #[test]
     fn every_framework_in_the_guide_is_reachable() {
-        for name in ["crewai", "llamaindex", "pydanticai", "google-adk", "smolagents", "agno", "mastra", "n8n", "aider"] {
-            assert_eq!(find_guide(name).len(), 1, "{name}: {:?}", find_guide(name).iter().map(|f| &f.0).collect::<Vec<_>>());
+        for name in [
+            "crewai",
+            "llamaindex",
+            "pydanticai",
+            "google-adk",
+            "smolagents",
+            "agno",
+            "mastra",
+            "n8n",
+            "aider",
+        ] {
+            assert_eq!(
+                find_guide(name).len(),
+                1,
+                "{name}: {:?}",
+                find_guide(name).iter().map(|f| &f.0).collect::<Vec<_>>()
+            );
         }
         assert!(find_guide("crewai")[0].2.contains("MCPServerStdio"));
         assert!(guide_sections().len() >= 50);

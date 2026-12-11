@@ -20,17 +20,14 @@ const W_RRF: f64 = 0.6;
 /// Function words in the languages Krill sees most; they say nothing about the topic.
 const STOPWORDS: &[&str] = &[
     // one-letter articles and conjunctions ("a", "y", "e", "o"), never a "vitamin d" pair
-    "a", "e", "i", "o", "u", "y",
-    // en
+    "a", "e", "i", "o", "u", "y", // en
     "the", "and", "for", "with", "from", "into", "how", "what", "why", "when", "where", "who",
     "which", "does", "did", "are", "was", "were", "this", "that", "best", "top", "near", "about",
-    "can", "you", "your", "not", "its", "vs",
-    // es
+    "can", "you", "your", "not", "its", "vs", // es
     "que", "como", "cual", "cuales", "donde", "cuando", "quien", "los", "las", "del", "una", "uno",
     "unos", "unas", "por", "para", "con", "sin", "sus", "mas", "mejor", "mejores", "hacer", "ver",
     // pt
-    "das", "dos", "uma", "com", "nos", "nas", "nao", "melhor", "melhores",
-    // fr
+    "das", "dos", "uma", "com", "nos", "nas", "nao", "melhor", "melhores", // fr
     "les", "des", "une", "pour", "avec", "dans", "sur", "est", "qui", "quoi", "aux", "voir",
     // de
     "der", "die", "das", "und", "mit", "von", "fur", "den", "ist", "wie", "beste", "besten",
@@ -163,7 +160,12 @@ mod tests {
     fn the_right_vitamin_outranks_the_wrong_one() {
         let t = GeneralTerms::new("symptoms of vitamin D deficiency", fold);
         let right = t.score(&fold("Vitamin D deficiency"), "", 0.01, 60.0);
-        let wrong = t.score(&fold("Vitamin B deficiency: symptoms and treatment"), "", 0.01, 60.0);
+        let wrong = t.score(
+            &fold("Vitamin B deficiency: symptoms and treatment"),
+            "",
+            0.01,
+            60.0,
+        );
         assert!(right > wrong, "{right} <= {wrong}");
     }
 
@@ -178,7 +180,12 @@ mod tests {
     fn a_page_about_the_topic_beats_a_generic_list_with_the_same_rank() {
         let t = GeneralTerms::new("best hiking trails in the Dolomites", fold);
         let on_topic = t.score(&fold("Dolomites hiking trails"), "", 0.01, 60.0);
-        let generic = t.score(&fold("10 Best Hiking Trails in the World - BootsnAll"), "", 0.01, 60.0);
+        let generic = t.score(
+            &fold("10 Best Hiking Trails in the World - BootsnAll"),
+            "",
+            0.01,
+            60.0,
+        );
         assert!(on_topic > generic);
     }
 }

@@ -223,18 +223,28 @@ fn verify_landed_page(
     //    - If the entity has <= 2 tokens and locality_tokens exist, require EITHER a locality match
     //      in the page/URL OR a clean 2-token exact match in `<title>` without industrial/unrelated
     //      conflict.
-    let loc_matched = locality_tokens.is_empty()
-        || locality_tokens.iter().any(|l| full_f.contains(l.as_str()));
+    let loc_matched =
+        locality_tokens.is_empty() || locality_tokens.iter().any(|l| full_f.contains(l.as_str()));
     if !loc_matched {
         // Allow strong multi-word distinctive brand match in `<title>` (e.g. "Circ Cric" or
         // "Laggan Church") ONLY when both words appear cleanly in `<title>` AND the title isn't
         // an obviously unrelated commercial/industrial company.
         let title_f = fold_ascii(&title);
-        let exact_title_brand = entity_tokens.len() >= 2
-            && entity_tokens.iter().all(|t| title_f.contains(t.as_str()));
+        let exact_title_brand =
+            entity_tokens.len() >= 2 && entity_tokens.iter().all(|t| title_f.contains(t.as_str()));
         let looks_industrial_homonym = [
-            "industrial", "valenciana", "s.l.", "s.a.", "corp", "logistics", "consulting",
-            "software", "real estate", "inmobiliaria", "imobiliario", "apartamentos",
+            "industrial",
+            "valenciana",
+            "s.l.",
+            "s.a.",
+            "corp",
+            "logistics",
+            "consulting",
+            "software",
+            "real estate",
+            "inmobiliaria",
+            "imobiliario",
+            "apartamentos",
         ]
         .iter()
         .any(|w| head_f.contains(w));
@@ -314,7 +324,11 @@ fn country_tlds(near: Option<GeoNear>, query_lc: &str) -> Vec<&'static str> {
 
 fn focus_dot_prefixed_query(query: &str) -> String {
     if let Some((left, right)) = query.split_once(". ") {
-        let right_clean = right.replace(". ", " ").trim().trim_end_matches('.').to_string();
+        let right_clean = right
+            .replace(". ", " ")
+            .trim()
+            .trim_end_matches('.')
+            .to_string();
         let left_lc = fold_ascii(left);
         let right_lc = fold_ascii(&right_clean);
         let rw: Vec<&str> = right_clean.split_whitespace().collect();
@@ -407,7 +421,12 @@ fn split_entity_and_locality_tokens(norm_ascii: &str) -> (Vec<String>, Vec<Strin
     let split_at = tokens.len() - 1;
     let entity: Vec<String> = tokens[..split_at]
         .iter()
-        .filter(|t| !matches!(t.as_str(), "de" | "di" | "da" | "do" | "del" | "and" | "the" | "of"))
+        .filter(|t| {
+            !matches!(
+                t.as_str(),
+                "de" | "di" | "da" | "do" | "del" | "and" | "the" | "of"
+            )
+        })
         .cloned()
         .collect();
     let locality = tokens[split_at..].to_vec();

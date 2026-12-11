@@ -42,7 +42,10 @@ struct IetfDoc {
 fn pick_ietf_keyword(query: &str) -> Option<(bool, String)> {
     let lc = query.to_ascii_lowercase();
     // Explicit RFC number (e.g. "RFC 9180" or "rfc9180")
-    let tokens: Vec<&str> = lc.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).collect();
+    let tokens: Vec<&str> = lc
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
     for (i, &t) in tokens.iter().enumerate() {
         if t.starts_with("rfc") && t.len() >= 6 && t[3..].chars().all(|c| c.is_ascii_digit()) {
             return Some((true, t.to_string()));
@@ -63,7 +66,9 @@ fn pick_ietf_keyword(query: &str) -> Option<(bool, String)> {
     ];
     tokens
         .into_iter()
-        .filter(|t| t.len() >= 3 && t.chars().all(|c| c.is_ascii_alphanumeric()) && !STOP.contains(t))
+        .filter(|t| {
+            t.len() >= 3 && t.chars().all(|c| c.is_ascii_alphanumeric()) && !STOP.contains(t)
+        })
         .max_by_key(|t| t.len())
         .map(|s| (false, s.to_string()))
 }
@@ -138,7 +143,11 @@ fn map_ietf_docs(docs: Vec<IetfDoc>, limit: usize) -> Vec<RawHit> {
             let published_at = DateTime::parse_from_rfc3339(&d.time)
                 .ok()
                 .map(|dt| dt.with_timezone(&Utc));
-            let abs = d.doc_abstract.split_whitespace().collect::<Vec<_>>().join(" ");
+            let abs = d
+                .doc_abstract
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             let snippet = if abs.is_empty() {
                 format!("IETF document {}", d.name)
             } else {
@@ -155,7 +164,10 @@ mod tests {
 
     #[test]
     fn detects_rfc_and_maps_docs() {
-        assert_eq!(pick_ietf_keyword("RFC 9180 HPKE"), Some((true, "rfc9180".into())));
+        assert_eq!(
+            pick_ietf_keyword("RFC 9180 HPKE"),
+            Some((true, "rfc9180".into()))
+        );
         assert_eq!(
             pick_ietf_keyword("post-quantum cryptography"),
             Some((false, "cryptography".into()))

@@ -360,31 +360,21 @@ impl SearchProvider for GeminiSearchProvider {
                 async move {
                     let final_url = if is_grounding_redirect(&ch.raw_uri) {
                         // Resolve Vertex/Grounding redirect via 0-byte HEAD (no HTML downloaded)
-                        let loc = no_redir
-                            .head(&ch.raw_uri)
-                            .send()
-                            .await
-                            .ok()
-                            .and_then(|r| {
+                        let loc = no_redir.head(&ch.raw_uri).send().await.ok().and_then(|r| {
+                            r.headers()
+                                .get(reqwest::header::LOCATION)
+                                .and_then(|v| v.to_str().ok())
+                                .map(String::from)
+                        });
+                        // Fallback to GET with Policy::none() only if HEAD was rejected without Location
+                        let loc = match loc {
+                            Some(l) => Some(l),
+                            None => no_redir.get(&ch.raw_uri).send().await.ok().and_then(|r| {
                                 r.headers()
                                     .get(reqwest::header::LOCATION)
                                     .and_then(|v| v.to_str().ok())
                                     .map(String::from)
-                            });
-                        // Fallback to GET with Policy::none() only if HEAD was rejected without Location
-                        let loc = match loc {
-                            Some(l) => Some(l),
-                            None => no_redir
-                                .get(&ch.raw_uri)
-                                .send()
-                                .await
-                                .ok()
-                                .and_then(|r| {
-                                    r.headers()
-                                        .get(reqwest::header::LOCATION)
-                                        .and_then(|v| v.to_str().ok())
-                                        .map(String::from)
-                                }),
+                            }),
                         };
                         match loc {
                             Some(l) if l.starts_with("http://") || l.starts_with("https://") => l,
@@ -459,7 +449,11 @@ mod tests {
         let chunks = extract_grounded_chunks(&parsed);
         assert_eq!(chunks.len(), 2);
         assert_eq!(chunks[0].raw_uri, "https://dunbarsclose.co.uk/history/");
-        assert!(chunks[0].snippet.contains("17th-century style walled garden"));
+        assert!(
+            chunks[0]
+                .snippet
+                .contains("17th-century style walled garden")
+        );
         assert_eq!(chunks[1].title, "Café Chalet Suísso");
         assert!(chunks[1].snippet.contains("historic walled garden"));
 
@@ -475,6 +469,9 @@ mod tests {
         let prov = GeminiSearchProvider::new(Client::new(), cfg);
         assert!(prov.take_daily_slot());
         assert!(prov.take_daily_slot());
-        assert!(!prov.take_daily_slot(), "3rd call must respect daily_limit=2");
+        assert!(
+            !prov.take_daily_slot(),
+            "3rd call must respect daily_limit=2"
+        );
     }
 }

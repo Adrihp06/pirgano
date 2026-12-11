@@ -202,8 +202,9 @@ impl SearchProvider for WikipediaProvider {
                 let xfb = fb_ref
                     .map(|f| localize_place_query_for_lang(&strip_country_words_wiki(f), xl))
                     .or_else(|| {
-                        build_place_wiki_fallback(&raw_norm, xl)
-                            .map(|f| localize_place_query_for_lang(&strip_country_words_wiki(&f), xl))
+                        build_place_wiki_fallback(&raw_norm, xl).map(|f| {
+                            localize_place_query_for_lang(&strip_country_words_wiki(&f), xl)
+                        })
                     });
                 async move {
                     let first = tokio::time::timeout(
@@ -248,8 +249,7 @@ impl SearchProvider for WikipediaProvider {
                     Vec::new()
                 }
             });
-            let mut seen_urls: HashSet<String> =
-                text_hits.iter().map(|h| h.url.clone()).collect();
+            let mut seen_urls: HashSet<String> = text_hits.iter().map(|h| h.url.clone()).collect();
             for batch in futures::future::join_all(futs).await {
                 for h in batch {
                     if seen_urls.insert(h.url.clone()) {
@@ -284,7 +284,10 @@ impl SearchProvider for WikipediaProvider {
         // Strict entity coherence guard for text-search hits:
         // Reject noise articles sharing only 1 generic token (e.g. "Campari", "Iturbide",
         // "Palacio Valdés") and person/surname biographies on Places queries.
-        let fallback_terms = place_fallback.as_deref().map(fold_terms).unwrap_or_default();
+        let fallback_terms = place_fallback
+            .as_deref()
+            .map(fold_terms)
+            .unwrap_or_default();
         if query_terms.len() >= 2 {
             text_hits.retain(|h| {
                 if is_places && is_person_or_surname_title(&h.title) {
@@ -300,10 +303,7 @@ impl SearchProvider for WikipediaProvider {
                         .iter()
                         .filter(|t| title_lc.contains(t.as_str()))
                         .count();
-                    let hay_matches = terms
-                        .iter()
-                        .filter(|t| hay.contains(t.as_str()))
-                        .count();
+                    let hay_matches = terms.iter().filter(|t| hay.contains(t.as_str())).count();
                     if title_matches == terms.len() {
                         return true;
                     }
@@ -338,27 +338,55 @@ impl SearchProvider for WikipediaProvider {
 
 fn detect_query_hint_lang(query: &str) -> Option<&'static str> {
     let ql = format!(" {} ", query.to_lowercase());
-    if [" von ", " bei ", " schloss ", " kirche ", " burg ", " kapelle ", " denkmal "]
-        .iter()
-        .any(|k| ql.contains(k))
+    if [
+        " von ",
+        " bei ",
+        " schloss ",
+        " kirche ",
+        " burg ",
+        " kapelle ",
+        " denkmal ",
+    ]
+    .iter()
+    .any(|k| ql.contains(k))
     {
         return Some("de");
     }
-    if [" sur ", " église ", " eglise ", " château ", " chateau ", " abbaye "]
-        .iter()
-        .any(|k| ql.contains(k))
+    if [
+        " sur ",
+        " église ",
+        " eglise ",
+        " château ",
+        " chateau ",
+        " abbaye ",
+    ]
+    .iter()
+    .any(|k| ql.contains(k))
     {
         return Some("fr");
     }
-    if [" della ", " delle ", " chiesa ", " palazzo ", " castello ", " grotta "]
-        .iter()
-        .any(|k| ql.contains(k))
+    if [
+        " della ",
+        " delle ",
+        " chiesa ",
+        " palazzo ",
+        " castello ",
+        " grotta ",
+    ]
+    .iter()
+    .any(|k| ql.contains(k))
     {
         return Some("it");
     }
-    if [" igreja ", " pelourinho ", " chafariz ", " capela ", " gruta "]
-        .iter()
-        .any(|k| ql.contains(k))
+    if [
+        " igreja ",
+        " pelourinho ",
+        " chafariz ",
+        " capela ",
+        " gruta ",
+    ]
+    .iter()
+    .any(|k| ql.contains(k))
     {
         return Some("pt");
     }
@@ -574,8 +602,8 @@ impl WikipediaProvider {
         Ok(items
             .into_iter()
             .map(|item| {
-                let slug = utf8_percent_encode(&item.title.replace(' ', "_"), WIKI_PATH_SET)
-                    .to_string();
+                let slug =
+                    utf8_percent_encode(&item.title.replace(' ', "_"), WIKI_PATH_SET).to_string();
                 let clean_snippet = strip_html_tags(&item.snippet);
                 let published_at = item
                     .timestamp
@@ -618,9 +646,25 @@ fn strip_country_words_wiki(q: &str) -> String {
         .filter(|w| {
             !matches!(
                 w.to_ascii_lowercase().as_str(),
-                "united" | "kingdom" | "reino" | "unido" | "spain" | "españa" | "espana"
-                    | "italy" | "italia" | "portugal" | "france" | "francia" | "germany"
-                    | "alemania" | "scotland" | "escocia" | "japan" | "japón" | "japon"
+                "united"
+                    | "kingdom"
+                    | "reino"
+                    | "unido"
+                    | "spain"
+                    | "españa"
+                    | "espana"
+                    | "italy"
+                    | "italia"
+                    | "portugal"
+                    | "france"
+                    | "francia"
+                    | "germany"
+                    | "alemania"
+                    | "scotland"
+                    | "escocia"
+                    | "japan"
+                    | "japón"
+                    | "japon"
             )
         })
         .collect::<Vec<_>>()

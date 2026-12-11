@@ -79,8 +79,22 @@ pub fn detect_language(text: &str) -> String {
     }
     if has_cjk {
         let jp_cues = [
-            "日本", "Japan", "市", "区", "県", "都", "府", "寺", "神社", "神苑", "古墳", "亭",
-            "山", "城", "資料館", "公園",
+            "日本",
+            "Japan",
+            "市",
+            "区",
+            "県",
+            "都",
+            "府",
+            "寺",
+            "神社",
+            "神苑",
+            "古墳",
+            "亭",
+            "山",
+            "城",
+            "資料館",
+            "公園",
         ];
         if jp_cues.iter().any(|c| text.contains(c)) {
             return "ja".to_string();

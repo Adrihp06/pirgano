@@ -9,7 +9,11 @@ use url::Url;
 
 pub(crate) fn request(client: &Client, query: &str, lang: &str) -> RequestBuilder {
     let setlang = lang.trim().to_ascii_lowercase();
-    let setlang = if setlang.is_empty() { "en".to_string() } else { setlang };
+    let setlang = if setlang.is_empty() {
+        "en".to_string()
+    } else {
+        setlang
+    };
     let builder = client
         .get("https://www.bing.com/search")
         .query(&[("q", query), ("setlang", setlang.as_str())]);
@@ -65,23 +69,33 @@ fn resolve_link(href: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    const FIXTURE: &str = include_str!("../../../tests/fixtures/web_engines/bing_rust_async_trait.html");
+    const FIXTURE: &str =
+        include_str!("../../../tests/fixtures/web_engines/bing_rust_async_trait.html");
 
     #[test]
     fn decodes_ck_redirect() {
         // "https://example.org/x?y=1" in base64url, prefixed with "a1".
         let target = "aHR0cHM6Ly9leGFtcGxlLm9yZy94P3k9MQ";
         let href = format!("https://www.bing.com/ck/a?!&&p=abc&ptn=3&u=a1{target}&ntb=1");
-        assert_eq!(resolve_link(&href).as_deref(), Some("https://example.org/x?y=1"));
+        assert_eq!(
+            resolve_link(&href).as_deref(),
+            Some("https://example.org/x?y=1")
+        );
         assert_eq!(resolve_link("https://www.bing.com/search?q=x"), None);
-        assert_eq!(resolve_link("https://example.org/direct").as_deref(), Some("https://example.org/direct"));
+        assert_eq!(
+            resolve_link("https://example.org/direct").as_deref(),
+            Some("https://example.org/direct")
+        );
     }
 
     #[test]
     fn parses_fixture() {
         let hits = parse(FIXTURE);
         assert!(hits.len() >= 8, "got {}", hits.len());
-        assert!(hits.iter().all(|h| h.url.starts_with("http") && !h.url.contains("bing.com")));
+        assert!(
+            hits.iter()
+                .all(|h| h.url.starts_with("http") && !h.url.contains("bing.com"))
+        );
         assert!(hits.iter().any(|h| !h.snippet.is_empty()));
     }
 }

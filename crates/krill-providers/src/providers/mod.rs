@@ -28,12 +28,12 @@ pub mod ourrs;
 pub mod packages;
 pub mod rss;
 pub mod stackexchange;
+#[cfg(feature = "web-engines")]
+pub mod web_engines;
 pub mod wikidata;
 pub mod wikinews;
 pub mod wikipedia;
 pub mod wikivoyage;
-#[cfg(feature = "web-engines")]
-pub mod web_engines;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -63,7 +63,9 @@ pub async fn until_deadline<T: Default>(
     fut: impl std::future::Future<Output = T>,
 ) -> T {
     match deadline {
-        Some(d) => tokio::time::timeout_at(d.into(), fut).await.unwrap_or_default(),
+        Some(d) => tokio::time::timeout_at(d.into(), fut)
+            .await
+            .unwrap_or_default(),
         None => fut.await,
     }
 }

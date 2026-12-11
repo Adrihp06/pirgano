@@ -277,7 +277,11 @@ impl<M: Member> WebEnginesRotator<M> {
         let fanout = pool.fanout.clamp(1, n);
         let max_attempts = self.max_attempts.max(fanout);
         let span = if pool.span == 0 { n } else { pool.span.min(n) };
-        let start = if pool.rotate { next_start(&pool.cursor, span, fanout) } else { 0 };
+        let start = if pool.rotate {
+            next_start(&pool.cursor, span, fanout)
+        } else {
+            0
+        };
         let cooling: Vec<bool> = pool
             .members
             .iter()
@@ -287,20 +291,34 @@ impl<M: Member> WebEnginesRotator<M> {
             let member = &self.members[pool.members[k]];
             async move { member.try_search(q).await.map_err(reason_text) }
         };
-        let mut reasons =
-            match run_rotation(&pool.names, start, span, &cooling, fanout, max_attempts, attempt).await {
-                Ok(rotation) => return Ok(rotation),
-                Err(reasons) => reasons,
-            };
+        let mut reasons = match run_rotation(
+            &pool.names,
+            start,
+            span,
+            &cooling,
+            fanout,
+            max_attempts,
+            attempt,
+        )
+        .await
+        {
+            Ok(rotation) => return Ok(rotation),
+            Err(reasons) => reasons,
+        };
 
         // Nothing answered. Wait for a paced engine only if the attempt budget is not spent.
-        let real_attempts = reasons.iter().filter(|(_, why)| !is_skip_reason(why)).count();
+        let real_attempts = reasons
+            .iter()
+            .filter(|(_, why)| !is_skip_reason(why))
+            .count();
         if real_attempts >= max_attempts {
             return Err(reasons);
         }
         let paced: Vec<usize> = (0..n)
             .filter(|&k| {
-                reasons.iter().any(|(name, why)| *name == pool.names[k] && why == PACING_SKIP)
+                reasons
+                    .iter()
+                    .any(|(name, why)| *name == pool.names[k] && why == PACING_SKIP)
                     && !self.members[pool.members[k]].is_cooling()
             })
             .collect();
@@ -323,7 +341,10 @@ impl<M: Member> WebEnginesRotator<M> {
         })
         .await;
         let Ok(k) = waited else {
-            reasons.push(("pacing", format!("{WAIT_EXHAUSTED} {}ms", budget.as_millis())));
+            reasons.push((
+                "pacing",
+                format!("{WAIT_EXHAUSTED} {}ms", budget.as_millis()),
+            ));
             return Err(reasons);
         };
         debug!(
@@ -505,13 +526,29 @@ mod tests {
         let mut served = Vec::new();
         for _ in 0..6 {
             let start = next_start(&cursor, 5, 1);
-            let r = futures::executor::block_on(run_rotation(&NAMES, start, 0, &cooling, 1, 3, |i| async move {
-                Ok(vec![hit(&format!("https://e{i}.example/"))])
-            }))
+            let r = futures::executor::block_on(run_rotation(
+                &NAMES,
+                start,
+                0,
+                &cooling,
+                1,
+                3,
+                |i| async move { Ok(vec![hit(&format!("https://e{i}.example/"))]) },
+            ))
             .unwrap();
             served.push(r.served[0]);
         }
-        assert_eq!(served, vec!["duckduckgo", "bing", "mwmbl", "seznam", "rightdao", "duckduckgo"]);
+        assert_eq!(
+            served,
+            vec![
+                "duckduckgo",
+                "bing",
+                "mwmbl",
+                "seznam",
+                "rightdao",
+                "duckduckgo"
+            ]
+        );
     }
 
     #[test]
@@ -523,14 +560,25 @@ mod tests {
         for _ in 0..4 {
             let start = next_start(&cursor, 2, 1);
             let calls = RefCell::new(Vec::new());
-            let err = futures::executor::block_on(run_rotation(&NAMES[..3], start, 2, &cooling, 1, 3, |i| {
-                calls.borrow_mut().push(NAMES[i]);
-                async move { Err::<Vec<RawHit>, _>("blocked".to_string()) }
-            }));
+            let err = futures::executor::block_on(run_rotation(
+                &NAMES[..3],
+                start,
+                2,
+                &cooling,
+                1,
+                3,
+                |i| {
+                    calls.borrow_mut().push(NAMES[i]);
+                    async move { Err::<Vec<RawHit>, _>("blocked".to_string()) }
+                },
+            ));
             assert!(err.is_err());
             let calls = calls.into_inner();
             firsts.push(calls[0]);
-            assert_eq!(calls[2], "mwmbl", "the engine outside the span is the last fallback");
+            assert_eq!(
+                calls[2], "mwmbl",
+                "the engine outside the span is the last fallback"
+            );
         }
         assert_eq!(firsts, vec!["duckduckgo", "bing", "duckduckgo", "bing"]);
     }
@@ -546,7 +594,10 @@ mod tests {
         .unwrap();
         assert_eq!(r.served, vec!["bing"]);
         assert_eq!(*calls.borrow(), vec![1]);
-        assert_eq!(r.reasons, vec![("duckduckgo", "cooldown active".to_string())]);
+        assert_eq!(
+            r.reasons,
+            vec![("duckduckgo", "cooldown active".to_string())]
+        );
     }
 
     #[test]
@@ -574,17 +625,28 @@ mod tests {
     #[test]
     fn falls_over_to_next_engine_on_block() {
         let cooling = [false; 5];
-        let r = futures::executor::block_on(run_rotation(&NAMES, 0, 0, &cooling, 1, 3, |i| async move {
-            if i == 0 {
-                Err("blocked HTTP 403".to_string())
-            } else {
-                Ok(vec![hit("https://bing-ok.example/")])
-            }
-        }))
+        let r = futures::executor::block_on(run_rotation(
+            &NAMES,
+            0,
+            0,
+            &cooling,
+            1,
+            3,
+            |i| async move {
+                if i == 0 {
+                    Err("blocked HTTP 403".to_string())
+                } else {
+                    Ok(vec![hit("https://bing-ok.example/")])
+                }
+            },
+        ))
         .unwrap();
         assert_eq!(r.served, vec!["bing"]);
         assert_eq!(r.hits.len(), 1);
-        assert_eq!(r.reasons, vec![("duckduckgo", "blocked HTTP 403".to_string())]);
+        assert_eq!(
+            r.reasons,
+            vec![("duckduckgo", "blocked HTTP 403".to_string())]
+        );
     }
 
     #[test]
@@ -603,12 +665,20 @@ mod tests {
     #[test]
     fn all_failures_list_every_reason() {
         let cooling = [false, true, false, false, false];
-        let err = futures::executor::block_on(run_rotation(&NAMES, 0, 0, &cooling, 1, 3, |i| async move {
-            Err(match i {
-                0 => "rate_limited HTTP 429".to_string(),
-                _ => "HTTP 500".to_string(),
-            })
-        }))
+        let err = futures::executor::block_on(run_rotation(
+            &NAMES,
+            0,
+            0,
+            &cooling,
+            1,
+            3,
+            |i| async move {
+                Err(match i {
+                    0 => "rate_limited HTTP 429".to_string(),
+                    _ => "HTTP 500".to_string(),
+                })
+            },
+        ))
         .unwrap_err();
         let msg = format_reasons(&err);
         assert!(msg.starts_with("all engines failed: "), "{msg}");
@@ -621,9 +691,15 @@ mod tests {
     #[test]
     fn fanout_collects_from_two_engines() {
         let cooling = [false; 5];
-        let r = futures::executor::block_on(run_rotation(&NAMES, 3, 0, &cooling, 2, 5, |i| async move {
-            Ok(vec![hit(&format!("https://e{i}.example/"))])
-        }))
+        let r = futures::executor::block_on(run_rotation(
+            &NAMES,
+            3,
+            0,
+            &cooling,
+            2,
+            5,
+            |i| async move { Ok(vec![hit(&format!("https://e{i}.example/"))]) },
+        ))
         .unwrap();
         assert_eq!(r.served, vec!["seznam", "rightdao"]);
         assert_eq!(r.hits.len(), 2);
@@ -631,8 +707,14 @@ mod tests {
 
     #[test]
     fn pacing_skips_are_reworded() {
-        assert_eq!(reason_text(super::super::PACED_SKIP_MSG.into()), "skipped by pacing");
-        assert_eq!(reason_text("paced: cooldown active, 12s left".into()), "cooldown active");
+        assert_eq!(
+            reason_text(super::super::PACED_SKIP_MSG.into()),
+            "skipped by pacing"
+        );
+        assert_eq!(
+            reason_text("paced: cooldown active, 12s left".into()),
+            "cooldown active"
+        );
         assert_eq!(reason_text("HTTP 500".into()), "HTTP 500");
     }
 
@@ -662,12 +744,27 @@ mod tests {
     #[test]
     fn pools_follow_the_category() {
         let r = rotator(&WebEnginesConfig::default());
-        assert_eq!(r.pool_names(SearchCategory::Travel), ["bing", "duckduckgo", "rightdao"]);
-        assert_eq!(r.pool_names(SearchCategory::Places), ["bing", "duckduckgo", "rightdao"]);
-        assert_eq!(r.pool_names(SearchCategory::Tech), ["duckduckgo", "mwmbl", "bing", "rightdao"]);
-        assert_eq!(r.pool_names(SearchCategory::General), ["duckduckgo", "bing", "rightdao", "mwmbl"]);
+        assert_eq!(
+            r.pool_names(SearchCategory::Travel),
+            ["bing", "duckduckgo", "rightdao"]
+        );
+        assert_eq!(
+            r.pool_names(SearchCategory::Places),
+            ["bing", "duckduckgo", "rightdao"]
+        );
+        assert_eq!(
+            r.pool_names(SearchCategory::Tech),
+            ["duckduckgo", "mwmbl", "bing", "rightdao"]
+        );
+        assert_eq!(
+            r.pool_names(SearchCategory::General),
+            ["duckduckgo", "bing", "rightdao", "mwmbl"]
+        );
         // Seznam is off by default, so not even `all` has it.
-        assert_eq!(r.pool_names(SearchCategory::All), ["duckduckgo", "bing", "mwmbl", "rightdao"]);
+        assert_eq!(
+            r.pool_names(SearchCategory::All),
+            ["duckduckgo", "bing", "mwmbl", "rightdao"]
+        );
 
         let mut cfg = WebEnginesConfig::default();
         cfg.seznam.enabled = true;
@@ -698,25 +795,50 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(walked(SearchCategory::Travel), ["bing", "duckduckgo", "rightdao"]);
-        assert_eq!(walked(SearchCategory::Travel), ["duckduckgo", "rightdao", "bing"]);
+        assert_eq!(
+            walked(SearchCategory::Travel),
+            ["bing", "duckduckgo", "rightdao"]
+        );
+        assert_eq!(
+            walked(SearchCategory::Travel),
+            ["duckduckgo", "rightdao", "bing"]
+        );
         // Tech has its own cursor: a travel search did not move it.
-        assert_eq!(walked(SearchCategory::Tech), ["duckduckgo", "mwmbl", "bing", "rightdao"]);
-        assert_eq!(walked(SearchCategory::Travel), ["rightdao", "bing", "duckduckgo"]);
-        assert_eq!(walked(SearchCategory::Travel), ["bing", "duckduckgo", "rightdao"]);
+        assert_eq!(
+            walked(SearchCategory::Tech),
+            ["duckduckgo", "mwmbl", "bing", "rightdao"]
+        );
+        assert_eq!(
+            walked(SearchCategory::Travel),
+            ["rightdao", "bing", "duckduckgo"]
+        );
+        assert_eq!(
+            walked(SearchCategory::Travel),
+            ["bing", "duckduckgo", "rightdao"]
+        );
     }
 
     #[test]
     fn served_engines_cycle_within_the_travel_pool() {
         let r = rotator(&WebEnginesConfig::default());
-        let pool = r.pools.iter().find(|p| p.category == SearchCategory::Travel).unwrap();
+        let pool = r
+            .pools
+            .iter()
+            .find(|p| p.category == SearchCategory::Travel)
+            .unwrap();
         let cooling = vec![false; pool.names.len()];
         let mut served = Vec::new();
         for _ in 0..4 {
             let start = next_start(&pool.cursor, pool.names.len(), 1);
-            let rot = futures::executor::block_on(run_rotation(&pool.names, start, 0, &cooling, 1, 3, |i| async move {
-                Ok(vec![hit(&format!("https://e{i}.example/"))])
-            }))
+            let rot = futures::executor::block_on(run_rotation(
+                &pool.names,
+                start,
+                0,
+                &cooling,
+                1,
+                3,
+                |i| async move { Ok(vec![hit(&format!("https://e{i}.example/"))]) },
+            ))
             .unwrap();
             served.extend(rot.served);
         }
@@ -728,9 +850,13 @@ mod tests {
         let mut cfg = WebEnginesConfig::default();
         cfg.pools.places = Some(vec!["seznam".into()]); // disabled -> empty pool
         let r = rotator(&cfg);
-        let err = futures::executor::block_on(r.search_with_report(&pq(SearchCategory::Places))).unwrap_err();
+        let err = futures::executor::block_on(r.search_with_report(&pq(SearchCategory::Places)))
+            .unwrap_err();
         assert!(err.is_empty());
-        assert_eq!(format_reasons(&err), "no engine available in this category's pool");
+        assert_eq!(
+            format_reasons(&err),
+            "no engine available in this category's pool"
+        );
     }
 
     /// Network-free engine: pacing with a fixed interval, scripted request outcome.
@@ -749,7 +875,9 @@ mod tests {
             Self {
                 name,
                 interval: Duration::from_millis(interval_ms),
-                next_free: std::sync::Mutex::new(Instant::now() + Duration::from_millis(busy_for_ms)),
+                next_free: std::sync::Mutex::new(
+                    Instant::now() + Duration::from_millis(busy_for_ms),
+                ),
                 cooling: false,
                 fail_with: None,
                 requests: AtomicUsize::new(0),
@@ -823,7 +951,9 @@ mod tests {
     /// The fake members' order (DuckDuckGo, Bing, RightDAO) as the travel and places pools, so
     /// the mechanics tests do not depend on which engine leads by default.
     fn ddg_first(cfg: &mut WebEnginesConfig) {
-        let order: Vec<String> = ["duckduckgo", "bing", "rightdao"].map(String::from).to_vec();
+        let order: Vec<String> = ["duckduckgo", "bing", "rightdao"]
+            .map(String::from)
+            .to_vec();
         cfg.pools.places = Some(order.clone());
         cfg.pools.travel = Some(order);
     }
@@ -851,9 +981,21 @@ mod tests {
         assert_eq!(second.served_by, vec!["bing"]);
         // DuckDuckGo paced: Bing answers; both paced: Right Dao.
         let r = fake_rotator(travel_fakes([5_000, 0, 0]), 0);
-        assert_eq!(r.search_report(&pq(SearchCategory::Places)).await.unwrap().served_by, vec!["bing"]);
+        assert_eq!(
+            r.search_report(&pq(SearchCategory::Places))
+                .await
+                .unwrap()
+                .served_by,
+            vec!["bing"]
+        );
         let r = fake_rotator(travel_fakes([5_000, 5_000, 0]), 0);
-        assert_eq!(r.search_report(&pq(SearchCategory::Places)).await.unwrap().served_by, vec!["rightdao"]);
+        assert_eq!(
+            r.search_report(&pq(SearchCategory::Places))
+                .await
+                .unwrap()
+                .served_by,
+            vec!["rightdao"]
+        );
     }
 
     fn travel_fakes(busy_ms: [u64; 3]) -> Vec<Fake> {
@@ -869,7 +1011,10 @@ mod tests {
         // Every engine is busy; rightdao frees up first (150 ms), well inside the 2 s budget.
         let r = fake_rotator(travel_fakes([5_000, 5_000, 150]), 2_000);
         let t0 = Instant::now();
-        let rot = r.search_with_report(&pq(SearchCategory::Places)).await.unwrap();
+        let rot = r
+            .search_with_report(&pq(SearchCategory::Places))
+            .await
+            .unwrap();
         assert!(t0.elapsed() >= Duration::from_millis(140), "did not wait");
         assert_eq!(rot.served, vec!["rightdao"]);
         assert_eq!(rot.hits.len(), 1);
@@ -891,19 +1036,34 @@ mod tests {
         let r = fake_rotator(members, 1_000);
         let q = pq(SearchCategory::Places);
         let results = futures::future::join_all((0..5).map(|_| r.search_with_report(&q))).await;
-        let served: Vec<_> = results.into_iter().map(|res| res.expect("served").served[0]).collect();
+        let served: Vec<_> = results
+            .into_iter()
+            .map(|res| res.expect("served").served[0])
+            .collect();
         assert_eq!(served.len(), 5);
-        let total: usize = r.members.iter().map(|m| m.requests.load(Ordering::SeqCst)).sum();
+        let total: usize = r
+            .members
+            .iter()
+            .map(|m| m.requests.load(Ordering::SeqCst))
+            .sum();
         assert_eq!(total, 5);
     }
 
     #[tokio::test]
     async fn wait_budget_exceeded_is_a_skip_not_a_failure() {
         let r = fake_rotator(travel_fakes([5_000, 5_000, 5_000]), 100);
-        let err = r.search(&pq(SearchCategory::Places)).await.unwrap_err().to_string();
+        let err = r
+            .search(&pq(SearchCategory::Places))
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(err.contains(ROTATION_SKIP_PREFIX), "{err}");
         assert!(err.contains("no free slot within 100ms"), "{err}");
-        assert!(r.members.iter().all(|m| m.requests.load(Ordering::SeqCst) == 0));
+        assert!(
+            r.members
+                .iter()
+                .all(|m| m.requests.load(Ordering::SeqCst) == 0)
+        );
     }
 
     #[tokio::test]
@@ -914,8 +1074,15 @@ mod tests {
         }
         let r = fake_rotator(members, 2_000);
         let t0 = Instant::now();
-        let err = r.search(&pq(SearchCategory::Places)).await.unwrap_err().to_string();
-        assert!(t0.elapsed() < Duration::from_millis(100), "waited on cooling engines");
+        let err = r
+            .search(&pq(SearchCategory::Places))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            t0.elapsed() < Duration::from_millis(100),
+            "waited on cooling engines"
+        );
         assert!(err.contains("paced: no web engine free"), "{err}");
         assert!(err.contains("rightdao: cooldown active"), "{err}");
     }
@@ -926,9 +1093,15 @@ mod tests {
         let mut members = travel_fakes([0, 100, 5_000]);
         members[0].fail_with = Some("rate_limited HTTP 429");
         let r = fake_rotator(members, 2_000);
-        let rot = r.search_with_report(&pq(SearchCategory::Places)).await.unwrap();
+        let rot = r
+            .search_with_report(&pq(SearchCategory::Places))
+            .await
+            .unwrap();
         assert_eq!(rot.served, vec!["bing"]);
-        assert!(rot.reasons.contains(&("duckduckgo", "rate_limited HTTP 429".to_string())));
+        assert!(
+            rot.reasons
+                .contains(&("duckduckgo", "rate_limited HTTP 429".to_string()))
+        );
     }
 
     #[tokio::test]
@@ -938,7 +1111,11 @@ mod tests {
             m.fail_with = Some("request failed: connection reset");
         }
         let r = fake_rotator(members, 2_000);
-        let err = r.search(&pq(SearchCategory::Places)).await.unwrap_err().to_string();
+        let err = r
+            .search(&pq(SearchCategory::Places))
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("all engines failed"), "{err}");
         assert!(!err.contains("paced:"), "{err}");
     }
@@ -946,7 +1123,10 @@ mod tests {
     #[tokio::test]
     async fn served_by_names_the_answering_engine() {
         // Tech keeps one engine per search.
-        let members = vec![Fake::new("duckduckgo", 4_000, 0), Fake::new("bing", 4_000, 0)];
+        let members = vec![
+            Fake::new("duckduckgo", 4_000, 0),
+            Fake::new("bing", 4_000, 0),
+        ];
         let r = fake_rotator(members, 2_000);
         let answer = r.search_report(&pq(SearchCategory::Tech)).await.unwrap();
         assert_eq!(answer.served_by, vec!["duckduckgo"]);
@@ -964,10 +1144,18 @@ mod tests {
         let answer = r.search_report(&pq(SearchCategory::Places)).await.unwrap();
         assert_eq!(answer.served_by, vec!["duckduckgo", "bing", "rightdao"]);
         // One ranked list per engine, so fusion can count agreement between them.
-        let names: Vec<_> = answer.ranked_lists.iter().map(|(n, l)| (*n, l.len())).collect();
+        let names: Vec<_> = answer
+            .ranked_lists
+            .iter()
+            .map(|(n, l)| (*n, l.len()))
+            .collect();
         assert_eq!(names, vec![("duckduckgo", 1), ("bing", 1), ("rightdao", 1)]);
         assert_eq!(answer.hits.len(), 3);
-        assert!(r.members.iter().all(|m| m.requests.load(Ordering::SeqCst) == 1));
+        assert!(
+            r.members
+                .iter()
+                .all(|m| m.requests.load(Ordering::SeqCst) == 1)
+        );
     }
 
     #[tokio::test]
@@ -977,12 +1165,24 @@ mod tests {
         members[2].cooling = true;
         let r = parallel_rotator(members, 2_000);
         let t0 = Instant::now();
-        let rot = r.search_with_report(&pq(SearchCategory::Places)).await.unwrap();
-        assert!(t0.elapsed() < Duration::from_millis(100), "waited although an engine answered");
+        let rot = r
+            .search_with_report(&pq(SearchCategory::Places))
+            .await
+            .unwrap();
+        assert!(
+            t0.elapsed() < Duration::from_millis(100),
+            "waited although an engine answered"
+        );
         assert_eq!(rot.served, vec!["duckduckgo"]);
         assert_eq!(rot.lists.len(), 1);
-        assert!(rot.reasons.contains(&("bing", "skipped by pacing".to_string())));
-        assert!(rot.reasons.contains(&("rightdao", "cooldown active".to_string())));
+        assert!(
+            rot.reasons
+                .contains(&("bing", "skipped by pacing".to_string()))
+        );
+        assert!(
+            rot.reasons
+                .contains(&("rightdao", "cooldown active".to_string()))
+        );
         assert_eq!(r.members[1].requests.load(Ordering::SeqCst), 0);
         assert_eq!(r.members[2].requests.load(Ordering::SeqCst), 0);
     }

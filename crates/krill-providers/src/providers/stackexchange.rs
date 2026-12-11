@@ -166,30 +166,57 @@ impl SearchProvider for StackExchangeProvider {
 
 fn select_stackexchange_site(category: SearchCategory, query: &str) -> &'static str {
     let ql = query.to_ascii_lowercase();
-    if ["hiking", "hike", "trail", "sendero", "mountain", "mount ", "pico ", "camping", "trek", "summit", "climbing", "backpack"]
-        .iter()
-        .any(|w| ql.contains(w))
+    if [
+        "hiking", "hike", "trail", "sendero", "mountain", "mount ", "pico ", "camping", "trek",
+        "summit", "climbing", "backpack",
+    ]
+    .iter()
+    .any(|w| ql.contains(w))
     {
         return "outdoors";
     }
-    if ["visa", "residency", "expat", "moving to", "living in", "emigrar"]
-        .iter()
-        .any(|w| ql.contains(w))
+    if [
+        "visa",
+        "residency",
+        "expat",
+        "moving to",
+        "living in",
+        "emigrar",
+    ]
+    .iter()
+    .any(|w| ql.contains(w))
     {
         return "expatriates";
     }
-    if ["recipe", "cooking", "roast", "espresso extraction", "sourdough", "ferment"]
-        .iter()
-        .any(|w| ql.contains(w))
+    if [
+        "recipe",
+        "cooking",
+        "roast",
+        "espresso extraction",
+        "sourdough",
+        "ferment",
+    ]
+    .iter()
+    .any(|w| ql.contains(w))
     {
         return "cooking";
     }
     match category {
         SearchCategory::Travel | SearchCategory::Places => "travel",
         SearchCategory::Tech
-            if ["systemd", "ubuntu", "debian", "arch linux", "ssh", "nginx", "iptables", "bash", "tmux"]
-                .iter()
-                .any(|w| ql.contains(w)) =>
+            if [
+                "systemd",
+                "ubuntu",
+                "debian",
+                "arch linux",
+                "ssh",
+                "nginx",
+                "iptables",
+                "bash",
+                "tmux",
+            ]
+            .iter()
+            .any(|w| ql.contains(w)) =>
         {
             "superuser"
         }

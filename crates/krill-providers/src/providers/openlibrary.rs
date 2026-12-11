@@ -52,11 +52,14 @@ impl SearchProvider for OpenLibraryProvider {
         }
 
         let limit = q.limit.clamp(3, 8).to_string();
-        let req = self.client.get("https://openlibrary.org/search.json").query(&[
-            ("q", cleaned.as_str()),
-            ("limit", limit.as_str()),
-            ("fields", "key,title,author_name,first_publish_year,subject"),
-        ]);
+        let req = self
+            .client
+            .get("https://openlibrary.org/search.json")
+            .query(&[
+                ("q", cleaned.as_str()),
+                ("limit", limit.as_str()),
+                ("fields", "key,title,author_name,first_publish_year,subject"),
+            ]);
 
         let resp = tokio::time::timeout(Duration::from_millis(1_800), req.send())
             .await

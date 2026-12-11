@@ -166,20 +166,28 @@ impl Fetcher {
         Box::pin(self.fetch_one_with_options_inner(raw_url, opts))
     }
 
-    async fn fetch_one_with_options_inner(&self, raw_url: &str, opts: &FetchOptions) -> FetchedPage {
+    async fn fetch_one_with_options_inner(
+        &self,
+        raw_url: &str,
+        opts: &FetchOptions,
+    ) -> FetchedPage {
         let start = Instant::now();
         let canonical = normalize_url(raw_url).unwrap_or_else(|| raw_url.to_string());
         let domain = extract_domain(&canonical);
-        let has_selector = opts.selector.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let has_selector = opts
+            .selector
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
         let has_schema = !opts.extract_schema.is_empty();
         let has_follow_links = opts.follow_links > 0;
 
         // 1. Check L1/L2 cache (skip cache hit when custom CSS selector, schema extraction, or 1-hop link crawl requested)
-        let cached_entry = if has_selector || opts.follow_place_links || has_schema || has_follow_links {
-            None
-        } else {
-            self.cache.get_page(&canonical).await
-        };
+        let cached_entry =
+            if has_selector || opts.follow_place_links || has_schema || has_follow_links {
+                None
+            } else {
+                self.cache.get_page(&canonical).await
+            };
         let now = Utc::now().timestamp();
         if !opts.force_refresh {
             if let Some(entry) = &cached_entry {
@@ -235,8 +243,9 @@ impl Fetcher {
 
                 // Follow high-signal external links / sibling language articles when requested
                 // OR automatically when `follow_place_links` encounters a short Wikipedia stub!
-                let auto_stub_follow =
-                    opts.follow_place_links && wiki_page.content.len() < 450 && !wiki_page.links.is_empty();
+                let auto_stub_follow = opts.follow_place_links
+                    && wiki_page.content.len() < 450
+                    && !wiki_page.links.is_empty();
                 let effective_follow = if opts.follow_links > 0 {
                     opts.follow_links.min(5)
                 } else if auto_stub_follow {
@@ -246,12 +255,25 @@ impl Fetcher {
                 };
                 if effective_follow > 0 {
                     let final_u = wiki_page.final_url.clone();
-                    self.enrich_with_followed_links(&mut wiki_page, None, &final_u, opts, effective_follow, true)
-                        .await;
+                    self.enrich_with_followed_links(
+                        &mut wiki_page,
+                        None,
+                        &final_u,
+                        opts,
+                        effective_follow,
+                        true,
+                    )
+                    .await;
                     wiki_page.latency_ms = start.elapsed().as_millis() as u64;
                 } else {
                     self.cache
-                        .put_page(&canonical, &wiki_page, None, None, self.cfg.fetch.cache_ttl_secs)
+                        .put_page(
+                            &canonical,
+                            &wiki_page,
+                            None,
+                            None,
+                            self.cfg.fetch.cache_ttl_secs,
+                        )
                         .await;
                 }
                 if let Some(limit) = opts.max_tokens {
@@ -285,7 +307,13 @@ impl Fetcher {
                     bsky_page.latency_ms = start.elapsed().as_millis() as u64;
                 } else {
                     self.cache
-                        .put_page(&canonical, &bsky_page, None, None, self.cfg.fetch.cache_ttl_secs)
+                        .put_page(
+                            &canonical,
+                            &bsky_page,
+                            None,
+                            None,
+                            self.cfg.fetch.cache_ttl_secs,
+                        )
                         .await;
                 }
                 if let Some(limit) = opts.max_tokens {
@@ -320,7 +348,8 @@ impl Fetcher {
                                 None,
                             )
                             .await;
-                            if extracted.status == FetchStatus::Ok && extracted.content.len() >= 120 {
+                            if extracted.status == FetchStatus::Ok && extracted.content.len() >= 120
+                            {
                                 let mut page = FetchedPage {
                                     url: raw_url.to_string(),
                                     final_url,
@@ -368,7 +397,8 @@ impl Fetcher {
         }
 
         // 3. robots.txt check (always on for automated crawls; opt-out only for explicit user URLs)
-        if self.cfg.fetch.respect_robots && !opts.ignore_robots && !self.check_robots(&parsed).await {
+        if self.cfg.fetch.respect_robots && !opts.ignore_robots && !self.check_robots(&parsed).await
+        {
             metrics::counter!("krill_fetch_robots_blocked_total").increment(1);
             return error_page(
                 raw_url,
@@ -502,7 +532,8 @@ impl Fetcher {
                 // 6. Optional HTTP -> Playwright waterfall fallback ONLY on empty JS/SPA shells
                 if is_html
                     && opts.js_fallback
-                    && (extracted.status == FetchStatus::JsRequired || extracted.content.len() < 120)
+                    && (extracted.status == FetchStatus::JsRequired
+                        || extracted.content.len() < 120)
                 {
                     if let Some(pw_html) = self.try_playwright_render(&final_url).await {
                         let pw_doc = extract_html_full(
@@ -560,7 +591,10 @@ impl Fetcher {
                 //     -> `/maps/place/<Name,+Address>/@lat,lon`): extracts full name, address &
                 //     coordinates strictly from `final_url` without scraping map HTML.
                 if page.content.len() < 200
-                    || page.title.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("Google Maps"))
+                    || page
+                        .title
+                        .as_deref()
+                        .is_some_and(|t| t.eq_ignore_ascii_case("Google Maps"))
                 {
                     enrich_from_map_redirect_url(&mut page);
                 }
@@ -694,7 +728,10 @@ impl Fetcher {
             status_code,
             body_bytes,
             ..
-        } = self.safe_http_get(&parsed_api, None, None, None).await.ok()?
+        } = self
+            .safe_http_get(&parsed_api, None, None, None)
+            .await
+            .ok()?
         else {
             return None;
         };
@@ -730,7 +767,10 @@ impl Fetcher {
                         alt: title.clone(),
                         source: "wikipedia".to_string(),
                         width: orig.get("width").and_then(|v| v.as_u64()).map(|n| n as u32),
-                        height: orig.get("height").and_then(|v| v.as_u64()).map(|n| n as u32),
+                        height: orig
+                            .get("height")
+                            .and_then(|v| v.as_u64())
+                            .map(|n| n as u32),
                     });
                 }
             }
@@ -890,7 +930,11 @@ impl Fetcher {
                            images: &mut Vec<PageImage>,
                            seen_imgs: &mut HashSet<String>|
          -> Option<String> {
-            let author_h = p.get("author")?.get("handle")?.as_str().unwrap_or("unknown");
+            let author_h = p
+                .get("author")?
+                .get("handle")?
+                .as_str()
+                .unwrap_or("unknown");
             let author_dn = p
                 .get("author")
                 .and_then(|a| a.get("displayName"))
@@ -907,10 +951,7 @@ impl Fetcher {
                 .and_then(|t| t.as_str())
                 .unwrap_or("")
                 .trim();
-            let created = rec
-                .get("createdAt")
-                .and_then(|c| c.as_str())
-                .unwrap_or("");
+            let created = rec.get("createdAt").and_then(|c| c.as_str()).unwrap_or("");
             let date_short = created.get(..10).unwrap_or("");
             let likes = p.get("likeCount").and_then(|v| v.as_u64()).unwrap_or(0);
             let reposts = p.get("repostCount").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -955,7 +996,8 @@ impl Fetcher {
                 for f in facets {
                     if let Some(feats) = f.get("features").and_then(|x| x.as_array()) {
                         for feat in feats {
-                            if let Some(u) = feat.get("uri").and_then(|v| v.as_str()).map(str::trim) {
+                            if let Some(u) = feat.get("uri").and_then(|v| v.as_str()).map(str::trim)
+                            {
                                 if (u.starts_with("http://") || u.starts_with("https://"))
                                     && !is_media_gif(u)
                                 {
@@ -1020,15 +1062,36 @@ impl Fetcher {
         };
 
         for p in parents {
-            if let Some(b) = format_post(p, "Parent", &mut links, &mut seen_links, &mut images, &mut seen_imgs) {
+            if let Some(b) = format_post(
+                p,
+                "Parent",
+                &mut links,
+                &mut seen_links,
+                &mut images,
+                &mut seen_imgs,
+            ) {
                 sections.push(b);
             }
         }
-        if let Some(b) = format_post(main_post, "Post", &mut links, &mut seen_links, &mut images, &mut seen_imgs) {
+        if let Some(b) = format_post(
+            main_post,
+            "Post",
+            &mut links,
+            &mut seen_links,
+            &mut images,
+            &mut seen_imgs,
+        ) {
             sections.push(b);
         }
         for (_, rp) in replies {
-            if let Some(b) = format_post(rp, "Reply", &mut links, &mut seen_links, &mut images, &mut seen_imgs) {
+            if let Some(b) = format_post(
+                rp,
+                "Reply",
+                &mut links,
+                &mut seen_links,
+                &mut images,
+                &mut seen_imgs,
+            ) {
                 sections.push(b);
             }
         }
@@ -1236,10 +1299,7 @@ impl Fetcher {
             return;
         };
 
-        let query_ctx = opts
-            .focus_query
-            .as_deref()
-            .or(page.title.as_deref());
+        let query_ctx = opts.focus_query.as_deref().or(page.title.as_deref());
         let mut target_urls = rank_outgoing_links(
             candidate_links,
             base_url,
@@ -1594,10 +1654,7 @@ pub fn parse_bluesky_post_url(url: &Url) -> Option<(String, String)> {
     if host != "bsky.app" && host != "www.bsky.app" {
         return None;
     }
-    let segs: Vec<&str> = url
-        .path_segments()?
-        .filter(|s| !s.is_empty())
-        .collect();
+    let segs: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
     if segs.len() >= 4 && segs[0] == "profile" && segs[2] == "post" {
         let handle = segs[1].trim();
         let rkey = segs[3].trim();
@@ -1622,7 +1679,9 @@ fn enrich_from_map_redirect_url(page: &mut FetchedPage) {
     if let Some((lat, lon)) = coords {
         md.push_str(&format!("\n- **Coordinates:** {lat:.6}, {lon:.6}"));
     }
-    md.push_str("\n- **Source:** Resolved HTTP redirect URL (map HTML is a JS SPA and was not scraped)");
+    md.push_str(
+        "\n- **Source:** Resolved HTTP redirect URL (map HTML is a JS SPA and was not scraped)",
+    );
     md.push_str("\n- **Next step:** Pivot with `web_search` using the decoded name, district/city, or native-language name (and `near` coordinates if available) to retrieve official websites, opening hours, and local press.");
 
     page.status = FetchStatus::Ok;
@@ -1801,13 +1860,15 @@ mod tests {
             Some("https://raw.githubusercontent.com/modelcontextprotocol/rust-sdk/HEAD/README.md")
         );
 
-        let gh_issue = Url::parse("https://github.com/modelcontextprotocol/rust-sdk/issues/1203").unwrap();
+        let gh_issue =
+            Url::parse("https://github.com/modelcontextprotocol/rust-sdk/issues/1203").unwrap();
         assert!(suggest_clean_shortcut(&gh_issue).is_none());
     }
 
     #[test]
     fn detects_wikipedia_article_urls_for_api_shortcut() {
-        let ja = Url::parse("https://ja.wikipedia.org/wiki/%E6%A2%85%E5%AE%AE%E5%A4%A7%E7%A4%BE").unwrap();
+        let ja = Url::parse("https://ja.wikipedia.org/wiki/%E6%A2%85%E5%AE%AE%E5%A4%A7%E7%A4%BE")
+            .unwrap();
         assert_eq!(
             parse_wikipedia_article_url(&ja),
             Some(("ja".into(), "%E6%A2%85%E5%AE%AE%E5%A4%A7%E7%A4%BE".into()))
@@ -1820,7 +1881,8 @@ mod tests {
 
     #[test]
     fn parses_bluesky_post_and_map_redirect_urls() {
-        let bsky = Url::parse("https://bsky.app/profile/chai-ott.bsky.social/post/3m7abc123").unwrap();
+        let bsky =
+            Url::parse("https://bsky.app/profile/chai-ott.bsky.social/post/3m7abc123").unwrap();
         assert_eq!(
             parse_bluesky_post_url(&bsky),
             Some(("chai-ott.bsky.social".into(), "3m7abc123".into()))

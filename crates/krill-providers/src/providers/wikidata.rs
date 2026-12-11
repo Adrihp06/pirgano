@@ -95,7 +95,8 @@ impl SearchProvider for WikidataProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
-        let cleaned = strip_trailing_country(&crate::query_utils::normalize_place_abbreviations(&q.query));
+        let cleaned =
+            strip_trailing_country(&crate::query_utils::normalize_place_abbreviations(&q.query));
         if cleaned.is_empty() {
             return Ok(Vec::new());
         }
@@ -394,7 +395,9 @@ impl WikidataProvider {
         let clean_ids: Vec<String> = qids
             .iter()
             .map(|s| s.trim().to_string())
-            .filter(|s| s.starts_with('Q') && s.len() >= 2 && s[1..].chars().all(|c| c.is_ascii_digit()))
+            .filter(|s| {
+                s.starts_with('Q') && s.len() >= 2 && s[1..].chars().all(|c| c.is_ascii_digit())
+            })
             .take(4)
             .collect();
         if clean_ids.is_empty() {
@@ -407,7 +410,8 @@ impl WikidataProvider {
         let Some(entities) = self.wb_get_entities(&clean_ids, &pref_lang).await else {
             return Vec::new();
         };
-        let cleaned_q = strip_trailing_country(&crate::query_utils::normalize_place_abbreviations(query));
+        let cleaned_q =
+            strip_trailing_country(&crate::query_utils::normalize_place_abbreviations(query));
         let mut hits = Vec::new();
         for qid in &clean_ids {
             let Some(entity) = entities.get(qid) else {
@@ -418,8 +422,8 @@ impl WikidataProvider {
                 .unwrap_or_else(|| qid.clone());
             let desc = extract_entity_description(entity, &pref_lang)
                 .or_else(|| extract_entity_description(entity, &norm_lang));
-            let official_web = extract_p856(entity)
-                .filter(|w| !is_generic_municipal_homepage(w, &cleaned_q));
+            let official_web =
+                extract_p856(entity).filter(|w| !is_generic_municipal_homepage(w, &cleaned_q));
             let coords = extract_p625(entity);
             let dist_km = match (near, coords) {
                 (Some(n), Some((lat, lon))) => {
@@ -751,19 +755,42 @@ fn parse_geo_sparql_response(
                 row_extras.push(extra_w.to_string());
             }
         }
-        if let Some(hes) = sparql_str(row, "hes").map(str::trim).filter(|s| !s.is_empty()) {
-            row_extras.push(format!("https://portal.historicenvironment.scot/designation/{hes}"));
+        if let Some(hes) = sparql_str(row, "hes")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            row_extras.push(format!(
+                "https://portal.historicenvironment.scot/designation/{hes}"
+            ));
         }
-        if let Some(nhle) = sparql_str(row, "nhle").map(str::trim).filter(|s| !s.is_empty()) {
-            row_extras.push(format!("https://historicengland.org.uk/listing/the-list/list-entry/{nhle}"));
+        if let Some(nhle) = sparql_str(row, "nhle")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            row_extras.push(format!(
+                "https://historicengland.org.uk/listing/the-list/list-entry/{nhle}"
+            ));
         }
-        if let Some(sipa) = sparql_str(row, "sipa").map(str::trim).filter(|s| !s.is_empty()) {
-            row_extras.push(format!("http://www.monumentos.gov.pt/Site/APP_PagesUser/SIPA.aspx?id={sipa}"));
+        if let Some(sipa) = sparql_str(row, "sipa")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            row_extras.push(format!(
+                "http://www.monumentos.gov.pt/Site/APP_PagesUser/SIPA.aspx?id={sipa}"
+            ));
         }
-        if let Some(dgpc) = sparql_str(row, "dgpc").map(str::trim).filter(|s| !s.is_empty()) {
-            row_extras.push(format!("https://imovel.patrimoniocultural.gov.pt/detalhes.php?code={dgpc}"));
+        if let Some(dgpc) = sparql_str(row, "dgpc")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            row_extras.push(format!(
+                "https://imovel.patrimoniocultural.gov.pt/detalhes.php?code={dgpc}"
+            ));
         }
-        if let Some(mer) = sparql_str(row, "merimee").map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(mer) = sparql_str(row, "merimee")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             row_extras.push(format!("https://pop.culture.gouv.fr/notice/merimee/{mer}"));
         }
         if let Some(desc_url) = sparql_str(row, "described")
@@ -772,9 +799,14 @@ fn parse_geo_sparql_response(
         {
             row_extras.push(desc_url.to_string());
         }
-        if let Some(cat) = sparql_str(row, "commonsCat").map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(cat) = sparql_str(row, "commonsCat")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let slug = utf8_percent_encode(&cat.replace(' ', "_"), PATH_SET).to_string();
-            row_extras.push(format!("https://commons.wikimedia.org/wiki/Category:{slug}"));
+            row_extras.push(format!(
+                "https://commons.wikimedia.org/wiki/Category:{slug}"
+            ));
         }
         let img_url = sparql_str(row, "img")
             .map(str::trim)
@@ -820,9 +852,11 @@ fn parse_geo_sparql_response(
     }
 
     let q_low = query.to_lowercase();
-    let wants_lodging = ["hotel", "hostel", "hostal", "albergue", "ryokan", "inn", "resort", "lodge"]
-        .iter()
-        .any(|w| q_low.contains(w));
+    let wants_lodging = [
+        "hotel", "hostel", "hostal", "albergue", "ryokan", "inn", "resort", "lodge",
+    ]
+    .iter()
+    .any(|w| q_low.contains(w));
     let q_tokens: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
         .map(|t| t.to_lowercase())
@@ -845,7 +879,9 @@ fn parse_geo_sparql_response(
         }
         if matches!(category, SearchCategory::Places)
             && !wants_lodging
-            && (desc_low.contains("hotel") || desc_low.contains("hostel") || desc_low.contains("lodging"))
+            && (desc_low.contains("hotel")
+                || desc_low.contains("hostel")
+                || desc_low.contains("lodging"))
         {
             continue;
         }
@@ -876,10 +912,7 @@ fn parse_geo_sparql_response(
         }
         // Require at least a website, a Wikipedia article, a heritage register/Commons URL,
         // or a clear title/token match so empty stub QIDs without links don't pollute top results.
-        if cand.web.is_none()
-            && cand.wiki.is_none()
-            && cand.extra_urls.is_empty()
-            && !token_matches
+        if cand.web.is_none() && cand.wiki.is_none() && cand.extra_urls.is_empty() && !token_matches
         {
             continue;
         }
@@ -921,9 +954,17 @@ fn sparql_str<'a>(row: &'a Value, key: &str) -> Option<&'a str> {
 /// Keeps deep venue-specific municipal pages (e.g. `.../mantokuji.html`).
 fn is_generic_municipal_homepage(url: &str, query: &str) -> bool {
     let ql = query.to_lowercase();
-    if ["comune", "ayuntamiento", "city hall", "town hall", "municipio", "câmara municipal", "mairie"]
-        .iter()
-        .any(|w| ql.contains(w))
+    if [
+        "comune",
+        "ayuntamiento",
+        "city hall",
+        "town hall",
+        "municipio",
+        "câmara municipal",
+        "mairie",
+    ]
+    .iter()
+    .any(|w| ql.contains(w))
     {
         return false;
     }
@@ -1051,10 +1092,29 @@ fn build_cirrus_fallback_query(query: &str) -> String {
 
 fn strip_leading_place_prefix(query: &str) -> Option<String> {
     const PREFIXES: &[&str] = &[
-        "residenza ", "palazzo ", "palacio ", "casa museo ", "casa ", "parròquia ", "parroquia ",
-        "iglesia ", "chiesa ", "igreja ", "església ", "esglesia ", "capella ", "capilla ",
-        "ermita ", "monasterio ", "convento ", "antic convent ", "castillo ", "castello ",
-        "museo ", "museu ", "museum ",
+        "residenza ",
+        "palazzo ",
+        "palacio ",
+        "casa museo ",
+        "casa ",
+        "parròquia ",
+        "parroquia ",
+        "iglesia ",
+        "chiesa ",
+        "igreja ",
+        "església ",
+        "esglesia ",
+        "capella ",
+        "capilla ",
+        "ermita ",
+        "monasterio ",
+        "convento ",
+        "antic convent ",
+        "castillo ",
+        "castello ",
+        "museo ",
+        "museu ",
+        "museum ",
     ];
     let lower = query.to_lowercase();
     for p in PREFIXES {
@@ -1196,8 +1256,14 @@ fn extract_claim_str(entity: &Value, prop: &str) -> Option<String> {
 
 fn extract_entity_label(entity: &Value, lang: &str) -> Option<String> {
     let labels = entity.get("labels")?.as_object()?;
-    for l in [lang, "en", "es", "ca", "gl", "eu", "it", "pt", "de", "fr", "ja"] {
-        if let Some(v) = labels.get(l).and_then(|x| x.get("value")).and_then(Value::as_str) {
+    for l in [
+        lang, "en", "es", "ca", "gl", "eu", "it", "pt", "de", "fr", "ja",
+    ] {
+        if let Some(v) = labels
+            .get(l)
+            .and_then(|x| x.get("value"))
+            .and_then(Value::as_str)
+        {
             if !v.trim().is_empty() {
                 return Some(v.trim().to_string());
             }
@@ -1211,8 +1277,14 @@ fn extract_entity_label(entity: &Value, lang: &str) -> Option<String> {
 
 fn extract_entity_description(entity: &Value, lang: &str) -> Option<String> {
     let descs = entity.get("descriptions")?.as_object()?;
-    for l in [lang, "en", "es", "ca", "gl", "eu", "it", "pt", "de", "fr", "ja"] {
-        if let Some(v) = descs.get(l).and_then(|x| x.get("value")).and_then(Value::as_str) {
+    for l in [
+        lang, "en", "es", "ca", "gl", "eu", "it", "pt", "de", "fr", "ja",
+    ] {
+        if let Some(v) = descs
+            .get(l)
+            .and_then(|x| x.get("value"))
+            .and_then(Value::as_str)
+        {
             if !v.trim().is_empty() {
                 return Some(v.trim().to_string());
             }
@@ -1233,22 +1305,32 @@ fn extract_entity_description(entity: &Value, lang: &str) -> Option<String> {
 fn extract_heritage_urls(entity: &Value) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(hes) = extract_claim_str(entity, "P709") {
-        out.push(format!("https://portal.historicenvironment.scot/designation/{hes}"));
+        out.push(format!(
+            "https://portal.historicenvironment.scot/designation/{hes}"
+        ));
     }
     if let Some(nhle) = extract_claim_str(entity, "P1216") {
-        out.push(format!("https://historicengland.org.uk/listing/the-list/list-entry/{nhle}"));
+        out.push(format!(
+            "https://historicengland.org.uk/listing/the-list/list-entry/{nhle}"
+        ));
     }
     if let Some(sipa) = extract_claim_str(entity, "P1702") {
-        out.push(format!("http://www.monumentos.gov.pt/Site/APP_PagesUser/SIPA.aspx?id={sipa}"));
+        out.push(format!(
+            "http://www.monumentos.gov.pt/Site/APP_PagesUser/SIPA.aspx?id={sipa}"
+        ));
     }
     if let Some(dgpc) = extract_claim_str(entity, "P1700") {
-        out.push(format!("https://imovel.patrimoniocultural.gov.pt/detalhes.php?code={dgpc}"));
+        out.push(format!(
+            "https://imovel.patrimoniocultural.gov.pt/detalhes.php?code={dgpc}"
+        ));
     }
     if let Some(mer) = extract_claim_str(entity, "P380") {
         out.push(format!("https://pop.culture.gouv.fr/notice/merimee/{mer}"));
     }
     if let Some(ipac) = extract_claim_str(entity, "P1600") {
-        out.push(format!("http://invarquit.cultura.gencat.cat/Cerca/Fitxa?index=0&consulta=&codi={ipac}"));
+        out.push(format!(
+            "http://invarquit.cultura.gencat.cat/Cerca/Fitxa?index=0&consulta=&codi={ipac}"
+        ));
     }
     if let Some(canmore) = extract_claim_str(entity, "P718") {
         out.push(format!("https://canmore.org.uk/site/{canmore}"));
@@ -1260,7 +1342,9 @@ fn extract_heritage_urls(entity: &Value) -> Vec<String> {
     }
     if let Some(cat) = extract_claim_str(entity, "P373") {
         let slug = utf8_percent_encode(&cat.replace(' ', "_"), PATH_SET).to_string();
-        out.push(format!("https://commons.wikimedia.org/wiki/Category:{slug}"));
+        out.push(format!(
+            "https://commons.wikimedia.org/wiki/Category:{slug}"
+        ));
     } else if let Some(ctitle) = entity
         .get("sitelinks")
         .and_then(|s| s.get("commonswiki"))
@@ -1288,7 +1372,11 @@ fn extract_sitelink_urls(entity: &Value, lang: &str) -> Vec<String> {
     extract_sitelink_urls_for_near(entity, lang, None)
 }
 
-fn extract_sitelink_urls_for_near(entity: &Value, lang: &str, near: Option<GeoNear>) -> Vec<String> {
+fn extract_sitelink_urls_for_near(
+    entity: &Value,
+    lang: &str,
+    near: Option<GeoNear>,
+) -> Vec<String> {
     let Some(sitelinks) = entity.get("sitelinks").and_then(Value::as_object) else {
         return Vec::new();
     };
@@ -1398,8 +1486,13 @@ mod tests {
             lon: 135.69508,
             radius_km: 5.0,
         };
-        let hits = parse_geo_sparql_response(&resp, near, "梅宮神苑 京都市右京区", SearchCategory::Places);
-        assert_eq!(hits.len(), 2, "should emit both official web and Wikipedia sitelink");
+        let hits =
+            parse_geo_sparql_response(&resp, near, "梅宮神苑 京都市右京区", SearchCategory::Places);
+        assert_eq!(
+            hits.len(),
+            2,
+            "should emit both official web and Wikipedia sitelink"
+        );
         assert_eq!(hits[0].url, "http://www.umenomiya.or.jp/");
         assert_eq!(
             hits[0].place.as_ref().and_then(|p| p.website.as_deref()),

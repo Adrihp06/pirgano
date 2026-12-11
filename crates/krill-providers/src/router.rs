@@ -1,62 +1,317 @@
 use krill_core::{Freshness, SearchCategory};
 
 const NEWS_HINTS: &[&str] = &[
-    "news", "today", "latest", "breaking", "yesterday", "this week", "noticias", "hoy", "última hora",
-    "actualidad", "reciente", "2025", "2026", "election", "elecciones", "war", "crisis", "announcement",
+    "news",
+    "today",
+    "latest",
+    "breaking",
+    "yesterday",
+    "this week",
+    "noticias",
+    "hoy",
+    "última hora",
+    "actualidad",
+    "reciente",
+    "2025",
+    "2026",
+    "election",
+    "elecciones",
+    "war",
+    "crisis",
+    "announcement",
 ];
 
 const ACADEMIC_HINTS: &[&str] = &[
-    "paper", "study", "arxiv", "pubmed", "clinical", "trial", "theorem", "meta-analysis", "doi",
-    "journal", "estudio", "artículo científico", "investigación", "benchmark", "biology", "physics",
-    "medicine", "medicina", "tratamiento", "algorithm", "neural", "transformer", "quantum",
-    "cuántica", "cuántico", "crispr", "genética", "genético", "terapia", "ensayo", "ensayos",
-    "clínico", "clínicos", "fusión", "fusion", "vacuna", "vaccine", "mrna", "modernbert",
-    "model2vec", "rerank", "reranking", "rag",
+    "paper",
+    "study",
+    "arxiv",
+    "pubmed",
+    "clinical",
+    "trial",
+    "theorem",
+    "meta-analysis",
+    "doi",
+    "journal",
+    "estudio",
+    "artículo científico",
+    "investigación",
+    "benchmark",
+    "biology",
+    "physics",
+    "medicine",
+    "medicina",
+    "tratamiento",
+    "algorithm",
+    "neural",
+    "transformer",
+    "quantum",
+    "cuántica",
+    "cuántico",
+    "crispr",
+    "genética",
+    "genético",
+    "terapia",
+    "ensayo",
+    "ensayos",
+    "clínico",
+    "clínicos",
+    "fusión",
+    "fusion",
+    "vacuna",
+    "vaccine",
+    "mrna",
+    "modernbert",
+    "model2vec",
+    "rerank",
+    "reranking",
+    "rag",
 ];
 
 const TECH_HINTS: &[&str] = &[
-    "rust", "python", "typescript", "javascript", "linux", "docker", "kubernetes", "api", "sdk",
-    "crate", "github", "compiler", "database", "sql", "postgres", "http", "mcp", "llm", "onnx",
-    "cve", "bug", "error", "framework", "library", "react", "nextjs", "wasm", "agent", "agente",
-    "agentes", "protocol", "model context", "rerank", "reranking", "embedding", "rmcp", "rag",
-    "modernbert", "model2vec",
+    "rust",
+    "python",
+    "typescript",
+    "javascript",
+    "linux",
+    "docker",
+    "kubernetes",
+    "api",
+    "sdk",
+    "crate",
+    "github",
+    "compiler",
+    "database",
+    "sql",
+    "postgres",
+    "http",
+    "mcp",
+    "llm",
+    "onnx",
+    "cve",
+    "bug",
+    "error",
+    "framework",
+    "library",
+    "react",
+    "nextjs",
+    "wasm",
+    "agent",
+    "agente",
+    "agentes",
+    "protocol",
+    "model context",
+    "rerank",
+    "reranking",
+    "embedding",
+    "rmcp",
+    "rag",
+    "modernbert",
+    "model2vec",
 ];
 
 const TRAVEL_HINTS: &[&str] = &[
-    "travel", "viaje", "viajar", "trip", "itinerary", "itinerario", "ruta", "hotel", "hostel",
-    "flight", "vuelo", "train", "tren", "shinkansen", "jr pass", "rail pass", "metro", "airport",
-    "aeropuerto", "kyoto", "tokyo", "osaka", "hakone", "madrid", "barcelona", "paris", "rome",
-    "roma", "london", "londres", "lisbon", "lisboa", "onsen", "que ver", "qué ver", "things to do",
-    "visitar", "turismo", "tourism", "restaurant", "restaurante", "barrio", "district", "museum",
-    "museo", "beach", "playa",
+    "travel",
+    "viaje",
+    "viajar",
+    "trip",
+    "itinerary",
+    "itinerario",
+    "ruta",
+    "hotel",
+    "hostel",
+    "flight",
+    "vuelo",
+    "train",
+    "tren",
+    "shinkansen",
+    "jr pass",
+    "rail pass",
+    "metro",
+    "airport",
+    "aeropuerto",
+    "kyoto",
+    "tokyo",
+    "osaka",
+    "hakone",
+    "madrid",
+    "barcelona",
+    "paris",
+    "rome",
+    "roma",
+    "london",
+    "londres",
+    "lisbon",
+    "lisboa",
+    "onsen",
+    "que ver",
+    "qué ver",
+    "things to do",
+    "visitar",
+    "turismo",
+    "tourism",
+    "restaurant",
+    "restaurante",
+    "barrio",
+    "district",
+    "museum",
+    "museo",
+    "beach",
+    "playa",
 ];
 
 const PLACE_HINTS: &[&str] = &[
-    "parque", "parco", "park", "monumento", "monument", "cafe", "café", "caffe", "caffè", "coffee",
-    "roastery", "plaza", "piazza", "iglesia", "església", "esglesia", "chiesa", "church",
-    "parrocchia", "parroquia", "castillo", "castle", "rocca", "torre", "mirador", "mercado",
-    "market", "restaurante", "restaurant", "trattoria", "pizzeria", "gelateria", "bakery",
-    "panadería", "bar ", "pub ", "taverna", "bistro", "osteria", "teatro", "theater", "stadium",
-    "estadio", "jardín", "jardin", "garden", "biblioteca", "shrine", "templo", "temple",
-    "cathedral", "catedral", "basilica", "basílica", "santuario", "palacio", "palazzo", "casa ",
-    "villa ", "calle ", "carrer ", "via ", "avenida ", "spiaggia", "playa", "museo", "museum",
-    "galería", "gallery", "horario", "opening hours", "dirección", "address", "españa", "espana",
-    "spain", "italia", "italy", "france", "francia", "portugal", "germany", "alemania", "greece",
-    "grecia", "japan", "japón", "mexico", "méxico", "argentina", "colombia", "netherlands",
-    "switzerland", "austria",
+    "parque",
+    "parco",
+    "park",
+    "monumento",
+    "monument",
+    "cafe",
+    "café",
+    "caffe",
+    "caffè",
+    "coffee",
+    "roastery",
+    "plaza",
+    "piazza",
+    "iglesia",
+    "església",
+    "esglesia",
+    "chiesa",
+    "church",
+    "parrocchia",
+    "parroquia",
+    "castillo",
+    "castle",
+    "rocca",
+    "torre",
+    "mirador",
+    "mercado",
+    "market",
+    "restaurante",
+    "restaurant",
+    "trattoria",
+    "pizzeria",
+    "gelateria",
+    "bakery",
+    "panadería",
+    "bar ",
+    "pub ",
+    "taverna",
+    "bistro",
+    "osteria",
+    "teatro",
+    "theater",
+    "stadium",
+    "estadio",
+    "jardín",
+    "jardin",
+    "garden",
+    "biblioteca",
+    "shrine",
+    "templo",
+    "temple",
+    "cathedral",
+    "catedral",
+    "basilica",
+    "basílica",
+    "santuario",
+    "palacio",
+    "palazzo",
+    "casa ",
+    "villa ",
+    "calle ",
+    "carrer ",
+    "via ",
+    "avenida ",
+    "spiaggia",
+    "playa",
+    "museo",
+    "museum",
+    "galería",
+    "gallery",
+    "horario",
+    "opening hours",
+    "dirección",
+    "address",
+    "españa",
+    "espana",
+    "spain",
+    "italia",
+    "italy",
+    "france",
+    "francia",
+    "portugal",
+    "germany",
+    "alemania",
+    "greece",
+    "grecia",
+    "japan",
+    "japón",
+    "mexico",
+    "méxico",
+    "argentina",
+    "colombia",
+    "netherlands",
+    "switzerland",
+    "austria",
 ];
 
 const WEB_DEV_HINTS: &[&str] = &[
-    "javascript", "typescript", "css", "html", "dom", "fetch", "http", "cors", "websocket",
-    "webgpu", "wasm", "webassembly", "browser", "cookie", "headers", "csp", "service worker",
-    "abortsignal", "promise", "async", "svg", "canvas", "aria", "flexbox", "grid", "mdn",
-    "react", "nextjs", "svelte", "vue",
+    "javascript",
+    "typescript",
+    "css",
+    "html",
+    "dom",
+    "fetch",
+    "http",
+    "cors",
+    "websocket",
+    "webgpu",
+    "wasm",
+    "webassembly",
+    "browser",
+    "cookie",
+    "headers",
+    "csp",
+    "service worker",
+    "abortsignal",
+    "promise",
+    "async",
+    "svg",
+    "canvas",
+    "aria",
+    "flexbox",
+    "grid",
+    "mdn",
+    "react",
+    "nextjs",
+    "svelte",
+    "vue",
 ];
 
 const DISCUSSION_HINTS: &[&str] = &[
-    "review", "reviews", "opinion", "opinions", "opinión", "opiniones", "foro", "forum",
-    "worth it", "merece la pena", "recomiendan", "recommend", "alternatives", "alternativas",
-    "experience", "experiencia", "vs ", "compare", "comparativa", "issue", "error", "bug",
+    "review",
+    "reviews",
+    "opinion",
+    "opinions",
+    "opinión",
+    "opiniones",
+    "foro",
+    "forum",
+    "worth it",
+    "merece la pena",
+    "recomiendan",
+    "recommend",
+    "alternatives",
+    "alternativas",
+    "experience",
+    "experiencia",
+    "vs ",
+    "compare",
+    "comparativa",
+    "issue",
+    "error",
+    "bug",
 ];
 
 /// Choose the optimal orthogonal subset of providers for a query so we stay fast and
@@ -74,10 +329,8 @@ pub fn route_providers(
     available: &[&str],
     web_routes: &[&str],
 ) -> Vec<String> {
-    let excluded: std::collections::HashSet<String> = exclude
-        .iter()
-        .map(|s| s.to_ascii_lowercase())
-        .collect();
+    let excluded: std::collections::HashSet<String> =
+        exclude.iter().map(|s| s.to_ascii_lowercase()).collect();
 
     if !explicit.is_empty() {
         return explicit
@@ -203,8 +456,8 @@ pub fn route_providers(
 
             let is_place = PLACE_HINTS.iter().any(|h| joined.contains(h));
             let is_travel = TRAVEL_HINTS.iter().any(|h| joined.contains(h));
-            let is_news = freshness != Freshness::Any
-                || NEWS_HINTS.iter().any(|h| joined.contains(h));
+            let is_news =
+                freshness != Freshness::Any || NEWS_HINTS.iter().any(|h| joined.contains(h));
             let is_academic = ACADEMIC_HINTS.iter().any(|h| joined.contains(h));
             let is_tech = TECH_HINTS.iter().any(|h| joined.contains(h)) || is_web_dev;
             let is_discussion = DISCUSSION_HINTS.iter().any(|h| joined.contains(h));
@@ -330,19 +583,13 @@ pub fn route_providers(
         }
     });
     for p in expanded {
-        if available.contains(&p)
-            && !excluded.contains(p)
-            && !out.iter().any(|x| x == p)
-        {
+        if available.contains(&p) && !excluded.contains(p) && !out.iter().any(|x| x == p) {
             out.push(p.to_string());
         }
     }
     // Always include user-configured HTTP plugins (they filter themselves by category).
     for &p in available {
-        if !BUILTIN_PROVIDERS.contains(&p)
-            && !excluded.contains(p)
-            && !out.iter().any(|x| x == p)
-        {
+        if !BUILTIN_PROVIDERS.contains(&p) && !excluded.contains(p) && !out.iter().any(|x| x == p) {
             out.push(p.to_string());
         }
     }
@@ -356,7 +603,14 @@ mod tests {
     #[test]
     fn routes_news_and_academic_appropriately() {
         let avail = [
-            "ourrs", "marginalia", "wikipedia", "wikivoyage", "osm", "gdelt", "rss", "openalex",
+            "ourrs",
+            "marginalia",
+            "wikipedia",
+            "wikivoyage",
+            "osm",
+            "gdelt",
+            "rss",
+            "openalex",
             "hackernews",
         ];
         let news = route_providers(
@@ -397,28 +651,72 @@ mod tests {
     }
 
     fn route(category: SearchCategory, query: &str, avail: &[&str], web: &[&str]) -> Vec<String> {
-        route_providers(&[query.into()], category, Freshness::Any, &[], &[], avail, web)
+        route_providers(
+            &[query.into()],
+            category,
+            Freshness::Any,
+            &[],
+            &[],
+            avail,
+            web,
+        )
     }
 
     #[test]
     fn places_routes_web_engines_and_keeps_structured_providers() {
         let avail = ["osm", "wikidata", "heritage", "wikipedia", "web_engines"];
-        let places = route(SearchCategory::Places, "Albarracín", &avail, &["web_engines"]);
-        assert_eq!(places, vec!["osm", "wikidata", "heritage", "wikipedia", "web_engines"]);
+        let places = route(
+            SearchCategory::Places,
+            "Albarracín",
+            &avail,
+            &["web_engines"],
+        );
+        assert_eq!(
+            places,
+            vec!["osm", "wikidata", "heritage", "wikipedia", "web_engines"]
+        );
 
         // `all` mode: the per-engine names of the places pool fill the slot.
-        let avail_all = ["osm", "wikidata", "heritage", "duckduckgo", "bing", "rightdao", "mwmbl"];
-        let places = route(SearchCategory::Places, "Albarracín", &avail_all, &["duckduckgo", "rightdao"]);
-        assert_eq!(places, vec!["osm", "wikidata", "heritage", "duckduckgo", "rightdao"]);
+        let avail_all = [
+            "osm",
+            "wikidata",
+            "heritage",
+            "duckduckgo",
+            "bing",
+            "rightdao",
+            "mwmbl",
+        ];
+        let places = route(
+            SearchCategory::Places,
+            "Albarracín",
+            &avail_all,
+            &["duckduckgo", "rightdao"],
+        );
+        assert_eq!(
+            places,
+            vec!["osm", "wikidata", "heritage", "duckduckgo", "rightdao"]
+        );
     }
 
     #[test]
     fn web_slot_follows_the_given_routes() {
-        let avail = ["wikipedia", "duckduckgo", "bing", "mwmbl", "rightdao", "seznam"];
+        let avail = [
+            "wikipedia",
+            "duckduckgo",
+            "bing",
+            "mwmbl",
+            "rightdao",
+            "seznam",
+        ];
         // No routes (add-on off or empty pool): no engine is routed even if registered.
         let general = route(SearchCategory::General, "x", &avail, &[]);
         assert_eq!(general, vec!["wikipedia"]);
-        let tech = route(SearchCategory::Tech, "rust", &avail, &["duckduckgo", "mwmbl", "rightdao"]);
+        let tech = route(
+            SearchCategory::Tech,
+            "rust",
+            &avail,
+            &["duckduckgo", "mwmbl", "rightdao"],
+        );
         assert_eq!(tech, vec!["wikipedia", "duckduckgo", "mwmbl", "rightdao"]);
         // Category `all` takes every available provider regardless of routes.
         let all = route(SearchCategory::All, "x", &avail, &[]);

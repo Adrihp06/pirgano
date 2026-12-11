@@ -108,9 +108,12 @@ pub fn parse_reverse(body: &str, lang: &str) -> Option<TownHint> {
         None
     }
     .or_else(|| {
-        TOWN_KEYS
-            .iter()
-            .find_map(|k| resp.address.get(*k).filter(|v| !v.trim().is_empty()).cloned())
+        TOWN_KEYS.iter().find_map(|k| {
+            resp.address
+                .get(*k)
+                .filter(|v| !v.trim().is_empty())
+                .cloned()
+        })
     })?;
     let name = name.trim().to_string();
     // The localized name is only known for the returned object itself.
@@ -167,7 +170,9 @@ impl ReverseGeocoder {
         match tokio::time::timeout(budget, lookup).await {
             Ok(Ok(hint)) => {
                 if let Ok(json) = serde_json::to_string(&hint) {
-                    self.cache.put_kv(&key, &json, self.cfg.cache_ttl_secs).await;
+                    self.cache
+                        .put_kv(&key, &json, self.cfg.cache_ttl_secs)
+                        .await;
                 }
                 hint
             }
@@ -176,7 +181,10 @@ impl ReverseGeocoder {
                 None
             }
             Err(_) => {
-                debug!("reverse geocode skipped: over {}ms budget", budget.as_millis());
+                debug!(
+                    "reverse geocode skipped: over {}ms budget",
+                    budget.as_millis()
+                );
                 None
             }
         }
@@ -273,7 +281,9 @@ pub fn localize_engine_query(query: &str, town: &TownHint) -> Option<String> {
     let starts_query = end == len;
     let trailing_is_area = (1..=2).contains(&trailing.len())
         && !starts_query
-        && trailing.iter().all(|w| !names.iter().any(|n| n.contains(w)));
+        && trailing
+            .iter()
+            .all(|w| !names.iter().any(|n| n.contains(w)));
     trailing_is_area.then(|| {
         raw_words[..end]
             .join(" ")
@@ -315,10 +325,19 @@ mod tests {
 
     #[test]
     fn keeps_the_local_name_and_the_name_in_the_search_language() {
-        assert_eq!(parse_reverse(GENOVA, "en"), Some(hint("Genova", Some("Genoa"))));
-        assert_eq!(parse_reverse(GENOVA, "en-GB"), Some(hint("Genova", Some("Genoa"))));
+        assert_eq!(
+            parse_reverse(GENOVA, "en"),
+            Some(hint("Genova", Some("Genoa")))
+        );
+        assert_eq!(
+            parse_reverse(GENOVA, "en-GB"),
+            Some(hint("Genova", Some("Genoa")))
+        );
         assert_eq!(parse_reverse(GENOVA, "it"), Some(hint("Genova", None)));
-        assert_eq!(hint("Genova", Some("Genoa")).names(), vec!["Genova", "Genoa"]);
+        assert_eq!(
+            hint("Genova", Some("Genoa")).names(),
+            vec!["Genova", "Genoa"]
+        );
     }
 
     #[test]
@@ -327,7 +346,10 @@ mod tests {
         assert_eq!(parse_reverse("not json", "en"), None);
         let county = r#"{"addresstype":"county","name":"Provincia di Imperia",
             "address":{"town":"Pieve di Teco","county":"Provincia di Imperia"}}"#;
-        assert_eq!(parse_reverse(county, "en"), Some(hint("Pieve di Teco", None)));
+        assert_eq!(
+            parse_reverse(county, "en"),
+            Some(hint("Pieve di Teco", None))
+        );
         let none = r#"{"addresstype":"county","name":"X","address":{"county":"X"}}"#;
         assert_eq!(parse_reverse(none, "en"), None);
     }
@@ -341,8 +363,14 @@ mod tests {
         assert_eq!(cache_key(near(44.02712, 7.90416), "it-IT"), a);
         assert_ne!(cache_key(near(44.02712, 7.90416), "en"), a);
         // No separate key for negative zero.
-        assert_eq!(cache_key(near(-0.0001, -0.0002), "en"), "revgeo:v1:0.000,0.000:en");
-        assert_eq!(cache_key(near(-33.86882, 151.20929), "en"), "revgeo:v1:-33.869,151.209:en");
+        assert_eq!(
+            cache_key(near(-0.0001, -0.0002), "en"),
+            "revgeo:v1:0.000,0.000:en"
+        );
+        assert_eq!(
+            cache_key(near(-33.86882, 151.20929), "en"),
+            "revgeo:v1:-33.869,151.209:en"
+        );
     }
 
     #[test]
@@ -357,11 +385,17 @@ mod tests {
             Some("Santuario di Rezzo")
         );
         // Town already last: nothing to change.
-        assert_eq!(localize_engine_query("Festa Dei Bambini Rezzo", &rezzo), None);
+        assert_eq!(
+            localize_engine_query("Festa Dei Bambini Rezzo", &rezzo),
+            None
+        );
         // Town is the first word: the words after it are the name, keep them.
         assert_eq!(localize_engine_query("Rezzo Castello", &rezzo), None);
         // Three or more trailing words are not a reliable area: keep.
-        assert_eq!(localize_engine_query("Chiesa Rezzo San Martino Vescovo", &rezzo), None);
+        assert_eq!(
+            localize_engine_query("Chiesa Rezzo San Martino Vescovo", &rezzo),
+            None
+        );
     }
 
     #[test]
@@ -374,15 +408,23 @@ mod tests {
         // Either name counts, accents and case are ignored.
         let genova = hint("Genova", Some("Genoa"));
         assert_eq!(localize_engine_query("Acquario di Genoa", &genova), None);
-        assert_eq!(localize_engine_query("Palazzo Ducale GENOVA", &genova), None);
+        assert_eq!(
+            localize_engine_query("Palazzo Ducale GENOVA", &genova),
+            None
+        );
         let multi = hint("Sant Hilari Sacalm", None);
-        assert_eq!(localize_engine_query("Font Picant Sant Hilari Sacalm Girona", &multi).as_deref(),
-            Some("Font Picant Sant Hilari Sacalm"));
+        assert_eq!(
+            localize_engine_query("Font Picant Sant Hilari Sacalm Girona", &multi).as_deref(),
+            Some("Font Picant Sant Hilari Sacalm")
+        );
         assert_eq!(
             localize_engine_query("Font Picant", &multi).as_deref(),
             Some("Font Picant Sant Hilari Sacalm")
         );
         let accented = hint("Albarracín", None);
-        assert_eq!(localize_engine_query("Catedral albarracin", &accented), None);
+        assert_eq!(
+            localize_engine_query("Catedral albarracin", &accented),
+            None
+        );
     }
 }

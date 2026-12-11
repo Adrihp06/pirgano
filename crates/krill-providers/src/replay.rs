@@ -82,9 +82,19 @@ pub fn record_dir_from_env() -> Option<PathBuf> {
 fn slug(query: &str) -> String {
     let s: String = query
         .chars()
-        .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .map(|c| {
+            if c.is_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect();
-    let s = s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
+    let s = s
+        .split('-')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
     s.chars().take(60).collect()
 }
 
@@ -93,7 +103,8 @@ mod tests {
     use super::*;
 
     fn record() -> FusionRecord {
-        let hit = |u: &str, t: &str| RawHit::simple(u.to_string(), t.to_string(), String::new(), None);
+        let hit =
+            |u: &str, t: &str| RawHit::simple(u.to_string(), t.to_string(), String::new(), None);
         FusionRecord {
             queries: vec!["aqueduct of segovia".into()],
             category: SearchCategory::General,
@@ -110,13 +121,22 @@ mod tests {
             batches: vec![
                 (
                     "wikipedia".into(),
-                    vec![hit("https://en.wikipedia.org/wiki/Aqueduct_of_Segovia", "Aqueduct of Segovia")],
+                    vec![hit(
+                        "https://en.wikipedia.org/wiki/Aqueduct_of_Segovia",
+                        "Aqueduct of Segovia",
+                    )],
                 ),
                 (
                     "ourrs".into(),
                     vec![
-                        hit("https://example.com/segovia-aqueduct", "Segovia aqueduct guide"),
-                        hit("https://en.wikipedia.org/wiki/Aqueduct_of_Segovia", "Aqueduct of Segovia"),
+                        hit(
+                            "https://example.com/segovia-aqueduct",
+                            "Segovia aqueduct guide",
+                        ),
+                        hit(
+                            "https://en.wikipedia.org/wiki/Aqueduct_of_Segovia",
+                            "Aqueduct of Segovia",
+                        ),
                     ],
                 ),
             ],
@@ -130,16 +150,33 @@ mod tests {
         let back: FusionRecord = serde_json::from_str(&json).unwrap();
         let hits = back.rank(&Fusion::default());
         assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].url, "https://en.wikipedia.org/wiki/Aqueduct_of_Segovia");
-        assert_eq!(hits[0].sources.len(), 2, "both providers credited after the round trip");
+        assert_eq!(
+            hits[0].url,
+            "https://en.wikipedia.org/wiki/Aqueduct_of_Segovia"
+        );
+        assert_eq!(
+            hits[0].sources.len(),
+            2,
+            "both providers credited after the round trip"
+        );
     }
 
     #[test]
     fn save_writes_a_loadable_file() {
         let dir = std::env::temp_dir().join(format!("krill-replay-test-{}", std::process::id()));
         record().save_to(&dir);
-        let file = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
-        assert!(file.file_name().unwrap().to_string_lossy().ends_with("-aqueduct-of-segovia.json"));
+        let file = std::fs::read_dir(&dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(
+            file.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("-aqueduct-of-segovia.json")
+        );
         assert_eq!(FusionRecord::load(&file).unwrap().batches.len(), 2);
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -83,7 +83,9 @@ impl SearchProvider for ArchiveOrgProvider {
                 provider: "archive_org".into(),
                 message: format!("decode: {e}"),
             })?;
-            Ok(map_archive_docs(body.response.map(|r| r.docs).unwrap_or_default()))
+            Ok(map_archive_docs(
+                body.response.map(|r| r.docs).unwrap_or_default(),
+            ))
         };
 
         tokio::time::timeout(Duration::from_millis(1_800), fut)
@@ -168,7 +170,10 @@ mod tests {
         .unwrap();
         let hits = map_archive_docs(raw.response.unwrap().docs);
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].url, "https://archive.org/details/edinburgh-grassmarket-1890");
+        assert_eq!(
+            hits[0].url,
+            "https://archive.org/details/edinburgh-grassmarket-1890"
+        );
         assert!(hits[0].snippet.contains("Grassmarket"));
     }
 }

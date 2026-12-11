@@ -60,9 +60,9 @@ struct MastodonCard {
 }
 
 const STOPWORDS: &[&str] = &[
-    "the", "and", "for", "with", "about", "what", "how", "why", "today", "latest", "news",
-    "this", "that", "from", "into", "over", "para", "como", "sobre", "noticias", "hoy",
-    "que", "con", "los", "las", "del", "una", "uno", "por", "sin",
+    "the", "and", "for", "with", "about", "what", "how", "why", "today", "latest", "news", "this",
+    "that", "from", "into", "over", "para", "como", "sobre", "noticias", "hoy", "que", "con",
+    "los", "las", "del", "una", "uno", "por", "sin",
 ];
 
 fn extract_tags(query: &str) -> Vec<String> {
@@ -107,7 +107,9 @@ impl SearchProvider for MastodonProvider {
         for inst in self.cfg.instances.iter().take(2) {
             let base = inst.trim_end_matches('/');
             for tag in &tags {
-                urls.push(format!("{base}/api/v1/timelines/tag/{tag}?limit={per_call}"));
+                urls.push(format!(
+                    "{base}/api/v1/timelines/tag/{tag}?limit={per_call}"
+                ));
             }
         }
 
@@ -134,7 +136,11 @@ impl SearchProvider for MastodonProvider {
             .await;
 
         let promote_external = matches!(q.category, SearchCategory::News);
-        let hits = map_statuses(batches.into_iter().flatten().collect(), promote_external, q.limit);
+        let hits = map_statuses(
+            batches.into_iter().flatten().collect(),
+            promote_external,
+            q.limit,
+        );
         Ok(hits)
     }
 }

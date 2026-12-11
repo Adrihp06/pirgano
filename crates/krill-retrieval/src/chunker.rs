@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
-use krill_core::tokens::estimate_tokens;
 use krill_core::FetchedPage;
+use krill_core::tokens::estimate_tokens;
 
 #[derive(Debug, Clone)]
 pub struct CandidateChunk {
@@ -55,7 +55,8 @@ pub fn chunk_page(
             *tokens = 0;
             return;
         }
-        let breadcrumb = build_breadcrumb(&page.domain, &title, page.published_at, heading.as_deref());
+        let breadcrumb =
+            build_breadcrumb(&page.domain, &title, page.published_at, heading.as_deref());
         let contextual_content = format!("{breadcrumb}\n{body}");
         let tok = estimate_tokens(&contextual_content);
         out.push(CandidateChunk {
@@ -184,7 +185,11 @@ fn build_breadcrumb(
     format!("[{}]", meta.join(" | "))
 }
 
-fn current_heading(h1: &Option<String>, h2: &Option<String>, h3: &Option<String>) -> Option<String> {
+fn current_heading(
+    h1: &Option<String>,
+    h2: &Option<String>,
+    h3: &Option<String>,
+) -> Option<String> {
     let parts: Vec<&str> = [h1.as_deref(), h2.as_deref(), h3.as_deref()]
         .into_iter()
         .flatten()

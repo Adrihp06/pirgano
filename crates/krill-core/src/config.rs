@@ -153,7 +153,10 @@ impl SearchConfig {
     pub fn budget_for(&self, category: SearchCategory) -> Option<(u64, u64, Vec<String>)> {
         let name = category_name(category);
         if self.max_latency_ms == 0
-            || !self.budget_categories.iter().any(|c| c.eq_ignore_ascii_case(name))
+            || !self
+                .budget_categories
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(name))
         {
             return None;
         }
@@ -234,7 +237,11 @@ impl SearchConfig {
             .provider_weights
             .iter()
             .find(|(c, _)| c.eq_ignore_ascii_case(name))
-            .map(|(_, w)| w.iter().map(|(p, v)| (p.to_ascii_lowercase(), *v)).collect())
+            .map(|(_, w)| {
+                w.iter()
+                    .map(|(p, v)| (p.to_ascii_lowercase(), *v))
+                    .collect()
+            })
             .unwrap_or_default();
         Fusion { k, weights }
     }
@@ -885,10 +892,7 @@ impl std::fmt::Debug for OurrsConfig {
         f.debug_struct("OurrsConfig")
             .field("enabled", &self.enabled)
             .field("base_url", &self.base_url)
-            .field(
-                "api_key",
-                &self.api_key.as_ref().map(|_| "[REDACTED]"),
-            )
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .field("corpus", &self.corpus)
             .field("ranking", &self.ranking)
             .field("latency_mode", &self.latency_mode)
@@ -1168,10 +1172,7 @@ impl KrillConfig {
         // `~/.config/krill/secrets/bluesky.key` containing `handle:app-password` or 2 lines).
         if let Some(raw_bsky) = read_secret_file("bluesky.key") {
             let trimmed = raw_bsky.trim();
-            if let Some((h, p)) = trimmed
-                .split_once('\n')
-                .or_else(|| trimmed.split_once(':'))
-            {
+            if let Some((h, p)) = trimmed.split_once('\n').or_else(|| trimmed.split_once(':')) {
                 let h = h.trim();
                 let p = p.trim();
                 if !h.is_empty() && !p.is_empty() {
@@ -1244,13 +1245,19 @@ impl KrillConfig {
         }
 
         // Opt-in web engines add-on (DuckDuckGo/Bing/Mwmbl/Seznam/RightDAO), disabled by default.
-        match std::env::var("KRILL_ENABLE_WEB_ENGINES").as_deref().map(str::trim) {
+        match std::env::var("KRILL_ENABLE_WEB_ENGINES")
+            .as_deref()
+            .map(str::trim)
+        {
             Ok("1" | "true" | "TRUE" | "yes") => cfg.providers.web_engines.enabled = true,
             Ok("0" | "false" | "FALSE" | "no") => cfg.providers.web_engines.enabled = false,
             _ => {}
         }
 
-        match std::env::var("KRILL_REVERSE_GEOCODE").as_deref().map(str::trim) {
+        match std::env::var("KRILL_REVERSE_GEOCODE")
+            .as_deref()
+            .map(str::trim)
+        {
             Ok("1" | "true" | "TRUE" | "yes") => cfg.providers.reverse_geocode.enabled = true,
             Ok("0" | "false" | "FALSE" | "no") => cfg.providers.reverse_geocode.enabled = false,
             _ => {}
@@ -1316,14 +1323,21 @@ mod web_engines_tests {
     use super::*;
 
     fn parse(raw: &str) -> WebEnginesConfig {
-        toml::from_str::<KrillConfig>(raw).unwrap().providers.web_engines
+        toml::from_str::<KrillConfig>(raw)
+            .unwrap()
+            .providers
+            .web_engines
     }
 
     #[test]
     fn seznam_is_off_by_default() {
         let cfg = WebEnginesConfig::default();
         assert!(!cfg.seznam.enabled);
-        assert!(!SEARCH_CATEGORIES.iter().any(|c| cfg.pool(*c).contains(&"seznam")));
+        assert!(
+            !SEARCH_CATEGORIES
+                .iter()
+                .any(|c| cfg.pool(*c).contains(&"seznam"))
+        );
         // A partial table does not switch it on.
         let partial = parse("[providers.web_engines.seznam]\nmin_interval_ms = 5000\n");
         assert!(!partial.seznam.enabled);
@@ -1336,20 +1350,44 @@ mod web_engines_tests {
         assert!(cfg.seznam.enabled);
         for c in SEARCH_CATEGORIES {
             let has = cfg.pool(c).contains(&"seznam");
-            assert_eq!(has, matches!(c, SearchCategory::General | SearchCategory::All), "{c:?}");
+            assert_eq!(
+                has,
+                matches!(c, SearchCategory::General | SearchCategory::All),
+                "{c:?}"
+            );
         }
     }
 
     #[test]
     fn default_pools_per_category() {
         let cfg = WebEnginesConfig::default();
-        assert_eq!(cfg.pool(SearchCategory::Travel), vec!["bing", "duckduckgo", "rightdao"]);
-        assert_eq!(cfg.pool(SearchCategory::Places), vec!["bing", "duckduckgo", "rightdao"]);
-        assert_eq!(cfg.pool(SearchCategory::Tech), vec!["duckduckgo", "mwmbl", "bing", "rightdao"]);
-        for c in [SearchCategory::General, SearchCategory::Auto, SearchCategory::News] {
-            assert_eq!(cfg.pool(c), vec!["duckduckgo", "bing", "rightdao", "mwmbl"], "{c:?}");
+        assert_eq!(
+            cfg.pool(SearchCategory::Travel),
+            vec!["bing", "duckduckgo", "rightdao"]
+        );
+        assert_eq!(
+            cfg.pool(SearchCategory::Places),
+            vec!["bing", "duckduckgo", "rightdao"]
+        );
+        assert_eq!(
+            cfg.pool(SearchCategory::Tech),
+            vec!["duckduckgo", "mwmbl", "bing", "rightdao"]
+        );
+        for c in [
+            SearchCategory::General,
+            SearchCategory::Auto,
+            SearchCategory::News,
+        ] {
+            assert_eq!(
+                cfg.pool(c),
+                vec!["duckduckgo", "bing", "rightdao", "mwmbl"],
+                "{c:?}"
+            );
         }
-        assert_eq!(cfg.pool(SearchCategory::All), vec!["duckduckgo", "bing", "mwmbl", "rightdao"]);
+        assert_eq!(
+            cfg.pool(SearchCategory::All),
+            vec!["duckduckgo", "bing", "mwmbl", "rightdao"]
+        );
     }
 
     #[test]
@@ -1360,7 +1398,10 @@ mod web_engines_tests {
         );
         assert_eq!(cfg.pool(SearchCategory::Travel), vec!["bing"]);
         // Other categories keep their defaults (minus the disabled engine).
-        assert_eq!(cfg.pool(SearchCategory::Tech), vec!["duckduckgo", "bing", "rightdao"]);
+        assert_eq!(
+            cfg.pool(SearchCategory::Tech),
+            vec!["duckduckgo", "bing", "rightdao"]
+        );
     }
 
     #[test]
@@ -1368,7 +1409,14 @@ mod web_engines_tests {
         let cfg = WebEnginesConfig::default();
         assert_eq!(cfg.fanout, 1);
         assert!(!cfg.rotate);
-        for c in [SearchCategory::Places, SearchCategory::Travel, SearchCategory::General, SearchCategory::Tech, SearchCategory::News, SearchCategory::All] {
+        for c in [
+            SearchCategory::Places,
+            SearchCategory::Travel,
+            SearchCategory::General,
+            SearchCategory::Tech,
+            SearchCategory::News,
+            SearchCategory::All,
+        ] {
             assert_eq!(cfg.fanout_for(c), 1, "{c:?}");
         }
         // Per-category overrides; 0 = whole pool; the global fanout covers the rest.
@@ -1386,7 +1434,8 @@ mod web_engines_tests {
         let cfg = KrillConfig::default().providers.reverse_geocode;
         assert!(cfg.enabled);
         assert_eq!(cfg.budget_ms, 1_500);
-        let off = toml::from_str::<KrillConfig>("[providers.reverse_geocode]\nenabled = false\n").unwrap();
+        let off = toml::from_str::<KrillConfig>("[providers.reverse_geocode]\nenabled = false\n")
+            .unwrap();
         assert!(!off.providers.reverse_geocode.enabled);
         assert_eq!(off.providers.reverse_geocode.budget_ms, 1_500);
     }
@@ -1394,24 +1443,51 @@ mod web_engines_tests {
     #[test]
     fn routed_providers_per_mode() {
         let mut cfg = WebEnginesConfig::default();
-        assert!(cfg.routed_providers(SearchCategory::Places).is_empty(), "off by default");
+        assert!(
+            cfg.routed_providers(SearchCategory::Places).is_empty(),
+            "off by default"
+        );
         cfg.enabled = true;
-        assert_eq!(cfg.routed_providers(SearchCategory::Places), vec!["web_engines"]);
+        assert_eq!(
+            cfg.routed_providers(SearchCategory::Places),
+            vec!["web_engines"]
+        );
         cfg.pools.places = Some(vec![]);
-        assert!(cfg.routed_providers(SearchCategory::Places).is_empty(), "empty pool, no route");
+        assert!(
+            cfg.routed_providers(SearchCategory::Places).is_empty(),
+            "empty pool, no route"
+        );
 
         let mut all = WebEnginesConfig {
             enabled: true,
             mode: WebEnginesMode::All,
             ..WebEnginesConfig::default()
         };
-        assert_eq!(all.routed_providers(SearchCategory::Travel), vec!["duckduckgo", "rightdao"]);
-        assert_eq!(all.routed_providers(SearchCategory::Places), vec!["duckduckgo", "rightdao"]);
-        assert_eq!(all.routed_providers(SearchCategory::Tech), vec!["duckduckgo", "mwmbl", "rightdao"]);
-        assert_eq!(all.routed_providers(SearchCategory::General), vec!["duckduckgo", "rightdao", "mwmbl"]);
-        assert_eq!(all.routed_providers(SearchCategory::Auto), vec!["duckduckgo", "rightdao", "mwmbl"]);
+        assert_eq!(
+            all.routed_providers(SearchCategory::Travel),
+            vec!["duckduckgo", "rightdao"]
+        );
+        assert_eq!(
+            all.routed_providers(SearchCategory::Places),
+            vec!["duckduckgo", "rightdao"]
+        );
+        assert_eq!(
+            all.routed_providers(SearchCategory::Tech),
+            vec!["duckduckgo", "mwmbl", "rightdao"]
+        );
+        assert_eq!(
+            all.routed_providers(SearchCategory::General),
+            vec!["duckduckgo", "rightdao", "mwmbl"]
+        );
+        assert_eq!(
+            all.routed_providers(SearchCategory::Auto),
+            vec!["duckduckgo", "rightdao", "mwmbl"]
+        );
         // Without DuckDuckGo, Bing is routed.
         all.duckduckgo.enabled = false;
-        assert_eq!(all.routed_providers(SearchCategory::Travel), vec!["bing", "rightdao"]);
+        assert_eq!(
+            all.routed_providers(SearchCategory::Travel),
+            vec!["bing", "rightdao"]
+        );
     }
 }

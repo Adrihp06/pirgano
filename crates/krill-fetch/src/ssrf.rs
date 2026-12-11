@@ -84,11 +84,7 @@ impl SsrfGuard {
         }
 
         // Prefer IPv4 if available for broad compatibility, else first IPv6
-        let chosen = ips
-            .iter()
-            .copied()
-            .find(IpAddr::is_ipv4)
-            .unwrap_or(ips[0]);
+        let chosen = ips.iter().copied().find(IpAddr::is_ipv4).unwrap_or(ips[0]);
 
         Ok(ResolvedTarget {
             host,

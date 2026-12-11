@@ -357,8 +357,10 @@ impl ResearchEngine {
         // rescues thin Wikipedia/Commons stubs (< 180 tokens) that link directly to heritage registers,
         // official websites, Commons File pages, or richer sibling-language Wikipedia articles.
         let has_thin_wiki_stub = fetched_pages.iter().any(|p| {
-            matches!(p.status, FetchStatus::Ok | FetchStatus::Cached | FetchStatus::NotModified)
-                && p.token_count < 180
+            matches!(
+                p.status,
+                FetchStatus::Ok | FetchStatus::Cached | FetchStatus::NotModified
+            ) && p.token_count < 180
                 && !p.links.is_empty()
                 && (p.domain.ends_with("wikipedia.org") || p.domain.ends_with("wikimedia.org"))
         });
@@ -578,7 +580,10 @@ fn split_urls_and_queries(raw_queries: &[String]) -> ParsedResearchInput {
 
         for tok in item.split_whitespace() {
             let trimmed = tok.trim_matches(|c: char| {
-                matches!(c, ',' | ';' | ')' | ']' | '>' | '"' | '\'' | '(' | '[' | '<')
+                matches!(
+                    c,
+                    ',' | ';' | ')' | ']' | '>' | '"' | '\'' | '(' | '[' | '<'
+                )
             });
             if (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
                 && normalize_url(trimmed).is_some()
@@ -614,17 +619,21 @@ mod tests {
         let parsed = split_urls_and_queries(&[
             "https://docs.rs/rmcp/latest/rmcp/ cómo configurar Streamable HTTP".into(),
         ]);
-        assert_eq!(parsed.explicit_urls, vec!["https://docs.rs/rmcp/latest/rmcp/"]);
+        assert_eq!(
+            parsed.explicit_urls,
+            vec!["https://docs.rs/rmcp/latest/rmcp/"]
+        );
         assert!(parsed.search_queries.is_empty());
-        assert_eq!(parsed.focus_queries, vec!["cómo configurar Streamable HTTP"]);
+        assert_eq!(
+            parsed.focus_queries,
+            vec!["cómo configurar Streamable HTTP"]
+        );
     }
 
     #[test]
     fn mixes_explicit_url_and_separate_search_query() {
-        let parsed = split_urls_and_queries(&[
-            "https://example.org/spec".into(),
-            "open web index".into(),
-        ]);
+        let parsed =
+            split_urls_and_queries(&["https://example.org/spec".into(), "open web index".into()]);
         assert_eq!(parsed.explicit_urls, vec!["https://example.org/spec"]);
         assert_eq!(parsed.search_queries, vec!["open web index"]);
         assert_eq!(parsed.focus_queries, vec!["open web index"]);

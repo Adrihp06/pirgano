@@ -148,10 +148,9 @@ impl HackerNewsProvider {
             .into_iter()
             .filter_map(|h| {
                 let title = h.title?;
-                let url = h
-                    .url
-                    .filter(|u| u.starts_with("http"))
-                    .unwrap_or_else(|| format!("https://news.ycombinator.com/item?id={}", h.object_id));
+                let url = h.url.filter(|u| u.starts_with("http")).unwrap_or_else(|| {
+                    format!("https://news.ycombinator.com/item?id={}", h.object_id)
+                });
                 let snippet = h.story_text.unwrap_or_else(|| {
                     format!(
                         "HN story ({} pts, {} comments): {}",

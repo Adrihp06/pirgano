@@ -215,7 +215,9 @@ mod tests {
             doi: "10.1000/test".into(),
             url: "https://doi.org/10.1000/test".into(),
             title: vec!["Post-Quantum TLS Analysis".into()],
-            doc_abstract: Some("<jats:p>A study of <jats:italic>ML-KEM</jats:italic>.</jats:p>".into()),
+            doc_abstract: Some(
+                "<jats:p>A study of <jats:italic>ML-KEM</jats:italic>.</jats:p>".into(),
+            ),
             container_title: vec!["IEEE Security".into()],
             author: vec![CrossrefAuthor {
                 given: "Bob".into(),
