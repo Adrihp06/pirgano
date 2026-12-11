@@ -3637,6 +3637,10 @@ mod tests {
         assert_eq!((max_ms, grace_ms), (1_000, 250));
         assert!(early.contains(&"web_engines".to_string()));
         assert!(cfg.budget_for(krill_core::SearchCategory::Travel).is_none());
+        let (general_ms, _, general_early) =
+            cfg.budget_for(krill_core::SearchCategory::General).unwrap();
+        assert_eq!(general_ms, 1_200);
+        assert!(general_early.contains(&"ourrs".to_string()));
         let off = krill_core::config::SearchConfig {
             max_latency_ms: 0,
             ..cfg

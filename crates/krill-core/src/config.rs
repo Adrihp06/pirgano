@@ -75,17 +75,21 @@ pub struct SearchConfig {
     /// Search-level latency budget for the categories in `budget_categories`: providers still
     /// running then are dropped and reported as `late` (0 = wait for every provider).
     pub max_latency_ms: u64,
+    /// Per-category override of `max_latency_ms` (default `general = 1200`).
+    pub max_latency_ms_by_category: std::collections::HashMap<String, u64>,
     /// Once every `early_exit` provider of the category has answered, wait at most this long
     /// for the others.
     pub grace_ms: u64,
     /// Places second passes (Wikidata QID enrichment, prose rescue when no page matched) get at
     /// most this long after the first pass, for budgeted categories.
     pub rescue_ms: u64,
-    /// Categories that use `max_latency_ms` and `early_exit` (default: `places`).
+    /// Categories that use `max_latency_ms` and `early_exit` (default: `places`, `general`).
     pub budget_categories: Vec<String>,
     /// Per category: the providers whose answers are enough to finish early (after `grace_ms`).
     /// Default `places = ["web_engines", "wikidata", "ourrs", "osm"]` (the providers whose pages
-    /// callers keep most).
+    /// callers keep most) and `general = ["ourrs", "wikipedia", "web_engines"]`. Only the
+    /// providers running for a search count, so a search without web engines exits early on
+    /// the others.
     pub early_exit: std::collections::HashMap<String, Vec<String>>,
 }
 
@@ -98,15 +102,27 @@ impl Default for SearchConfig {
             circuit_breaker_cooldown_secs: 30,
             // 1 s kept the same places quality as 1.5 s at 1 search/s (bench 2026-12-10).
             max_latency_ms: 1_000,
+            max_latency_ms_by_category: std::collections::HashMap::from([(
+                "general".to_string(),
+                1_200,
+            )]),
             grace_ms: 250,
             rescue_ms: 800,
-            budget_categories: vec!["places".to_string()],
-            early_exit: std::collections::HashMap::from([(
-                "places".to_string(),
-                ["web_engines", "wikidata", "ourrs", "osm"]
-                    .map(String::from)
-                    .to_vec(),
-            )]),
+            budget_categories: vec!["places".to_string(), "general".to_string()],
+            early_exit: std::collections::HashMap::from([
+                (
+                    "places".to_string(),
+                    ["web_engines", "wikidata", "ourrs", "osm"]
+                        .map(String::from)
+                        .to_vec(),
+                ),
+                (
+                    "general".to_string(),
+                    ["ourrs", "wikipedia", "web_engines"]
+                        .map(String::from)
+                        .to_vec(),
+                ),
+            ]),
         }
     }
 }
@@ -127,7 +143,15 @@ impl SearchConfig {
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.iter().map(|p| p.to_ascii_lowercase()).collect())
             .unwrap_or_default();
-        Some((self.max_latency_ms, self.grace_ms, early))
+        let max_ms = self
+            .max_latency_ms_by_category
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map_or(self.max_latency_ms, |(_, v)| *v);
+        if max_ms == 0 {
+            return None;
+        }
+        Some((max_ms, self.grace_ms, early))
     }
 }
 

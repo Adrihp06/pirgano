@@ -101,11 +101,10 @@ pub fn route_providers(
                 "lemmy",
                 "bluesky",
                 "mastodon",
-                "archive_org",
-                "openlibrary",
+                // No archive_org, openlibrary, wikinews or rss: together 7 of 200 top-10 places on
+                // 20 general queries, for ~30 extra requests per search (bench 2026-12-11).
+                // `news`, `academic` and `travel` keep them.
                 "marginalia",
-                "wikinews",
-                "rss",
                 "web_engines",
             ]
         }
