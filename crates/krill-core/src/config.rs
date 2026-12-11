@@ -91,6 +91,12 @@ pub struct SearchConfig {
     /// providers running for a search count, so a search without web engines exits early on
     /// the others.
     pub early_exit: std::collections::HashMap<String, Vec<String>>,
+    /// Per category: the RRF constant k (default 60). A smaller k makes a provider's own rank
+    /// count more, so its deep results weigh less than another provider's first ones.
+    pub rrf_k_by_category: std::collections::HashMap<String, f64>,
+    /// Per category, per provider: RRF weight (default 1; `gemini_search` 2.2). A provider
+    /// missing from a search (e.g. `web_engines` when the add-on is off) simply adds nothing.
+    pub provider_weights: std::collections::HashMap<String, std::collections::HashMap<String, f64>>,
 }
 
 impl Default for SearchConfig {
@@ -123,6 +129,8 @@ impl Default for SearchConfig {
                         .to_vec(),
                 ),
             ]),
+            rrf_k_by_category: std::collections::HashMap::new(),
+            provider_weights: std::collections::HashMap::new(),
         }
     }
 }
@@ -152,6 +160,53 @@ impl SearchConfig {
             return None;
         }
         Some((max_ms, self.grace_ms, early))
+    }
+}
+
+/// RRF parameters of one search: k and per-provider weights for its category.
+#[derive(Debug, Clone)]
+pub struct Fusion {
+    pub k: f64,
+    pub weights: std::collections::HashMap<String, f64>,
+}
+
+impl Default for Fusion {
+    fn default() -> Self {
+        Self {
+            k: 60.0,
+            weights: std::collections::HashMap::new(),
+        }
+    }
+}
+
+impl Fusion {
+    /// Weight of a fusion source (`web_engines:bing` counts as `web_engines`).
+    pub fn weight(&self, source: &str) -> f64 {
+        let base = source.split(':').next().unwrap_or(source);
+        self.weights
+            .get(source)
+            .or_else(|| self.weights.get(base))
+            .copied()
+            .unwrap_or(if base == "gemini_search" { 2.2 } else { 1.0 })
+    }
+}
+
+impl SearchConfig {
+    /// The RRF parameters for `category`.
+    pub fn fusion_for(&self, category: SearchCategory) -> Fusion {
+        let name = category_name(category);
+        let k = self
+            .rrf_k_by_category
+            .iter()
+            .find(|(c, _)| c.eq_ignore_ascii_case(name))
+            .map_or(60.0, |(_, v)| *v);
+        let weights = self
+            .provider_weights
+            .iter()
+            .find(|(c, _)| c.eq_ignore_ascii_case(name))
+            .map(|(_, w)| w.iter().map(|(p, v)| (p.to_ascii_lowercase(), *v)).collect())
+            .unwrap_or_default();
+        Fusion { k, weights }
     }
 }
 

@@ -476,6 +476,7 @@ impl SearchEngine {
         } else {
             req.max_results
         };
+        let fusion = self.cfg.search.fusion_for(req.category);
         let mut results = fuse_rrf_with_town(
             all_batches.clone(),
             &queries,
@@ -485,6 +486,7 @@ impl SearchEngine {
             &req.deny_domains,
             pre_limit,
             &town_names,
+            &fusion,
         );
 
         // Second passes of a budgeted search share `rescue_ms` after the first pass.
@@ -554,6 +556,7 @@ impl SearchEngine {
                                 &req.deny_domains,
                                 pre_limit,
                                 &town_names,
+                                &fusion,
                             );
                         }
                     }
@@ -616,6 +619,7 @@ impl SearchEngine {
                 &req.deny_domains,
                 pre_limit,
                 &town_names,
+                &fusion,
             );
         }
 
@@ -698,6 +702,7 @@ impl SearchEngine {
         let min_entity_match = req.min_entity_match;
         let require_dated = req.require_dated;
         let near = req.near;
+        let fusion = self.cfg.search.fusion_for(req.category);
 
         tokio::spawn(async move {
             let pre_limit = if freshness_for_stream == krill_core::Freshness::Any
@@ -726,6 +731,7 @@ impl SearchEngine {
                     &deny,
                     pre_limit,
                     &town_names,
+                    &fusion,
                 );
                 apply_freshness_ranking(&mut hits, freshness_for_stream);
                 apply_output_filters(&mut hits, max_per_domain, min_entity_match, require_dated);
@@ -1457,7 +1463,17 @@ pub fn fuse_rrf(
     deny_domains: &[String],
     max_results: usize,
 ) -> Vec<SearchHit> {
-    fuse_rrf_with_town(batches, queries, category, near, allow_domains, deny_domains, max_results, &[])
+    fuse_rrf_with_town(
+        batches,
+        queries,
+        category,
+        near,
+        allow_domains,
+        deny_domains,
+        max_results,
+        &[],
+        &krill_core::config::Fusion::default(),
+    )
 }
 
 /// [`fuse_rrf`] with the names of the town at `near` (Places only): they count as locality
@@ -1472,8 +1488,9 @@ pub fn fuse_rrf_with_town(
     deny_domains: &[String],
     max_results: usize,
     town_names: &[String],
+    fusion: &krill_core::config::Fusion,
 ) -> Vec<SearchHit> {
-    const K: f64 = 60.0;
+    let k = fusion.k;
     let mut profile = build_query_profile(queries, category);
     if matches!(category, krill_core::SearchCategory::Places) {
         profile.apply_town(town_names);
@@ -1490,9 +1507,8 @@ pub fn fuse_rrf_with_town(
                 continue;
             }
 
-            // Prioritize Google Search grounding results when `gemini_search` is enabled.
-            let provider_weight = if provider == "gemini_search" { 2.2 } else { 1.0 };
-            let rrf_delta = provider_weight / (K + (rank as f64) + 1.0);
+            // Per-category provider weight (`gemini_search` 2.2 unless configured).
+            let rrf_delta = fusion.weight(&provider) / (k + (rank as f64) + 1.0);
             map.entry(canonical.clone())
                 .and_modify(|existing| {
                     existing.score += rrf_delta;
@@ -2795,6 +2811,7 @@ mod tests {
             &[],
             10,
             &["Rezzo".to_string()],
+            &krill_core::config::Fusion::default(),
         );
         assert!(
             with[0].entity_match > without[0].entity_match,
