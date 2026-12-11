@@ -24,7 +24,8 @@ struct HnResp {
 
 #[derive(Deserialize)]
 struct HnHit {
-    #[serde(default)]
+    /// Algolia names it `objectID`; without the rename every self post linked to `item?id=`.
+    #[serde(default, rename = "objectID")]
     object_id: String,
     #[serde(default)]
     title: Option<String>,
@@ -148,6 +149,13 @@ impl HackerNewsProvider {
             .into_iter()
             .filter_map(|h| {
                 let title = h.title?;
+                // Algolia sometimes returns a hit with no objectID; its item link would be
+                // `item?id=` and lead nowhere.
+                if h.object_id.trim().is_empty()
+                    && !h.url.as_deref().is_some_and(|u| u.starts_with("http"))
+                {
+                    return None;
+                }
                 let url = h.url.filter(|u| u.starts_with("http")).unwrap_or_else(|| {
                     format!("https://news.ycombinator.com/item?id={}", h.object_id)
                 });
@@ -173,5 +181,19 @@ impl HackerNewsProvider {
                 })
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn algolia_object_id_is_read() {
+        let body: HnResp = serde_json::from_str(
+            r#"{"hits":[{"objectID":"42","title":"Ask HN: x","url":null,"points":3}]}"#,
+        )
+        .unwrap();
+        assert_eq!(body.hits[0].object_id, "42");
     }
 }

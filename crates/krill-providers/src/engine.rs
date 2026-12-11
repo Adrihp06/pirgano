@@ -329,9 +329,9 @@ impl SearchEngine {
                     "gemini_search" => "Official Google Gemini API Grounding with Google Search (opt-in via GEMINI_API_KEY or secrets/gemini.key, daily cap default 450 RPD, 0-byte HEAD redirect resolution & RRF priority)",
                     "marginalia" => "Independent non-commercial text web & technical blogs (requires personal free API key)",
                     "duckduckgo" => "Opt-in web engines add-on: DuckDuckGo HTML results fetched directly (no key, no Docker); general web discovery",
-                    "web_engines" => "Opt-in web engines add-on (pooled): DuckDuckGo, Bing, RightDAO, Mwmbl and Seznam (no key, no Docker); travel/places ask every pool engine in parallel (each engine ranked as its own source), other categories rotate one engine per search with fallback on blocks",
+                    "web_engines" => "Opt-in web engines add-on (pooled): DuckDuckGo, Bing, RightDAO and Seznam (no key, no Docker); travel/places ask every pool engine in parallel (each engine ranked as its own source), other categories rotate one engine per search with fallback on blocks",
                     "bing" => "Opt-in web engines add-on: Bing web results fetched directly (no key, no Docker); explicit or all-mode only",
-                    "mwmbl" => "Opt-in web engines add-on: Mwmbl open-web JSON API (no key); independent small-web index",
+                    "mwmbl" => "Mwmbl open non-profit web index via its public JSON API (no key, on by default); general, tech and travel searches",
                     "seznam" => "Opt-in web engines add-on: Seznam.cz results fetched directly (no key); strong Czech and Central European coverage",
                     "rightdao" => "Opt-in web engines add-on: RightDAO independent HTML index (no key)",
                     "wikinews" => "Open multilingual news archive",
@@ -1642,10 +1642,16 @@ pub fn fuse_rrf_with_town(
     let is_places = matches!(category, krill_core::SearchCategory::Places);
 
     // General searches rank with their own fitted score (see `general_rank`); entity_match is
-    // still computed for the filters that read it.
+    // still computed for the filters that read it. News, tech and travel use it too (+0.12,
+    // +0.35 and +0.31 DCG@10 on 10 queries each, replay 2026-12-11); academic stays on
+    // entity_match (-0.10 with the general score) and places needs the place scoring.
     let general = matches!(
         category,
-        krill_core::SearchCategory::General | krill_core::SearchCategory::Auto
+        krill_core::SearchCategory::General
+            | krill_core::SearchCategory::Auto
+            | krill_core::SearchCategory::News
+            | krill_core::SearchCategory::Tech
+            | krill_core::SearchCategory::Travel
     )
     .then(|| {
         crate::general_rank::GeneralTerms::new(

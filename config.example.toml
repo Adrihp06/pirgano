@@ -116,8 +116,9 @@ enabled = true                  # rotate: in the pools; all mode: routed only wh
 min_interval_ms = 1000          # places lead with Bing: no block at 1/s; DuckDuckGo blocks there
 
 [providers.web_engines.mwmbl]
-enabled = true
-min_interval_ms = 1500
+enabled = true                  # ON by default, even with the master switch off: Mwmbl is an open,
+min_interval_ms = 1500          # non-profit index with a public API (no scraping). It runs as its
+                                # own `mwmbl` provider (general, tech, travel) and is never pooled
 
 [providers.web_engines.seznam]
 enabled = false                 # off by default: Czech-centric index, poor outside Czech queries;
@@ -134,12 +135,13 @@ min_interval_ms = 2000
 [providers.web_engines.pools]
 # travel   = ["duckduckgo", "bing", "rightdao"]
 # places   = ["duckduckgo", "bing", "rightdao"]
-# tech     = ["duckduckgo", "mwmbl", "bing", "rightdao"]
-# general  = ["duckduckgo", "bing", "rightdao", "mwmbl", "seznam"]
-# auto     = ["duckduckgo", "bing", "rightdao", "mwmbl"]
-# news     = ["duckduckgo", "bing", "rightdao", "mwmbl"]
-# academic = ["duckduckgo", "bing", "rightdao", "mwmbl"]   # not routed by default; --provider only
-# all      = ["duckduckgo", "bing", "mwmbl", "seznam", "rightdao"]
+# tech     = ["duckduckgo", "bing", "rightdao"]
+# general  = ["duckduckgo", "bing", "rightdao", "seznam"]
+# auto     = ["duckduckgo", "bing", "rightdao"]
+# news     = ["duckduckgo", "bing", "rightdao"]
+# academic = ["duckduckgo", "bing", "rightdao"]   # not routed by default; --provider only
+# all      = ["duckduckgo", "bing", "seznam", "rightdao"]
+# (mwmbl is never pooled: it is its own provider, see above)
 
 # Per-category fanout (pooled mode): engines asked per search, in parallel. Default `fanout` (1):
 # one engine, the others only as fallbacks. 0 = every engine of the pool (each engine's list is

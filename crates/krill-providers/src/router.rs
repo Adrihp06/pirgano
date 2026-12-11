@@ -30,6 +30,17 @@ const ACADEMIC_HINTS: &[&str] = &[
     "trial",
     "theorem",
     "meta-analysis",
+    "metaanálisis",
+    "meta-análisis",
+    "systematic review",
+    "revisión sistemática",
+    "literature review",
+    "cohort",
+    "randomized",
+    "randomised",
+    "aleatorizado",
+    "preprint",
+    "peer-reviewed",
     "doi",
     "journal",
     "estudio",
@@ -358,6 +369,8 @@ pub fn route_providers(
                 // queries, and dropping them left DCG@10 unchanged (replay 2026-12-11).
                 // `news`, `academic` and `travel` keep them.
                 "marginalia",
+                // Open index with a public API: +0.7 DCG@10 on general queries (bench 2026-12-11).
+                "mwmbl",
                 "web_engines",
             ]
         }
@@ -408,6 +421,7 @@ pub fn route_providers(
                 "arxiv",
                 "rss",
                 "marginalia",
+                "mwmbl",
                 "wikipedia",
                 "web_engines",
             ];
@@ -434,6 +448,7 @@ pub fn route_providers(
             "hotpepper",
             "wikipedia",
             "marginalia",
+            "mwmbl",
             "web_engines",
         ],
         SearchCategory::Places => vec![
@@ -478,6 +493,10 @@ pub fn route_providers(
             picks.push("wikipedia");
             picks.push("bluesky");
             picks.push("marginalia");
+            // Mwmbl helps general, tech and travel queries but not place or paper lookups.
+            if !is_place && !(is_academic && !is_tech) {
+                picks.push("mwmbl");
+            }
             picks.push("web_engines");
 
             if is_web_dev {
@@ -519,14 +538,9 @@ pub fn route_providers(
                 picks.push("rss");
             }
 
-            // If no specialized signal triggered, include openalex + archive_org + openlibrary + lemmy + rss for breadth
-            if !is_place && !is_travel && !is_news && !is_academic && !is_tech {
-                picks.push("lemmy");
-                picks.push("archive_org");
-                picks.push("openlibrary");
-                picks.push("openalex");
-                picks.push("rss");
-            }
+            // No breadth fallback for queries without a signal: openalex, archive_org, openlibrary,
+            // lemmy and rss sent "what to pack for Iceland in October" to bird papers, and
+            // dropping them changed DCG@10 by +0.01 for five fewer requests (bench 2026-12-11).
             picks
         }
     };
@@ -708,16 +722,17 @@ mod tests {
             "rightdao",
             "seznam",
         ];
-        // No routes (add-on off or empty pool): no engine is routed even if registered.
+        // No routes (add-on off or empty pool): no pooled engine is routed even if registered.
+        // Mwmbl is a standalone provider, routed by the category lists.
         let general = route(SearchCategory::General, "x", &avail, &[]);
-        assert_eq!(general, vec!["wikipedia"]);
+        assert_eq!(general, vec!["wikipedia", "mwmbl"]);
         let tech = route(
             SearchCategory::Tech,
             "rust",
             &avail,
-            &["duckduckgo", "mwmbl", "rightdao"],
+            &["duckduckgo", "rightdao"],
         );
-        assert_eq!(tech, vec!["wikipedia", "duckduckgo", "mwmbl", "rightdao"]);
+        assert_eq!(tech, vec!["mwmbl", "wikipedia", "duckduckgo", "rightdao"]);
         // Category `all` takes every available provider regardless of routes.
         let all = route(SearchCategory::All, "x", &avail, &[]);
         assert_eq!(all.len(), avail.len());

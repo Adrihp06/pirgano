@@ -269,8 +269,20 @@ pub fn providers(cfg: &KrillConfig) -> Vec<ProviderStatus> {
             },
         },
         ProviderStatus {
+            name: "mwmbl",
+            what: "Mwmbl open non-profit web index (public API, no scraping)",
+            active: p.web_engines.mwmbl.enabled,
+            key: KeyNeed::None,
+            key_set: false,
+            how_to_enable: if p.web_engines.mwmbl.enabled {
+                String::new()
+            } else {
+                "set `[providers.web_engines.mwmbl] enabled = true`".into()
+            },
+        },
+        ProviderStatus {
             name: "web_engines",
-            what: "Add-on: DuckDuckGo, Bing, Mwmbl, Seznam and RightDAO result pages",
+            what: "Add-on: DuckDuckGo, Bing, Seznam and RightDAO result pages (scraped)",
             active: p.web_engines.enabled,
             key: KeyNeed::None,
             key_set: false,

@@ -405,6 +405,7 @@ impl SearchProvider for WebEngineProvider {
 fn engine_members(client: &Client, cfg: &WebEnginesConfig) -> Vec<WebEngineProvider> {
     ALL_ENGINES
         .into_iter()
+        .filter(|engine| engine.name() != STANDALONE)
         .filter_map(|engine| {
             let ec = cfg.engine(engine.name())?;
             ec.enabled.then(|| {
@@ -415,21 +416,40 @@ fn engine_members(client: &Client, cfg: &WebEnginesConfig) -> Vec<WebEngineProvi
         .collect()
 }
 
-/// Providers for the add-on. Empty unless the master switch is on. `rotate` yields one
-/// `web_engines` rotator over the enabled engines; `all` yields one provider per engine.
+/// Mwmbl is an open, non-profit index with a public JSON API, not a scraped results page, so it
+/// runs as its own `mwmbl` provider whether or not the add-on is on, and never joins the pools.
+/// It answered 131 of 139 searches and raised DCG@10 on general, tech and travel queries
+/// (bench 2026-12-11, `general-search-bench/compare`).
+const STANDALONE: &str = "mwmbl";
+
+/// Providers for the add-on: the standalone `mwmbl` provider when enabled, plus, only when the
+/// master switch is on, one `web_engines` rotator over the other enabled engines (`rotate`) or
+/// one provider per engine (`all`).
 pub fn build_providers(client: &Client, cfg: &WebEnginesConfig) -> Vec<Arc<dyn SearchProvider>> {
+    let mut out: Vec<Arc<dyn SearchProvider>> = Vec::new();
+    if cfg.mwmbl.enabled {
+        let cooldown = Duration::from_secs(cfg.mwmbl.cooldown_secs.unwrap_or(cfg.cooldown_secs));
+        out.push(Arc::new(WebEngineProvider::new(
+            Engine::Mwmbl,
+            client.clone(),
+            cfg.mwmbl.min_interval_ms,
+            cooldown,
+        )));
+    }
     if !cfg.enabled {
-        return Vec::new();
+        return out;
     }
     let members = engine_members(client, cfg);
     match cfg.mode {
-        WebEnginesMode::Rotate if members.is_empty() => Vec::new(),
-        WebEnginesMode::Rotate => vec![Arc::new(WebEnginesRotator::new(members, cfg))],
-        WebEnginesMode::All => members
-            .into_iter()
-            .map(|m| Arc::new(m) as Arc<dyn SearchProvider>)
-            .collect(),
+        WebEnginesMode::Rotate if members.is_empty() => {}
+        WebEnginesMode::Rotate => out.push(Arc::new(WebEnginesRotator::new(members, cfg))),
+        WebEnginesMode::All => out.extend(
+            members
+                .into_iter()
+                .map(|m| Arc::new(m) as Arc<dyn SearchProvider>),
+        ),
     }
+    out
 }
 
 /// Result of one direct probe, used by `krill engines test`. Ignores the enable flags and pacing.

@@ -382,6 +382,10 @@ pub enum WebEnginesMode {
 /// Engine names of the web engines add-on, in `krill engines test all` order.
 pub const WEB_ENGINE_NAMES: [&str; 5] = ["duckduckgo", "bing", "mwmbl", "seznam", "rightdao"];
 
+/// The engine with an open API (Mwmbl): its own `mwmbl` provider, on even with the add-on off
+/// (`[providers.web_engines.mwmbl] enabled = false` turns it off), and never part of a pool.
+pub const STANDALONE_ENGINE: &str = "mwmbl";
+
 /// One optional value per search category. Used for `[providers.web_engines.pools]` (engine
 /// lists) and `[providers.web_engines.fanouts]` (engines asked per search).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -440,16 +444,17 @@ pub type WebEngineFanouts = PerCategory<usize>;
 
 impl PerCategory<Vec<String>> {
     /// Built-in pool for a category. Order matters: rotation walks it and the last engine is the
-    /// last fallback. Seznam (Czech-centric index) is only in `general` and `all`.
+    /// last fallback. Seznam (Czech-centric index) is only in `general` and `all`. Mwmbl is never
+    /// pooled: it runs as its own provider (see `STANDALONE_ENGINE`).
     pub fn default_pool(category: SearchCategory) -> &'static [&'static str] {
         match category {
             SearchCategory::Travel | SearchCategory::Places => &["bing", "duckduckgo", "rightdao"],
-            SearchCategory::Tech => &["duckduckgo", "mwmbl", "bing", "rightdao"],
-            SearchCategory::General => &["duckduckgo", "bing", "rightdao", "mwmbl", "seznam"],
+            SearchCategory::Tech => &["duckduckgo", "bing", "rightdao"],
+            SearchCategory::General => &["duckduckgo", "bing", "rightdao", "seznam"],
             SearchCategory::Auto | SearchCategory::News | SearchCategory::Academic => {
-                &["duckduckgo", "bing", "rightdao", "mwmbl"]
+                &["duckduckgo", "bing", "rightdao"]
             }
-            SearchCategory::All => &WEB_ENGINE_NAMES,
+            SearchCategory::All => &["duckduckgo", "bing", "seznam", "rightdao"],
         }
     }
 }
@@ -470,7 +475,9 @@ pub const SEARCH_CATEGORIES: [SearchCategory; 8] = [
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WebEnginesConfig {
-    /// Master switch (default `false`). Env override: `KRILL_ENABLE_WEB_ENGINES=1`.
+    /// Master switch for the scraped engines (default `false`). Env override:
+    /// `KRILL_ENABLE_WEB_ENGINES=1`. Does not affect Mwmbl, which has an open API and is on by
+    /// default as its own provider.
     pub enabled: bool,
     /// `rotate` (default) or `all`.
     pub mode: WebEnginesMode,
@@ -567,6 +574,7 @@ impl WebEnginesConfig {
         let mut out: Vec<&'static str> = Vec::new();
         for name in &wanted {
             if let Some(known) = WEB_ENGINE_NAMES.iter().find(|k| **k == name.as_str())
+                && *known != STANDALONE_ENGINE
                 && self.is_engine_enabled(known)
                 && !out.contains(known)
             {
@@ -1371,23 +1379,22 @@ mod web_engines_tests {
         );
         assert_eq!(
             cfg.pool(SearchCategory::Tech),
-            vec!["duckduckgo", "mwmbl", "bing", "rightdao"]
+            vec!["duckduckgo", "bing", "rightdao"]
         );
         for c in [
             SearchCategory::General,
             SearchCategory::Auto,
             SearchCategory::News,
         ] {
-            assert_eq!(
-                cfg.pool(c),
-                vec!["duckduckgo", "bing", "rightdao", "mwmbl"],
-                "{c:?}"
-            );
+            assert_eq!(cfg.pool(c), vec!["duckduckgo", "bing", "rightdao"], "{c:?}");
         }
         assert_eq!(
             cfg.pool(SearchCategory::All),
-            vec!["duckduckgo", "bing", "mwmbl", "rightdao"]
+            vec!["duckduckgo", "bing", "rightdao"]
         );
+        // Mwmbl is its own provider, never pooled, even when a pool names it.
+        let named = parse("[providers.web_engines.pools]\ntech = [\"mwmbl\", \"bing\"]\n");
+        assert_eq!(named.pool(SearchCategory::Tech), vec!["bing"]);
     }
 
     #[test]
@@ -1473,15 +1480,15 @@ mod web_engines_tests {
         );
         assert_eq!(
             all.routed_providers(SearchCategory::Tech),
-            vec!["duckduckgo", "mwmbl", "rightdao"]
+            vec!["duckduckgo", "rightdao"]
         );
         assert_eq!(
             all.routed_providers(SearchCategory::General),
-            vec!["duckduckgo", "rightdao", "mwmbl"]
+            vec!["duckduckgo", "rightdao"]
         );
         assert_eq!(
             all.routed_providers(SearchCategory::Auto),
-            vec!["duckduckgo", "rightdao", "mwmbl"]
+            vec!["duckduckgo", "rightdao"]
         );
         // Without DuckDuckGo, Bing is routed.
         all.duckduckgo.enabled = false;

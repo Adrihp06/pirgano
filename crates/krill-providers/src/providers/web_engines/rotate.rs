@@ -754,16 +754,16 @@ mod tests {
         );
         assert_eq!(
             r.pool_names(SearchCategory::Tech),
-            ["duckduckgo", "mwmbl", "bing", "rightdao"]
+            ["duckduckgo", "bing", "rightdao"]
         );
         assert_eq!(
             r.pool_names(SearchCategory::General),
-            ["duckduckgo", "bing", "rightdao", "mwmbl"]
+            ["duckduckgo", "bing", "rightdao"]
         );
-        // Seznam is off by default, so not even `all` has it.
+        // Seznam is off by default, so not even `all` has it; Mwmbl is never pooled.
         assert_eq!(
             r.pool_names(SearchCategory::All),
-            ["duckduckgo", "bing", "mwmbl", "rightdao"]
+            ["duckduckgo", "bing", "rightdao"]
         );
 
         let mut cfg = WebEnginesConfig::default();
@@ -806,7 +806,7 @@ mod tests {
         // Tech has its own cursor: a travel search did not move it.
         assert_eq!(
             walked(SearchCategory::Tech),
-            ["duckduckgo", "mwmbl", "bing", "rightdao"]
+            ["duckduckgo", "bing", "rightdao"]
         );
         assert_eq!(
             walked(SearchCategory::Travel),
