@@ -225,7 +225,13 @@ impl SearchProvider for OsmNominatimProvider {
             })
         }
         .shared();
+        // With `near` only the bbox is asked: on 150-place benches at 1 search/s Photon (the
+        // shared public instance) added no place with a good URL, yet it slowed to its 650 ms
+        // timeout under that load and then refused connections; the bbox answers in ~100 ms.
         let photon = async {
+            if near.is_some() {
+                return Vec::new();
+            }
             let variant_results: Vec<Vec<PhotonFeature>> =
                 stream::iter(variants.iter().take(1).cloned())
                     .filter(|_| std::future::ready(self.photon_limiter.check().is_ok()))
@@ -303,8 +309,9 @@ impl SearchProvider for OsmNominatimProvider {
             return Ok(hits);
         }
 
-        // 2. Non-blocking, time-bounded fallback to Nominatim (if Photon & bbox missed)
-        if self.nominatim_limiter.check().is_err() {
+        // 2. Non-blocking, time-bounded fallback to Nominatim (if Photon & bbox missed). Not with
+        // `near`: the bbox already looked at the exact spot, and Nominatim takes ~630 ms.
+        if near.is_some() || self.nominatim_limiter.check().is_err() {
             return Ok(Vec::new());
         }
         let nom_q = variants.first().map(String::as_str).unwrap_or(&q.query);
