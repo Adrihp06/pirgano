@@ -26,7 +26,7 @@ krill-retrieval = { path = "crates/krill-retrieval" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "signal", "io-std"] }
 tokio-stream = "0.1"
 futures = "0.3"
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "gzip", "brotli", "deflate", "stream", "http2", "query"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "gzip", "brotli", "deflate", "stream", "http2", "query", "hickory-dns"] }
 hickory-resolver = "0.26"
 governor = "0.10"
 url = { version = "2", features = ["serde"] }
