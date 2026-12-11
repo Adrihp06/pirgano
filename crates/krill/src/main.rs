@@ -1,6 +1,7 @@
 mod cli;
 mod config_cmd;
 mod http;
+mod install;
 mod mcp;
 mod mcp_lite;
 mod setup;
@@ -226,6 +227,22 @@ enum Command {
         non_interactive: bool,
     },
 
+    /// Connect Krill to an agent (Claude Code, Codex, Pi, OpenCode, Cursor, Gemini CLI...).
+    /// With no agent, lists them; `skill` writes the Agent Skill; `--detected` does every
+    /// agent found on PATH.
+    Install {
+        agent: Option<String>,
+        /// Every supported agent found on PATH
+        #[arg(long)]
+        detected: bool,
+        /// Show what would be done without changing anything
+        #[arg(long)]
+        print: bool,
+        /// `skill` only: skills directory (default ~/.agents/skills)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+
     /// What this install has and what can be configured: providers on/off, keys, paths.
     /// `krill config` alone prints the status.
     Config {
@@ -314,6 +331,21 @@ async fn main() -> Result<()> {
     let is_stdio_mcp = matches!(&args.command, Command::Mcp { http: None, .. });
     init_tracing(args.log_json, is_stdio_mcp || true);
 
+    if let Command::Install { agent, detected, print, dir } = &args.command {
+        return match (agent.as_deref(), detected) {
+            (_, true) => install::install_detected(*print),
+            (Some("skill"), _) if *print => {
+                println!("{}", install::SKILL);
+                Ok(())
+            }
+            (Some("skill"), _) => install::install_skill(dir.as_deref()),
+            (Some(a), _) => install::install(a, *print),
+            (None, false) => {
+                install::list();
+                Ok(())
+            }
+        };
+    }
     if let Command::Setup { ourrs_key, bluesky, non_interactive } = args.command {
         return setup::run(setup::SetupArgs { ourrs_key, bluesky, non_interactive });
     }
@@ -528,7 +560,7 @@ async fn main() -> Result<()> {
                 .await?;
             service.waiting().await?;
         }
-        Command::Setup { .. } => unreachable!("handled before loading the engine"),
+        Command::Setup { .. } | Command::Install { .. } => unreachable!("handled before loading the engine"),
         Command::Config { action, json } => match action {
             None => {
                 let registered: Vec<String> = engine

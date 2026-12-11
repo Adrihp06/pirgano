@@ -2,7 +2,29 @@
 
 **krill** is a hyper-lightweight, single-binary, 100% open and legal AI-first federated web search, extraction, and reranking engine written in Rust.
 
-Zero API keys. Zero search-engine scraping. Zero external containers.
+No paid APIs, no containers, no browser: one binary. One free key (OURRS, the European Open Web
+Index) unlocks the main web source; everything else works without keys.
+
+## Connect it to your agent
+
+```bash
+krill setup                 # store the free OURRS key (and optional Bluesky app password)
+krill install --detected    # register Krill in every agent found: Claude Code, Codex, Pi, OpenCode...
+krill config                # what is on, what is off and how to enable it
+```
+
+- `krill install` lists the supported agents; `krill install <agent>` does one, `--print` shows
+  what it would change. Agents with an `mcp add` command get that command run; Gemini CLI, Cursor,
+  VS Code Copilot, Warp and Junie get their JSON config edited (with a backup); the rest, and the
+  frameworks (PydanticAI, LangChain, OpenAI Agents, Vercel AI SDK...), get the exact snippet.
+- `krill install skill` writes an Agent Skill to `~/.agents/skills/krill/` for agents that use
+  skills and shell commands.
+- `krill mcp` is light by default: `web_search`, `web_fetch` and `krill_config`, about 470 tokens
+  of the agent's context. `krill mcp --full` adds research, site maps and images (~11k tokens).
+  `krill mcp --http 127.0.0.1:8080` serves the same over HTTP for clients that cannot start a
+  process (n8n, Dify, Open WebUI).
+- Every agent and framework, with its config and source: [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
+- Every setting: `krill config example` (annotated) and `krill config defaults` (complete).
 
 ## Why krill?
 
@@ -55,18 +77,10 @@ krill images "Kyoto temple autumn" --orientation landscape --commercial-only
 krill map docs.rs --limit 30
 ```
 
-### MCP Server (Claude Code, Cursor, T3 Code, OpenCode)
+### MCP server
 
-```json
-{
-  "mcpServers": {
-    "krill": {
-      "command": "/path/to/krill",
-      "args": ["mcp"]
-    }
-  }
-}
-```
+`krill install <agent>` registers it for you (see above). By hand, the entry is the same almost
+everywhere: command `/path/to/krill`, args `["mcp"]`. Per-agent details: [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
 
 ### Self-Hosted HTTP + SSE + MCP Server
 
