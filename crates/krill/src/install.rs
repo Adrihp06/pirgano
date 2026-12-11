@@ -8,6 +8,10 @@ use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The integration guide: `krill install <name>` prints a section of it for agents and
+/// frameworks it cannot configure by itself.
+pub const GUIDE: &str = include_str!("../../../docs/INTEGRATIONS.md");
+
 /// The skill for agents that read `~/.agents/skills` (Pi, Codex, Gemini CLI, Cursor, Goose...).
 pub const SKILL: &str = include_str!("../../../integrations/skills/krill/SKILL.md");
 
@@ -39,20 +43,9 @@ const AGENTS: &[Agent] = &[
     Agent { id: "qwen", name: "Qwen Code", detect: Some("qwen"), how: How::Cli(&["qwen", "mcp", "add", "--scope", "user", "krill", "{krill}", "mcp"]) },
     Agent { id: "gemini", name: "Gemini CLI", detect: Some("gemini"), how: How::JsonFile { path: ".gemini/settings.json", key: "mcpServers", stdio_type: false } },
     Agent { id: "cursor", name: "Cursor", detect: Some("cursor"), how: How::JsonFile { path: ".cursor/mcp.json", key: "mcpServers", stdio_type: true } },
-    Agent { id: "windsurf", name: "Windsurf / Devin Local", detect: None, how: How::Print("Add to ~/.config/devin/mcp_config.json (older versions: mcpServers in the main config):\n{\"mcpServers\": {\"krill\": {\"command\": \"{krill}\", \"args\": [\"mcp\"]}}}") },
     Agent { id: "vscode", name: "VS Code Copilot / Copilot CLI", detect: Some("code"), how: How::JsonFile { path: ".copilot/mcp-config.json", key: "mcpServers", stdio_type: true } },
-    Agent { id: "zed", name: "Zed", detect: Some("zed"), how: How::Print("Add to Zed settings.json:\n\"context_servers\": {\"krill\": {\"command\": \"{krill}\", \"args\": [\"mcp\"]}}") },
-    Agent { id: "continue", name: "Continue", detect: None, how: How::Print("Add to ~/.continue/config.yaml:\nmcpServers:\n  - name: krill\n    command: {krill}\n    args: [mcp]") },
-    Agent { id: "goose", name: "Goose", detect: Some("goose"), how: How::Print("Add to ~/.config/goose/config.yaml:\nextensions:\n  krill:\n    name: Krill\n    cmd: {krill}\n    args: [mcp]\n    enabled: true\n    type: stdio\n    timeout: 300") },
-    Agent { id: "roo", name: "Roo Code", detect: None, how: How::Print("Add to .roo/mcp.json (or the global mcp_settings.json):\n{\"mcpServers\": {\"krill\": {\"command\": \"{krill}\", \"args\": [\"mcp\"]}}}") },
-    Agent { id: "kilo", name: "Kilo Code", detect: None, how: How::Print("Add to ~/.config/kilo/kilo.jsonc:\n{\"mcp\": {\"krill\": {\"type\": \"local\", \"command\": [\"{krill}\", \"mcp\"], \"enabled\": true}}}") },
     Agent { id: "warp", name: "Warp", detect: None, how: How::JsonFile { path: ".warp/.mcp.json", key: "mcpServers", stdio_type: false } },
     Agent { id: "junie", name: "JetBrains Junie", detect: Some("junie"), how: How::JsonFile { path: ".junie/mcp/mcp.json", key: "mcpServers", stdio_type: false } },
-    Agent { id: "aider", name: "Aider (no MCP)", detect: Some("aider"), how: How::Print("Aider has no MCP. Run Krill as a command inside a chat:\n/run {krill} search \"your query\"\n/run {krill} fetch https://example.com") },
-    Agent { id: "pydantic-ai", name: "PydanticAI", detect: None, how: How::Print("from fastmcp.client.transports import StdioTransport\nfrom pydantic_ai import Agent\nfrom pydantic_ai.mcp import MCPToolset\n\nkrill = MCPToolset(StdioTransport(command=\"{krill}\", args=[\"mcp\"]))\nagent = Agent(\"<model>\", toolsets=[krill])") },
-    Agent { id: "langchain", name: "LangChain / LangGraph (Python)", detect: None, how: How::Print("# pip install \"langchain[mcp]\"\nfrom langchain.mcp import MCPAdapter\n\nconfig = {\"mcpServers\": {\"krill\": {\"command\": \"{krill}\", \"args\": [\"mcp\"]}}}\nasync with MCPAdapter(config) as adapter:\n    tools = await adapter.list_tools()   # give these to your agent\n# Older installs: langchain_mcp_adapters.client.MultiServerMCPClient(\n#   {\"krill\": {\"transport\": \"stdio\", \"command\": \"{krill}\", \"args\": [\"mcp\"]}})") },
-    Agent { id: "openai-agents", name: "OpenAI Agents SDK (Python)", detect: None, how: How::Print("from agents import Agent\nfrom agents.mcp import MCPServerStdio\n\nasync with MCPServerStdio(name=\"krill\", params={\"command\": \"{krill}\", \"args\": [\"mcp\"]}) as krill:\n    agent = Agent(name=\"Assistant\", mcp_servers=[krill])") },
-    Agent { id: "vercel-ai", name: "Vercel AI SDK", detect: None, how: How::Print("import { createMCPClient } from '@ai-sdk/mcp';\nimport { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';\n\nconst krill = await createMCPClient({\n  transport: new StdioClientTransport({ command: '{krill}', args: ['mcp'] }),\n});\nconst tools = await krill.tools();") },
     Agent { id: "http", name: "Any HTTP-only MCP client (n8n, Dify, Open WebUI...)", detect: None, how: How::Print("Start Krill as a Streamable HTTP MCP server and point the client at it:\n{krill} mcp --http 127.0.0.1:8080\nURL: http://127.0.0.1:8080/mcp") },
 ];
 
@@ -78,8 +71,59 @@ fn home() -> Result<PathBuf> {
         .context("no home directory")
 }
 
+/// `### Title` sections of the guide's per-agent chapters, as (slug, title, body).
+fn guide_sections() -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    let mut chapter_ok = false;
+    let mut cur: Option<(String, String)> = None;
+    let push = |cur: &mut Option<(String, String)>, out: &mut Vec<(String, String, String)>| {
+        if let Some((title, body)) = cur.take() {
+            out.push((slug(&title), title, body.trim().to_string()));
+        }
+    };
+    for line in GUIDE.lines() {
+        if let Some(h) = line.strip_prefix("## ") {
+            push(&mut cur, &mut out);
+            // Chapters 3+ hold one section per agent/framework; 1-2 are the overview.
+            chapter_ok = !(h.starts_with("1.") || h.starts_with("2."));
+        } else if let Some(h) = line.strip_prefix("### ") {
+            push(&mut cur, &mut out);
+            if chapter_ok {
+                cur = Some((h.trim().to_string(), String::new()));
+            }
+        } else if let Some((_, body)) = cur.as_mut() {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    push(&mut cur, &mut out);
+    out
+}
+
+fn slug(title: &str) -> String {
+    let s: String = title
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+/// Guide sections matching `id`: exact slug, else slugs that start with or contain it.
+fn find_guide(id: &str) -> Vec<(String, String, String)> {
+    let want = slug(id).replace("-", "");
+    let all = guide_sections();
+    let flat = |s: &str| s.replace('-', "");
+    let exact: Vec<_> = all.iter().filter(|(s, _, _)| flat(s) == want).cloned().collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+    all.into_iter().filter(|(s, _, _)| flat(s).starts_with(&want) || flat(s).contains(&want)).collect()
+}
+
 pub fn list() {
     println!("krill install <agent>   (or: krill install skill | krill install --detected)\n");
+    println!("Configured automatically:");
     for a in AGENTS {
         let found = a.detect.is_some_and(on_path);
         let how = match a.how {
@@ -90,7 +134,20 @@ pub fn list() {
         println!("  {:<14} {:<36} {}{}", a.id, a.name, how, if found { "  [installed]" } else { "" });
     }
     println!("  {:<14} {:<36} {}", "skill", "Agent Skill in ~/.agents/skills", "writes SKILL.md");
-    println!("\nFull guide: docs/INTEGRATIONS.md");
+    println!("\nPrints the setup (config snippet or code) from the integration guide:");
+    let names: Vec<String> = guide_sections()
+        .into_iter()
+        .filter(|(s, _, _)| {
+            // Agents configured automatically are listed above under their short id.
+            !AGENTS.iter().any(|a| a.id == s.as_str())
+                && !["openai-codex-cli", "gemini-cli", "vs-code-github-copilot", "jetbrains-junie-cli-acp-ide"].contains(&s.as_str())
+        })
+        .map(|(s, _, _)| s)
+        .collect();
+    for chunk in names.chunks(6) {
+        println!("  {}", chunk.join(", "));
+    }
+    println!("\nFull guide: docs/INTEGRATIONS.md (or `krill install <name>` for one section)");
 }
 
 /// Writes the skill to `~/.agents/skills/krill/SKILL.md` (or `<dir>/krill/SKILL.md`).
@@ -144,7 +201,22 @@ fn merge_json(path: &Path, key: &str, stdio_type: bool, krill: &str) -> Result<(
 
 pub fn install(id: &str, print_only: bool) -> Result<()> {
     let Some(agent) = AGENTS.iter().find(|a| a.id == id) else {
-        bail!("unknown agent `{id}`; `krill install` lists them");
+        let found = find_guide(id);
+        match found.len() {
+            0 => bail!("unknown agent `{id}`; `krill install` lists them"),
+            1 => {
+                let (_, title, body) = &found[0];
+                println!("{title}\n\n{body}\n");
+                if !on_path("krill") {
+                    println!("(krill is not on your PATH: use {} as the command)", krill_path());
+                }
+            }
+            _ => {
+                let names: Vec<&str> = found.iter().map(|(s, _, _)| s.as_str()).collect();
+                bail!("`{id}` matches several: {}", names.join(", "));
+            }
+        }
+        return Ok(());
     };
     let krill = krill_path();
     match &agent.how {
@@ -223,6 +295,15 @@ mod tests {
         assert!(merge_json(&file, "mcpServers", false, "/bin/krill").is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ // comment\n }");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn every_framework_in_the_guide_is_reachable() {
+        for name in ["crewai", "llamaindex", "pydanticai", "google-adk", "smolagents", "agno", "mastra", "n8n", "aider"] {
+            assert_eq!(find_guide(name).len(), 1, "{name}: {:?}", find_guide(name).iter().map(|f| &f.0).collect::<Vec<_>>());
+        }
+        assert!(find_guide("crewai")[0].2.contains("MCPServerStdio"));
+        assert!(guide_sections().len() >= 50);
     }
 
     #[test]
