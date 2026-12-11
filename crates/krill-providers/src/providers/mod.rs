@@ -79,7 +79,7 @@ pub struct ProviderAnswer {
     pub ranked_lists: Vec<(&'static str, Vec<RawHit>)>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RawHit {
     pub url: String,
     pub title: String,

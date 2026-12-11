@@ -4,6 +4,7 @@ pub mod geocode;
 pub mod images;
 pub mod providers;
 pub mod query_utils;
+pub mod replay;
 pub mod router;
 
 pub use engine::SearchEngine;

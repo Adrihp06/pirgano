@@ -205,6 +205,14 @@ enum Command {
         http: Option<String>,
     },
 
+    /// Re-rank searches recorded with KRILL_RECORD_DIR under the current config, offline.
+    /// Prints a JSON array of {query, top: [{url, title, snippet, sources}]}.
+    Replay {
+        /// Record files (or directories of them)
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+
     /// Run HTTP REST + SSE + MCP Streamable HTTP + Prometheus /metrics server
     Serve {
         /// Bind address (overrides config.server.bind)
@@ -467,6 +475,44 @@ async fn main() -> Result<()> {
                 .serve(rmcp::transport::stdio())
                 .await?;
             service.waiting().await?;
+        }
+        Command::Replay { paths } => {
+            let mut files = Vec::new();
+            for p in paths {
+                if p.is_dir() {
+                    let mut entries: Vec<PathBuf> = std::fs::read_dir(&p)?
+                        .filter_map(|e| e.ok().map(|e| e.path()))
+                        .filter(|f| f.extension().is_some_and(|x| x == "json"))
+                        .collect();
+                    entries.sort();
+                    files.extend(entries);
+                } else {
+                    files.push(p);
+                }
+            }
+            let mut rows = Vec::with_capacity(files.len());
+            for f in files {
+                let rec = krill_providers::replay::FusionRecord::load(&f)
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?;
+                let hits = rec.rank(&cfg.search.fusion_for(rec.category));
+                let top: Vec<serde_json::Value> = hits
+                    .iter()
+                    .map(|h| {
+                        serde_json::json!({
+                            "url": h.url,
+                            "title": h.title,
+                            "snippet": h.snippet.chars().take(300).collect::<String>(),
+                            "sources": h.sources,
+                        })
+                    })
+                    .collect();
+                rows.push(serde_json::json!({
+                    "query": rec.queries.first().cloned().unwrap_or_default(),
+                    "file": f.display().to_string(),
+                    "top": top,
+                }));
+            }
+            println!("{}", serde_json::to_string_pretty(&rows)?);
         }
         Command::Serve { bind } => {
             let addr = bind.unwrap_or_else(|| cfg.server.bind.clone());

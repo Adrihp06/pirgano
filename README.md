@@ -301,6 +301,21 @@ At a fixed rate 82 % of the earlier good URLs come back and 194 new ones appear;
 the old binary agree to the same 82 %, so the difference is run-to-run noise. At 20 concurrent
 searches Bing (1/s) and OURRS (100/min) serve only a few searches either way.
 
+## Tuning the ranking offline (record and replay)
+
+Live comparisons of ranking changes are noisy: providers answer differently from run to run. Record
+the raw provider lists once, then re-rank them offline under any config:
+
+```bash
+KRILL_RECORD_DIR=./rec krill serve            # every search writes ./rec/<ms>-<query>.json
+krill --config tuned.toml replay ./rec        # same fusion + filters, prints the new top lists
+```
+
+A record holds each provider's ranked hits (rescue passes included) and the request fields the
+ranking reads. `replay` runs the same fusion and post-filters as a live search, so with an unchanged
+config it reproduces the live order exactly. Useful knobs: `[search.rrf_k_by_category]` and
+`[search.provider_weights.<category>]`.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

@@ -66,6 +66,8 @@ pub struct SearchEngine {
     /// Stable digest of the registered provider set and the config that shapes provider
     /// selection. Part of the search cache key, so toggling providers never serves a stale hit.
     provider_fingerprint: Arc<str>,
+    /// `KRILL_RECORD_DIR`: each search writes its fusion inputs here for `krill replay`.
+    record_dir: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -268,6 +270,7 @@ impl SearchEngine {
         Ok(Self {
             cfg,
             cache,
+            record_dir: crate::replay::record_dir_from_env(),
             provider_fingerprint,
             providers: Arc::new(providers),
             wikidata: wikidata_provider,
@@ -611,7 +614,7 @@ impl SearchEngine {
             };
             let _ = tokio::time::timeout(rescue_cap(Duration::from_millis(2_400)), rescue_fut).await;
             results = fuse_rrf_with_town(
-                all_batches,
+                all_batches.clone(),
                 &queries,
                 req.category,
                 req.near,
@@ -623,17 +626,33 @@ impl SearchEngine {
             );
         }
 
-        apply_freshness_ranking(&mut results, req.freshness);
-        if matches!(req.category, krill_core::SearchCategory::Places) && req.max_per_domain.is_none() {
-            cap_web_host_flooding(&mut results, 2);
-        }
-        apply_output_filters(
+        finish_ranking(
             &mut results,
+            req.category,
+            req.freshness,
             req.max_per_domain,
             req.min_entity_match,
             req.require_dated,
+            req.max_results,
         );
-        results.truncate(req.max_results);
+        if let Some(dir) = &self.record_dir {
+            crate::replay::FusionRecord {
+                queries: queries.clone(),
+                category: req.category,
+                near: req.near,
+                allow_domains: req.allow_domains.clone(),
+                deny_domains: req.deny_domains.clone(),
+                pre_limit,
+                max_results: req.max_results,
+                freshness: req.freshness,
+                max_per_domain: req.max_per_domain,
+                min_entity_match: req.min_entity_match,
+                require_dated: req.require_dated,
+                town_names: town_names.clone(),
+                batches: all_batches,
+            }
+            .save_to(dir);
+        }
 
         let mut agent_hints = build_agent_hints(req, &queries, &results, &stats);
         if req.verbosity == krill_core::OutputVerbosity::Minimal {
@@ -1583,6 +1602,8 @@ pub fn fuse_rrf_with_town(
             .partial_cmp(&a.score)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| b.sources.len().cmp(&a.sources.len()))
+            // Ties would otherwise follow HashMap order and change from run to run.
+            .then_with(|| a.canonical_url.cmp(&b.canonical_url))
     });
     out.truncate(max_results);
     out
@@ -1591,6 +1612,52 @@ pub fn fuse_rrf_with_town(
 /// Applies real recency weighting when `freshness != Any`, so stale posts from
 /// providers without native date filters (e.g. Lemmy, OURRS, Wikipedia) cannot
 /// outrank genuinely fresh news articles.
+/// Ranking steps after fusion, shared by the live search and `krill replay`.
+fn finish_ranking(
+    results: &mut Vec<SearchHit>,
+    category: krill_core::SearchCategory,
+    freshness: krill_core::Freshness,
+    max_per_domain: Option<usize>,
+    min_entity_match: Option<f32>,
+    require_dated: bool,
+    max_results: usize,
+) {
+    apply_freshness_ranking(results, freshness);
+    if matches!(category, krill_core::SearchCategory::Places) && max_per_domain.is_none() {
+        cap_web_host_flooding(results, 2);
+    }
+    apply_output_filters(results, max_per_domain, min_entity_match, require_dated);
+    results.truncate(max_results);
+}
+
+/// Fusion plus `finish_ranking` over a recorded search (see `crate::replay`).
+pub(crate) fn rank_batches(
+    rec: &crate::replay::FusionRecord,
+    fusion: &krill_core::config::Fusion,
+) -> Vec<SearchHit> {
+    let mut results = fuse_rrf_with_town(
+        rec.batches.clone(),
+        &rec.queries,
+        rec.category,
+        rec.near,
+        &rec.allow_domains,
+        &rec.deny_domains,
+        rec.pre_limit,
+        &rec.town_names,
+        fusion,
+    );
+    finish_ranking(
+        &mut results,
+        rec.category,
+        rec.freshness,
+        rec.max_per_domain,
+        rec.min_entity_match,
+        rec.require_dated,
+        rec.max_results,
+    );
+    results
+}
+
 fn apply_freshness_ranking(results: &mut [SearchHit], freshness: krill_core::Freshness) {
     let max_age_days = match freshness {
         krill_core::Freshness::Any => return,
@@ -3619,6 +3686,7 @@ mod tests {
             wikidata: None,
             geocoder: None,
             provider_fingerprint: "test".into(),
+            record_dir: None,
         }
     }
 
@@ -3702,6 +3770,24 @@ mod tests {
             .search(&places_req("Parque Baena Madrid", &["osm", "web_engines", "wikipedia"]))
             .await;
         assert_eq!(status_of(&resp, "wikipedia"), ["ok"]);
+    }
+
+    #[tokio::test]
+    async fn a_recorded_search_replays_to_the_same_ranking() {
+        let dir = std::env::temp_dir().join(format!("krill-record-test-{}", std::process::id()));
+        let mut engine = fake_engine(
+            KrillConfig::default(),
+            vec![FakeProvider::new("osm", 5), FakeProvider::new("wikipedia", 5)],
+        );
+        engine.record_dir = Some(dir.clone());
+        let resp = engine.search(&places_req("Parque Baena Madrid", &["osm", "wikipedia"])).await;
+        let file = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        let rec = crate::replay::FusionRecord::load(&file).unwrap();
+        let replayed = rec.rank(&engine.cfg.search.fusion_for(rec.category));
+        std::fs::remove_dir_all(&dir).ok();
+        let urls = |hits: &[SearchHit]| hits.iter().map(|h| h.url.clone()).collect::<Vec<_>>();
+        assert!(!resp.results.is_empty());
+        assert_eq!(urls(&replayed), urls(&resp.results));
     }
 
     #[tokio::test]
