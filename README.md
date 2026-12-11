@@ -264,9 +264,9 @@ A flagged client can also get HTTP 200 with results unrelated to the query (Bing
 when none of its top 5 hits shares a distinctive query word, and the search falls over to the next
 engine; three poisoned pages in a row put the engine in cooldown like a block.
 
-## Search latency budget (places)
+## Search latency budget (places, general)
 
-A places search does not wait for its slowest provider. Defaults (`[search]`):
+Places and general searches do not wait for their slowest provider. Defaults (`[search]`):
 
 - **`max_latency_ms = 1000`:** the first pass returns by then. Providers still running are
   dropped and listed in `provider_stats` with status `late` (this does not count against the
@@ -277,7 +277,11 @@ A places search does not wait for its slowest provider. Defaults (`[search]`):
 - **`rescue_ms = 800`:** the places second passes (Wikidata QID enrichment, and the prose
   rescue when no page matched) get at most 800 ms after the first pass.
 - An answer that misses late providers is cached for 60 s instead of `cache_ttl_secs`.
-- `budget_categories = ["places"]`; other categories wait for every provider as before. Set
+- **General:** `max_latency_ms_by_category = { general = 1200 }`, early exit on `ourrs`,
+  `wikipedia`, `web_engines`. If ourrs is still running at 1.2 s, the search waits for it up to
+  `extend_ms_by_category = { general = 500 }` more and returns as soon as it answers: on 60 live
+  queries ourrs went from 10 late to 1 and DCG@10 from 4.60 to 4.75, worst case 1.7 s.
+- `budget_categories = ["places", "general"]`; other categories wait for every provider. Set
   `max_latency_ms = 0` to turn the budget off.
 
 `wikivoyage` is no longer routed for `places` (city guides; 1 useful page in 240 place searches);

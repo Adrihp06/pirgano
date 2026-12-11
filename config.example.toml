@@ -22,19 +22,27 @@ provider_timeout_ms = 2000
 cache_ttl_secs = 600
 circuit_breaker_failures = 3
 circuit_breaker_cooldown_secs = 60
-# Latency budget for the categories in `budget_categories` (default: places). The search returns
+# Latency budget for the categories in `budget_categories` (default: places, general). The search returns
 # by `max_latency_ms`; providers still running are dropped and listed in provider_stats with
 # status "late" (not a provider failure). Once every `early_exit` provider of the category has
 # answered, the others get at most `grace_ms` more. Places second passes (Wikidata QID enrichment,
 # prose rescue when no page matched) then get at most `rescue_ms`. An answer missing late
 # providers is cached for 60 s only. 0 = wait for every provider (the behaviour before 2026-12).
 max_latency_ms = 1000
+max_latency_ms_by_category = { general = 1200 }
 grace_ms = 250
 rescue_ms = 800
-budget_categories = ["places"]
+budget_categories = ["places", "general"]
+# Past the deadline, wait up to this much longer for these providers if they are still running,
+# and return as soon as they answer (ourrs brings most useful general results and is the slowest).
+extend_ms_by_category = { general = 500 }
 
 [search.early_exit]             # per category; replaces the whole table when set
 places = ["web_engines", "wikidata", "ourrs", "osm"]
+general = ["ourrs", "wikipedia", "web_engines"]
+
+[search.extend_for]
+general = ["ourrs"]
 
 [providers.ourrs]
 # European Open Web Index (1.4B+ web pages, 1.2B+ entities, 100 req/min free via ourrs.eu).

@@ -91,6 +91,13 @@ pub struct SearchConfig {
     /// providers running for a search count, so a search without web engines exits early on
     /// the others.
     pub early_exit: std::collections::HashMap<String, Vec<String>>,
+    /// Per category: when the budget runs out while one of these providers is still running,
+    /// wait for it up to `extend_ms_by_category` more, and finish as soon as it answers.
+    /// Default `general = ["ourrs"]`: the source of most useful general results, and the
+    /// slowest (p50 0.8-1.3 s, p90 1.5-1.7 s, bench 2026-12-11).
+    pub extend_for: std::collections::HashMap<String, Vec<String>>,
+    /// Per category: the longest extension in ms (default `general = 500`). 0 or absent: none.
+    pub extend_ms_by_category: std::collections::HashMap<String, u64>,
     /// Per category: the RRF constant k (default 60). A smaller k makes a provider's own rank
     /// count more, so its deep results weigh less than another provider's first ones.
     pub rrf_k_by_category: std::collections::HashMap<String, f64>,
@@ -115,6 +122,11 @@ impl Default for SearchConfig {
             grace_ms: 250,
             rescue_ms: 800,
             budget_categories: vec!["places".to_string(), "general".to_string()],
+            extend_for: std::collections::HashMap::from([(
+                "general".to_string(),
+                vec!["ourrs".to_string()],
+            )]),
+            extend_ms_by_category: std::collections::HashMap::from([("general".to_string(), 500)]),
             early_exit: std::collections::HashMap::from([
                 (
                     "places".to_string(),
@@ -160,6 +172,24 @@ impl SearchConfig {
             return None;
         }
         Some((max_ms, self.grace_ms, early))
+    }
+
+    /// The budget extension of a category: `(extra ms, providers worth waiting for)`, or `None`.
+    pub fn extension_for(&self, category: SearchCategory) -> Option<(u64, Vec<String>)> {
+        let name = category_name(category);
+        let ms = self
+            .extend_ms_by_category
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| *v)
+            .filter(|v| *v > 0)?;
+        let providers: Vec<String> = self
+            .extend_for
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.iter().map(|p| p.to_ascii_lowercase()).collect())
+            .filter(|v: &Vec<String>| !v.is_empty())?;
+        Some((ms, providers))
     }
 }
 

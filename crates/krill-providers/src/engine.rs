@@ -422,6 +422,11 @@ impl SearchEngine {
                 deadline: start + Duration::from_millis(max_ms),
                 grace: Duration::from_millis(grace_ms),
                 early_exit: early,
+                extension: self
+                    .cfg
+                    .search
+                    .extension_for(req.category)
+                    .map(|(ms, providers)| (start + Duration::from_millis(max_ms + ms), providers)),
             });
         let (mut rx, spawned) = self.spawn_federated(
             &queries,
@@ -1026,6 +1031,8 @@ struct SearchBudget {
     grace: Duration,
     /// Providers whose answers are enough to finish early.
     early_exit: Vec<String>,
+    /// Past the deadline, wait for these providers (if still running) until this instant.
+    extension: Option<(Instant, Vec<String>)>,
 }
 
 /// Receives provider batches until every provider answered or, with a budget, until the
@@ -1055,11 +1062,30 @@ async fn collect_batches(
     let mut batches = Vec::new();
     let mut wake_at = budget.map(|b| b.deadline);
     let mut early_done = early.is_empty();
+    // Set once the deadline passed with an extension provider still running.
+    let mut extended: Option<Vec<&str>> = None;
     loop {
         let next = match wake_at {
             Some(at) => match tokio::time::timeout_at(at.into(), rx.recv()).await {
                 Ok(next) => next,
-                Err(_) => break,
+                Err(_) => {
+                    let Some((hard, wanted)) = budget.and_then(|b| b.extension.as_ref()) else {
+                        break;
+                    };
+                    let running: Vec<&str> = wanted
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|p| pending.get(p).copied().unwrap_or(0) > 0)
+                        .collect();
+                    // Only the main deadline extends (not the early-exit grace), and only once.
+                    let at_deadline = budget.is_some_and(|b| at >= b.deadline);
+                    if extended.is_some() || running.is_empty() || !at_deadline || Instant::now() >= *hard {
+                        break;
+                    }
+                    extended = Some(running);
+                    wake_at = Some(*hard);
+                    continue;
+                }
             },
             None => rx.recv().await,
         };
@@ -1076,6 +1102,11 @@ async fn collect_batches(
             early_done = true;
         }
         batches.push(batch);
+        if let Some(waited) = &extended
+            && waited.iter().all(|p| pending.get(p).copied().unwrap_or(0) == 0)
+        {
+            break;
+        }
         if !early_done
             && let Some(b) = budget
             && early.iter().all(|p| pending.get(p).copied().unwrap_or(0) == 0)
@@ -3878,11 +3909,59 @@ mod tests {
             deadline: Instant::now() + Duration::from_millis(150),
             grace: Duration::from_millis(10),
             early_exit: vec!["web_engines".into(), "not_running".into()],
+            extension: None,
         };
         let (batches, late) = collect_batches(&mut rx, &spawned, Some(&budget)).await;
         assert_eq!(batches.len(), 3);
         assert_eq!(late, ["web_engines"]);
         drop(tx);
+    }
+
+    fn general_req(query: &str, providers: &[&str]) -> SearchRequest {
+        let mut req = places_req(query, providers);
+        req.category = krill_core::SearchCategory::General;
+        req
+    }
+
+    fn extension_cfg(max_ms: u64, extend_ms: u64) -> KrillConfig {
+        let mut cfg = KrillConfig::default();
+        cfg.search.max_latency_ms_by_category = HashMap::from([("general".to_string(), max_ms)]);
+        cfg.search.extend_ms_by_category = HashMap::from([("general".to_string(), extend_ms)]);
+        cfg.search.early_exit = HashMap::from([("general".to_string(), vec!["ourrs".to_string()])]);
+        cfg
+    }
+
+    #[tokio::test]
+    async fn the_deadline_extends_for_a_slow_ourrs_and_ends_when_it_answers() {
+        let engine = fake_engine(
+            extension_cfg(200, 600),
+            vec![
+                FakeProvider::new("ourrs", 350),
+                FakeProvider::new("wikipedia", 10),
+                FakeProvider::new("bluesky", 3_000),
+            ],
+        );
+        let t0 = Instant::now();
+        let resp = engine
+            .search(&general_req("heat pump", &["ourrs", "wikipedia", "bluesky"]))
+            .await;
+        let took = t0.elapsed();
+        assert_eq!(status_of(&resp, "ourrs"), ["ok"]);
+        assert_eq!(status_of(&resp, "bluesky"), ["late"]);
+        assert!(took < Duration::from_millis(700), "ended when ourrs answered, took {took:?}");
+    }
+
+    #[tokio::test]
+    async fn the_extension_is_capped() {
+        let engine = fake_engine(
+            extension_cfg(150, 150),
+            vec![FakeProvider::new("ourrs", 3_000), FakeProvider::new("wikipedia", 10)],
+        );
+        let t0 = Instant::now();
+        let resp = engine.search(&general_req("heat pump", &["ourrs", "wikipedia"])).await;
+        let took = t0.elapsed();
+        assert_eq!(status_of(&resp, "ourrs"), ["late"]);
+        assert!(took >= Duration::from_millis(290) && took < Duration::from_millis(900), "took {took:?}");
     }
 
     #[tokio::test]
