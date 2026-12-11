@@ -107,7 +107,7 @@ enabled = true
 mode = "rotate"                 # "rotate" (default): one pooled provider; or "all"
 fanout = 1                      # rotate: engines asked per search where `fanouts` has no entry
 max_attempts = 3                # rotate: real engine requests per search, incl. fallbacks (>= fanout)
-cooldown_secs = 600             # cooldown after a block (429/403/202/captcha)
+cooldown_secs = 600             # cooldown after a block (429/403/202/captcha/3 poisoned pages)
 pacing_wait_ms = 0              # rotate: ms to wait for a free engine when the pool is paced (0 = skip)
 rotate = false                  # false: first engine of the pool, the rest as fallbacks; true: round-robin
 rotate_over = 0                 # rotate: spread over only the first N engines of each pool (0 = all)
@@ -258,6 +258,11 @@ named engines directly.
 
 Blocks are reported with their reason (`rate_limited HTTP 429`, `blocked HTTP 403`, `blocked:
 captcha/challenge page`) instead of silently returning empty results.
+
+A flagged client can also get HTTP 200 with results unrelated to the query (Bing has answered
+"best hiking trails in the Dolomites" with besthotels.es). Krill drops such a page as `poisoned`
+when none of its top 5 hits shares a distinctive query word, and the search falls over to the next
+engine; three poisoned pages in a row put the engine in cooldown like a block.
 
 ## Search latency budget (places)
 

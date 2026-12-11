@@ -6,6 +6,7 @@
 pub mod bing;
 pub mod duckduckgo;
 pub mod mwmbl;
+mod poison;
 pub mod rightdao;
 pub mod rotate;
 pub mod seznam;
@@ -23,6 +24,7 @@ use reqwest::{Client, RequestBuilder};
 use std::collections::HashSet;
 use std::future::Future;
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use url::Url;
@@ -195,8 +197,15 @@ const CAPTCHA_MARKERS: &[&str] = &[
 ];
 
 /// Successful page -> hits, or an error message. Messages starting with `rate_limited` or
-/// `blocked` mark the engine as blocked (cooldown); anything else is a plain failure.
-pub(crate) fn interpret(engine: Engine, status: u16, body: &str) -> std::result::Result<Vec<RawHit>, String> {
+/// `blocked` mark the engine as blocked (cooldown); anything else is a plain failure. A 200 page
+/// whose results ignore the query (see `poison`) fails with `poisoned`, which the provider turns
+/// into a cooldown only after `POISON_STRIKES` in a row (poisoning is often intermittent).
+pub(crate) fn interpret(
+    engine: Engine,
+    status: u16,
+    body: &str,
+    query: &str,
+) -> std::result::Result<Vec<RawHit>, String> {
     match status {
         429 => return Err("rate_limited HTTP 429".to_string()),
         403 | 202 => return Err(format!("blocked HTTP {status}")),
@@ -210,8 +219,16 @@ pub(crate) fn interpret(engine: Engine, status: u16, body: &str) -> std::result:
             return Err(format!("blocked: captcha/challenge page (marker '{marker}')"));
         }
     }
+    if poison::looks_poisoned(query, &hits) {
+        return Err(format!("{POISONED_PREFIX} results (top hits unrelated to the query)"));
+    }
     Ok(hits)
 }
+
+/// Prefix of a page whose results ignore the query.
+pub(crate) const POISONED_PREFIX: &str = "poisoned";
+/// Consecutive poisoned pages that put the engine in cooldown.
+const POISON_STRIKES: u32 = 3;
 
 /// Shared transport: one GET/POST, body read as text (reqwest decodes gzip/brotli).
 pub(crate) async fn fetch(
@@ -244,6 +261,7 @@ pub struct WebEngineProvider {
     limiter: Limiter,
     cooldown: Duration,
     blocked_until: Mutex<Option<Instant>>,
+    poison_streak: AtomicU32,
 }
 
 impl WebEngineProvider {
@@ -258,6 +276,7 @@ impl WebEngineProvider {
             limiter: RateLimiter::direct(quota),
             cooldown,
             blocked_until: Mutex::new(None),
+            poison_streak: AtomicU32::new(0),
         }
     }
 
@@ -265,6 +284,17 @@ impl WebEngineProvider {
         let guard = self.blocked_until.lock().unwrap_or_else(|e| e.into_inner());
         let until = (*guard)?;
         until.checked_duration_since(Instant::now())
+    }
+
+    /// Counts a poisoned page; true (and resets) when the streak reaches `POISON_STRIKES`.
+    fn poison_strike(&self) -> bool {
+        let n = self.poison_streak.fetch_add(1, Ordering::Relaxed) + 1;
+        if n >= POISON_STRIKES {
+            self.poison_streak.store(0, Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
     }
 
     fn enter_cooldown(&self) {
@@ -290,14 +320,18 @@ impl WebEngineProvider {
     /// rate limits put the engine in cooldown.
     async fn request(&self, q: &ProviderQuery) -> std::result::Result<Vec<RawHit>, String> {
         let (status, body) = fetch(&self.client, self.engine, &q.query, &q.lang).await?;
-        match interpret(self.engine, status, &body) {
+        match interpret(self.engine, status, &body, &q.query) {
             Ok(mut hits) => {
+                self.poison_streak.store(0, Ordering::Relaxed);
                 hits.truncate(q.limit.max(1));
                 Ok(hits)
             }
             Err(msg) => {
                 if msg.starts_with("rate_limited") || msg.starts_with("blocked") {
                     self.enter_cooldown();
+                } else if msg.starts_with(POISONED_PREFIX) && self.poison_strike() {
+                    self.enter_cooldown();
+                    return Err(format!("blocked: {msg}, {POISON_STRIKES} in a row"));
                 }
                 Err(msg)
             }
@@ -403,7 +437,7 @@ pub async fn probe_engine(engine: &str, query: &str, lang: &str) -> std::result:
         .map_err(|e| e.to_string())?;
     let started = Instant::now();
     let (status, error, hits) = match fetch(&client, engine_kind, query, lang).await {
-        Ok((status, body)) => match interpret(engine_kind, status, &body) {
+        Ok((status, body)) => match interpret(engine_kind, status, &body, query) {
             Ok(hits) => (Some(status), None, hits),
             Err(msg) => (Some(status), Some(msg), Vec::new()),
         },
@@ -426,24 +460,24 @@ mod tests {
 
     #[test]
     fn rate_limit_and_soft_blocks_are_flagged() {
-        let e = interpret(Engine::DuckDuckGo, 429, "").unwrap_err();
+        let e = interpret(Engine::DuckDuckGo, 429, "", "").unwrap_err();
         assert!(e.starts_with("rate_limited"), "{e}");
-        assert!(interpret(Engine::DuckDuckGo, 202, "").unwrap_err().starts_with("blocked"));
-        assert!(interpret(Engine::Bing, 403, "").unwrap_err().starts_with("blocked"));
-        assert_eq!(interpret(Engine::Seznam, 500, "").unwrap_err(), "HTTP 500");
+        assert!(interpret(Engine::DuckDuckGo, 202, "", "").unwrap_err().starts_with("blocked"));
+        assert!(interpret(Engine::Bing, 403, "", "").unwrap_err().starts_with("blocked"));
+        assert_eq!(interpret(Engine::Seznam, 500, "", "").unwrap_err(), "HTTP 500");
     }
 
     #[test]
     fn captcha_page_with_no_results_is_blocked() {
         let page = r#"<html><body><form id="challenge-form"><div class="g-recaptcha"></div></form></body></html>"#;
-        let e = interpret(Engine::Bing, 200, page).unwrap_err();
+        let e = interpret(Engine::Bing, 200, page, "").unwrap_err();
         assert!(e.starts_with("blocked: captcha"), "{e}");
     }
 
     #[test]
     fn empty_results_page_is_not_an_error() {
         let page = "<html><body><p>No results.</p></body></html>";
-        assert!(interpret(Engine::RightDao, 200, page).unwrap().is_empty());
+        assert!(interpret(Engine::RightDao, 200, page, "").unwrap().is_empty());
     }
 
     #[test]
@@ -451,7 +485,27 @@ mod tests {
         // Captcha markers only count when no results were parsed.
         let mut page = DDG_OK.to_string();
         page.push_str("<p>g-recaptcha is a Google product</p>");
-        assert!(!interpret(Engine::DuckDuckGo, 200, &page).unwrap().is_empty());
+        assert!(!interpret(Engine::DuckDuckGo, 200, &page, "").unwrap().is_empty());
+    }
+
+    #[test]
+    fn real_fixtures_are_not_poisoned_and_a_mismatched_query_is() {
+        let bing = include_str!("../../../tests/fixtures/web_engines/bing_rust_async_trait.html");
+        assert!(interpret(Engine::Bing, 200, bing, "rust async trait").is_ok());
+        assert!(interpret(Engine::DuckDuckGo, 200, DDG_OK, "Alhambra Granada").is_ok());
+        let seznam = include_str!("../../../tests/fixtures/web_engines/seznam_alhambra.html");
+        assert!(interpret(Engine::Seznam, 200, seznam, "Alhambra").is_ok());
+        let e = interpret(Engine::Bing, 200, bing, "receta paella valenciana").unwrap_err();
+        assert!(e.starts_with(POISONED_PREFIX), "{e}");
+    }
+
+    #[test]
+    fn third_poisoned_page_in_a_row_enters_cooldown() {
+        let p = WebEngineProvider::new(Engine::Bing, Client::new(), 1_000, Duration::from_secs(600));
+        assert!(!p.poison_strike());
+        assert!(!p.poison_strike());
+        assert!(p.poison_strike());
+        assert!(!p.poison_strike(), "streak resets after a cooldown");
     }
 
     #[test]
