@@ -98,11 +98,11 @@ pub fn route_providers(
                 "ourrs",
                 "wikidata",
                 "wikipedia",
-                "lemmy",
                 "bluesky",
-                "mastodon",
                 // No archive_org, openlibrary, wikinews or rss: together 7 of 200 top-10 places on
                 // 20 general queries, for ~30 extra requests per search (bench 2026-12-11).
+                // No mastodon or lemmy: 0 of their 250 candidates graded useful on 80 general
+                // queries, and dropping them left DCG@10 unchanged (replay 2026-12-11).
                 // `news`, `academic` and `travel` keep them.
                 "marginalia",
                 "web_engines",

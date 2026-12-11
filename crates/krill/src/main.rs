@@ -503,6 +503,8 @@ async fn main() -> Result<()> {
                             "title": h.title,
                             "snippet": h.snippet.chars().take(300).collect::<String>(),
                             "sources": h.sources,
+                            "score": h.score,
+                            "entity_match": h.entity_match,
                         })
                     })
                     .collect();

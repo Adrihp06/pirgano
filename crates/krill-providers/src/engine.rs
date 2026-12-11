@@ -1573,9 +1573,22 @@ pub fn fuse_rrf_with_town(
     let mut out: Vec<SearchHit> = map.into_values().collect();
     let is_places = matches!(category, krill_core::SearchCategory::Places);
 
+    // General searches rank with their own fitted score (see `general_rank`); entity_match is
+    // still computed for the filters that read it.
+    let general = matches!(
+        category,
+        krill_core::SearchCategory::General | krill_core::SearchCategory::Auto
+    )
+    .then(|| crate::general_rank::GeneralTerms::new(queries.first().map(String::as_str).unwrap_or(""), fold_basic))
+    .filter(|t| !t.is_empty());
     for hit in &mut out {
         let (em, penalty) = compute_entity_match(hit, &profile, near, is_places);
         hit.entity_match = em;
+        if let Some(terms) = &general {
+            let body = fold_basic(&format!("{} {}", hit.snippet, hit.url));
+            hit.score = terms.score(&fold_basic(&hit.title), &body, hit.score, k);
+            continue;
+        }
         // Modulate RRF score strongly by entity_match so verified distinctive matches outrank
         // generic city pages, neighboring hotels, and 1-word homonyms.
         hit.score *= (0.25 + 1.15 * (em as f64)) * penalty;
