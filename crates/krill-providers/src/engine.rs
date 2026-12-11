@@ -1846,7 +1846,7 @@ fn cap_web_host_flooding(results: &mut Vec<SearchHit>, max_per_host: usize) {
     });
 }
 
-fn fold_basic(s: &str) -> String {
+pub(crate) fn fold_basic(s: &str) -> String {
     s.chars()
         .map(|c| match c.to_lowercase().next().unwrap_or(c) {
             'á' | 'à' | 'ä' | 'â' | 'ã' => 'a',

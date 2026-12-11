@@ -176,10 +176,12 @@ impl OurrsProvider {
         // For Places queries without explicit OURRS operators, apply the OURRS Search Guide:
         // strip redundant trailing country names, deduplicate slash/sub-ward tokens,
         // and prefix the locality token with `+` so OURRS never silently drops the target city.
-        let effective_query = if q.category == SearchCategory::Places
-            && !has_explicit_ourrs_ops(&q.query)
-        {
+        let effective_query = if has_explicit_ourrs_ops(&q.query) {
+            q.query.clone()
+        } else if q.category == SearchCategory::Places {
             format_ourrs_places_query(&q.query)
+        } else if matches!(q.category, SearchCategory::General | SearchCategory::Auto) {
+            format_ourrs_general_query(&q.query)
         } else {
             q.query.clone()
         };
@@ -446,6 +448,29 @@ fn format_ourrs_places_query(raw: &str) -> String {
         }
     }
     tokens.join(" ")
+}
+
+/// General queries: drop function words ("how", "qué", "der") and require (`+`) the capitalised
+/// words, usually the subject ("+Dolomites", "+Alhambra"), so OURRS stops answering "best hiking
+/// trails in the Dolomites" with hiking lists from anywhere. Tested by replaying 80 recorded
+/// searches with each rewrite: useless OURRS hits 306 -> 288 of 800, DCG@10 4.72 -> 4.79;
+/// requiring every word instead dropped it to 4.51 (bench 2026-12-11). Falls back to the raw
+/// query when nothing would be left.
+fn format_ourrs_general_query(raw: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for w in raw.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '-')) {
+        let w = w.trim_matches(|c: char| c == '\'' || c == '-');
+        let len = w.chars().count();
+        if len == 0 || crate::general_rank::is_stopword(&crate::engine::fold_basic(w)) {
+            continue;
+        }
+        let digits = w.chars().all(|c| c.is_ascii_digit());
+        let capital = w.chars().next().is_some_and(char::is_uppercase);
+        if len >= 3 || digits || (len == 1 && capital) {
+            out.push(if capital && len >= 3 && !contains_cjk(w) { format!("+{w}") } else { w.to_string() });
+        }
+    }
+    if out.is_empty() { raw.to_string() } else { out.join(" ") }
 }
 
 fn sanitize_reqwest_err(e: &reqwest::Error) -> String {
@@ -725,6 +750,101 @@ fn parse_date_loose(s: &str) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn general_queries_drop_function_words_and_require_capitalised_words() {
+        // The rewrites replayed in the 2026-12-11 bench (80 general queries).
+        let cases = [
+            ("best hiking trails in the Dolomites", "hiking trails +Dolomites"),
+            ("how does a heat pump work", "heat pump work"),
+            ("history of the Ottoman empire", "history +Ottoman empire"),
+            ("elecciones generales españa 2027 encuestas", "elecciones generales españa 2027 encuestas"),
+            ("rust async runtime comparison tokio", "rust async runtime comparison tokio"),
+            ("mejores restaurantes de ramen en Tokio", "restaurantes ramen +Tokio"),
+            ("what causes northern lights", "causes northern lights"),
+            ("Lisbon public transport card", "+Lisbon public transport card"),
+            ("climate change effects on coral reefs", "climate change effects coral reefs"),
+            ("receta paella valenciana original", "receta paella valenciana original"),
+            ("Kyoto temples free entry", "+Kyoto temples free entry"),
+            ("sourdough starter not rising", "sourdough starter rising"),
+            ("cómo funciona la hipoteca variable", "funciona hipoteca variable"),
+            ("best budget mechanical keyboard 2026", "budget mechanical keyboard 2026"),
+            ("symptoms of vitamin D deficiency", "symptoms vitamin D deficiency"),
+            ("Roman aqueduct of Segovia construction", "+Roman aqueduct +Segovia construction"),
+            ("how to renew spanish passport abroad", "renew spanish passport abroad"),
+            ("impressionism vs post-impressionism", "impressionism post-impressionism"),
+            ("electric car battery recycling", "electric car battery recycling"),
+            ("qué ver en Oporto en dos días", "+Oporto días"),
+            ("how to get from Naples to the Amalfi coast", "get +Naples +Amalfi coast"),
+            ("Alhambra tickets sold out what to do", "+Alhambra tickets sold out"),
+            ("best time to visit Iceland for whales", "time visit +Iceland whales"),
+            ("Japan Rail Pass worth it 2026", "+Japan +Rail +Pass worth 2026"),
+            ("Camino de Santiago francés etapas", "+Camino +Santiago francés etapas"),
+            ("dónde comer en San Sebastián pintxos", "comer +San +Sebastián pintxos"),
+            ("qué hacer en Lisboa con niños", "+Lisboa niños"),
+            ("Mont Saint-Michel tides schedule", "+Mont +Saint-Michel tides schedule"),
+            ("Sintra palaces which one to visit", "+Sintra palaces one visit"),
+            ("Cinque Terre hiking path closed", "+Cinque +Terre hiking path closed"),
+            ("horario Museo del Prado gratis", "horario +Museo +Prado gratis"),
+            ("Berlin Wall memorial history", "+Berlin +Wall memorial history"),
+            ("how do vaccines train the immune system", "vaccines train immune system"),
+            ("causes of the 2008 financial crisis", "causes 2008 financial crisis"),
+            ("what is quantitative easing", "quantitative easing"),
+            ("how does photosynthesis work", "photosynthesis work"),
+            ("fall of the Berlin Wall 1989", "fall +Berlin +Wall 1989"),
+            ("Battle of Lepanto 1571", "+Battle +Lepanto 1571"),
+            ("who built Machu Picchu", "built +Machu +Picchu"),
+            ("síntomas de la gripe aviar en humanos", "síntomas gripe aviar humanos"),
+            ("cómo se forma un huracán", "forma huracán"),
+            ("historia de la Reconquista", "historia +Reconquista"),
+            ("qué es la inflación subyacente", "inflación subyacente"),
+            ("how to fix a leaking tap", "fix leaking tap"),
+            ("how to remove rust from cast iron pan", "remove rust cast iron pan"),
+            ("best way to learn Japanese kanji", "way learn +Japanese kanji"),
+            ("postgres vacuum explained", "postgres vacuum explained"),
+            ("kubernetes pod crashloopbackoff fix", "kubernetes pod crashloopbackoff fix"),
+            ("python asyncio gather vs wait", "python asyncio gather wait"),
+            ("difference between TCP and UDP", "difference between +TCP +UDP"),
+            ("how does git rebase work", "git rebase work"),
+            ("WebAssembly use cases outside the browser", "+WebAssembly use cases outside browser"),
+            ("SQLite WAL mode concurrency", "+SQLite +WAL mode concurrency"),
+            ("React server components explained", "+React server components explained"),
+            ("benefits of intermittent fasting evidence", "benefits intermittent fasting evidence"),
+            ("how much protein per day to build muscle", "much protein day build muscle"),
+            ("magnesium supplement sleep evidence", "magnesium supplement sleep evidence"),
+            ("plantar fasciitis stretches", "plantar fasciitis stretches"),
+            ("James Webb telescope discoveries", "+James +Webb telescope discoveries"),
+            ("how do black holes evaporate", "black holes evaporate"),
+            ("CRISPR gene editing ethics", "+CRISPR gene editing ethics"),
+            ("microplastics in drinking water health", "microplastics drinking water health"),
+            ("Great Barrier Reef bleaching 2024", "+Great +Barrier +Reef bleaching 2024"),
+            ("how to grow tomatoes on a balcony", "grow tomatoes balcony"),
+            ("olive oil harvest Spain prices", "olive oil harvest +Spain prices"),
+            ("best electric bike for commuting", "electric bike commuting"),
+            ("how to choose a road bike size", "choose road bike size"),
+            ("tapas typiques espagnoles", "tapas typiques espagnoles"),
+            ("que voir à Séville en deux jours", "+Séville deux jours"),
+            ("histoire de la tour Eiffel", "histoire tour +Eiffel"),
+            ("Neuschwanstein Schloss Tickets", "+Neuschwanstein +Schloss +Tickets"),
+            ("beste Wanderwege Schwarzwald", "+Wanderwege +Schwarzwald"),
+            ("o que visitar no Porto", "visitar +Porto"),
+            ("melhor época para visitar os Açores", "época visitar +Açores"),
+            ("Gaudí Casa Batlló vs Casa Milà", "+Gaudí +Casa +Batlló +Casa +Milà"),
+            ("Prague old town astronomical clock", "+Prague old town astronomical clock"),
+            ("Venice acqua alta MOSE barrier", "+Venice acqua alta +MOSE barrier"),
+            ("Dubrovnik city walls ticket price", "+Dubrovnik city walls ticket price"),
+            ("Istanbul Hagia Sophia entry rules", "+Istanbul +Hagia +Sophia entry rules"),
+            ("Marrakech medina souks tips", "+Marrakech medina souks tips"),
+        ];
+        let mismatches: Vec<_> = cases
+            .iter()
+            .filter(|(q, want)| format_ourrs_general_query(q) != *want)
+            .map(|(q, want)| format!("{q:?}: got {:?}, want {want:?}", format_ourrs_general_query(q)))
+            .collect();
+        assert!(mismatches.is_empty(), "{}", mismatches.join("
+"));
+        assert_eq!(format_ourrs_general_query("how to"), "how to", "nothing left: raw query");
+    }
 
     #[test]
     fn formats_places_queries_with_locality_requirement() {

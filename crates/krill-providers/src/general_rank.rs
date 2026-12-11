@@ -29,7 +29,7 @@ const STOPWORDS: &[&str] = &[
     "que", "como", "cual", "cuales", "donde", "cuando", "quien", "los", "las", "del", "una", "uno",
     "unos", "unas", "por", "para", "con", "sin", "sus", "mas", "mejor", "mejores", "hacer", "ver",
     // pt
-    "das", "dos", "uma", "com", "nos", "nas", "nao",
+    "das", "dos", "uma", "com", "nos", "nas", "nao", "melhor", "melhores",
     // fr
     "les", "des", "une", "pour", "avec", "dans", "sur", "est", "qui", "quoi", "aux", "voir",
     // de
@@ -104,6 +104,11 @@ impl GeneralTerms {
             + W_PRECISION * precision
             + W_RRF * rrf * k
     }
+}
+
+/// True for a folded function word ("how", "que", "der"...).
+pub(crate) fn is_stopword(folded: &str) -> bool {
+    STOPWORDS.contains(&folded)
 }
 
 fn tokens(folded: &str) -> Vec<String> {
