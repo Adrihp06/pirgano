@@ -128,6 +128,29 @@ mod tests {
         assert!(unknown.is_empty(), "keys in config.example.toml that Krill does not read: {unknown:?}");
     }
 
+    /// The example says every value shown is the default: keep that true.
+    #[test]
+    fn example_values_are_the_defaults() {
+        let example: toml::Value = toml::from_str(EXAMPLE).unwrap();
+        let defaults: toml::Value = toml::from_str(&defaults()).unwrap();
+        let mut diff = Vec::new();
+        same(&example, &defaults, String::new(), &mut diff);
+        assert!(diff.is_empty(), "config.example.toml values that are not the defaults: {diff:?}");
+    }
+
+    fn same(ex: &toml::Value, d: &toml::Value, path: String, out: &mut Vec<String>) {
+        let (toml::Value::Table(ex), toml::Value::Table(d)) = (ex, d) else { return };
+        for (k, v) in ex {
+            let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+            match (v, d.get(k)) {
+                (toml::Value::Table(_), Some(dv)) => same(v, dv, p, out),
+                (toml::Value::Table(_), None) => {}
+                (_, Some(dv)) if dv == v => {}
+                _ => out.push(p),
+            }
+        }
+    }
+
     fn check(ex: &toml::Value, real: &toml::Value, path: String, out: &mut Vec<String>) {
         let (toml::Value::Table(ex), toml::Value::Table(real)) = (ex, real) else {
             return;

@@ -1,5 +1,30 @@
-# krill configuration file (all values shown are defaults)
-# Save as ~/.config/krill/config.toml or pass via --config / KRILL_CONFIG
+# Krill configuration reference. Every value shown is the default, so you only need the lines
+# you change. Krill runs fine with no config file at all.
+#
+#   krill config            what this install has: providers on/off, missing keys, how to enable
+#   krill config show       the settings in effect          krill config defaults   every setting
+#   krill config example    this file                       krill config path       where files go
+#   krill setup             store the free keys (OURRS, Bluesky)
+#
+# Where it goes: ~/.config/krill/config.toml on Linux (`krill config path` shows the OS path), or
+# --config FILE / KRILL_CONFIG=FILE. Precedence: environment variables > config file > defaults.
+#
+# Keys never go in this file. They live one per file in the keys dir (~/.config/krill/secrets/,
+# mode 0600; `krill setup` writes them) or in environment variables:
+#   ourrs.key          OURRS_API_KEY           main web index, free at https://ourrs.eu
+#   bluesky.key        BLUESKY_HANDLE + BLUESKY_APP_PASSWORD   (file: handle:app-password)
+#   stackexchange.key  STACKEXCHANGE_API_KEY   optional, raises the Stack Exchange quota
+#   marginalia.key     MARGINALIA_API_KEY      turns Marginalia on
+#   hotpepper.key      HOTPEPPER_API_KEY       turns HotPepper (restaurants in Japan) on
+#   gemini.key         GEMINI_API_KEY          only with KRILL_ENABLE_GEMINI_ORACLE=1
+#
+# Other environment switches: KRILL_ENABLE_WEB_ENGINES=1, KRILL_REVERSE_GEOCODE=0,
+# KRILL_CACHE_DIR, KRILL_PLAYWRIGHT_URL, KRILL_RECORD_DIR (record searches for `krill replay`).
+#
+# Off by default on purpose: the web engines add-on (DuckDuckGo, Bing... block or poison automated
+# clients) and Gemini (a Google service). Not configurable: the ranking formula of general
+# searches and the places scoring (they are measured and tested, see README), and the MCP tool set
+# (`krill mcp` light by default, `krill mcp --full` for every tool).
 
 [general]
 user_agent = "krill/0.1 (+https://github.com/krill-search/krill)"
@@ -18,10 +43,10 @@ cache_ttl_secs = 3600
 allow_private_ips = false
 
 [search]
-provider_timeout_ms = 2000
+provider_timeout_ms = 2800
 cache_ttl_secs = 600
-circuit_breaker_failures = 3
-circuit_breaker_cooldown_secs = 60
+circuit_breaker_failures = 5
+circuit_breaker_cooldown_secs = 30
 # Latency budget for the categories in `budget_categories` (default: places, general). The search returns
 # by `max_latency_ms`; providers still running are dropped and listed in provider_stats with
 # status "late" (not a provider failure). Once every `early_exit` provider of the category has
@@ -43,6 +68,13 @@ general = ["ourrs", "wikipedia", "web_engines"]
 
 [search.extend_for]
 general = ["ourrs"]
+
+# Fusion (RRF) knobs per category; empty by default (k = 60, every provider weight 1.0). Measure
+# changes with `krill replay` before keeping them, see README.
+[search.rrf_k_by_category]
+# general = 60.0
+[search.provider_weights]
+# general = { wikipedia = 1.0 }
 
 [providers.ourrs]
 # European Open Web Index (1.4B+ web pages, 1.2B+ entities, 100 req/min free via ourrs.eu).
@@ -156,20 +188,46 @@ enabled = true
 
 [providers.rss]
 enabled = true
-# Curated open RSS/Atom feeds (add your own news, science, tech, culture feeds)
-feeds = [
-  "https://feeds.bbci.co.uk/news/world/rss.xml",
-  "https://feeds.bbci.co.uk/mundo/rss.xml",
-  "https://www.sciencedaily.com/rss/all.xml",
-  "https://lobste.rs/rss",
-]
+# 26 curated press, science and security feeds by default (`krill config defaults` lists them).
+# Setting `feeds` REPLACES that list, so copy the defaults first if you only want to add some.
+# feeds = ["https://feeds.bbci.co.uk/news/world/rss.xml", "https://lobste.rs/rss"]
+
+[providers.bluesky]
+# Needs a free app password (keys above). Only the handle may go here; the password never does.
+enabled = true
+service_url = "https://bsky.social"
+# handle = "you.bsky.social"
+
+[providers.mastodon]
+enabled = true
+instances = ["https://mastodon.social"]
+
+[providers.lemmy]
+enabled = true
+base_url = "https://lemmy.world"
+
+[providers.discourse]
+enabled = true
+extra_hosts = []                # more public Discourse forums, e.g. ["discuss.python.org"]
+
+[providers.gemini_search]
+# Google Search through the Gemini API. Off by design so Krill does not depend on Google.
+enabled = false
+model = "gemini-3.5-flash-lite"
+daily_limit = 450
+
+# Every other provider has just an on/off switch, all on by default:
+# wikivoyage, wikinews, osm, heritage, japan_search, github, devto, lobsters, ietf, huggingface,
+# osv, packages, arxiv, crossref, openlibrary, archive_org, hotpepper (needs its key). Example:
+# [providers.github]
+# enabled = false
 
 [retrieval]
 # Default rerank mode: "fast" | "balanced" | "precision" | "auto"
 default_rerank = "fast"
-# Model for "balanced" mode (requires --features static-embed; lazy-downloaded to cache_dir)
+# Model for "balanced" mode (only in builds with --features static-embed; downloaded on first use)
 static_embed_model = "minishlab/potion-multilingual-128M"
-# Model for "precision" mode (requires --features neural; lazy-downloaded ONNX INT8)
+# Model for "precision" mode (only in builds with --features neural; downloaded on first use)
 neural_rerank_model = "Horizon-Labs/multilingual-reranker-small"
 chunk_target_tokens = 280
 chunk_overlap_tokens = 40
