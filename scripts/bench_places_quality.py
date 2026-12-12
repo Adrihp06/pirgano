@@ -58,6 +58,8 @@ def run(args, places):
                 else:
                     params = dict(query=query, category="places", max_results=8,
                                   lat=place["latitude"], lon=place["longitude"])
+                    if args.batch:
+                        params["batch"] = True
                     if args.typed:
                         params["place_type"] = place["category"]
                     raw = engine.mcp.call("web_search", params)
@@ -87,6 +89,7 @@ if __name__ == "__main__":
     parser.add_argument("--engines", choices=["krill", "free-search"], default="krill")
     parser.add_argument("--bin", default="target/release/krill")
     parser.add_argument("--web-engines", action="store_true")
+    parser.add_argument("--batch", action="store_true", help="use Krill’s built-in place scheduler")
     parser.add_argument("--typed", action="store_true")
     parser.add_argument("--free-search", default="uvx free-search-mcp@1.0.1")
     parser.add_argument("--timeout", type=float, default=18)

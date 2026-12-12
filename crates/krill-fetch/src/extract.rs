@@ -525,26 +525,7 @@ fn collect_jsonld(val: &serde_json::Value, out: &mut DataIsland) {
                     collect_jsonld_image_urls(img_v, &mut out.images);
                 }
             }
-            // Extract JSON-LD openingHours & openingHoursSpecification
-            if let Some(oh) = map.get("openingHours") {
-                match oh {
-                    serde_json::Value::String(s) if !s.trim().is_empty() => {
-                        out.opening_hours.push(s.trim().to_string());
-                    }
-                    serde_json::Value::Array(arr) => {
-                        for item in arr {
-                            if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
-                            {
-                                out.opening_hours.push(s.to_string());
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if let Some(spec) = map.get("openingHoursSpecification") {
-                collect_opening_hours_spec(spec, &mut out.opening_hours);
-            }
+            out.opening_hours.extend(schema_hours(val));
         }
         _ => {}
     }
@@ -655,6 +636,35 @@ fn collect_jsonld_image_urls(val: &serde_json::Value, out: &mut Vec<String>) {
         }
         _ => {}
     }
+}
+
+/// Hours supplied by a single JSON-LD object, excluding unrelated entries.
+pub fn schema_hours(map: &serde_json::Value) -> Vec<String> {
+    let mut hours = Vec::new();
+    // Extract JSON-LD openingHours & openingHoursSpecification
+    if let Some(oh) = map.get("openingHours") {
+        match oh {
+            serde_json::Value::String(s) if !s.trim().is_empty() => {
+                hours.push(s.trim().to_string());
+            }
+            serde_json::Value::Array(arr) => {
+                for item in arr {
+                    if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        hours.push(s.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(spec) = map.get("openingHoursSpecification") {
+        collect_opening_hours_spec(spec, &mut hours);
+    }
+    hours
+        .into_iter()
+        .filter(|v| v.len() <= 256)
+        .take(12)
+        .collect()
 }
 
 fn collect_opening_hours_spec(val: &serde_json::Value, out: &mut Vec<String>) {

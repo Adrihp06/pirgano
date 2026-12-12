@@ -343,6 +343,50 @@ combined search passes. Web engines stay off unless enabled separately.
 Beyond the second result from a domain the default ranking reduces its score.
 An explicit `max_per_domain` still limits the number of results.
 
+### Place batches and local evidence
+
+For bulk discovery, keep one Krill process alive and feed it JSON Lines. The command
+reads one place per line, reuses the provider pool and flushes each response immediately.
+This example enables keyless web engines for just this process.
+
+```bash
+KRILL_KEYLESS=1 KRILL_ENABLE_WEB_ENGINES=1 krill places-batch <<'JSONL'
+{"id":"a","query":"Villa Borghese","locality":"Roma","place_type":"park"}
+{"id":"b","query":"Pane e Acqua Verona","locality":"Verona","place_type":"restaurant","fetch_top":1}
+JSONL
+```
+
+The command accepts search request fields including `queries`, `near` and `max_results`.
+A single `query` and a `lat`, `lon` pair (5 km radius) are also accepted.
+The output includes the input line number and optional `id`. Invalid rows produce an
+`error` on their own line. Blank lines are ignored. Check each row for errors.
+
+For repeated MCP or HTTP searches, set `"category":"places","batch":true` on each
+request. The queue is local to one running engine and is off by default. It spaces
+starts using the first non-cooling engine's configured interval, the town lookup
+allowance when applicable and 25 ms of margin. With DuckDuckGo this is about
+3.0–3.3 seconds between starts. The first request goes through immediately.
+A nonzero `time_budget_ms`, explicit provider list, disabled or excluded web pool,
+round-robin rotation or all-engine mode skips this queue. Existing engine rate limits
+still apply. Concurrent callers should allow for queue time in client timeouts.
+Interactive searches can use the same process without waiting in the batch queue.
+
+When a town is known, a result without distance or locality evidence scores at most
+0.54 for entity match. It remains visible but is ineligible for automatic reading.
+Krill discards records with coordinates outside the requested radius. Longer result
+lists can keep a contact record with entity match at least 0.85 and distance up to
+300 m in the final slot, preserving the first three results and explicit filters.
+
+With `fetch_top` and a geographic anchor or explicit locality, Krill checks the
+fetched page for a single matching JSON-LD venue. Its name must occur in the query.
+Where both coordinates are available, the distance must be within 300 m and the
+requested radius. Otherwise the address must match the supplied locality.
+The page's `structured_data` (light MCP `pages[].place_data`) can include the publisher's
+URL, phone, street address and hours. Treat them as claims from that page. The URL
+can be a directory listing. Separate `opening_hours_hints` can include text about
+other establishments on the same page. Confirm the venue before using those hints.
+Without `fetch_top` the search does not open result pages.
+
 ### Places: the town at `near`
 
 A places search with `near` coordinates looks up the municipality at that point (Nominatim reverse

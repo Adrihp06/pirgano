@@ -6,6 +6,7 @@ mod install;
 mod lazy;
 mod mcp;
 mod mcp_lite;
+mod places_batch;
 mod setup;
 
 use anyhow::Result;
@@ -43,6 +44,8 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Read place requests as JSON Lines from stdin and write one response per line
+    PlacesBatch,
     /// Validate local configuration and test connectivity to selected search providers
     Doctor {
         /// Skip connectivity checks
@@ -458,6 +461,7 @@ async fn run(args: Args) -> Result<()> {
     let engine = build_engine(cfg.clone())?;
 
     match args.command {
+        Command::PlacesBatch => places_batch::run(&engine).await?,
         Command::Doctor { offline, json } => {
             doctor::run(&engine, &cfg, args.config.as_deref(), offline, json).await?
         }
@@ -503,6 +507,7 @@ async fn run(args: Args) -> Result<()> {
                 near,
                 locality,
                 place_type,
+                batch: false,
                 fetch_top,
                 follow_place_links,
                 follow_links: 0,
@@ -724,6 +729,7 @@ async fn run(args: Args) -> Result<()> {
                             "sources": h.sources,
                             "score": h.score,
                             "entity_match": h.entity_match,
+                            "place": h.place,
                         })
                     })
                     .collect();

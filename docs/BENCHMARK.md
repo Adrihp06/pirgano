@@ -129,3 +129,19 @@ snippet after removing punctuation, spacing, case differences and Latin accents.
 These are discovery proxies. Homonyms, translations, abbreviations and generic names
 require manual review. Neither a matching name nor a domain proves official status,
 geographic identity, opening hours or content quality.
+
+For a paced run, pass `--batch --interval 0` to the Krill benchmark. Keep the same
+sample, type hints, result count and web options for both runs. The client submits
+one request at a time. Queue time counts towards call latency and the client timeout.
+The server owns the spacing. The interactive baseline below uses a 1.55 s minimum
+between starts. Compare both coverage and elapsed time.
+
+```bash
+python3 scripts/bench_places_quality.py --sample sample150.jsonl --web-engines --typed --out interactive.jsonl
+python3 scripts/bench_places_quality.py --sample sample150.jsonl --web-engines --typed --batch --interval 0 --out batch.jsonl
+```
+
+Use recorded provider batches with `krill replay` to isolate ranking changes from
+network variation. Replay includes each hit's `place` field, when present. Count
+nearby contact records separately from raw occurrences. Verify examples for the same
+business and town before treating a phone number or website as useful.

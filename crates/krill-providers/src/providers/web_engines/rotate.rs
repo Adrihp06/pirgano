@@ -194,6 +194,8 @@ pub struct WebEnginesRotator<M = WebEngineProvider> {
     pools: Vec<Pool>,
     max_attempts: usize,
     pacing_wait: Duration,
+    intervals: Vec<Duration>,
+    last_batch: tokio::sync::Mutex<Option<Instant>>,
 }
 
 impl<M: Member> WebEnginesRotator<M> {
@@ -224,11 +226,20 @@ impl<M: Member> WebEnginesRotator<M> {
                 }
             })
             .collect();
+        let intervals = members
+            .iter()
+            .map(|m| {
+                cfg.engine(m.engine_name())
+                    .map_or(Duration::ZERO, |e| Duration::from_millis(e.min_interval_ms))
+            })
+            .collect();
         Self {
             members,
             pools,
             max_attempts: cfg.max_attempts,
             pacing_wait: Duration::from_millis(cfg.pacing_wait_ms),
+            intervals,
+            last_batch: Default::default(),
         }
     }
 
@@ -373,6 +384,39 @@ impl<M: Member> WebEnginesRotator<M> {
 impl<M: Member + 'static> SearchProvider for WebEnginesRotator<M> {
     fn name(&self) -> &'static str {
         "web_engines"
+    }
+
+    async fn pace_places_batch(&self, town_wait: Duration) {
+        let Some(pool) = self
+            .pools
+            .iter()
+            .find(|p| p.category == SearchCategory::Places)
+        else {
+            return;
+        };
+        if pool.rotate {
+            return;
+        }
+        // Hold only the FIFO admission lock. Interactive traffic and unrelated
+        // providers never wait here. The actual engine limiter stays authoritative.
+        let mut last = self.last_batch.lock().await;
+        let Some(&index) = pool
+            .members
+            .iter()
+            .find(|&&i| !self.members[i].is_cooling())
+        else {
+            return;
+        };
+        let interval = self.intervals[index];
+        if !interval.is_zero()
+            && let Some(previous) = *last
+        {
+            let gap = interval
+                .saturating_add(town_wait)
+                .saturating_add(Duration::from_millis(25));
+            tokio::time::sleep(gap.saturating_sub(previous.elapsed())).await;
+        }
+        *last = Some(Instant::now());
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
@@ -936,6 +980,46 @@ mod tests {
         ) -> impl Future<Output = std::result::Result<Vec<RawHit>, String>> + Send + 'a {
             async move { self.answer() }
         }
+    }
+
+    #[tokio::test]
+    async fn batch_waits_once_per_slot_even_for_concurrent_requests() {
+        let mut cfg = WebEnginesConfig::default();
+        cfg.duckduckgo.min_interval_ms = 20;
+        let r = WebEnginesRotator::new(travel_fakes([0, 0, 0]), &cfg);
+        let start = Instant::now();
+        tokio::join!(
+            r.pace_places_batch(Duration::ZERO),
+            r.pace_places_batch(Duration::ZERO),
+            r.pace_places_batch(Duration::ZERO)
+        );
+        assert!(start.elapsed() >= Duration::from_millis(85));
+        assert!(
+            r.members
+                .iter()
+                .all(|m| m.requests.load(Ordering::Relaxed) == 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn cooldown_uses_fallback_interval_and_rotation_skips_queue() {
+        let mut cfg = WebEnginesConfig::default();
+        cfg.duckduckgo.min_interval_ms = 10_000;
+        cfg.bing.min_interval_ms = 0;
+        let mut engines = travel_fakes([0, 0, 0]);
+        engines[0].cooling = true;
+        let r = WebEnginesRotator::new(engines, &cfg);
+        r.pace_places_batch(Duration::ZERO).await;
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            r.pace_places_batch(Duration::ZERO),
+        )
+        .await
+        .unwrap();
+        cfg.rotate = true;
+        let r = WebEnginesRotator::new(travel_fakes([0, 0, 0]), &cfg);
+        r.pace_places_batch(Duration::ZERO).await;
+        assert!(r.last_batch.lock().await.is_none());
     }
 
     fn fake_rotator(members: Vec<Fake>, pacing_wait_ms: u64) -> WebEnginesRotator<Fake> {

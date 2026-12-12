@@ -50,6 +50,9 @@ pub struct SearchArgs {
     /// Venue type for places, e.g. restaurant, cafe, park or church.
     #[serde(default)]
     pub place_type: Option<String>,
+    /// Pace repeated places lookups for coverage. May queue. Off by default.
+    #[serde(default)]
+    pub batch: bool,
     /// Also read the top 0..3 results in this call (default 0).
     #[serde(default)]
     pub fetch_top: Option<usize>,
@@ -93,10 +96,18 @@ pub struct PageOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub published_at: Option<String>,
     pub content: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub opening_hours_hints: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place_data: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct PlaceFacts {
+    /// Ranking confidence, not proof of identity.
+    pub entity_match: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distance_km: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub website: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -125,6 +136,8 @@ pub struct FetchOut {
     pub title: Option<String>,
     /// Clean Markdown of the page.
     pub content: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub opening_hours_hints: Vec<String>,
 }
 
 /// Plain JSON text: no output schema in the tool list, which keeps the context cost down.
@@ -149,6 +162,8 @@ fn to_hit(h: SearchHit) -> Hit {
         published_at: h.published_at.map(|d| d.to_rfc3339()),
         place: h.place.and_then(|p| {
             let f = PlaceFacts {
+                entity_match: h.entity_match,
+                distance_km: p.distance_km,
                 website: p.website,
                 opening_hours: p.opening_hours,
                 phone: p.phone,
@@ -171,6 +186,14 @@ fn budget_share(total: usize, index: usize, count: usize) -> usize {
     total / count + usize::from(index < total % count)
 }
 
+fn hours(hints: &[String]) -> Vec<String> {
+    hints
+        .iter()
+        .take(3)
+        .map(|s| s.chars().take(160).collect())
+        .collect()
+}
+
 fn fetch_pages(pages: &[FetchedPage], max_tokens: usize) -> (Vec<PageOut>, usize) {
     let readable: Vec<&FetchedPage> = pages
         .iter()
@@ -186,6 +209,8 @@ fn fetch_pages(pages: &[FetchedPage], max_tokens: usize) -> (Vec<PageOut>, usize
             title: p.title.clone(),
             published_at: p.published_at.map(|d| d.to_rfc3339()),
             content: truncate_to_tokens(&p.content, budget_share(max_tokens, i, count)),
+            opening_hours_hints: hours(&p.opening_hours_hints),
+            place_data: p.structured_data.first().cloned(),
         })
         .collect();
     (pages, failed)
@@ -302,7 +327,7 @@ impl KrillMcpLite {
         let mut req = serde_json::json!({
             "queries": [a.query],
             "category": category,
-            "place_type": a.place_type,
+            "place_type": a.place_type, "batch":a.batch,
             "locality": a.locality,
             "max_results": a.max_results.unwrap_or(8).clamp(1, 20),
             "fetch_top": fetch_top,
@@ -388,6 +413,7 @@ impl KrillMcpLite {
             url: page.final_url,
             title: page.title,
             content: page.content,
+            opening_hours_hints: hours(&page.opening_hours_hints),
         })?;
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }

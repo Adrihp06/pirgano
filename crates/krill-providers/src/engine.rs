@@ -476,6 +476,29 @@ impl SearchEngine {
         cache_key: String,
         start: Instant,
     ) -> SearchResponse {
+        // Coalescing and cache hits happen before admission. Only a caller that
+        // explicitly opts into batch throughput may wait outside the provider budget.
+        let start = if req.batch
+            && matches!(req.category, krill_core::SearchCategory::Places)
+            && time_budget(req).is_none()
+            && req.providers.is_empty()
+            && !req
+                .exclude_providers
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case("web_engines"))
+            && self.cfg.providers.web_engines.enabled
+            && let Some(web) = self.providers.iter().find(|p| p.name() == "web_engines")
+        {
+            let wait = if req.near.is_some() && self.geocoder.is_some() {
+                self.cfg.providers.reverse_geocode.engine_wait_ms
+            } else {
+                0
+            };
+            web.pace_places_batch(Duration::from_millis(wait)).await;
+            Instant::now()
+        } else {
+            start
+        };
         let town_lookup = self.start_town_lookup(req, &lang);
         let configured =
             self.cfg
@@ -1745,7 +1768,10 @@ fn build_cache_key(
     if let Some(town) = caller_town(req.locality.as_deref()) {
         hasher.update(format!("|locality:{}", town.name.to_lowercase()));
     }
-    format!("search:v2:{}", hex::encode(hasher.finalize()))
+    if req.batch {
+        hasher.update(b"|batch");
+    }
+    format!("search:v3:{}", hex::encode(hasher.finalize()))
 }
 
 /// Reciprocal Rank Fusion (RRF, k = 60) with canonical URL deduplication,
@@ -1791,10 +1817,18 @@ pub fn fuse_rrf_with_town(
     if matches!(category, krill_core::SearchCategory::Places) {
         profile.apply_town(town_names);
     }
+    let is_places = matches!(category, krill_core::SearchCategory::Places);
     let mut map: HashMap<String, SearchHit> = HashMap::new();
 
     for (provider, hits) in batches {
         for (rank, hit) in hits.into_iter().enumerate() {
+            // Reject a known geographic contradiction before canonical URL merging.
+            if is_places
+                && let (Some(anchor), Some(place)) = (near, &hit.place)
+                && !crate::place_rank::within_radius(place, anchor)
+            {
+                continue;
+            }
             let Some(canonical) = normalize_url(&hit.url) else {
                 continue;
             };
@@ -1848,7 +1882,6 @@ pub fn fuse_rrf_with_town(
     }
 
     let mut out: Vec<SearchHit> = map.into_values().collect();
-    let is_places = matches!(category, krill_core::SearchCategory::Places);
 
     // General searches rank with their own fitted score (see `general_rank`); entity_match is
     // still computed for the filters that read it. News, tech and travel use it too (+0.12,
@@ -1871,6 +1904,26 @@ pub fn fuse_rrf_with_town(
     .filter(|t| !t.is_empty());
     for hit in &mut out {
         let (em, penalty) = compute_entity_match(hit, &profile, near, is_places);
+        let contact = hit
+            .place
+            .as_ref()
+            .is_some_and(|p| p.phone.is_some() || p.website.is_some() || p.opening_hours.is_some());
+        // A shared first word and proximity alone can point at the shop next door.
+        // Leave partial matches visible but below the contact promotion threshold.
+        let em = if is_places
+            && contact
+            && !crate::place_rank::name_agrees(&hit.title, queries, &profile.distinctive_terms)
+        {
+            em.min(0.79)
+        } else {
+            em
+        };
+        let (em, penalty) = if is_places && crate::place_rank::missing_locality(hit, town_names) {
+            // A same-name branch in another town must not qualify for automatic reading.
+            (em.min(0.54), penalty * 0.68)
+        } else {
+            (em, penalty)
+        };
         hit.entity_match = em;
         if let Some(terms) = &general {
             let body = fold_basic(&format!("{} {}", hit.snippet, hit.url));
@@ -1934,6 +1987,9 @@ fn finish_ranking(
     apply_output_filters(results, max_per_domain, min_entity_match, require_dated);
     if matches!(category, krill_core::SearchCategory::Places) && max_per_domain.is_none() {
         diversify_places(results);
+    }
+    if matches!(category, krill_core::SearchCategory::Places) {
+        crate::place_rank::retain_contact(results, max_results);
     }
     results.truncate(max_results);
 }
@@ -3443,6 +3499,7 @@ mod tests {
             near: None,
             locality: None,
             place_type: None,
+            batch: false,
             fetch_top: 0,
             follow_place_links: false,
             follow_links: 0,
@@ -3747,6 +3804,7 @@ mod tests {
             near: None,
             locality: None,
             place_type: None,
+            batch: false,
             fetch_top: 0,
             follow_place_links: false,
             follow_links: 0,
@@ -4311,6 +4369,7 @@ mod tests {
             near: Some(paris),
             locality: None,
             place_type: None,
+            batch: false,
             max_per_domain: None,
             min_entity_match: None,
             require_dated: false,
@@ -4423,6 +4482,7 @@ mod tests {
         name: &'static str,
         delay: Duration,
         empty: bool,
+        queued: std::sync::atomic::AtomicUsize,
         seen: Arc<std::sync::Mutex<Vec<String>>>,
     }
 
@@ -4432,6 +4492,7 @@ mod tests {
                 name,
                 delay: Duration::from_millis(delay_ms),
                 empty: false,
+                queued: Default::default(),
                 seen: Arc::default(),
             })
         }
@@ -4441,6 +4502,7 @@ mod tests {
                 name,
                 delay: Duration::from_millis(delay_ms),
                 empty: true,
+                queued: Default::default(),
                 seen: Arc::default(),
             })
         }
@@ -4448,6 +4510,10 @@ mod tests {
 
     #[async_trait::async_trait]
     impl SearchProvider for FakeProvider {
+        async fn pace_places_batch(&self, _: Duration) {
+            self.queued
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         fn name(&self) -> &'static str {
             self.name
         }
@@ -4864,6 +4930,29 @@ mod tests {
             build_cache_key(&q, &old, "es", "fp"),
             build_cache_key(&q, &new, "es", "fp")
         );
+    }
+
+    #[tokio::test]
+    async fn only_unbudgeted_places_batches_queue() {
+        let web = FakeProvider::new("web_engines", 1);
+        let mut cfg = KrillConfig::default();
+        cfg.providers.web_engines.enabled = true;
+        let engine = fake_engine(cfg, vec![web.clone()]);
+        let mut req = places_req("Parco Roma", &[]);
+        engine.search(&req).await;
+        req.batch = true;
+        req.time_budget_ms = Some(500);
+        engine.search(&req).await;
+        req.time_budget_ms = None;
+        req.exclude_providers.push("web_engines".into());
+        engine.search(&req).await;
+        req.exclude_providers.clear();
+        req.providers.push("web_engines".into());
+        engine.search(&req).await;
+        req.providers.clear();
+        assert_eq!(web.queued.load(std::sync::atomic::Ordering::Relaxed), 0);
+        engine.search(&req).await;
+        assert_eq!(web.queued.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
     #[tokio::test]

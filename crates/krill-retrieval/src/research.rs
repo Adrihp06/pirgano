@@ -111,6 +111,7 @@ impl ResearchEngine {
         }
 
         if !urls.is_empty() {
+            let extract_place = is_places && (req.near.is_some() || req.locality.is_some());
             let fetch_req = FetchRequest {
                 urls,
                 format: FetchFormat::Markdown,
@@ -126,10 +127,19 @@ impl ResearchEngine {
                 js_fallback: true,
                 force_refresh: false,
                 ignore_robots: false,
-                extract_schema: Vec::new(),
+                extract_schema: if extract_place {
+                    crate::place_data::schemas()
+                } else {
+                    Vec::new()
+                },
             };
             let fetched = self.fetch(&fetch_req).await;
             resp.fetched_pages = fetched.pages;
+            if extract_place {
+                for page in &mut resp.fetched_pages {
+                    crate::place_data::select(&mut page.structured_data, req);
+                }
+            }
             resp.latency_ms = start.elapsed().as_millis() as u64;
         }
 
@@ -267,6 +277,7 @@ impl ResearchEngine {
                 near: req.near,
                 locality: None,
                 place_type: None,
+                batch: false,
                 fetch_top: 0,
                 follow_place_links: false,
                 follow_links: 0,

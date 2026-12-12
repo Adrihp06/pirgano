@@ -150,6 +150,7 @@ async fn api_research_stream(
             near: req.near,
             locality: None,
             place_type: None,
+            batch: false,
             fetch_top: 0,
             follow_place_links: false,
             follow_links: 0,

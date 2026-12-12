@@ -132,6 +132,8 @@ pub fn strip_search_operators(raw: &str) -> String {
 #[async_trait]
 pub trait SearchProvider: Send + Sync {
     fn name(&self) -> &'static str;
+    /// Optional queue outside the interactive provider budget. No network I/O.
+    async fn pace_places_batch(&self, _town_wait: std::time::Duration) {}
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>>;
 
     /// Like [`search`](Self::search), also reporting which underlying engines served the call.

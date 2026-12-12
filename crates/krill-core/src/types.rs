@@ -178,6 +178,31 @@ impl PlaceMetadata {
     }
 
     pub fn merge_from(&mut self, other: &PlaceMetadata) {
+        // Canonical URLs can be shared by multiple branches. Never combine
+        // contact data across conflicting identifiers or clearly distant POIs.
+        let conflict =
+            |a: &Option<String>, b: &Option<String>| matches!((a,b),(Some(a),Some(b)) if a!=b);
+        let distant = match (self.lat, self.lon, other.lat, other.lon) {
+            (Some(lat), Some(lon), Some(y), Some(x)) => !(GeoNear {
+                lat,
+                lon,
+                radius_km: 0.3,
+            })
+            .contains(y, x),
+            _ => false,
+        };
+        if conflict(&self.wikidata, &other.wikidata)
+            || conflict(&self.osm_url, &other.osm_url)
+            || distant
+        {
+            if other
+                .distance_km
+                .is_some_and(|d| d < self.distance_km.unwrap_or(f64::INFINITY))
+            {
+                *self = other.clone();
+            }
+            return;
+        }
         if self.website.is_none() {
             self.website = other.website.clone();
         }
@@ -277,6 +302,10 @@ pub struct SearchRequest {
     /// Used for ranking and web retries. Unknown types have no effect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place_type: Option<String>,
+    /// Opt in to queueing repeated places searches for the first available web engine.
+    /// Skipped when a caller time budget or explicit providers are supplied.
+    #[serde(default)]
+    pub batch: bool,
     /// Optional 1-call Search+Fetch fusion (`0..=5`, default `0`). When `> 0`, fetches and cleans
     /// the top `fetch_top` non-OSM hits with `entity_match >= 0.55` in parallel and returns them
     /// in `fetched_pages` (with Markdown, candidate `images`, and `opening_hours_hints`).
@@ -950,5 +979,30 @@ mod output_format_tests {
         assert!(xml.contains("title=\"PQC &amp; TLS\""));
         assert!(xml.contains("Details &lt;here&gt;"));
         assert!(format_search_hits(&hits, OutputFormat::Json).is_none());
+    }
+}
+
+#[cfg(test)]
+mod contact_tests {
+    use super::*;
+    #[test]
+    fn one_chain_url_does_not_mix_branches() {
+        let mut near = PlaceMetadata {
+            wikidata: Some("Q1".into()),
+            phone: Some("123".into()),
+            distance_km: Some(0.01),
+            ..Default::default()
+        };
+        let mut far = PlaceMetadata {
+            wikidata: Some("Q2".into()),
+            opening_hours: Some("24/7".into()),
+            distance_km: Some(0.2),
+            ..Default::default()
+        };
+        near.merge_from(&far);
+        assert!(near.opening_hours.is_none());
+        far.merge_from(&near);
+        assert!(far.opening_hours.is_none());
+        assert_eq!(far.phone.as_deref(), Some("123"));
     }
 }

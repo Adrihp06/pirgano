@@ -1,5 +1,6 @@
 pub mod chunker;
 pub mod lexical;
+mod place_data;
 pub mod rerank;
 pub mod research;
 pub mod semantic;

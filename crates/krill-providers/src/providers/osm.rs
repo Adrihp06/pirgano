@@ -696,10 +696,7 @@ fn build_place_metadata(
     PlaceMetadata {
         website,
         opening_hours: tags.get("opening_hours").cloned(),
-        phone: tags
-            .get("phone")
-            .or_else(|| tags.get("contact:phone"))
-            .cloned(),
+        phone: contact_phone(tags).map(str::to_owned),
         address,
         wikidata: tags.get("wikidata").cloned(),
         wikipedia,
@@ -743,17 +740,25 @@ fn maybe_wikipedia_hit(
 }
 
 fn extract_website(tags: &HashMap<String, String>) -> Option<String> {
-    tags.get("website")
-        .or_else(|| tags.get("contact:website"))
-        .or_else(|| tags.get("url"))
-        .and_then(|u| normalize_web_tag(u))
+    ["website", "contact:website", "url"]
+        .into_iter()
+        .filter_map(|k| tags.get(k))
+        .find_map(|s| normalize_web_tag(s))
+}
+
+fn contact_phone(tags: &HashMap<String, String>) -> Option<&str> {
+    ["phone", "contact:phone", "mobile", "contact:mobile"]
+        .into_iter()
+        .filter_map(|k| tags.get(k))
+        .map(|s| s.trim())
+        .find(|s| !s.is_empty())
 }
 
 fn append_tag_details(tags: &HashMap<String, String>, details: &mut Vec<String>) {
     if let Some(hours) = tags.get("opening_hours") {
         details.push(format!("Hours: {hours}"));
     }
-    if let Some(phone) = tags.get("phone").or_else(|| tags.get("contact:phone")) {
+    if let Some(phone) = contact_phone(tags) {
         details.push(format!("Phone: {phone}"));
     }
     if let Some(cuisine) = tags.get("cuisine") {
@@ -1278,11 +1283,7 @@ fn parse_osm_bbox_elements(
         if let Some(oh) = el.tags.get("opening_hours") {
             details.push(format!("Hours: {oh}"));
         }
-        if let Some(ph) = el
-            .tags
-            .get("phone")
-            .or_else(|| el.tags.get("contact:phone"))
-        {
+        if let Some(ph) = contact_phone(&el.tags) {
             details.push(format!("Phone: {ph}"));
         }
         if let Some(w) = &official_web {
@@ -1354,6 +1355,21 @@ fn fold_osm(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contact_fallback_ignores_blank_tags() {
+        let tags = HashMap::from([
+            ("phone".into(), "  ".into()),
+            ("contact:mobile".into(), "+34 123".into()),
+            ("website".into(), "".into()),
+            ("contact:website".into(), "cafe.example".into()),
+        ]);
+        assert_eq!(contact_phone(&tags), Some("+34 123"));
+        assert_eq!(
+            extract_website(&tags).as_deref(),
+            Some("https://cafe.example")
+        );
+    }
 
     #[test]
     fn builds_clean_poi_fallback_variants() {
