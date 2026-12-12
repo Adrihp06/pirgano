@@ -348,7 +348,7 @@ impl SearchEngine {
                     "gemini_search" => "Official Google Gemini API Grounding with Google Search (opt-in via GEMINI_API_KEY or secrets/gemini.key, daily cap default 450 RPD, 0-byte HEAD redirect resolution & RRF priority)",
                     "marginalia" => "Independent non-commercial text web & technical blogs (requires personal free API key)",
                     "duckduckgo" => "Opt-in web engines add-on: DuckDuckGo HTML results fetched directly (no key, no Docker); general web discovery",
-                    "web_engines" => "Opt-in web engines add-on (pooled): DuckDuckGo, Bing, RightDAO and Seznam (no key, no Docker); travel/places ask every pool engine in parallel (each engine ranked as its own source), other categories rotate one engine per search with fallback on blocks",
+                    "web_engines" => "Opt-in web engines add-on (pooled): DuckDuckGo, Bing, RightDAO and Seznam (no key, no Docker); one engine per query by default, with paced fallbacks and configurable parallelism",
                     "bing" => "Opt-in web engines add-on: Bing web results fetched directly (no key, no Docker); explicit or all-mode only",
                     "mwmbl" => "Mwmbl open non-profit web index via its public JSON API (no key, on by default); general, tech and travel searches",
                     "seznam" => "Opt-in web engines add-on: Seznam.cz results fetched directly (no key); strong Czech and Central European coverage",
@@ -677,13 +677,12 @@ impl SearchEngine {
             }
         }
 
-        // Prose-rescue 2nd pass for `Places`: when pass 1 only matched raw OSM/Wikidata stubs
-        // (no web/Wikipedia/heritage prose hit with entity_match >= 0.55), retry with a cleaned
-        // query across OURRS + Wikipedia + Heritage + link-only Bluesky (or link-only Bluesky
-        // alone on short queries) to rescue local press & guides without adding social chatter.
+        // A map entry or photo alone does not answer a request for a venue page.
+        // Reuse the remaining rescue budget for one pass with a cleaner name.
         if matches!(req.category, krill_core::SearchCategory::Places)
             && req.providers.is_empty()
-            && !has_prose_place_hit(&results)
+            && !rescue_cap(Duration::from_millis(2400)).is_zero()
+            && !crate::place_rank::has_page(&results, req.place_type.as_deref())
         {
             let (rescue_q, rescue_providers) =
                 if let Some(rq) = build_prose_rescue_query(&queries, &results) {
@@ -706,17 +705,23 @@ impl SearchEngine {
             let mut rescue_req = req.clone();
             rescue_req.queries = vec![rescue_q.clone()];
             rescue_req.providers = rescue_providers;
-            let rescue_lang = detect_language(&rescue_q);
+            // The pool enforces pacing and cooldowns, so a quick retry can use another
+            // engine. Only retry opted-in routes and respect explicit exclusions.
+            let web = self
+                .cfg
+                .providers
+                .web_engines
+                .routed_providers(req.category);
+            rescue_req
+                .providers
+                .extend(web.into_iter().map(String::from));
+
             let resolved_town = futures::future::ready(town.clone()).boxed().shared();
-            let (mut rrx, _) = self.spawn_federated(
-                &[rescue_q],
-                &rescue_req,
-                &rescue_lang,
-                resolved_town,
-                rescue_end,
-            );
+            let (mut rrx, _) =
+                self.spawn_federated(&[rescue_q], &rescue_req, &lang, resolved_town, rescue_end);
             let rescue_fut = async {
                 while let Some(batch) = rrx.recv().await {
+                    stats.push(batch.stat);
                     if !batch.raw_hits.is_empty() {
                         all_batches.extend(fusion_lists(
                             batch.provider,
@@ -741,6 +746,9 @@ impl SearchEngine {
             );
         }
 
+        if places {
+            crate::place_rank::rank(&mut results, req.place_type.as_deref());
+        }
         finish_ranking(
             &mut results,
             req.category,
@@ -755,6 +763,7 @@ impl SearchEngine {
                 queries: queries.clone(),
                 category: req.category,
                 near: req.near,
+                place_type: req.place_type.clone(),
                 allow_domains: req.allow_domains.clone(),
                 deny_domains: req.deny_domains.clone(),
                 pre_limit,
@@ -770,6 +779,13 @@ impl SearchEngine {
         }
 
         let mut agent_hints = build_agent_hints(req, &queries, &results, &stats);
+        if places
+            && results
+                .first()
+                .is_some_and(|h| crate::place_rank::missing_locality(h, &town_names))
+        {
+            agent_hints.push(crate::UNCONFIRMED_LOCALITY.into());
+        }
         if req.verbosity == krill_core::OutputVerbosity::Minimal {
             for hit in &mut results {
                 if hit.snippet.chars().count() > 180 {
@@ -832,6 +848,7 @@ impl SearchEngine {
         let max_results = req.max_results;
         let queries_for_stream = queries.clone();
         let category_for_stream = req.category;
+        let place_type = req.place_type.clone();
         let freshness_for_stream = req.freshness;
         let max_per_domain = req.max_per_domain;
         let min_entity_match = req.min_entity_match;
@@ -880,6 +897,9 @@ impl SearchEngine {
                     &town_names,
                     &fusion,
                 );
+                if matches!(category_for_stream, krill_core::SearchCategory::Places) {
+                    crate::place_rank::rank(&mut hits, place_type.as_deref());
+                }
                 apply_freshness_ranking(&mut hits, freshness_for_stream);
                 apply_output_filters(&mut hits, max_per_domain, min_entity_match, require_dated);
                 hits.truncate(max_results);
@@ -951,6 +971,7 @@ impl SearchEngine {
         let queries_owned = queries.to_vec();
         let lang_owned = lang.to_string();
         let lang_explicit = req.lang.is_some();
+        let kind = crate::place_rank::kind(req.place_type.as_deref());
         let freshness = req.freshness;
         let category = req.category;
         let near = req.near;
@@ -1003,6 +1024,12 @@ impl SearchEngine {
                         {
                             debug!(provider = name, query = %localized, "web engines query with town");
                             pq.query = localized;
+                        }
+                        if matches!(category, krill_core::SearchCategory::Places)
+                            && is_web_engine_provider(name)
+                            && let Some(kind) = kind
+                        {
+                            kind.refine(&mut pq.query, &pq.lang);
                         }
                         let t0 = Instant::now();
                         if !breaker.allow(name) {
@@ -1711,6 +1738,10 @@ fn build_cache_key(
         req.verbosity
     ));
     // Only when given, so keys of searches without it stay as they were.
+    if let Some(kind) = &req.place_type {
+        hasher.update(format!("|place_type:{}", kind.len()));
+        hasher.update(kind.as_bytes());
+    }
     if let Some(town) = caller_town(req.locality.as_deref()) {
         hasher.update(format!("|locality:{}", town.name.to_lowercase()));
     }
@@ -1900,10 +1931,10 @@ fn finish_ranking(
     max_results: usize,
 ) {
     apply_freshness_ranking(results, freshness);
-    if matches!(category, krill_core::SearchCategory::Places) && max_per_domain.is_none() {
-        cap_web_host_flooding(results, 2);
-    }
     apply_output_filters(results, max_per_domain, min_entity_match, require_dated);
+    if matches!(category, krill_core::SearchCategory::Places) && max_per_domain.is_none() {
+        diversify_places(results);
+    }
     results.truncate(max_results);
 }
 
@@ -1923,6 +1954,9 @@ pub(crate) fn rank_batches(
         &rec.town_names,
         fusion,
     );
+    if matches!(rec.category, krill_core::SearchCategory::Places) {
+        crate::place_rank::rank(&mut results, rec.place_type.as_deref());
+    }
     finish_ranking(
         &mut results,
         rec.category,
@@ -2001,14 +2035,6 @@ fn apply_output_filters(
     }
 }
 
-fn has_prose_place_hit(results: &[SearchHit]) -> bool {
-    results.iter().any(|h| {
-        h.entity_match >= 0.55
-            && !h.domain.ends_with("openstreetmap.org")
-            && !h.domain.ends_with("wikidata.org")
-    })
-}
-
 fn build_prose_rescue_query(queries: &[String], results: &[SearchHit]) -> Option<String> {
     let orig = queries.first()?.trim();
     // 1. If OSM/Wikidata matched a clean native name that differs from the query (e.g. "ラドリオ"
@@ -2074,26 +2100,18 @@ fn build_prose_rescue_query(queries: &[String], results: &[SearchHit]) -> Option
     None
 }
 
-/// Prevents a single municipal/blog host (e.g. 5 council motions from `santander.es`) from
-/// flooding `Places` results while preserving encyclopedic/structured reference hosts.
-fn cap_web_host_flooding(results: &mut Vec<SearchHit>, max_per_host: usize) {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    results.retain(|h| {
-        if h.domain.ends_with("wikipedia.org")
-            || h.domain.ends_with("wikidata.org")
-            || h.domain.ends_with("openstreetmap.org")
-            || h.domain.ends_with("wikimedia.org")
-        {
-            return true;
+/// Preserve additional pages (e.g. hours and tickets) when there are no
+/// other credible matches. An explicit max_per_domain still applies strictly.
+fn diversify_places(results: &mut [SearchHit]) {
+    let mut counts = HashMap::new();
+    for h in results.iter_mut() {
+        let n = counts.entry(h.domain.clone()).or_insert(0);
+        *n += 1;
+        if *n > 2 {
+            h.score *= 0.50;
         }
-        let c = counts.entry(h.domain.clone()).or_insert(0);
-        if *c < max_per_host {
-            *c += 1;
-            true
-        } else {
-            false
-        }
-    });
+    }
+    results.sort_by(|a, b| b.score.total_cmp(&a.score));
 }
 
 pub(crate) fn fold_basic(s: &str) -> String {
@@ -3424,6 +3442,7 @@ mod tests {
             exclude_providers: vec![],
             near: None,
             locality: None,
+            place_type: None,
             fetch_top: 0,
             follow_place_links: false,
             follow_links: 0,
@@ -3727,6 +3746,7 @@ mod tests {
             exclude_providers: vec![],
             near: None,
             locality: None,
+            place_type: None,
             fetch_top: 0,
             follow_place_links: false,
             follow_links: 0,
@@ -4290,6 +4310,7 @@ mod tests {
             exclude_providers: vec![],
             near: Some(paris),
             locality: None,
+            place_type: None,
             max_per_domain: None,
             min_entity_match: None,
             require_dated: false,
@@ -4826,6 +4847,12 @@ mod tests {
         let old: SearchRequest =
             serde_json::from_str(r#"{"queries":["Alhambra"],"category":"places"}"#).unwrap();
         assert!(old.locality.is_none());
+        let mut typed = old.clone();
+        typed.place_type = Some("park".into());
+        assert_ne!(
+            build_cache_key(&old.queries, &old, "es", "fp"),
+            build_cache_key(&old.queries, &typed, "es", "fp")
+        );
         assert!(!serde_json::to_string(&old).unwrap().contains("locality"));
         let new: SearchRequest = serde_json::from_str(
             r#"{"queries":["Alhambra"],"category":"places","locality":"Granada"}"#,
@@ -4837,6 +4864,38 @@ mod tests {
             build_cache_key(&q, &old, "es", "fp"),
             build_cache_key(&q, &new, "es", "fp")
         );
+    }
+
+    #[tokio::test]
+    async fn web_retry_honours_opt_in_exclusions_and_explicit_provider_lists() {
+        for (on, excluded, explicit, expected) in [
+            (false, false, false, 0),
+            (true, true, false, 0),
+            (true, false, true, 1),
+            (true, false, false, 2),
+        ] {
+            let web = FakeProvider::empty("web_engines", 1);
+            let mut cfg = KrillConfig::default();
+            cfg.providers.web_engines.enabled = on;
+            let engine = fake_engine(cfg, vec![web.clone()]);
+            let mut req = places_req("Il Ponte Roma", &[]);
+            req.lang = Some("it".into());
+            req.place_type = Some("restaurant".into());
+            if excluded {
+                req.exclude_providers.push("web_engines".into());
+            }
+            if explicit {
+                req.providers.push("web_engines".into());
+            }
+            engine.search(&req).await;
+            let seen = web.seen.lock().unwrap();
+            assert_eq!(
+                seen.len(),
+                expected,
+                "on={on}, excluded={excluded}, explicit={explicit}"
+            );
+            assert!(seen.iter().all(|q| q.contains("ristorante")));
+        }
     }
 
     #[tokio::test]

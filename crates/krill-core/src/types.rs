@@ -273,6 +273,10 @@ pub struct SearchRequest {
     /// town up from `near`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locality: Option<String>,
+    /// Optional venue type for places, e.g. restaurant, cafe, park, church or food.restaurant.
+    /// Used for ranking and web retries. Unknown types have no effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place_type: Option<String>,
     /// Optional 1-call Search+Fetch fusion (`0..=5`, default `0`). When `> 0`, fetches and cleans
     /// the top `fetch_top` non-OSM hits with `entity_match >= 0.55` in parallel and returns them
     /// in `fetched_pages` (with Markdown, candidate `images`, and `opening_hours_hints`).

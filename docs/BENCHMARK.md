@@ -103,3 +103,29 @@ and the median time difference where both did.
   them for a later run; the query set hash in `meta.json` tells runs apart.
 - The query set and the harness were written in the Krill repository, by its side of the
   comparison. Treat that as a possible bias.
+
+## Place page discovery
+
+Use a JSONL sample compatible with `bench_places_speed.py`, including `category` and
+optionally `all_names`. The sample is external. Each command runs one local MCP server
+with a temporary profile. Use fresh output filenames.
+
+```bash
+python3 scripts/bench_places_quality.py --sample sample150.jsonl --bin /path/to/old/krill --web-engines --out old.jsonl
+python3 scripts/bench_places_quality.py --sample sample150.jsonl --bin target/release/krill --web-engines --typed --out new.jsonl
+python3 scripts/bench_places_quality.py --sample sample150.jsonl --engines free-search --out free.jsonl
+python3 scripts/bench_places_quality.py --sample sample150.jsonl --report --out new.jsonl
+```
+
+All engines receive the same place and area text and a limit of eight hits. Krill also
+gets coordinates (5 km radius), category places and, with `--typed`, the sample's venue type.
+The test compares workflows. Isolate the effect of the type by running the same binary
+again without `--typed`. The default 1.55 s minimum start interval exercises pacing.
+Check throttling and timeouts before interpreting the counts.
+
+`name_at_3` counts places with the full name or a supplied alias in a top-three title or
+snippet after removing punctuation, spacing, case differences and Latin accents.
+`page_at_3` and `page_first` exclude OpenStreetMap, Wikimedia and Wikidata hosts.
+These are discovery proxies. Homonyms, translations, abbreviations and generic names
+require manual review. Neither a matching name nor a domain proves official status,
+geographic identity, opening hours or content quality.

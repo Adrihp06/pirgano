@@ -87,6 +87,9 @@ enum Command {
         /// Town or municipality of the place (places): skips the reverse geocoding lookup
         #[arg(long)]
         locality: Option<String>,
+        /// Optional venue type for places, e.g. restaurant, church, park
+        #[arg(long)]
+        place_type: Option<String>,
         /// Optional 1-call search+fetch: fetch top N matching pages (0..=5)
         #[arg(long, default_value_t = 0)]
         fetch_top: usize,
@@ -473,6 +476,7 @@ async fn run(args: Args) -> Result<()> {
             lon,
             radius_km,
             locality,
+            place_type,
             fetch_top,
             follow_place_links,
             json,
@@ -498,6 +502,7 @@ async fn run(args: Args) -> Result<()> {
                 exclude_providers: exclude_provider,
                 near,
                 locality,
+                place_type,
                 fetch_top,
                 follow_place_links,
                 follow_links: 0,

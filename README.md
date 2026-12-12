@@ -259,12 +259,9 @@ min_interval_ms = 2000
 ### Rotate vs all
 
 - **`rotate` (default):** one pooled provider named `web_engines` covers the enabled engines.
-  Each search asks **one engine**: the first of its category's pool (places and travel:
-  Bing, then DuckDuckGo, then RightDAO). The others are fallbacks, tried in pool order when the
-  first is paced, cooling down, blocked or fails. On a 150-place bench (2026-12-10) DuckDuckGo
-  and Bing supplied the same number of useful pages (39 each) and RightDAO none; at 40
-  concurrent place searches Bing took ~160 requests at 1/s without a block, while DuckDuckGo and
-  RightDAO answered 429. Bing therefore leads with a 1 s interval.
+  Each pass starts with one engine by default. Places starts with DuckDuckGo, then falls
+  back to Bing and RightDAO. Travel keeps Bing first. A blocked, busy or failed engine gives
+  way to the next engine in the pool. Repeated searches can therefore use different engines.
   - `rotate = true` spreads searches round-robin over the pool instead of always starting at
     the first engine.
   - `rotate_over = 2` (with `rotate = true`) spreads them over the first two engines only: with
@@ -296,7 +293,8 @@ has its own pool, in rotation order (the last engine is the last fallback):
 
 | Category | Default pool |
 |---|---|
-| `travel`, `places` | duckduckgo, bing, rightdao |
+| `places` | duckduckgo, bing, rightdao |
+| `travel` | bing, duckduckgo, rightdao |
 | `tech` | duckduckgo, bing, rightdao |
 | `general` | duckduckgo, bing, rightdao (+ seznam if enabled) |
 | `auto`, `news`, `academic` | duckduckgo, bing, rightdao |
@@ -321,8 +319,29 @@ DuckDuckGo's HTML results are largely Bing's, so running both in parallel double
 URLs in RRF fusion. In `all` mode a category whose pool has DuckDuckGo therefore routes it and not
 Bing (every category: duckduckgo + rightdao). Bing is routed when DuckDuckGo is
 disabled or not in the pool, in the `all` category, or on request (`--provider bing`). Rotate mode
-uses Bing freely. When the pooled provider asks DuckDuckGo and Bing together (travel and places),
-their agreement is deliberate: in the tourism eval it was the strongest quality signal.
+uses Bing freely. Explicit parallel fanout ranks each engine list separately.
+
+### Place type and page selection
+
+```bash
+KRILL_ENABLE_WEB_ENGINES=1 krill search "El Molí del Pont" --category places --locality Olius --place-type restaurant --lang ca
+```
+
+For MCP and HTTP, send `{"queries":["El Molí del Pont"],"category":"places","locality":"Olius","place_type":"restaurant"}`.
+MCP light uses `"query":"El Molí del Pont"` instead of the queries array.
+`place_type` is optional. Examples include restaurant, cafe, park, church, temple, museum,
+castle, beach, mountain and venue. Unknown types are ignored. Krill can append a missing
+type to web queries in English, Spanish, Italian, Portuguese, French, German, Japanese and
+Catalan. Map and registry lookups keep the original name. A type match can improve the
+ranking of an already plausible page. It never raises the entity confidence itself.
+
+With web engines enabled, the default pool can wait an extra 400 ms for an in-flight
+web response after the first second. If no qualifying page matches the type, Krill can
+retry once within the shared 800 ms rescue budget. Map and media records alone do not
+stop that retry. An explicit provider list skips rescue. `time_budget_ms` limits the
+combined search passes. Web engines stay off unless enabled separately.
+Beyond the second result from a domain the default ranking reduces its score.
+An explicit `max_per_domain` still limits the number of results.
 
 ### Places: the town at `near`
 

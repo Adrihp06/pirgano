@@ -44,6 +44,12 @@ pub struct SearchArgs {
     pub lat: Option<f64>,
     #[serde(default)]
     pub lon: Option<f64>,
+    /// Town for places, if known.
+    #[serde(default)]
+    pub locality: Option<String>,
+    /// Venue type for places, e.g. restaurant, cafe, park or church.
+    #[serde(default)]
+    pub place_type: Option<String>,
     /// Also read the top 0..3 results in this call (default 0).
     #[serde(default)]
     pub fetch_top: Option<usize>,
@@ -192,7 +198,14 @@ fn compact_warnings(
     failed: usize,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
-    let degraded: Vec<&str> = resp
+    if resp
+        .agent_hints
+        .iter()
+        .any(|hint| hint == krill_providers::UNCONFIRMED_LOCALITY)
+    {
+        warnings.push(krill_providers::UNCONFIRMED_LOCALITY.into());
+    }
+    let mut degraded: Vec<&str> = resp
         .provider_stats
         .iter()
         .filter(|s| {
@@ -203,6 +216,8 @@ fn compact_warnings(
         })
         .map(|s| s.provider.as_str())
         .collect();
+    degraded.sort_unstable();
+    degraded.dedup();
     if !degraded.is_empty() {
         warnings.push(format!(
             "degraded providers: {}; coverage may be partial, retry later",
@@ -287,6 +302,8 @@ impl KrillMcpLite {
         let mut req = serde_json::json!({
             "queries": [a.query],
             "category": category,
+            "place_type": a.place_type,
+            "locality": a.locality,
             "max_results": a.max_results.unwrap_or(8).clamp(1, 20),
             "fetch_top": fetch_top,
         });

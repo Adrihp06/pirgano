@@ -4,6 +4,7 @@ mod general_rank;
 pub mod geocode;
 pub mod images;
 mod latency;
+mod place_rank;
 pub mod providers;
 pub mod query_utils;
 pub mod replay;
@@ -12,3 +13,7 @@ pub mod router;
 pub use engine::SearchEngine;
 pub use images::ImageSearchEngine;
 pub use providers::{ProviderQuery, RawHit, SearchProvider};
+
+/// Shared by the full and compact MCP responses.
+pub const UNCONFIRMED_LOCALITY: &str =
+    "Top result lacks locality evidence. Verify the address before using hours or contact details.";

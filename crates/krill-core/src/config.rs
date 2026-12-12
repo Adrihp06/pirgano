@@ -125,11 +125,14 @@ impl Default for SearchConfig {
             grace_ms: 250,
             rescue_ms: 800,
             budget_categories: vec!["places".to_string(), "general".to_string()],
-            extend_for: std::collections::HashMap::from([(
-                "general".to_string(),
-                vec!["ourrs".to_string()],
-            )]),
-            extend_ms_by_category: std::collections::HashMap::from([("general".to_string(), 500)]),
+            extend_for: std::collections::HashMap::from([
+                ("general".to_string(), vec!["ourrs".to_string()]),
+                ("places".into(), vec!["web_engines".into()]),
+            ]),
+            extend_ms_by_category: std::collections::HashMap::from([
+                ("general".to_string(), 500),
+                ("places".into(), 400),
+            ]),
             early_exit: std::collections::HashMap::from([
                 (
                     "places".to_string(),
@@ -387,8 +390,7 @@ impl Default for WebEngineConfig {
 #[serde(rename_all = "lowercase")]
 pub enum WebEnginesMode {
     /// One pooled provider (`web_engines`) over the category's engine pool. It asks the category's
-    /// fanout of engines per search in parallel (every engine for travel and places, one engine
-    /// round-robin elsewhere), falls over to the next engine on a block, pacing skip or transport
+    /// fanout of engines per search in parallel (one by default), falls over to the next engine on a block, pacing skip or transport
     /// error, and hands each engine's list to fusion as its own source (`web_engines:<engine>`).
     #[default]
     Rotate,
@@ -455,8 +457,7 @@ impl<T> PerCategory<T> {
 pub type WebEnginePools = PerCategory<Vec<String>>;
 
 /// Per-category fanout (`[providers.web_engines.fanouts]`): engines asked per search. `0` means
-/// every engine of the pool. Unset categories use the built-in default: the whole pool for
-/// `travel` and `places`, `fanout` for the rest.
+/// every engine of the pool. Unset categories inherit `fanout`.
 pub type WebEngineFanouts = PerCategory<usize>;
 
 impl PerCategory<Vec<String>> {
@@ -465,7 +466,8 @@ impl PerCategory<Vec<String>> {
     /// pooled: it runs as its own provider (see `STANDALONE_ENGINE`).
     pub fn default_pool(category: SearchCategory) -> &'static [&'static str] {
         match category {
-            SearchCategory::Travel | SearchCategory::Places => &["bing", "duckduckgo", "rightdao"],
+            SearchCategory::Travel => &["bing", "duckduckgo", "rightdao"],
+            SearchCategory::Places => &["duckduckgo", "bing", "rightdao"],
             SearchCategory::Tech => &["duckduckgo", "bing", "rightdao"],
             SearchCategory::General => &["duckduckgo", "bing", "rightdao", "seznam"],
             SearchCategory::Auto | SearchCategory::News | SearchCategory::Academic => {
@@ -1429,7 +1431,7 @@ mod web_engines_tests {
         );
         assert_eq!(
             cfg.pool(SearchCategory::Places),
-            vec!["bing", "duckduckgo", "rightdao"]
+            vec!["duckduckgo", "bing", "rightdao"]
         );
         assert_eq!(
             cfg.pool(SearchCategory::Tech),

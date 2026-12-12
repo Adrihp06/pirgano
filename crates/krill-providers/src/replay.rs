@@ -25,6 +25,8 @@ pub struct FusionRecord {
     pub category: SearchCategory,
     pub near: Option<GeoNear>,
     #[serde(default)]
+    pub place_type: Option<String>,
+    #[serde(default)]
     pub allow_domains: Vec<String>,
     #[serde(default)]
     pub deny_domains: Vec<String>,
@@ -106,6 +108,7 @@ mod tests {
         let hit =
             |u: &str, t: &str| RawHit::simple(u.to_string(), t.to_string(), String::new(), None);
         FusionRecord {
+            place_type: None,
             queries: vec!["aqueduct of segovia".into()],
             category: SearchCategory::General,
             near: None,

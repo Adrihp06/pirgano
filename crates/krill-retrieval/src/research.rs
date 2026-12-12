@@ -266,6 +266,7 @@ impl ResearchEngine {
                 exclude_providers: req.exclude_providers.clone(),
                 near: req.near,
                 locality: None,
+                place_type: None,
                 fetch_top: 0,
                 follow_place_links: false,
                 follow_links: 0,

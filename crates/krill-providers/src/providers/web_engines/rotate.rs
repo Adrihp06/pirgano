@@ -1,9 +1,8 @@
 //! Pooled mode (`mode = "rotate"`): one `web_engines` provider over the enabled engines.
 //!
 //! Each search uses only the engine pool of its category (`[providers.web_engines.pools]`), starts
-//! at that pool's round-robin cursor and walks the pool's engines in order, asking the category's
-//! fanout of engines at once (in parallel). By default travel and places ask every engine of the
-//! pool; other categories ask one (round-robin rotation). Engines in cooldown or skipped by
+//! with the first engine or the optional round-robin cursor and asks the configured number
+//! of engines at once (one by default). Engines in cooldown or skipped by
 //! pacing do not count as an attempt, since no request was made. A failing engine (block, pacing
 //! skip, transport error) falls over to the next untried one, up to `max_attempts` real attempts.
 //! Searching stops once `fanout` engines have answered. The search succeeds as soon as one engine
@@ -750,7 +749,7 @@ mod tests {
         );
         assert_eq!(
             r.pool_names(SearchCategory::Places),
-            ["bing", "duckduckgo", "rightdao"]
+            ["duckduckgo", "bing", "rightdao"]
         );
         assert_eq!(
             r.pool_names(SearchCategory::Tech),

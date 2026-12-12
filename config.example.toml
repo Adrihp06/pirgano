@@ -61,7 +61,7 @@ rescue_ms = 800
 budget_categories = ["places", "general"]
 # Past the deadline, wait up to this much longer for these providers if they are still running,
 # and return as soon as they answer (ourrs brings most useful general results and is the slowest).
-extend_ms_by_category = { general = 500 }
+extend_ms_by_category = { general = 500, places = 400 }
 
 [search.early_exit]             # per category; replaces the whole table when set
 places = ["web_engines", "wikidata", "ourrs", "osm"]
@@ -69,6 +69,7 @@ general = ["ourrs", "wikipedia", "web_engines"]
 
 [search.extend_for]
 general = ["ourrs"]
+places = ["web_engines"]
 
 # Fusion (RRF) knobs per category; empty by default (k = 60, every provider weight 1.0). Measure
 # changes with `krill replay` before keeping them, see README.
@@ -105,7 +106,7 @@ max_attempts = 3                # rotate: real engine requests per search, incl.
 cooldown_secs = 600             # longest cooldown after blocks (429/403/202/captcha): 30 s, doubling per block in a row, up to this
 pacing_wait_ms = 0              # rotate: ms to wait for a free engine when the pool is paced (0 = skip)
 rotate = false                  # false (default): always the pool's first engine, the rest as fallbacks
-                                # in pool order (places: bing -> duckduckgo -> rightdao); true: round-robin
+                                # in pool order (places: duckduckgo -> bing -> rightdao); true: round-robin
 impersonate = true              # scraped engines use a real Chrome TLS/HTTP2 fingerprint (needs the
                                 # `impersonate` build feature, on by default); Mwmbl never does
 
@@ -116,7 +117,7 @@ min_interval_ms = 3000
 
 [providers.web_engines.bing]
 enabled = true                  # rotate: in the pools; all mode: routed only where DuckDuckGo is not
-min_interval_ms = 1000          # places lead with Bing: no block at 1/s; DuckDuckGo blocks there
+min_interval_ms = 1000          # fallback for places when DuckDuckGo is busy
 
 [providers.web_engines.mwmbl]
 enabled = true                  # ON by default, even with the master switch off: Mwmbl is an open,
@@ -136,7 +137,7 @@ min_interval_ms = 2000
 # engines (minus Bing when DuckDuckGo is in the pool). Unknown or disabled names are ignored.
 # Uncomment a line to override its default (shown):
 [providers.web_engines.pools]
-# travel   = ["duckduckgo", "bing", "rightdao"]
+# travel   = ["bing", "duckduckgo", "rightdao"]
 # places   = ["duckduckgo", "bing", "rightdao"]
 # tech     = ["duckduckgo", "bing", "rightdao"]
 # general  = ["duckduckgo", "bing", "rightdao", "seznam"]
