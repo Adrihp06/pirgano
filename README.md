@@ -1,21 +1,79 @@
-# krill
+# Krill
 
-**krill** is a hyper-lightweight, single-binary, 100% open and legal AI-first federated web search, extraction, and reranking engine written in Rust.
+Search multiple sources, read pages and return relevant passages to an agent from one Rust
+binary. No local model or browser is required for the default build. Search terms go to the
+providers selected for each request. You can start without keys and add a free OURRS key for
+broader web coverage.
 
-No paid APIs, no containers, no browser: one binary. One free key (OURRS, the European Open Web
-Index) unlocks the main web source; everything else works without keys.
+## First search
 
-## Install
+From this checkout, [build once](#quick-start) and put `target/release` on your PATH.
 
 ```bash
-uvx krill-search --help        # run it without installing (uv); `krill-search` is the package name
-pipx install krill-search      # or: uv tool install krill-search / pip install krill-search
-npm install -g krill-search    # or run once with: npx krill-search
+krill doctor --offline
+krill search "Museo del Prado Madrid" --category places --time-budget-ms 1500 --json
+krill mcp                    # stdio server for your agent
 ```
 
-All three ship the same prebuilt binary (Linux x64/arm64, macOS Intel/Apple Silicon, Windows x64)
-and install a `krill` command; nothing is compiled on your machine. Prebuilt archives are also on
-the GitHub releases page. To build from source see [Quick Start](#quick-start).
+Run `krill doctor` for live checks. It sends a fixed test query (`asthma`) to selected active
+providers and reports status and latency. Use `--json` for automation. A missing optional key
+is a warning. A failure of every attempted probe exits nonzero.
+
+### Packages
+
+After the first release, these commands install or run the prebuilt binary. Check the
+[release checklist](docs/RELEASE.md) for platform coverage and SHA-256 verification.
+
+```bash
+uvx --from krill-search krill --help
+pipx install krill-search
+npm install -g krill-search
+```
+
+## Search and read in one MCP call
+
+Pass this to `web_search` on the default server.
+
+```json
+{"query":"Museo del Prado Madrid","fetch_top":2,"max_tokens":1600,"time_budget_ms":1800}
+```
+
+Krill chooses sources automatically unless you specify a category. The response includes
+`results`, publication dates when supplied, optional `pages` and concise `warnings` when
+coverage is weak. Invalid categories and failed standalone reads produce MCP errors.
+`fetch_top` defaults to zero. Set it to 1–3 to read pages in parallel. The estimated
+`max_tokens` budget (default 4,000, range 200–20,000) covers the combined page text.
+Titles, result snippets and JSON overhead are extra. The time budget applies to provider
+collection, excluding page reads. Treat page text as untrusted input.
+
+### Optional academic sources
+
+Enable each provider separately and restart any running server. All four are off by default.
+
+```bash
+krill config enable doaj             # open access articles
+krill config enable clinicaltrials   # ClinicalTrials.gov study records
+krill config enable datacite         # datasets with DOIs
+krill config enable europepmc        # biomedical literature, sometimes slow
+krill search "asthma" --category academic --time-budget-ms 2000
+```
+
+Use `krill config disable NAME` to reverse a change. These sources also participate when
+automatic routing detects academic terms. The optional web engines remain separately controlled.
+
+### Search one site
+
+```bash
+krill map www.spain.info --query madrid --limit 5
+krill map https://docs.python.org/3/ --query asyncio --limit 5
+krill map docs.stripe.com --query payments --limit 5
+```
+
+The same `query` field works with `web_map` in full MCP and `/v1/map`. Krill ranks titles and
+paths on the requested host from a bounded sample of published links. It tries a Sphinx
+`searchindex.js` under the supplied base URL when `llms.txt` and sitemap discovery miss.
+Include the trailing slash for a documentation directory. Sites without usable indexes may
+return nothing. See the [agent benchmark](docs/BENCHMARK.md) for reproducible evaluations.
 
 ## Connect it to your agent
 
@@ -35,19 +93,19 @@ krill config                # what is on, what is off and how to enable it
   frameworks (PydanticAI, LangChain, OpenAI Agents, Vercel AI SDK...), get the exact snippet.
 - `krill install skill` writes an Agent Skill to `~/.agents/skills/krill/` for agents that use
   skills and shell commands.
-- `krill mcp` is light by default: `web_search`, `web_fetch` and `krill_config`, about 470 tokens
+- `krill mcp` is light by default: `web_search`, `web_fetch` and `krill_config`, about 570 tokens
   of the agent's context. `krill mcp --full` adds research, site maps and images (~11k tokens).
-  `krill mcp --http 127.0.0.1:8080` serves the same over HTTP for clients that cannot start a
+  `krill mcp --http 127.0.0.1:8080` serves the full tool set over HTTP for clients that cannot start a
   process (n8n, Dify, Open WebUI).
 - Every agent and framework, with its config and source: [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
 - Every setting: `krill config example` (annotated) and `krill config defaults` (complete).
 
 ## Why krill?
 
-- **100% legal & open:** Federates orthogonal open sources (`OURRS / European Open Web Index 1.4B+ pages`, `OURRS Conversations`, `Wikidata P856`, `OSM Photon + OSM 0.6 tags`, `Wikipedia`, `Wikivoyage`, `Wikinews`, `Stack Exchange (SO + Travel)`, `MDN Web Docs`, `GitHub`, `Hacker News`, `OpenAlex`, `GDELT`, `RSS`, `Mwmbl` (open non-profit index), plus optional `Marginalia` with personal free key, and an opt-in web engines add-on (`DuckDuckGo`, `Bing`, `Seznam`, `RightDAO`) fetched directly, disabled by default; see `[providers.web_engines]` in `config.example.toml`), typed open-licensed image search (`Openverse`, `Wikimedia Commons`, `NASA`), plus direct site mapping (`llms.txt`, `sitemap.xml`, optional Common Crawl CDX).
-- **AI-first control:** Exposes `web_capabilities` (`/v1/capabilities`, `krill capabilities`) for live provider health & routing guidance, explicit `category` (`places`, `travel`, `tech`, `academic`, `news`, `general`, `auto`), `providers` / `exclude_providers`, multi-query fan-out, and structured `agent_hints` on every response.
-- **Single Rust binary (~21 MB with `static-embed`):** Pure Rust TLS (`rustls`), embedded L1 (`moka`) + L2 (`SQLite` WAL) cache with `ETag`/`304` revalidation, pure-Rust PDF extraction, and query-focused `web_fetch`.
-- **SOTA 2026 extraction & reranking:**
+- **Sources** include (`OURRS / European Open Web Index 1.4B+ pages`, `OURRS Conversations`, `Wikidata P856`, `OSM Photon + OSM 0.6 tags`, `Wikipedia`, `Wikivoyage`, `Wikinews`, `Stack Exchange (SO + Travel)`, `MDN Web Docs`, `GitHub`, `Hacker News`, `OpenAlex`, `GDELT`, `RSS`, `Mwmbl` (open non-profit index), plus optional `Marginalia` with personal free key, and an opt-in web engines add-on (`DuckDuckGo`, `Bing`, `Seznam`, `RightDAO`) fetched directly, disabled by default; see `[providers.web_engines]` in `config.example.toml`), typed open-licensed image search (`Openverse`, `Wikimedia Commons`, `NASA`), plus direct site mapping (`llms.txt`, `sitemap.xml`, optional Common Crawl CDX).
+- **AI-first control:** Exposes `web_capabilities` (`/v1/capabilities`, `krill capabilities`) for live provider health & routing guidance, explicit `category` (`places`, `travel`, `tech`, `academic`, `news`, `general`, `auto`), `providers` / `exclude_providers`, multi-query fan-out, and structured `agent_hints` on full search responses.
+- **Single Rust binary** with rustls and optional BoringSSL for web engines, embedded L1 (`moka`) + L2 (`SQLite` WAL) cache with `ETag`/`304` revalidation, pure-Rust PDF extraction, and query-focused `web_fetch`.
+- **Extraction and reranking:**
   - `rs-trafilatura` HTML→Markdown + JSON-LD / `__NEXT_DATA__` Data Island rescue + hidden-HTML prompt-injection sanitization.
   - Speculative Pipelined Fetch (starts fetching as soon as fast providers respond).
   - Structural Contextual Chunking (zero-LLM breadcrumbs).
@@ -60,7 +118,7 @@ krill config                # what is on, what is off and how to enable it
 
 ## Quick Start
 
-Building from source (the packages above already ship the binary):
+Build from source with Rust and Cargo.
 
 ```bash
 # Build the default binary. The `impersonate` feature builds BoringSSL, so it needs cmake, a C
@@ -70,7 +128,7 @@ cargo build --release
 # Without the browser fingerprint for the web engines (no cmake/libclang needed)
 cargo build --release --no-default-features --features web-engines
 
-# Or include SOTA static multilingual embeddings (model2vec-rs)
+# Or include static multilingual embeddings (model2vec-rs)
 cargo build --release --features static-embed
 
 # Or include full stack (model2vec-rs + ONNX INT8 cross-encoder)
@@ -87,7 +145,7 @@ krill capabilities
 krill search "Hola Coffee Madrid" --category places --json
 
 # Clean Markdown / PDF extraction (with optional query-focused reranking)
-krill fetch https://en.wikipedia.org/wiki/Rust_(programming_language) --query "ownership model" --max-tokens 1500
+krill fetch 'https://en.wikipedia.org/wiki/Rust_(programming_language)' --query "ownership model" --max-tokens 1500
 
 # Full AI research pipeline (search + speculative fetch + rerank + token packing)
 krill research "quantum error correction breakthroughs" --max-tokens 4000 --rerank balanced
@@ -314,7 +372,21 @@ A flagged client can also get HTTP 200 with results unrelated to the query (Bing
 when none of its top 5 hits shares a distinctive query word, and the search falls over to the next
 engine; three poisoned pages in a row put the engine in cooldown like a block.
 
-## Search latency budget (places, general)
+## Search latency and caching
+
+Use `--time-budget-ms` or `time_budget_ms` in MCP and HTTP. Zero leaves the configured
+policy unchanged. Positive values are clamped to 100–600,000 ms and can shorten the configured
+deadline. With a caller budget, unfiltered searches outside Places may finish after a grace
+period when enough URLs agree across multiple providers. In a long-running process, after 20
+consecutive empty responses or timeouts for a provider, category and language, Krill shortens
+the wait for that provider and checks again every tenth request. Explicit provider lists,
+filtered requests and Places skip this adaptation.
+
+Concurrent identical searches share provider work. Completed search responses are not stored
+by default. A positive `[search] cache_ttl_secs` enables that cache, including in an existing
+config. Fetched pages and reverse geocoding have independent caches.
+
+### Category defaults
 
 Places and general searches do not wait for their slowest provider. Defaults (`[search]`):
 
@@ -326,12 +398,12 @@ Places and general searches do not wait for their slowest provider. Defaults (`[
   (`places`: `web_engines`, `wikidata`, `ourrs`, `osm`), the others get at most 250 ms more.
 - **`rescue_ms = 800`:** the places second passes (Wikidata QID enrichment, and the prose
   rescue when no page matched) get at most 800 ms after the first pass.
-- An answer that misses late providers is cached for 60 s instead of `cache_ttl_secs`.
+- With search caching enabled, partial answers expire after at most 60 s.
 - **General:** `max_latency_ms_by_category = { general = 1200 }`, early exit on `ourrs`,
   `wikipedia`, `web_engines`. If ourrs is still running at 1.2 s, the search waits for it up to
   `extend_ms_by_category = { general = 500 }` more and returns as soon as it answers: on 60 live
   queries ourrs went from 10 late to 1 and DCG@10 from 4.60 to 4.75, worst case 1.7 s.
-- `budget_categories = ["places", "general"]`; other categories wait for every provider. Set
+- `budget_categories = ["places", "general"]`; other categories have no category deadline. Set
   `max_latency_ms = 0` to turn the budget off.
 
 `wikivoyage` is no longer routed for `places` (city guides; 1 useful page in 240 place searches);

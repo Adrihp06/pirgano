@@ -13,7 +13,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/krill-search/krill"
-description = "Hyper-lightweight, 100% open & legal AI-first federated web search, extraction, and reranking engine in Rust"
+description = "Federated web search, extraction and reranking for agents in Rust"
 
 [workspace.dependencies]
 # Browser-grade TLS/HTTP2 for the scraped web engines (builds BoringSSL: needs cmake and libclang).

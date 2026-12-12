@@ -7,7 +7,7 @@ build-backend = "maturin"
 
 [project]
 name = "krill-search"
-description = "Federated web search, page reading and research for AI agents: one fast binary, CLI and MCP server, no API keys"
+description = "Federated web search, page reading and research for AI agents: one Rust binary, CLI and MCP server, optional API keys"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.8"

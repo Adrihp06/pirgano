@@ -1,119 +1,178 @@
 # Release: push a tag `vX.Y.Z` (matching `version` in Cargo.toml) to build the binary for five
-# platforms and publish it to PyPI (`krill-search`), npm (`krill-search` + one package per
-# platform) and a GitHub release.
+# platforms, smoke-test every wheel and npm package in a clean environment, and only then publish
+# to PyPI (`krill-search`), npm (`krill-search` + one package per platform) and a GitHub release
+# with SHA-256 checksums.
+#
+# `workflow_dispatch` builds and smoke-tests the artifacts but never publishes; publishing is
+# tag-only so a manual run can't push a version that isn't a release.
 #
 # One-time setup:
 # - PyPI: add a trusted publisher for this repo, workflow `release.yml`, environment `pypi`.
-# - npm: an automation token in the repo secret `NPM_TOKEN`.
+# - npm: a granular publish token in the repo secret `NPM_TOKEN` (and provenance enabled on npm).
 name: release
 
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
-    inputs:
-      publish:
-        description: "Publish to PyPI, npm and GitHub (otherwise build only)"
-        type: boolean
-        default: false
+  workflow_dispatch: {}
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
     name: build ${{ matrix.npm }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-latest,    target: x86_64-unknown-linux-gnu,  npm: linux-x64 }
+          - { runner: ubuntu-24.04,     target: x86_64-unknown-linux-gnu,  npm: linux-x64 }
           - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, npm: linux-arm64 }
-          - { runner: macos-13,         target: x86_64-apple-darwin,       npm: darwin-x64 }
-          - { runner: macos-14,         target: aarch64-apple-darwin,      npm: darwin-arm64 }
-          - { runner: windows-latest,   target: x86_64-pc-windows-msvc,    npm: win32-x64 }
+          - { runner: macos-15-intel,   target: x86_64-apple-darwin,       npm: darwin-x64 }
+          - { runner: macos-15,         target: aarch64-apple-darwin,      npm: darwin-arm64 }
+          - { runner: windows-2025,     target: x86_64-pc-windows-msvc,    npm: win32-x64 }
     steps:
       - uses: actions/checkout@v4
       # BoringSSL (browser fingerprint for the web engines) needs NASM on Windows.
       - if: runner.os == 'Windows'
         uses: ilammy/setup-nasm@v1
       - name: Check the tag matches Cargo.toml
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
           want="${GITHUB_REF_NAME#v}"
           have=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           [ "$want" = "$have" ] || { echo "tag $want != Cargo.toml $have"; exit 1; }
+      - name: Read the version
+        id: version
+        shell: bash
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ -n "$v" ] || { echo "no version in Cargo.toml"; exit 1; }
+          echo "value=$v" >> "$GITHUB_OUTPUT"
       - uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist
+          args: --locked --release --out dist
           # manylinux_2_28 (glibc 2.28+): BoringSSL needs cmake and libclang for bindgen.
           manylinux: "2_28"
           before-script-linux: dnf install -y cmake clang-devel
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Clean install: a fresh venv gets only the wheel, then the binary must report its version.
+      - name: Smoke test the wheel in a clean venv
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv .venv-smoke 2>/dev/null || python -m venv .venv-smoke
+          if [ -x .venv-smoke/bin/python ]; then bindir=.venv-smoke/bin; else bindir=.venv-smoke/Scripts; fi
+          "$bindir/python" -m pip install --disable-pip-version-check --no-input --no-deps dist/*.whl
+          krill="$bindir/krill"; [ -f "$krill" ] || krill="$bindir/krill.exe"
+          test "$("$krill" --version)" = "krill ${{ steps.version.outputs.value }}"
+          "$krill" doctor --offline
+          "$krill" --help >/dev/null
+      # Clean install: pack the launcher and this platform package, install both tarballs into an
+      # empty project, and run the launcher exactly as npm would.
+      - name: Smoke test the npm launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          plat='${{ matrix.npm }}'; os="${plat%-*}"; cpu="${plat#*-}"
+          if [ -x .venv-smoke/bin/krill ]; then krill=.venv-smoke/bin/krill; else krill=.venv-smoke/Scripts/krill.exe; fi
+          bash packaging/smoke-npm.sh "$os" "$cpu" "$krill" '${{ steps.version.outputs.value }}'
+      # Ship the wheel, the raw binary and a SHA256SUMS so the publish job can refuse tampered
+      # artifacts and the GitHub release can carry verifiable checksums.
+      - name: Collect artifacts and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp dist/*.whl out/
+          if [ -x .venv-smoke/bin/krill ]; then krill=.venv-smoke/bin/krill; else krill=.venv-smoke/Scripts/krill.exe; fi
+          cp "$krill" "out/krill-${{ matrix.npm }}"
+          PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
+          "$PY" - <<'PY'
+          import hashlib, pathlib
+          d = pathlib.Path("out")
+          lines = []
+          for p in sorted(d.iterdir()):
+              if p.is_file() and p.name != "SHA256SUMS":
+                  lines.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}")
+          (d / "SHA256SUMS").write_text("\n".join(lines) + "\n")
+          PY
+          cat out/SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: wheel-${{ matrix.npm }}
-          path: dist/*.whl
+          name: dist-${{ matrix.npm }}
+          path: out/
+          if-no-files-found: error
 
   publish:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
     runs-on: ubuntu-latest
-    environment: pypi
+    timeout-minutes: 30
+    environment: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 'pypi' || 'dry-run' }}
     permissions:
       contents: write   # GitHub release
       id-token: write   # PyPI trusted publishing, npm provenance
     steps:
       - uses: actions/checkout@v4
+      - name: Read the version
+        id: version
+        shell: bash
+        run: echo "value=$(sed -n 's/^version = \"\(.*\)\"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
-          pattern: wheel-*
+          pattern: dist-*
           path: wheels
-      - name: Unpack the binaries from the wheels
-        run: |
-          set -euo pipefail
-          mkdir -p bins dist
-          for d in wheels/wheel-*; do
-            plat="${d#wheels/wheel-}"
-            whl=$(ls "$d"/*.whl)
-            cp "$whl" dist/
-            mkdir -p "bins/$plat"
-            unzip -j -o "$whl" '*.data/scripts/krill*' -d "bins/$plat"
-          done
-          ls -lR bins
+      - name: Verify the five wheels and prepare matching binaries
+        run: python3 packaging/verify-release.py "${{ steps.version.outputs.value }}"
       - name: PyPI
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
+          print-hash: true
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
       - name: npm
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          version='${{ steps.version.outputs.value }}'
           for b in bins/*; do
             plat="${b#bins/}"; os="${plat%-*}"; cpu="${plat#*-}"
-            exe=$(ls "$b"/krill*)
+            case "$plat" in win32-*) exe="$b/krill.exe";; *) exe="$b/krill";; esac
             node packaging/npm/make-platform-package.mjs "$os" "$cpu" "$exe" "$version" npm-out
-            npm publish --provenance --access public "npm-out/krill-search-$plat"
+            npm publish --provenance --access public "./npm-out/krill-search-$plat"
           done
-          cd packaging/npm/krill-search
-          cp ../../../README.md .
+          rm -rf npm-launcher && mkdir -p npm-launcher
+          cp -R packaging/npm/krill-search npm-launcher/krill-search
+          cp README.md npm-launcher/krill-search/
           node -e '
             const fs = require("fs"), v = process.argv[1];
-            const p = JSON.parse(fs.readFileSync("package.json"));
-            p.version = v;
-            for (const k of Object.keys(p.optionalDependencies)) p.optionalDependencies[k] = v;
-            fs.writeFileSync("package.json", JSON.stringify(p, null, 2) + "\n");
-          ' "$version"
-          npm publish --provenance --access public
+            const p = JSON.parse(fs.readFileSync(v + "/package.json"));
+            p.version = process.argv[2];
+            for (const k of Object.keys(p.optionalDependencies)) p.optionalDependencies[k] = process.argv[2];
+            fs.writeFileSync(v + "/package.json", JSON.stringify(p, null, 2) + "\n");
+          ' npm-launcher/krill-search "$version"
+          npm publish --provenance --access public ./npm-launcher/krill-search
       - name: GitHub release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -123,4 +182,16 @@ jobs:
             plat="${b#bins/}"
             tar -czf "assets/krill-$plat.tar.gz" -C "$b" .
           done
-          gh release create "${GITHUB_REF_NAME}" assets/* dist/*.whl --generate-notes --verify-tag
+          cp dist/*.whl assets/
+          PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
+          "$PY" - <<'PY'
+          import hashlib, pathlib
+          d = pathlib.Path("assets")
+          lines = []
+          for p in sorted(d.iterdir()):
+              if p.is_file() and p.name != "SHA256SUMS":
+                  lines.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}")
+          (d / "SHA256SUMS").write_text("\n".join(lines) + "\n")
+          PY
+          cat assets/SHA256SUMS
+          gh release create "${GITHUB_REF_NAME}" assets/* --generate-notes --verify-tag

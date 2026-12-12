@@ -20,6 +20,24 @@ jobs:
       # cmake and libclang for BoringSSL (browser fingerprint for the web engines).
       - run: sudo apt-get update && sudo apt-get install -y cmake libclang-dev
       - run: cargo fmt --all --check
-      - run: cargo test --workspace
+      - run: cargo test --workspace --locked
+      - run: python3 scripts/bench_agents_test.py
       - name: Builds without the browser fingerprint
         run: cargo check -p krill --no-default-features --features web-engines
+
+  packaging:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Catches launcher/platform-package drift without building Rust: a stub binary stands in
+      # for the compiled one, and the tarballs are installed and run in an empty project.
+      - name: npm launcher smoke test with a stub binary
+        run: |
+          set -euo pipefail
+          mkdir -p stub
+          printf '#!/bin/sh\necho "krill 0.1.0"\n' > stub/krill
+          chmod +x stub/krill
+          bash packaging/smoke-npm.sh linux x64 stub/krill 0.1.0
