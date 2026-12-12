@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/krill-core",
     "crates/krill-fetch",
+    "crates/krill-scrape",
     "crates/krill-providers",
     "crates/krill-retrieval",
     "crates/krill",

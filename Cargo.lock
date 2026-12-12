@@ -2217,6 +2217,7 @@ dependencies = [
  "krill-fetch",
  "krill-providers",
  "krill-retrieval",
+ "krill-scrape",
  "metrics",
  "metrics-exporter-prometheus",
  "rmcp",
@@ -2321,6 +2322,21 @@ dependencies = [
  "tokenizers",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "krill-scrape"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "krill-fetch",
+ "regex",
+ "schemars",
+ "scraper",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
 ]
 
 [[package]]

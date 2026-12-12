@@ -35,6 +35,7 @@ pub struct Fetcher {
     cfg: Arc<KrillConfig>,
     ssrf: SsrfGuard,
     robots: RobotsCache,
+    clients: moka::future::Cache<(String, std::net::SocketAddr), reqwest::Client>,
     cache: CacheStore,
     limiter: Arc<DomainLimiter>,
     semaphore: Arc<Semaphore>,
@@ -88,6 +89,10 @@ impl Fetcher {
             cfg,
             ssrf,
             robots: RobotsCache::new(),
+            clients: moka::future::Cache::builder()
+                .max_capacity(64)
+                .time_to_idle(Duration::from_secs(60))
+                .build(),
             cache,
             limiter,
             semaphore,
@@ -1418,20 +1423,78 @@ impl Fetcher {
         last_modified: Option<&str>,
         truncate_at_bytes: Option<usize>,
     ) -> Result<SafeHttpResponse> {
+        self.http_get_inner(initial_url, etag, last_modified, truncate_at_bytes, false)
+            .await
+    }
+
+    /// Download an explicit scrape input. Check origin, robots and pacing on every hop.
+    pub async fn scrape_body(&self, url: &Url) -> Result<(Url, Vec<u8>)> {
+        let _permit = self
+            .semaphore
+            .acquire()
+            .await
+            .map_err(|e| KrillError::Http(e.to_string()))?;
+        match self.http_get_inner(url, None, None, None, true).await? {
+            SafeHttpResponse::Body {
+                final_url,
+                status_code: 200..=299,
+                body_bytes,
+                ..
+            } => Ok((
+                Url::parse(&final_url).map_err(|e| KrillError::InvalidUrl(e.to_string()))?,
+                body_bytes,
+            )),
+            SafeHttpResponse::Body { status_code, .. } => {
+                Err(KrillError::Http(format!("HTTP {status_code}")))
+            }
+            SafeHttpResponse::NotModified => Err(KrillError::Http("unexpected 304".into())),
+        }
+    }
+
+    async fn http_get_inner(
+        &self,
+        initial_url: &Url,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+        truncate_at_bytes: Option<usize>,
+        scrape: bool,
+    ) -> Result<SafeHttpResponse> {
         let mut current = initial_url.clone();
         let timeout = Duration::from_millis(self.cfg.fetch.timeout_ms);
         let max_bytes = truncate_at_bytes.unwrap_or(self.cfg.fetch.max_body_bytes);
 
         for hop in 0..=self.cfg.fetch.max_redirects {
+            if scrape {
+                if current.origin() != initial_url.origin()
+                    || !current.username().is_empty()
+                    || current.password().is_some()
+                {
+                    return Err(KrillError::Http(
+                        "scrape redirect outside origin or with credentials".into(),
+                    ));
+                }
+                if !Box::pin(self.check_robots(&current)).await {
+                    return Err(KrillError::Http("scrape disallowed by robots.txt".into()));
+                }
+                self.limiter
+                    .until_key_ready(&current.host_str().unwrap_or_default().to_owned())
+                    .await;
+            }
             let resolved = self.ssrf.validate_and_resolve(&current).await?;
 
-            // Build per-hop client pinned to the validated IP (defeats DNS rebinding)
-            let client = reqwest::Client::builder()
-                .redirect(Policy::none())
-                .timeout(timeout)
-                .user_agent(&self.cfg.general.user_agent)
-                .resolve(&resolved.host, resolved.pinned_addr)
-                .build()
+            // Validate every hop above. Never reuse connections across origins or DNS pins.
+            let key = (current.origin().ascii_serialization(), resolved.pinned_addr);
+            let client = self
+                .clients
+                .try_get_with(key, async {
+                    reqwest::Client::builder()
+                        .redirect(Policy::none())
+                        .timeout(timeout)
+                        .user_agent(&self.cfg.general.user_agent)
+                        .resolve(&resolved.host, resolved.pinned_addr)
+                        .build()
+                })
+                .await
                 .map_err(|e| KrillError::Http(e.to_string()))?;
 
             let mut req = client.get(current.as_str()).header(

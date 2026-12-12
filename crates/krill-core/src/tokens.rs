@@ -7,9 +7,11 @@ pub fn estimate_tokens(text: &str) -> usize {
     if text.is_empty() {
         return 0;
     }
-    let char_est = text.chars().count().div_ceil(4);
-    let word_est = (text.split_whitespace().count() * 13).div_ceil(10);
-    char_est.max(word_est).max(1)
+    estimate_counts(text.chars().count(), text.split_whitespace().count())
+}
+
+fn estimate_counts(chars: usize, words: usize) -> usize {
+    chars.div_ceil(4).max((words * 13).div_ceil(10))
 }
 
 /// Truncate text to at most `max_tokens` cleanly on paragraph or line/word boundaries.
@@ -21,32 +23,35 @@ pub fn truncate_to_tokens(text: &str, max_tokens: usize) -> String {
         return text.to_string();
     }
 
+    // Whitespace separators preserve word boundaries. Count only the new
+    // fragment instead of allocating and rescanning the entire prefix.
     let mut out = String::new();
+    let (mut chars, mut words) = (0, 0);
     for para in text.split("\n\n") {
-        let candidate = if out.is_empty() {
-            para.to_string()
-        } else {
-            format!("{out}\n\n{para}")
-        };
-        if estimate_tokens(&candidate) <= max_tokens {
-            out = candidate;
-        } else {
-            if out.is_empty() {
-                // Single paragraph exceeds budget: cut by words
-                for word in para.split_whitespace() {
-                    let next = if out.is_empty() {
-                        word.to_string()
-                    } else {
-                        format!("{out} {word}")
-                    };
-                    if estimate_tokens(&next) > max_tokens {
-                        break;
-                    }
-                    out = next;
-                }
+        let next_chars = chars + if out.is_empty() { 0 } else { 2 } + para.chars().count();
+        let next_words = words + para.split_whitespace().count();
+        if estimate_counts(next_chars, next_words) <= max_tokens {
+            if !out.is_empty() {
+                out.push_str("\n\n");
             }
-            break;
+            out.push_str(para);
+            chars = next_chars;
+            words = next_words;
+            continue;
         }
+        if out.is_empty() {
+            for (i, word) in para.split_whitespace().enumerate() {
+                chars += usize::from(i > 0) + word.chars().count();
+                if estimate_counts(chars, i + 1) > max_tokens {
+                    break;
+                }
+                if i > 0 {
+                    out.push(' ');
+                }
+                out.push_str(word);
+            }
+        }
+        break;
     }
     out
 }
@@ -61,6 +66,18 @@ mod tests {
         let cut = truncate_to_tokens(text, 12);
         assert!(estimate_tokens(&cut) <= 12);
         assert!(!cut.is_empty());
+    }
+
+    #[test]
+    fn truncate_preserves_separators_and_unicode() {
+        assert_eq!(truncate_to_tokens("α   β\tγ δ ε", 4), "α β γ");
+        assert_eq!(
+            truncate_to_tokens("一二\n\n三四\n\nlong paragraph here", 3),
+            "一二\n\n三四"
+        );
+        assert_eq!(truncate_to_tokens("a\n\n\n\nbcd more words", 2), "a\n\n");
+        assert_eq!(truncate_to_tokens("oversized", 1), "");
+        assert_eq!(truncate_to_tokens("", 0), "");
     }
 
     #[test]

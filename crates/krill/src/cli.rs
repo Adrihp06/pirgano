@@ -1,5 +1,5 @@
 use krill_core::{
-    FetchFormat, FetchRequest, Freshness, ImageOrientation, ImageSearchRequest, MapRequest,
+    FetchFormat, FetchResponse, Freshness, ImageOrientation, ImageSearchRequest, MapRequest,
     RerankMode, ResearchRequest, SearchCategory, SearchRequest,
 };
 use krill_retrieval::ResearchEngine;
@@ -114,8 +114,7 @@ pub async fn run_search_cli(engine: &ResearchEngine, req: SearchRequest, json: b
     }
 }
 
-pub async fn run_fetch_cli(engine: &ResearchEngine, req: FetchRequest, json: bool) {
-    let resp = engine.fetch(&req).await;
+pub fn print_fetch_cli(resp: FetchResponse, json: bool) {
     if json {
         println!(
             "{}",
@@ -185,8 +184,8 @@ pub async fn run_research_cli(engine: &ResearchEngine, req: ResearchRequest, jso
     println!("<!-- UNTRUSTED_WEB_CONTENT_END -->");
 }
 
-pub async fn run_map_cli(engine: &ResearchEngine, req: MapRequest, json: bool) {
-    let resp = engine.fetcher().map_domain(&req).await;
+pub async fn run_map_cli(fetcher: &krill_fetch::Fetcher, req: MapRequest, json: bool) {
+    let resp = fetcher.map_domain(&req).await;
     if json {
         println!(
             "{}",

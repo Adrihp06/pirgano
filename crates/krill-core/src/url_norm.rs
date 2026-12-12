@@ -65,6 +65,9 @@ pub fn extract_domain(raw: &str) -> String {
 }
 
 pub fn domain_matches_filter(domain: &str, allow: &[String], deny: &[String]) -> bool {
+    if allow.is_empty() && deny.is_empty() {
+        return true;
+    }
     let d = domain.to_ascii_lowercase();
     if deny.iter().any(|x| {
         let xl = x.to_ascii_lowercase();

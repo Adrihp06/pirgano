@@ -7,6 +7,8 @@ mod lazy;
 mod mcp;
 mod mcp_lite;
 mod places_batch;
+#[cfg(feature = "scrape")]
+mod scrape;
 mod setup;
 
 use anyhow::Result;
@@ -44,6 +46,9 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Extract structured rows and linked PDFs from a known URL without search
+    #[cfg(feature = "scrape")]
+    Scrape(scrape::Options),
     /// Read place requests as JSON Lines from stdin and write one response per line
     PlacesBatch,
     /// Validate local configuration and test connectivity to selected search providers
@@ -354,9 +359,13 @@ fn init_tracing(json: bool, stderr_only: bool) {
     }
 }
 
-fn build_engine(cfg: Arc<KrillConfig>) -> Result<ResearchEngine> {
+fn open_cache(cfg: &KrillConfig) -> Result<CacheStore> {
     let cache_dir = cfg.resolved_cache_dir();
-    let cache = CacheStore::open(&cache_dir).or_else(|_| CacheStore::open_in_memory())?;
+    Ok(CacheStore::open(&cache_dir).or_else(|_| CacheStore::open_in_memory())?)
+}
+
+fn build_engine(cfg: Arc<KrillConfig>) -> Result<ResearchEngine> {
+    let cache = open_cache(&cfg)?;
     let fetcher = Fetcher::new(cfg.clone(), cache.clone())?;
     let search = SearchEngine::new(cfg.clone(), cache.clone())?;
     let images = ImageSearchEngine::new(cfg.clone(), cache)?;
@@ -442,6 +451,71 @@ async fn run(args: Args) -> Result<()> {
     }
     let cfg = Arc::new(KrillConfig::load(args.config.as_deref())?);
 
+    #[cfg(feature = "scrape")]
+    if let Command::Scrape(opts) = args.command {
+        return scrape::run(cfg, opts).await;
+    }
+    if let Command::Fetch {
+        urls,
+        format,
+        max_tokens,
+        query,
+        rerank,
+        selector,
+        links,
+        follow_place_links,
+        force_refresh,
+        ignore_robots,
+        json,
+    } = args.command
+    {
+        let req = FetchRequest {
+            urls,
+            format: cli::parse_format(&format),
+            max_tokens,
+            query,
+            rerank: cli::parse_rerank(&rerank),
+            selector,
+            extract_links: links,
+            extract_images: true,
+            follow_place_links,
+            follow_links: 0,
+            follow_external_links: false,
+            js_fallback: true,
+            force_refresh,
+            ignore_robots,
+            extract_schema: Vec::new(),
+        };
+        let resp = if req.query.as_deref().is_none_or(|q| q.trim().is_empty()) {
+            Fetcher::new(cfg.clone(), open_cache(&cfg)?)?
+                .fetch_many(&req)
+                .await
+        } else {
+            build_engine(cfg)?.fetch(&req).await
+        };
+        cli::print_fetch_cli(resp, json);
+        return Ok(());
+    }
+    if let Command::Map {
+        query,
+        domain,
+        filter,
+        limit,
+        common_crawl,
+        json,
+    } = args.command
+    {
+        let req = MapRequest {
+            query,
+            domain,
+            filter,
+            limit,
+            include_common_crawl: common_crawl,
+        };
+        let fetcher = Fetcher::new(cfg.clone(), open_cache(&cfg)?)?;
+        cli::run_map_cli(&fetcher, req, json).await;
+        return Ok(());
+    }
     // Stdio MCP answers the handshake before the engine is built (see `lazy`).
     if let Command::Mcp { http: None, full } = args.command {
         let engine = lazy::LazyEngine::spawn(cfg.clone());
@@ -461,6 +535,8 @@ async fn run(args: Args) -> Result<()> {
     let engine = build_engine(cfg.clone())?;
 
     match args.command {
+        #[cfg(feature = "scrape")]
+        Command::Scrape(_) => unreachable!(),
         Command::PlacesBatch => places_batch::run(&engine).await?,
         Command::Doctor { offline, json } => {
             doctor::run(&engine, &cfg, args.config.as_deref(), offline, json).await?
@@ -519,38 +595,7 @@ async fn run(args: Args) -> Result<()> {
             };
             cli::run_search_cli(&engine, req, json).await;
         }
-        Command::Fetch {
-            urls,
-            format,
-            max_tokens,
-            query,
-            rerank,
-            selector,
-            links,
-            follow_place_links,
-            force_refresh,
-            ignore_robots,
-            json,
-        } => {
-            let req = FetchRequest {
-                urls,
-                format: cli::parse_format(&format),
-                max_tokens,
-                query,
-                rerank: cli::parse_rerank(&rerank),
-                selector,
-                extract_links: links,
-                extract_images: true,
-                follow_place_links,
-                follow_links: 0,
-                follow_external_links: false,
-                js_fallback: true,
-                force_refresh,
-                ignore_robots,
-                extract_schema: Vec::new(),
-            };
-            cli::run_fetch_cli(&engine, req, json).await;
-        }
+        Command::Fetch { .. } => unreachable!(),
         Command::Research {
             queries,
             category,
@@ -600,23 +645,7 @@ async fn run(args: Args) -> Result<()> {
             };
             cli::run_research_cli(&engine, req, json).await;
         }
-        Command::Map {
-            query,
-            domain,
-            filter,
-            limit,
-            common_crawl,
-            json,
-        } => {
-            let req = MapRequest {
-                query,
-                domain,
-                filter,
-                limit,
-                include_common_crawl: common_crawl,
-            };
-            cli::run_map_cli(&engine, req, json).await;
-        }
+        Command::Map { .. } => unreachable!(),
         Command::Images {
             query,
             max_results,

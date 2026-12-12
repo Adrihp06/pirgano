@@ -44,7 +44,10 @@ pub fn build_router(engine: ResearchEngine, enable_metrics: bool) -> Router {
 
     let state = AppState { engine, metrics };
 
-    Router::new()
+    let router = Router::new();
+    #[cfg(feature = "scrape")]
+    let router = router.route("/v1/scrape", post(api_scrape));
+    router
         .route("/health", get(health))
         .route("/v1/capabilities", get(api_capabilities))
         .route("/metrics", get(prometheus_metrics))
@@ -179,4 +182,15 @@ async fn api_research_stream(
     });
 
     Sse::new(ReceiverStream::new(rx)).keep_alive(KeepAlive::default())
+}
+
+#[cfg(feature = "scrape")]
+async fn api_scrape(
+    State(st): State<AppState>,
+    Json(req): Json<krill_scrape::Request>,
+) -> Result<Json<krill_scrape::Output>, (axum::http::StatusCode, String)> {
+    krill_scrape::run(st.engine.fetcher(), req)
+        .await
+        .map(Json)
+        .map_err(|e| (axum::http::StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))
 }

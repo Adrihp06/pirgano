@@ -1,0 +1,13 @@
+item = "li.dispo"
+filter = '(?i)Anuncio de licitación de:.*(?:Canarias|Tenerife|Gran Canaria|Lanzarote|Fuerteventura|La Gomera|El Hierro|La Palma\b)'
+pdf = "pdf"
+
+[fields]
+titulo = "p"
+pdf = ".puntoPDF a@href"
+html = ".puntoHTML a@href"
+
+[captures]
+expediente = 'Expediente:\s*([^ ]+?)\. '
+valor_estimado_eur = 'Valor estimado:\s*([0-9.,]+) euros'
+plazo = 'Hasta las (\d\d:\d\d horas del \d{1,2} de [a-z]+ de \d{4})'

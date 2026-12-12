@@ -1,0 +1,4 @@
+beautifulsoup4==4.15.0
+langchain-core==1.9.4
+pypdf==7.3.1
+requests==2.34.2
