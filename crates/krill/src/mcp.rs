@@ -2,7 +2,8 @@ use krill_core::{
     CapabilitiesResponse, FetchRequest, FetchResponse, ImageSearchRequest, ImageSearchResponse,
     MapRequest, MapResponse, ResearchRequest, ResearchResponse, SearchRequest, SearchResponse,
 };
-use krill_retrieval::ResearchEngine;
+use crate::lazy::LazyEngine;
+use rmcp::ErrorData;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
@@ -10,13 +11,22 @@ use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 
 #[derive(Clone)]
 pub struct KrillMcp {
-    engine: ResearchEngine,
+    engine: LazyEngine,
     tool_router: ToolRouter<Self>,
+}
+
+impl KrillMcp {
+    async fn engine(&self) -> Result<&krill_retrieval::ResearchEngine, ErrorData> {
+        self.engine
+            .get()
+            .await
+            .map_err(|e| ErrorData::internal_error(e, None))
+    }
 }
 
 #[tool_router]
 impl KrillMcp {
-    pub fn new(engine: ResearchEngine) -> Self {
+    pub fn new(engine: LazyEngine) -> Self {
         Self {
             engine,
             tool_router: Self::tool_router(),
@@ -27,16 +37,16 @@ impl KrillMcp {
         name = "web_search",
         description = "Fast federated search across 29+ legal, 0 EUR open providers (web, press RSS, HN, Lobsters, Bluesky, Mastodon, Lemmy, Discourse, GitHub, IETF, HuggingFace, OSV CVEs, crates/npm/PyPI, arXiv, Crossref, OpenAlex, OpenLibrary, OSM, Wikidata, Wikipedia, Wikivoyage, Japan Search, regional heritage registries). ALWAYS set `category` ('places'|'travel'|'tech'|'academic'|'news'|'general'). For `places`, write the place name in the NATIVE LOCAL LANGUAGE of the country/region (e.g. French in France, Italian in Italy, German in Germany, Portuguese in Portugal, Japanese in Japan) for maximum Wikipedia & local registry recall, and pass `near: {lat, lon, radius_km}` while omitting `lang`. Supports deterministic output control: `max_per_domain`, `min_entity_match`, `require_dated`, `output_format` ('json'|'compact_markdown'|'xml_citations'), and `verbosity` ('minimal'|'standard'|'full'). Set `fetch_top: 1..=3` (+ `follow_place_links: true` for places) to search AND read top pages in 1 call."
     )]
-    async fn web_search(&self, Parameters(req): Parameters<SearchRequest>) -> Json<SearchResponse> {
-        Json(self.engine.search_with_fetch(&req).await)
+    async fn web_search(&self, Parameters(req): Parameters<SearchRequest>) -> Result<Json<SearchResponse>, ErrorData> {
+        Ok(Json(self.engine().await?.search_with_fetch(&req).await))
     }
 
     #[tool(
         name = "web_fetch",
         description = "Fetch & clean one or more URLs (HTML, Markdown, JSON, Text, PDF) with SSRF guard, Wikipedia Action API (extracts + `extlinks` + sibling `langlinks`), keyless Bluesky public thread API (`bsky.app` parent/post/replies/links), map redirect URL metadata parser (`maps.app.goo.gl` -> decoded place name/address/coords from HTTP redirect URL without scraping), arXiv/GitHub shortcuts, structured `images[]`, `opening_hours_hints[]`, and optional Schema.org JSON-LD extraction (`extract_schema: [\"Restaurant\", \"Article\", \"*\"]`). Supports 1-hop hyperlink navigation: `follow_place_links: true` (hours/visit/contact subpages + auto-rescue thin Wikipedia stubs) OR `follow_links: 1..=5` (+ `follow_external_links: true`) to follow the highest query-relevant outgoing hyperlinks in parallel."
     )]
-    async fn web_fetch(&self, Parameters(req): Parameters<FetchRequest>) -> Json<FetchResponse> {
-        Json(self.engine.fetch(&req).await)
+    async fn web_fetch(&self, Parameters(req): Parameters<FetchRequest>) -> Result<Json<FetchResponse>, ErrorData> {
+        Ok(Json(self.engine().await?.fetch(&req).await))
     }
 
     #[tool(
@@ -46,16 +56,16 @@ impl KrillMcp {
     async fn web_research(
         &self,
         Parameters(req): Parameters<ResearchRequest>,
-    ) -> Json<ResearchResponse> {
-        Json(self.engine.research(&req).await)
+    ) -> Result<Json<ResearchResponse>, ErrorData> {
+        Ok(Json(self.engine().await?.research(&req).await))
     }
 
     #[tool(
         name = "web_map",
         description = "Discover URLs on a domain via /llms.txt, /robots.txt, /sitemap.xml, and optionally Common Crawl CDX (`include_common_crawl: true`) without blind crawling. Use before `web_fetch` when exploring docs or large sites."
     )]
-    async fn web_map(&self, Parameters(req): Parameters<MapRequest>) -> Json<MapResponse> {
-        Json(self.engine.fetcher().map_domain(&req).await)
+    async fn web_map(&self, Parameters(req): Parameters<MapRequest>) -> Result<Json<MapResponse>, ErrorData> {
+        Ok(Json(self.engine().await?.fetcher().map_domain(&req).await))
     }
 
     #[tool(
@@ -65,16 +75,16 @@ impl KrillMcp {
     async fn web_images(
         &self,
         Parameters(req): Parameters<ImageSearchRequest>,
-    ) -> Json<ImageSearchResponse> {
-        Json(self.engine.search_images(&req).await)
+    ) -> Result<Json<ImageSearchResponse>, ErrorData> {
+        Ok(Json(self.engine().await?.search_images(&req).await))
     }
 
     #[tool(
         name = "web_capabilities",
         description = "Inspect krill's live provider catalog, specialties, real-time circuit-breaker health, and full AI-first query playbook. Call once per session if unsure which providers are currently active/healthy."
     )]
-    async fn web_capabilities(&self) -> Json<CapabilitiesResponse> {
-        Json(self.engine.search_engine().capabilities())
+    async fn web_capabilities(&self) -> Result<Json<CapabilitiesResponse>, ErrorData> {
+        Ok(Json(self.engine().await?.search_engine().capabilities()))
     }
 }
 

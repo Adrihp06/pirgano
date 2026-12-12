@@ -2,6 +2,7 @@ mod cli;
 mod config_cmd;
 mod http;
 mod install;
+mod lazy;
 mod mcp;
 mod mcp_lite;
 mod setup;
@@ -337,9 +338,23 @@ fn build_engine(cfg: Arc<KrillConfig>) -> Result<ResearchEngine> {
     Ok(ResearchEngine::new(cfg, search, images, fetcher))
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // Parse first, so `--help` and `--version` exit without starting a runtime.
     let args = Args::parse();
+    // Searches wait on the network, not the CPU: a few workers are enough, and spawning one per
+    // core costs a few milliseconds at every start (an MCP handshake is ~10 ms in all).
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 4);
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .enable_all()
+        .build()?
+        .block_on(run(args))
+}
+
+async fn run(args: Args) -> Result<()> {
     let is_stdio_mcp = matches!(&args.command, Command::Mcp { http: None, .. });
     init_tracing(args.log_json, is_stdio_mcp || true);
 
@@ -381,6 +396,23 @@ async fn main() -> Result<()> {
         });
     }
     let cfg = Arc::new(KrillConfig::load(args.config.as_deref())?);
+
+    // Stdio MCP answers the handshake before the engine is built (see `lazy`).
+    if let Command::Mcp { http: None, full } = args.command {
+        let engine = lazy::LazyEngine::spawn(cfg.clone());
+        if full {
+            let service = mcp::KrillMcp::new(engine)
+                .serve(rmcp::transport::stdio())
+                .await?;
+            service.waiting().await?;
+        } else {
+            let service = mcp_lite::KrillMcpLite::new(engine, cfg.clone(), args.config.clone())
+                .serve(rmcp::transport::stdio())
+                .await?;
+            service.waiting().await?;
+        }
+        return Ok(());
+    }
     let engine = build_engine(cfg.clone())?;
 
     match args.command {
@@ -581,24 +613,7 @@ async fn main() -> Result<()> {
         } => {
             http::serve_http(engine, &bind, cfg.server.enable_metrics).await?;
         }
-        Command::Mcp {
-            http: None,
-            full: true,
-        } => {
-            let service = mcp::KrillMcp::new(engine)
-                .serve(rmcp::transport::stdio())
-                .await?;
-            service.waiting().await?;
-        }
-        Command::Mcp {
-            http: None,
-            full: false,
-        } => {
-            let service = mcp_lite::KrillMcpLite::new(engine, cfg.clone(), args.config.clone())
-                .serve(rmcp::transport::stdio())
-                .await?;
-            service.waiting().await?;
-        }
+        Command::Mcp { http: None, .. } => unreachable!("stdio MCP is served above"),
         Command::Setup { .. } | Command::Install { .. } | Command::Uninstall { .. } => {
             unreachable!("handled before loading the engine")
         }

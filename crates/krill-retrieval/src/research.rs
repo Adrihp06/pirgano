@@ -44,6 +44,10 @@ impl ResearchEngine {
         }
     }
 
+    pub fn config(&self) -> Arc<KrillConfig> {
+        self.cfg.clone()
+    }
+
     pub fn search_engine(&self) -> &SearchEngine {
         &self.search
     }

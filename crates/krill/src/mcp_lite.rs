@@ -4,7 +4,7 @@
 
 use crate::config_cmd;
 use krill_core::{FetchRequest, KrillConfig, SearchRequest};
-use krill_retrieval::ResearchEngine;
+use crate::lazy::LazyEngine;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct KrillMcpLite {
-    engine: ResearchEngine,
+    engine: LazyEngine,
     cfg: Arc<KrillConfig>,
     config_path: Option<PathBuf>,
     tool_router: ToolRouter<Self>,
@@ -102,7 +102,7 @@ fn snippet(s: &str) -> String {
 #[tool_router]
 impl KrillMcpLite {
     pub fn new(
-        engine: ResearchEngine,
+        engine: LazyEngine,
         cfg: Arc<KrillConfig>,
         config_path: Option<PathBuf>,
     ) -> Self {
@@ -127,9 +127,12 @@ impl KrillMcpLite {
         if let (Some(lat), Some(lon)) = (a.lat, a.lon) {
             req["near"] = serde_json::json!({"lat": lat, "lon": lon, "radius_km": 5.0});
         }
+        let engine = match self.engine.get().await {
+            Ok(e) => e,
+            Err(e) => return to_text(&serde_json::json!({ "error": e })),
+        };
         let results = match serde_json::from_value::<SearchRequest>(req) {
-            Ok(req) => self
-                .engine
+            Ok(req) => engine
                 .search_engine()
                 .search(&req)
                 .await
@@ -171,8 +174,12 @@ impl KrillMcpLite {
         if let Some(q) = a.query {
             req["query"] = serde_json::json!(q);
         }
+        let engine = match self.engine.get().await {
+            Ok(e) => e,
+            Err(e) => return to_text(&serde_json::json!({ "error": e })),
+        };
         let out = match serde_json::from_value::<FetchRequest>(req) {
-            Ok(req) => self.engine.fetch(&req).await.pages.into_iter().next(),
+            Ok(req) => engine.fetch(&req).await.pages.into_iter().next(),
             Err(_) => None,
         };
         to_text(&match out {
@@ -202,14 +209,16 @@ impl KrillMcpLite {
         description = "What this Krill install can search: providers on and off, missing keys and how to enable them."
     )]
     async fn krill_config(&self) -> String {
-        let registered: Vec<String> = self
-            .engine
-            .search_engine()
-            .capabilities()
-            .providers
-            .into_iter()
-            .map(|p| p.name)
-            .collect();
+        let registered: Vec<String> = match self.engine.get().await {
+            Ok(e) => e
+                .search_engine()
+                .capabilities()
+                .providers
+                .into_iter()
+                .map(|p| p.name)
+                .collect(),
+            Err(e) => return to_text(&serde_json::json!({ "error": e })),
+        };
         to_text(&config_cmd::status(
             &self.cfg,
             self.config_path.as_deref(),

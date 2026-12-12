@@ -35,7 +35,7 @@ pub fn build_router(engine: ResearchEngine, enable_metrics: bool) -> Router {
         None
     };
 
-    let mcp_engine = engine.clone();
+    let mcp_engine = crate::lazy::LazyEngine::ready(engine.config(), engine.clone());
     let mcp_service = StreamableHttpService::new(
         move || Ok(KrillMcp::new(mcp_engine.clone())),
         Arc::new(LocalSessionManager::default()),
