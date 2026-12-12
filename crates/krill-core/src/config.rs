@@ -110,7 +110,7 @@ impl Default for SearchConfig {
     fn default() -> Self {
         Self {
             provider_timeout_ms: 2_800,
-            cache_ttl_secs: 600,
+            cache_ttl_secs: 0,
             circuit_breaker_failures: 5,
             circuit_breaker_cooldown_secs: 30,
             // 1 s kept the same places quality as 1.5 s at 1 search/s (bench 2026-12-10).
@@ -303,6 +303,11 @@ pub struct ProvidersConfig {
     pub packages: SimpleProviderConfig,
     pub arxiv: SimpleProviderConfig,
     pub crossref: SimpleProviderConfig,
+    pub doaj: OptInProviderConfig,
+    pub clinicaltrials: OptInProviderConfig,
+    pub datacite: OptInProviderConfig,
+    pub europepmc: OptInProviderConfig,
+
     pub openlibrary: SimpleProviderConfig,
     pub heritage: SimpleProviderConfig,
     /// Optional Google Gemini API Grounding with Google Search (`GEMINI_API_KEY` or `secrets/gemini.key`).
@@ -992,6 +997,12 @@ impl Default for MarginaliaConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SimpleProviderConfig {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct OptInProviderConfig {
     pub enabled: bool,
 }
 

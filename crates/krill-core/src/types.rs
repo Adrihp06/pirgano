@@ -218,6 +218,9 @@ impl PlaceMetadata {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SearchRequest {
+    /// Optional provider collection budget in milliseconds. Page reading is separate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_budget_ms: Option<u64>,
     /// One or more short, focused search queries executed in parallel and fused via RRF.
     /// Agent tips: send 1-2 concise queries (`["<Name> <Town>"]` for places) in the NATIVE LOCAL
     /// LANGUAGE of the country/region where the place is located (e.g. French in France
@@ -651,6 +654,9 @@ pub struct ResearchResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MapRequest {
+    /// Search this site's link titles and URL paths by keyword, ranked by term coverage.
+    #[serde(default)]
+    pub query: Option<String>,
     /// Target domain or base URL (e.g. "docs.rs" or "https://example.com").
     pub domain: String,
     /// Optional substring/path filter.

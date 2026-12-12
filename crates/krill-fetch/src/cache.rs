@@ -17,7 +17,7 @@ pub struct CachedPageEntry {
 #[derive(Clone)]
 pub struct CacheStore {
     page_l1: Cache<String, CachedPageEntry>,
-    kv_l1: Cache<String, String>,
+    kv_l1: Cache<String, (String, i64)>,
     db: Arc<Mutex<Connection>>,
 }
 
@@ -168,19 +168,21 @@ impl CacheStore {
     }
 
     pub async fn get_kv(&self, key: &str) -> Option<String> {
-        if let Some(v) = self.kv_l1.get(key).await {
+        let now = Utc::now().timestamp();
+        if let Some((v, expires_at)) = self.kv_l1.get(key).await
+            && expires_at > now
+        {
             return Some(v);
         }
 
-        let now = Utc::now().timestamp();
         let db = self.db.clone();
         let k = key.to_string();
-        let val = tokio::task::spawn_blocking(move || -> Option<String> {
+        let val = tokio::task::spawn_blocking(move || -> Option<(String, i64)> {
             let conn = db.lock().ok()?;
             conn.query_row(
-                "SELECT value FROM kv_cache WHERE key = ?1 AND expires_at > ?2",
+                "SELECT value, expires_at FROM kv_cache WHERE key = ?1 AND expires_at > ?2",
                 params![k, now],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .ok()?
@@ -191,12 +193,16 @@ impl CacheStore {
         if let Some(v) = &val {
             self.kv_l1.insert(key.to_string(), v.clone()).await;
         }
-        val
+        val.map(|(v, _)| v)
     }
 
     pub async fn put_kv(&self, key: &str, value: &str, ttl_secs: u64) {
-        self.kv_l1.insert(key.to_string(), value.to_string()).await;
-        let expires_at = Utc::now().timestamp() + ttl_secs as i64;
+        let expires_at = Utc::now()
+            .timestamp()
+            .saturating_add(i64::try_from(ttl_secs).unwrap_or(i64::MAX));
+        self.kv_l1
+            .insert(key.to_string(), (value.to_string(), expires_at))
+            .await;
         let db = self.db.clone();
         let k = key.to_string();
         let v = value.to_string();
@@ -209,5 +215,18 @@ impl CacheStore {
             }
         })
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn memory_cache_respects_each_records_expiration() {
+        let cache = CacheStore::open_in_memory().unwrap();
+        cache.put_kv("a", "valid", 60).await;
+        assert_eq!(cache.get_kv("a").await.as_deref(), Some("valid"));
+        cache.put_kv("a", "expired", 0).await;
+        assert!(cache.get_kv("a").await.is_none());
     }
 }

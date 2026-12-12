@@ -205,6 +205,22 @@ pub fn providers(cfg: &KrillConfig) -> Vec<ProviderStatus> {
         ),
         simple("openalex", "Scientific papers", p.openalex.enabled),
         simple("arxiv", "arXiv preprints", p.arxiv.enabled),
+        simple("doaj", "Open access articles", p.doaj.enabled),
+        simple(
+            "clinicaltrials",
+            "ClinicalTrials.gov study records",
+            p.clinicaltrials.enabled,
+        ),
+        simple(
+            "datacite",
+            "Research datasets with DOIs",
+            p.datacite.enabled,
+        ),
+        simple(
+            "europepmc",
+            "Europe PMC biomedical literature",
+            p.europepmc.enabled,
+        ),
         simple("crossref", "Publication metadata", p.crossref.enabled),
         simple("openlibrary", "Books", p.openlibrary.enabled),
         simple(

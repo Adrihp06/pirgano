@@ -391,6 +391,10 @@ pub fn route_providers(
             "openalex",
             "arxiv",
             "crossref",
+            "doaj",
+            "clinicaltrials",
+            "datacite",
+            "europepmc",
             "huggingface",
             "ietf",
             "openlibrary",
@@ -519,7 +523,13 @@ pub fn route_providers(
             if is_academic && !is_place {
                 picks.push("openalex");
                 picks.push("arxiv");
-                picks.push("crossref");
+                picks.extend([
+                    "crossref",
+                    "doaj",
+                    "clinicaltrials",
+                    "datacite",
+                    "europepmc",
+                ]);
                 picks.push("huggingface");
                 picks.push("archive_org");
             }
@@ -561,6 +571,10 @@ pub fn route_providers(
         "openalex",
         "arxiv",
         "crossref",
+        "doaj",
+        "clinicaltrials",
+        "datacite",
+        "europepmc",
         "huggingface",
         "ietf",
         "osv",
@@ -614,6 +628,20 @@ pub fn route_providers(
 mod tests {
     use super::*;
 
+    #[test]
+    fn optional_academic_sources_stay_out_of_unrelated_searches() {
+        let names = ["doaj", "clinicaltrials", "datacite", "europepmc"];
+        assert_eq!(
+            route(SearchCategory::Academic, "asthma", &names, &[]),
+            names
+        );
+        assert_eq!(
+            route(SearchCategory::Auto, "ensayo clínico", &names, &[]),
+            names
+        );
+        assert!(route(SearchCategory::Auto, "Madrid", &names, &[]).is_empty());
+        assert!(route(SearchCategory::General, "trial", &names, &[]).is_empty());
+    }
     #[test]
     fn routes_news_and_academic_appropriately() {
         let avail = [

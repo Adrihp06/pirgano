@@ -44,7 +44,7 @@ allow_private_ips = false
 
 [search]
 provider_timeout_ms = 2800
-cache_ttl_secs = 600
+cache_ttl_secs = 0  # Search results are only persisted with a positive TTL.
 circuit_breaker_failures = 5
 circuit_breaker_cooldown_secs = 30
 # Latency budget for the categories in `budget_categories` (default: places, general). The search returns
@@ -248,3 +248,17 @@ enabled = false
 [server]
 bind = "127.0.0.1:8080"
 enable_metrics = true
+
+# Additional academic sources (off by default). Enable individually with krill config enable NAME.
+
+[providers.doaj] # Open access articles
+enabled = false
+
+[providers.clinicaltrials] # ClinicalTrials.gov study records
+enabled = false
+
+[providers.datacite] # Research datasets with DOIs
+enabled = false
+
+[providers.europepmc] # Europe PMC biomedical literature
+enabled = false

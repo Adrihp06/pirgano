@@ -1,5 +1,6 @@
 mod cli;
 mod config_cmd;
+mod doctor;
 mod http;
 mod install;
 mod lazy;
@@ -25,7 +26,7 @@ use tracing_subscriber::EnvFilter;
 #[command(
     name = "krill",
     version,
-    about = "Hyper-lightweight, 100% open & legal AI-first federated web search, extraction, and reranking engine"
+    about = "Federated web search, extraction and reranking for agents"
 )]
 struct Args {
     /// Path to config.toml (defaults to $KRILL_CONFIG or OS config dir)
@@ -42,11 +43,22 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Validate local configuration and test connectivity to selected search providers
+    Doctor {
+        /// Skip connectivity checks
+        #[arg(long)]
+        offline: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Federated search across open, zero-key providers
     Search {
         /// One or more search queries executed in parallel
         #[arg(required = true)]
         queries: Vec<String>,
+        /// Provider collection budget (milliseconds), excluding optional page reads
+        #[arg(long)]
+        time_budget_ms: Option<u64>,
         #[arg(long, default_value = "auto")]
         category: String,
         #[arg(long)]
@@ -158,6 +170,9 @@ enum Command {
     /// Discover URLs on a domain via llms.txt, sitemap.xml, and optional Common Crawl CDX
     Map {
         domain: String,
+        /// Rank pages on the requested host by title and URL keywords
+        #[arg(long)]
+        query: Option<String>,
         #[arg(long)]
         filter: Option<String>,
         #[arg(long, default_value_t = 50)]
@@ -440,7 +455,11 @@ async fn run(args: Args) -> Result<()> {
     let engine = build_engine(cfg.clone())?;
 
     match args.command {
+        Command::Doctor { offline, json } => {
+            doctor::run(&engine, &cfg, args.config.as_deref(), offline, json).await?
+        }
         Command::Search {
+            time_budget_ms,
             queries,
             category,
             lang,
@@ -467,6 +486,7 @@ async fn run(args: Args) -> Result<()> {
                 _ => None,
             };
             let req = SearchRequest {
+                time_budget_ms,
                 queries,
                 category: cli::parse_category(&category),
                 lang,
@@ -571,6 +591,7 @@ async fn run(args: Args) -> Result<()> {
             cli::run_research_cli(&engine, req, json).await;
         }
         Command::Map {
+            query,
             domain,
             filter,
             limit,
@@ -578,6 +599,7 @@ async fn run(args: Args) -> Result<()> {
             json,
         } => {
             let req = MapRequest {
+                query,
                 domain,
                 filter,
                 limit,

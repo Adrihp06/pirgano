@@ -16,6 +16,7 @@ pub mod huggingface;
 pub mod ietf;
 pub mod japan_search;
 pub mod lemmy;
+pub mod literature;
 pub mod lobsters;
 pub mod marginalia;
 pub mod mastodon;

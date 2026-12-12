@@ -137,6 +137,7 @@ async fn api_research_stream(
 
     tokio::spawn(async move {
         let search_req = SearchRequest {
+            time_budget_ms: None,
             queries: req.queries.clone(),
             category: req.category,
             lang: req.lang.clone(),

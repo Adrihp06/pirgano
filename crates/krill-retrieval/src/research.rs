@@ -128,7 +128,7 @@ impl ResearchEngine {
                 ignore_robots: false,
                 extract_schema: Vec::new(),
             };
-            let fetched = self.fetcher.fetch_many(&fetch_req).await;
+            let fetched = self.fetch(&fetch_req).await;
             resp.fetched_pages = fetched.pages;
             resp.latency_ms = start.elapsed().as_millis() as u64;
         }
@@ -254,6 +254,7 @@ impl ResearchEngine {
         // Run federated search only when there are pure search queries (or no explicit URLs)
         if !parsed_input.search_queries.is_empty() {
             let search_req = SearchRequest {
+                time_budget_ms: None,
                 queries: parsed_input.search_queries.clone(),
                 category: req.category,
                 lang: req.lang.clone(),

@@ -68,7 +68,7 @@ impl KrillMcp {
 
     #[tool(
         name = "web_map",
-        description = "Discover URLs on a domain via /llms.txt, /robots.txt, /sitemap.xml, and optionally Common Crawl CDX (`include_common_crawl: true`) without blind crawling. Use before `web_fetch` when exploring docs or large sites."
+        description = "Discover URLs on a domain via /llms.txt, /robots.txt, /sitemap.xml, and optionally Common Crawl CDX (`include_common_crawl: true`) without blind crawling. Set `query` to rank links by title and URL, with a Sphinx index fallback for documentation sites."
     )]
     async fn web_map(
         &self,
