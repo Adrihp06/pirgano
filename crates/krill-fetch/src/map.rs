@@ -182,7 +182,7 @@ fn matches_filter(url: &str, filter: &Option<String>) -> bool {
     }
 }
 
-fn parse_sitemap_xml(xml: &str) -> (Vec<(String, Option<String>)>, Vec<String>) {
+pub fn parse_sitemap_xml(xml: &str) -> (Vec<(String, Option<String>)>, Vec<String>) {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
 
@@ -244,7 +244,7 @@ fn parse_sitemap_xml(xml: &str) -> (Vec<(String, Option<String>)>, Vec<String>) 
 
     (urls, child_sitemaps)
 }
-fn sphinx_pages(body: &str, index: &Url) -> Vec<MappedUrl> {
+pub fn sphinx_pages(body: &str, index: &Url) -> Vec<MappedUrl> {
     #[derive(serde::Deserialize)]
     struct Index {
         docnames: Vec<String>,

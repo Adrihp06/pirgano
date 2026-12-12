@@ -42,11 +42,17 @@ struct WikiQuery {
     #[serde(default)]
     search: Vec<WikiItem>,
     #[serde(default)]
+    pages: Vec<WikiItem>,
+    #[serde(default)]
     geosearch: Vec<WikiGeoItem>,
 }
 
 #[derive(Deserialize)]
 struct WikiItem {
+    #[serde(default)]
+    index: usize,
+    #[serde(default)]
+    extract: String,
     title: String,
     #[serde(default)]
     snippet: String,
@@ -72,14 +78,22 @@ impl SearchProvider for WikipediaProvider {
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
         let lang = match q.lang.as_str() {
             "es" | "en" | "fr" | "de" | "pt" | "it" | "nl" | "pl" | "ru" | "ja" | "zh" | "ko"
-            | "ar" | "ca" | "gl" | "eu" => q.lang.as_str(),
+            | "ar" | "ca" | "gl" | "eu" | "el" | "hy" | "he" | "fa" | "uk" | "be" | "bg" | "sr"
+            | "mk" | "hi" | "bn" | "pa" | "gu" | "ta" | "te" | "kn" | "ml" | "si" | "th" | "my"
+            | "ka" | "am" | "km" | "vi" | "sv" | "da" | "fi" | "tr" | "ro" | "cs" | "hu" | "id"
+            | "ur" => q.lang.as_str(),
+            "nb" => "no",
             _ => "en",
         };
         let is_places = matches!(q.category, krill_core::SearchCategory::Places);
         let url = format!("https://{lang}.wikipedia.org/w/api.php");
         let limit = q.limit.clamp(1, 15);
         let raw_norm = normalize_catalogue_place_query(&q.query);
-        let cleaned = clean_query(&q.query);
+        let cleaned = if is_places {
+            clean_query(&q.query)
+        } else {
+            topic_query(&q.query, lang)
+        };
         let primary_q = if is_places {
             localize_place_query_for_lang(&cleaned, lang)
         } else {
@@ -96,7 +110,7 @@ impl SearchProvider for WikipediaProvider {
             let (t, g) = tokio::join!(
                 tokio::time::timeout(
                     std::time::Duration::from_millis(1_400),
-                    self.query_once(&url, lang, &primary_q, limit),
+                    self.query_once(&url, lang, &primary_q, limit, !is_places),
                 ),
                 self.query_geosearch_multilang(lang, hinted_lang, near, &query_terms)
             );
@@ -104,7 +118,7 @@ impl SearchProvider for WikipediaProvider {
         } else {
             let t = tokio::time::timeout(
                 std::time::Duration::from_millis(1_600),
-                self.query_once(&url, lang, &primary_q, limit),
+                self.query_once(&url, lang, &primary_q, limit, !is_places),
             )
             .await
             .ok()
@@ -128,7 +142,7 @@ impl SearchProvider for WikipediaProvider {
                 let fb_loc = localize_place_query_for_lang(fb, lang);
                 if let Ok(Ok(extra)) = tokio::time::timeout(
                     std::time::Duration::from_millis(1_100),
-                    self.query_once(&url, lang, &fb_loc, limit),
+                    self.query_once(&url, lang, &fb_loc, limit, false),
                 )
                 .await
                 {
@@ -209,7 +223,7 @@ impl SearchProvider for WikipediaProvider {
                 async move {
                     let first = tokio::time::timeout(
                         std::time::Duration::from_millis(1_100),
-                        self.query_once(&xurl, xl, &xq, 5),
+                        self.query_once(&xurl, xl, &xq, 5, false),
                     )
                     .await
                     .ok()
@@ -222,7 +236,7 @@ impl SearchProvider for WikipediaProvider {
                     if let Some(fb) = xfb.filter(|s| !s.is_empty() && s != &xq) {
                         let res = tokio::time::timeout(
                             std::time::Duration::from_millis(1_000),
-                            self.query_once(&xurl, xl, &fb, 5),
+                            self.query_once(&xurl, xl, &fb, 5, false),
                         )
                         .await
                         .ok()
@@ -239,7 +253,7 @@ impl SearchProvider for WikipediaProvider {
                         let shorter = words[..words.len() - 1].join(" ");
                         return tokio::time::timeout(
                             std::time::Duration::from_millis(1_000),
-                            self.query_once(&xurl, xl, &shorter, 5),
+                            self.query_once(&xurl, xl, &shorter, 5, false),
                         )
                         .await
                         .ok()
@@ -266,7 +280,7 @@ impl SearchProvider for WikipediaProvider {
             if !focused.is_empty() && focused != cleaned {
                 if let Ok(Ok(extra)) = tokio::time::timeout(
                     std::time::Duration::from_millis(1_000),
-                    self.query_once(&url, lang, &focused, limit),
+                    self.query_once(&url, lang, &focused, limit, false),
                 )
                 .await
                 {
@@ -566,19 +580,40 @@ impl WikipediaProvider {
         lang: &str,
         query: &str,
         limit: usize,
+        introductions: bool,
     ) -> Result<Vec<RawHit>> {
         let limit_s = limit.to_string();
+        let mut params = vec![
+            ("action", "query"),
+            ("format", "json"),
+            ("formatversion", "2"),
+            ("utf8", "1"),
+        ];
+        if introductions {
+            // Search and retrieve short lead paragraphs in one request. A search snippet
+            // often repeats the query without giving the answer.
+            params.extend([
+                ("generator", "search"),
+                ("gsrsearch", query),
+                ("gsrlimit", &limit_s),
+                ("gsrprop", "snippet"),
+                ("prop", "extracts"),
+                ("exintro", "1"),
+                ("explaintext", "1"),
+                ("exchars", "450"),
+                ("exlimit", &limit_s),
+            ]);
+        } else {
+            params.extend([
+                ("list", "search"),
+                ("srsearch", query),
+                ("srlimit", &limit_s),
+            ]);
+        }
         let resp = self
             .client
             .get(url)
-            .query(&[
-                ("action", "query"),
-                ("list", "search"),
-                ("format", "json"),
-                ("utf8", "1"),
-                ("srsearch", query),
-                ("srlimit", limit_s.as_str()),
-            ])
+            .query(&params)
             .send()
             .await
             .map_err(|e| KrillError::Provider {
@@ -598,13 +633,37 @@ impl WikipediaProvider {
             message: format!("decode json: {e}"),
         })?;
 
-        let items = body.query.map(|w| w.search).unwrap_or_default();
+        let items = body
+            .query
+            .map(|w| {
+                if introductions {
+                    let mut pages = w.pages;
+                    pages.sort_by_key(|p| p.index);
+                    pages
+                } else {
+                    w.search
+                }
+            })
+            .unwrap_or_default();
         Ok(items
             .into_iter()
             .map(|item| {
                 let slug =
                     utf8_percent_encode(&item.title.replace(' ', "_"), WIKI_PATH_SET).to_string();
-                let clean_snippet = strip_html_tags(&item.snippet);
+                let mut clean_snippet = strip_html_tags(&item.snippet);
+                let lead = item
+                    .extract
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !lead.is_empty() && !lead.contains(&clean_snippet) {
+                    if !clean_snippet.is_empty() {
+                        clean_snippet.push_str(" … ");
+                    }
+                    clean_snippet.push_str(&lead);
+                } else if !lead.is_empty() {
+                    clean_snippet = lead;
+                }
                 let published_at = item
                     .timestamp
                     .as_deref()
@@ -756,6 +815,48 @@ fn coarse_local_wiki_lang(near: GeoNear) -> Option<&'static str> {
     None
 }
 
+// Strip question scaffolding only for the selected language. Avoid modifying
+// place names, quoted queries and technical symbols.
+fn topic_query(query: &str, lang: &str) -> String {
+    let stop = match lang {
+        "en" => {
+            "what which who how why when where is are was were do did does the a an of in on for many much has have"
+        }
+        "es" => {
+            "qué que cuál cual cuáles cuales quién quien cómo como cuándo cuando dónde donde cuánto cuántos cuántas es son fue se ha tiene hay el la las los un una de del en al para por"
+        }
+        "it" => {
+            "cosa che chi come quale quali qual dove quando perché quanto quanti quante è sono si ha nel nella di del dello della dell il lo la un una le i gli l per in a"
+        }
+        "pt" => {
+            "qual quais quem como quando onde o a os as de do da dos das no na um uma e é foi são tem quantos quantas para"
+        }
+        "fr" => {
+            "quel quels quelle quelles que quoi qui est sont le la les des de du dans au aux un une et il elle t a été quand comment où combien d l"
+        }
+        "de" => {
+            "was wer wann wo wie warum viele ist sind wurde hat der die das des ein eine eines den dem von zu im in auf für"
+        }
+        _ => return clean_query(query),
+    };
+    if query.contains('"') {
+        return query.to_string();
+    }
+    let terms: Vec<_> = query
+        .split(|c: char| c.is_whitespace() || matches!(c, '’' | '\''))
+        .map(|w| w.trim_matches(['¿', '?', '!', ',', ':', ';']))
+        .filter(|w| {
+            let lower = w.to_lowercase();
+            !w.is_empty() && !stop.split_whitespace().any(|s| s == lower)
+        })
+        .collect();
+    if terms.is_empty() {
+        query.trim().to_owned()
+    } else {
+        terms.join(" ")
+    }
+}
+
 fn fold_str(s: &str) -> String {
     s.chars()
         .map(|c| match c.to_lowercase().next().unwrap_or(c) {
@@ -801,4 +902,22 @@ fn strip_html_tags(s: &str) -> String {
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&#039;", "'")
+}
+
+#[cfg(test)]
+mod topics {
+    use super::*;
+    #[test]
+    fn local_questions_keep_topics_and_symbols() {
+        assert_eq!(
+            topic_query("Qual è la storia dell'arte?", "it"),
+            "storia arte"
+        );
+        assert_eq!(
+            topic_query("Quelle est la population du Canada ?", "fr"),
+            "population Canada"
+        );
+        assert_eq!(topic_query("¿Qué es C++?", "es"), "C++");
+        assert_eq!(topic_query("The Who", "en"), "The Who");
+    }
 }

@@ -30,6 +30,9 @@ pub struct KrillMcpLite {
 pub struct SearchArgs {
     /// What to search for.
     pub query: String,
+    /// Optional two-letter search language (e.g. it). Detected when absent.
+    #[serde(default)]
+    pub lang: Option<String>,
     /// auto (default), general, places, news, tech, academic, travel or all.
     #[serde(default)]
     pub category: Option<String>,
@@ -287,6 +290,16 @@ impl KrillMcpLite {
             "max_results": a.max_results.unwrap_or(8).clamp(1, 20),
             "fetch_top": fetch_top,
         });
+        if let Some(lang) = a.lang {
+            let code = lang.trim().to_ascii_lowercase();
+            if code.len() != 2 || !code.bytes().all(|b| b.is_ascii_lowercase()) {
+                return Err(ErrorData::invalid_params(
+                    "lang must be a two-letter language code",
+                    None,
+                ));
+            }
+            req["lang"] = serde_json::json!(code);
+        }
         if let Some(ms) = a.time_budget_ms {
             req["time_budget_ms"] = serde_json::json!(ms);
         }

@@ -35,12 +35,15 @@ pub fn status(
         .cloned()
         .collect();
     let mut next_steps = Vec::new();
-    if providers.iter().any(|p| p.name == "ourrs" && !p.active) {
+    if cfg.general.keyless {
+        next_steps.push("Keyless mode is on. Saved provider credentials are ignored.".into());
+    }
+    if !cfg.general.keyless && providers.iter().any(|p| p.name == "ourrs" && !p.active) {
         next_steps.push(
             "Add the free OURRS key (the main web source): run `krill setup`. Without it general web search falls back to Wikipedia/Wikidata and a few niche sources.".to_string(),
         );
     }
-    if providers.iter().any(|p| p.name == "bluesky" && !p.active) {
+    if !cfg.general.keyless && providers.iter().any(|p| p.name == "bluesky" && !p.active) {
         next_steps.push(
             "Optional: a free Bluesky app password adds news and linked articles (`krill setup`)."
                 .to_string(),
@@ -125,6 +128,9 @@ pub fn defaults() -> String {
 /// add-on and the engine names (`duckduckgo`, `mwmbl`...) for its engines.
 fn provider_table(provider: &str) -> Option<Vec<String>> {
     let name = provider.trim().to_ascii_lowercase().replace('-', "_");
+    if name == "keyless" {
+        return Some(vec!["general".into()]);
+    }
     let defaults: toml::Value = toml::from_str(&defaults()).ok()?;
     let providers = defaults.get("providers")?;
     let has_switch = |t: Option<&toml::Value>| t.and_then(|t| t.get("enabled")).is_some();
@@ -174,7 +180,11 @@ pub fn set_enabled(
         }
         item = t.get_mut(key).expect("inserted above");
     }
-    item["enabled"] = toml_edit::value(on);
+    item[if provider.trim().eq_ignore_ascii_case("keyless") {
+        "keyless"
+    } else {
+        "enabled"
+    }] = toml_edit::value(on);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }

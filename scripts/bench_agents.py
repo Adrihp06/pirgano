@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
 """Agent benchmark: how fast and how well does a search tool give an agent useful evidence?
 
-Drives `krill mcp` (light) and `free-search-mcp` over MCP stdio, plus optional Tavily and Brave
-HTTP adapters, with the same fixed policy. Stdlib only. Method and limits: docs/BENCHMARK.md.
-
-    scripts/bench_agents.py --bin target/release/krill                  # 200 queries, both MCPs
-    scripts/bench_agents.py --engines krill,free-search,tavily,brave    # keys from the environment
-    scripts/bench_agents.py --smoke                                     # 2 queries, sanity check
-    scripts/bench_agents.py --report RUN_DIR                            # re-score a finished run
+Compares local Krill and free-search-mcp over MCP stdio without provider credentials.
+    scripts/bench_agents.py --bin target/release/krill
+    scripts/bench_agents.py --multilingual --web-engines
+    scripts/bench_agents.py --report RUN_DIR
 """
 
 from __future__ import annotations
@@ -27,9 +24,7 @@ import tempfile
 import threading
 import time
 import unicodedata
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -235,7 +230,7 @@ def markdown(summary: dict, meta: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-# ---------------------------------------------------------------- MCP and HTTP engines
+# ---------------------------------------------------------------- MCP engines
 
 class Mcp:
     """Minimal MCP stdio client with a per-call timeout; restarts the server after a failure."""
@@ -373,56 +368,6 @@ class FreeSearch:
         return text, text
 
 
-def http_json(url, headers, body=None, timeout=60):
-    data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", **headers})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            raw = r.read().decode("utf-8", "replace")
-        return json.loads(raw), raw
-    except urllib.error.HTTPError as e:
-        raise ToolError(f"HTTP {e.code}") from None
-    except (OSError, ValueError) as e:
-        raise ToolError(type(e).__name__) from None
-
-
-class Tavily:
-    name, search_only = "tavily", False
-
-    def __init__(self, key, timeout):
-        self.h, self.timeout = {"Authorization": f"Bearer {key}"}, timeout
-
-    def search(self, query, k):
-        d, _ = http_json("https://api.tavily.com/search", self.h,
-                         {"query": query, "max_results": k, "search_depth": "basic"}, self.timeout)
-        hits = [hit(r.get("title"), r.get("url"), r.get("content"), r.get("published_date"))
-                for r in d.get("results", [])]
-        return hits, json.dumps(hits, ensure_ascii=False)
-
-    def fetch(self, url, query, tokens):
-        d, _ = http_json("https://api.tavily.com/extract", self.h, {"urls": [url]}, self.timeout)
-        res = d.get("results") or []
-        if not res:
-            raise ToolError("extract returned nothing")
-        text = (res[0].get("raw_content") or "")[: tokens * 4]
-        return text, text
-
-
-class Brave:
-    """Search only: Brave has no page reader, so only its snippets can solve a query."""
-    name, search_only = "brave", True
-
-    def __init__(self, key, timeout):
-        self.h, self.timeout = {"X-Subscription-Token": key, "Accept": "application/json"}, timeout
-
-    def search(self, query, k):
-        url = "https://api.search.brave.com/res/v1/web/search?" + urllib.parse.urlencode({"q": query, "count": k})
-        d, _ = http_json(url, self.h, timeout=self.timeout)
-        hits = [hit(r.get("title"), r.get("url"), r.get("description"), r.get("page_age"))
-                for r in (d.get("web") or {}).get("results", [])]
-        return hits, json.dumps(hits, ensure_ascii=False)
-
-
 # ---------------------------------------------------------------- the agent policy
 
 def run_query(engine, q: dict, top_k=TOP_K, fetches=FETCHES, fetch_tokens=FETCH_TOKENS,
@@ -466,32 +411,33 @@ def run_query(engine, q: dict, top_k=TOP_K, fetches=FETCHES, fetch_tokens=FETCH_
 
 
 def make_engines(args, tmp: Path) -> list:
-    # Keep comparison API keys out of both MCP server environments.
-    secret = re.compile(r"TAVILY|BRAVE")
-    env = {k: v for k, v in os.environ.items() if not secret.search(k)}
-    if not args.shared_cache:
-        env["KRILL_CACHE_DIR"] = str(tmp / "krill-cache")
-        env["SEARCH_MCP_CACHE_DIR"] = str(tmp / "fs-cache")
+    # Do not inherit credentials, the personal Krill config, or custom provider URLs.
+    env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "SSL_CERT_FILE") if k in os.environ}
+    home = tmp / "home"
+    home.mkdir()
+    env.update(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
+               XDG_CONFIG_HOME=str(home / "config"), KRILL_KEYLESS="1",
+               KRILL_ENABLE_WEB_ENGINES="1" if args.web_engines else "0")
+    # Keep the uv executable cache, but isolate the MCP providers' own state.
+    env["UV_CACHE_DIR"] = os.environ.get("UV_CACHE_DIR", str(Path.home() / ".cache/uv"))
+    env["KRILL_CACHE_DIR"] = str(tmp / "krill-cache")
+    env["SEARCH_MCP_CACHE_DIR"] = str(tmp / "fs-cache")
     out = []
     for name in args.engines.split(","):
         if name == "krill":
             out.append(Krill(Mcp([args.bin, "mcp"], env, args.timeout)))
         elif name == "free-search":
             out.append(FreeSearch(Mcp(shlex.split(args.free_search), env, args.timeout)))
-        elif name in ("tavily", "brave"):
-            key = os.environ.get(f"{name.upper()}_API_KEY")
-            if not key:
-                print(f"skip {name}: {name.upper()}_API_KEY is not set", file=sys.stderr)
-                continue
-            out.append((Tavily if name == "tavily" else Brave)(key, args.timeout))
         else:
             sys.exit(f"unknown engine {name!r}")
     if not out:
-        sys.exit("No engines available. Select krill/free-search or provide the requested API key.")
+        sys.exit("Select krill or free-search.")
     return out
 
 
 def select(qs, args):
+    if args.smoke and args.multilingual:
+        return qs[:6]
     if args.smoke:
         return [q for q in qs if q["id"] in ("006-en", "029-es")]
     if args.lang:
@@ -500,7 +446,7 @@ def select(qs, args):
         # Seeded sample of intents, so both languages of each stay together.
         ids = sorted({q["intent"] for q in qs})
         random.Random(args.seed).shuffle(ids)
-        keep = set(ids[: max(1, args.limit // (1 if args.lang else 2))])
+        keep = set(ids[: max(1, args.limit // (1 if args.lang else (6 if args.multilingual else 2)))])
         qs = [q for q in qs if q["intent"] in keep]
     return qs
 
@@ -516,11 +462,17 @@ def load_rows(path: Path) -> list[dict]:
     return rows
 
 
+def suite(multilingual):
+    import bench_agents_languages as multi
+    return (multi.queries(), multi.set_hash()) if multilingual else (queries(), set_hash())
+
+
 def write_report(run: Path):
     meta = json.loads((run / "meta.json").read_text())
-    if meta.get("set_hash") != set_hash():
+    all_queries, digest = suite(meta.get("multilingual", False))
+    if meta.get("set_hash") != digest:
         print("warning: the query set changed since this run", file=sys.stderr)
-    summary = summarize(load_rows(run / "rows.jsonl"), {q["id"]: q for q in queries()}, meta.get("baseline", "krill"))
+    summary = summarize(load_rows(run / "rows.jsonl"), {q["id"]: q for q in all_queries}, meta.get("baseline", "krill"))
     (run / "summary.json").write_text(json.dumps(summary, indent=1))
     text = markdown(summary, meta)
     (run / "summary.md").write_text(text)
@@ -530,7 +482,7 @@ def write_report(run: Path):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--engines", default="krill,free-search", help="krill,free-search,tavily,brave")
+    ap.add_argument("--engines", default="krill,free-search", help="krill,free-search")
     ap.add_argument("--bin", default=shutil.which("krill") or "target/release/krill")
     ap.add_argument("--free-search", default="uvx free-search-mcp@1.0.1", help="command of the free-search server")
     ap.add_argument("--out", type=Path, help="run directory (default bench-runs/<time> under the system temp dir)")
@@ -538,14 +490,15 @@ def main(argv=None) -> int:
     ap.add_argument("--report", type=Path, help="only re-score this run directory")
     ap.add_argument("--smoke", action="store_true", help="2 queries")
     ap.add_argument("--limit", type=int, help="seeded sample of about this many queries")
-    ap.add_argument("--lang", choices=["en", "es"])
+    ap.add_argument("--multilingual", action="store_true", help="10 intents in six languages")
+    ap.add_argument("--lang", choices=["en", "es", "it", "pt", "fr", "de"])
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--top-k", type=int, default=TOP_K)
     ap.add_argument("--fetches", type=int, default=FETCHES)
     ap.add_argument("--fetch-tokens", type=int, default=FETCH_TOKENS)
     ap.add_argument("--timeout", type=float, default=60, help="seconds per tool call")
     ap.add_argument("--pause", type=float, default=2.0, help="seconds between queries (rate limits)")
-    ap.add_argument("--shared-cache", action="store_true", help="use the normal caches (warm), not empty ones")
+    ap.add_argument("--web-engines", action="store_true", help="enable optional web engines for the Krill benchmark process only")
     args = ap.parse_args(argv)
     if args.report:
         write_report(args.report)
@@ -557,15 +510,18 @@ def main(argv=None) -> int:
     run.mkdir(parents=True, exist_ok=True)
     if (run / "rows.jsonl").exists() and not args.resume:
         sys.exit(f"{run} already has results: pass --resume or another --out")
-    qs = select(queries(), args)
+    all_queries, digest = suite(args.multilingual)
+    qs = select(all_queries, args)
+    if not qs:
+        ap.error("No queries for that language. Try --multilingual.")
     done = {(r["engine"], r["qid"]) for r in load_rows(run / "rows.jsonl")}
     with tempfile.TemporaryDirectory(prefix="bench-agents-") as tmp:
         engines = make_engines(args, Path(tmp))
-        meta = {"started": dt.datetime.now().isoformat(timespec="seconds"), "set_hash": set_hash(),
+        meta = {"started": dt.datetime.now().isoformat(timespec="seconds"), "set_hash": digest, "multilingual": args.multilingual,
                 "queries": len(qs), "engines": [e.name for e in engines], "baseline": engines[0].name,
                 "top_k": args.top_k, "fetches": args.fetches, "fetch_tokens": args.fetch_tokens,
                 "timeout_s": args.timeout, "pause_s": args.pause, "seed": args.seed,
-                "shared_cache": args.shared_cache, "free_search": args.free_search, "context_tokens": {}}
+                "web_engines": args.web_engines, "free_search": args.free_search, "context_tokens": {}}
         for name, cmd in (("krill", [args.bin, "--version"]), ("free-search", shlex.split(args.free_search) + ["--version"])):
             if name in meta["engines"]:
                 meta[f"{name}_version"] = subprocess.run(cmd, capture_output=True, text=True, timeout=180).stdout.strip()

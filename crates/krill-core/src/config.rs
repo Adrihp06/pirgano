@@ -19,6 +19,8 @@ pub struct KrillConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
+    /// Do not load provider credentials, even when present in the environment or on disk.
+    pub keyless: bool,
     pub user_agent: String,
     pub cache_dir: Option<PathBuf>,
 }
@@ -26,6 +28,7 @@ pub struct GeneralConfig {
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
+            keyless: false,
             user_agent: "krill/0.1 (+https://github.com/krill-search/krill)".to_string(),
             cache_dir: None,
         }
@@ -283,6 +286,7 @@ pub struct ProvidersConfig {
     pub reverse_geocode: ReverseGeocodeConfig,
     pub stackexchange: StackExchangeConfig,
     pub mdn: SimpleProviderConfig,
+    pub official_docs: SimpleProviderConfig,
     pub github: SimpleProviderConfig,
     pub gdelt: SimpleProviderConfig,
     pub openalex: OpenAlexConfig,
@@ -1129,6 +1133,19 @@ impl Default for ServerConfig {
 }
 
 impl KrillConfig {
+    fn remove_credentials(&mut self) {
+        let p = &mut self.providers;
+        p.ourrs.api_key = None;
+        p.marginalia.api_key.clear();
+        p.hotpepper.api_key = None;
+        p.gemini_search.api_key = None;
+        p.bluesky.handle = None;
+        p.bluesky.app_password = None;
+        p.stackexchange.api_key = None;
+        p.http_plugins.retain(|plugin| plugin.api_key.is_none());
+        self.synthesizer.api_key = None;
+    }
+
     pub fn load(path: Option<&Path>) -> Result<Self> {
         let candidate = path
             .map(PathBuf::from)
@@ -1163,119 +1180,129 @@ impl KrillConfig {
             cfg.fetch.playwright_url = Some(pw_url);
         }
 
-        // Load OURRS key from env var or secure 0600 file (~/.config/krill/secrets/ourrs.key)
-        if let Ok(ourrs_url) = std::env::var("KRILL_OURRS_URL") {
-            cfg.providers.ourrs.base_url = ourrs_url;
+        if matches!(
+            std::env::var("KRILL_KEYLESS").as_deref(),
+            Ok("1" | "true" | "yes")
+        ) {
+            cfg.general.keyless = true;
         }
-        if let Some(ourrs_key) = std::env::var("OURRS_API_KEY")
-            .ok()
-            .or_else(|| std::env::var("KRILL_OURRS_API_KEY").ok())
-            .or_else(|| read_secret_file("ourrs.key"))
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        {
-            cfg.providers.ourrs.api_key = Some(ourrs_key);
-        }
-
-        // Load Marginalia personal key from env var or secure 0600 file
-        if let Some(marg_key) = std::env::var("KRILL_MARGINALIA_KEY")
-            .ok()
-            .or_else(|| std::env::var("MARGINALIA_API_KEY").ok())
-            .or_else(|| read_secret_file("marginalia.key"))
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        {
-            cfg.providers.marginalia.api_key = marg_key;
-            if cfg.providers.marginalia.has_personal_key() {
-                cfg.providers.marginalia.enabled = true;
+        if cfg.general.keyless {
+            cfg.remove_credentials();
+        } else {
+            // Load OURRS key from env var or secure 0600 file (~/.config/krill/secrets/ourrs.key)
+            if let Ok(ourrs_url) = std::env::var("KRILL_OURRS_URL") {
+                cfg.providers.ourrs.base_url = ourrs_url;
             }
-        }
+            if let Some(ourrs_key) = std::env::var("OURRS_API_KEY")
+                .ok()
+                .or_else(|| std::env::var("KRILL_OURRS_API_KEY").ok())
+                .or_else(|| read_secret_file("ourrs.key"))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                cfg.providers.ourrs.api_key = Some(ourrs_key);
+            }
 
-        // Optional free StackApps key (raises Stack Exchange daily quota from 300 to 10,000/day)
-        if let Some(se_key) = std::env::var("STACKEXCHANGE_API_KEY")
-            .ok()
-            .or_else(|| std::env::var("KRILL_STACKEXCHANGE_KEY").ok())
-            .or_else(|| read_secret_file("stackexchange.key"))
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        {
-            cfg.providers.stackexchange.api_key = Some(se_key);
-        }
-
-        // Optional free Bluesky credentials (`BLUESKY_HANDLE` + `BLUESKY_APP_PASSWORD`, or
-        // `~/.config/krill/secrets/bluesky.key` containing `handle:app-password` or 2 lines).
-        if let Some(raw_bsky) = read_secret_file("bluesky.key") {
-            let trimmed = raw_bsky.trim();
-            if let Some((h, p)) = trimmed.split_once('\n').or_else(|| trimmed.split_once(':')) {
-                let h = h.trim();
-                let p = p.trim();
-                if !h.is_empty() && !p.is_empty() {
-                    cfg.providers.bluesky.handle = Some(h.to_string());
-                    cfg.providers.bluesky.app_password = Some(p.to_string());
+            // Load Marginalia personal key from env var or secure 0600 file
+            if let Some(marg_key) = std::env::var("KRILL_MARGINALIA_KEY")
+                .ok()
+                .or_else(|| std::env::var("MARGINALIA_API_KEY").ok())
+                .or_else(|| read_secret_file("marginalia.key"))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                cfg.providers.marginalia.api_key = marg_key;
+                if cfg.providers.marginalia.has_personal_key() {
+                    cfg.providers.marginalia.enabled = true;
                 }
             }
-        }
-        if let Some(h) = std::env::var("BLUESKY_HANDLE")
-            .ok()
-            .or_else(|| std::env::var("KRILL_BLUESKY_HANDLE").ok())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        {
-            cfg.providers.bluesky.handle = Some(h);
-        }
-        if let Some(p) = std::env::var("BLUESKY_APP_PASSWORD")
-            .ok()
-            .or_else(|| std::env::var("KRILL_BLUESKY_APP_PASSWORD").ok())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        {
-            cfg.providers.bluesky.app_password = Some(p);
-        }
 
-        // Optional free Recruit HotPepper Gourmet API key (Japan dining/cafes/izakayas with hours)
-        if let Some(hp_key) = std::env::var("HOTPEPPER_API_KEY")
-            .ok()
-            .or_else(|| std::env::var("KRILL_HOTPEPPER_KEY").ok())
-            .or_else(|| read_secret_file("hotpepper.key"))
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        {
-            cfg.providers.hotpepper.api_key = Some(hp_key);
-        }
-
-        // Optional Google Gemini API key for Grounding with Google Search (`GEMINI_API_KEY` or
-        // `~/.config/krill/secrets/gemini.key`). Stays disabled by default unless explicitly
-        // enabled via `KRILL_ENABLE_GEMINI_ORACLE=1` or `[providers.gemini_search] enabled = true`.
-        if matches!(
-            std::env::var("KRILL_ENABLE_GEMINI_ORACLE")
+            // Optional free StackApps key (raises Stack Exchange daily quota from 300 to 10,000/day)
+            if let Some(se_key) = std::env::var("STACKEXCHANGE_API_KEY")
                 .ok()
-                .as_deref()
-                .map(str::trim),
-            Some("1" | "true" | "TRUE" | "yes")
-        ) {
-            cfg.providers.gemini_search.enabled = true;
-        }
-        if let Some(gem_key) = std::env::var("GEMINI_API_KEY")
-            .ok()
-            .or_else(|| std::env::var("KRILL_GEMINI_API_KEY").ok())
-            .or_else(|| read_secret_file("gemini.key"))
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        {
-            cfg.providers.gemini_search.api_key = Some(gem_key);
-        }
-        if let Some(gem_model) = std::env::var("KRILL_GEMINI_MODEL")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        {
-            cfg.providers.gemini_search.model = gem_model;
-        }
-        if let Some(gem_limit) = std::env::var("KRILL_GEMINI_DAILY_LIMIT")
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok())
-        {
-            cfg.providers.gemini_search.daily_limit = gem_limit;
+                .or_else(|| std::env::var("KRILL_STACKEXCHANGE_KEY").ok())
+                .or_else(|| read_secret_file("stackexchange.key"))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                cfg.providers.stackexchange.api_key = Some(se_key);
+            }
+
+            // Optional free Bluesky credentials (`BLUESKY_HANDLE` + `BLUESKY_APP_PASSWORD`, or
+            // `~/.config/krill/secrets/bluesky.key` containing `handle:app-password` or 2 lines).
+            if let Some(raw_bsky) = read_secret_file("bluesky.key") {
+                let trimmed = raw_bsky.trim();
+                if let Some((h, p)) = trimmed.split_once('\n').or_else(|| trimmed.split_once(':')) {
+                    let h = h.trim();
+                    let p = p.trim();
+                    if !h.is_empty() && !p.is_empty() {
+                        cfg.providers.bluesky.handle = Some(h.to_string());
+                        cfg.providers.bluesky.app_password = Some(p.to_string());
+                    }
+                }
+            }
+            if let Some(h) = std::env::var("BLUESKY_HANDLE")
+                .ok()
+                .or_else(|| std::env::var("KRILL_BLUESKY_HANDLE").ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                cfg.providers.bluesky.handle = Some(h);
+            }
+            if let Some(p) = std::env::var("BLUESKY_APP_PASSWORD")
+                .ok()
+                .or_else(|| std::env::var("KRILL_BLUESKY_APP_PASSWORD").ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                cfg.providers.bluesky.app_password = Some(p);
+            }
+
+            // Optional free Recruit HotPepper Gourmet API key (Japan dining/cafes/izakayas with hours)
+            if let Some(hp_key) = std::env::var("HOTPEPPER_API_KEY")
+                .ok()
+                .or_else(|| std::env::var("KRILL_HOTPEPPER_KEY").ok())
+                .or_else(|| read_secret_file("hotpepper.key"))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                cfg.providers.hotpepper.api_key = Some(hp_key);
+            }
+
+            // Optional Google Gemini API key for Grounding with Google Search (`GEMINI_API_KEY` or
+            // `~/.config/krill/secrets/gemini.key`). Stays disabled by default unless explicitly
+            // enabled via `KRILL_ENABLE_GEMINI_ORACLE=1` or `[providers.gemini_search] enabled = true`.
+            if matches!(
+                std::env::var("KRILL_ENABLE_GEMINI_ORACLE")
+                    .ok()
+                    .as_deref()
+                    .map(str::trim),
+                Some("1" | "true" | "TRUE" | "yes")
+            ) {
+                cfg.providers.gemini_search.enabled = true;
+            }
+            if let Some(gem_key) = std::env::var("GEMINI_API_KEY")
+                .ok()
+                .or_else(|| std::env::var("KRILL_GEMINI_API_KEY").ok())
+                .or_else(|| read_secret_file("gemini.key"))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                cfg.providers.gemini_search.api_key = Some(gem_key);
+            }
+            if let Some(gem_model) = std::env::var("KRILL_GEMINI_MODEL")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                cfg.providers.gemini_search.model = gem_model;
+            }
+            if let Some(gem_limit) = std::env::var("KRILL_GEMINI_DAILY_LIMIT")
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+            {
+                cfg.providers.gemini_search.daily_limit = gem_limit;
+            }
         }
 
         // Opt-in web engines add-on (DuckDuckGo/Bing/Mwmbl/Seznam/RightDAO), disabled by default.
@@ -1298,10 +1325,11 @@ impl KrillConfig {
         }
 
         // Quick 1-line env plugin: `KRILL_PLUGIN_URL=http://127.0.0.1:9001/search`
-        if let Some(plugin_url) = std::env::var("KRILL_PLUGIN_URL")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+        if !cfg.general.keyless
+            && let Some(plugin_url) = std::env::var("KRILL_PLUGIN_URL")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
         {
             if !cfg
                 .providers
@@ -1542,6 +1570,32 @@ mod fusion_weight_tests {
             custom.weight("duckduckgo"),
             1.0,
             "config overrides the default"
+        );
+    }
+}
+
+#[cfg(test)]
+mod keyless_tests {
+    use super::*;
+    #[test]
+    fn explicit_credentials_are_ignored_in_keyless_mode() {
+        let mut cfg = KrillConfig::default();
+        let p = &mut cfg.providers;
+        p.ourrs.api_key = Some("test".into());
+        p.marginalia.api_key = "test".into();
+        p.bluesky.app_password = Some("test".into());
+        p.stackexchange.api_key = Some("test".into());
+        p.http_plugins.push(HttpPluginConfig {
+            api_key: Some("test".into()),
+            ..Default::default()
+        });
+        cfg.remove_credentials();
+        let p = &cfg.providers;
+        assert!(!p.ourrs.has_api_key() && !p.marginalia.has_personal_key());
+        assert!(
+            p.stackexchange.api_key.is_none()
+                && p.bluesky.app_password.is_none()
+                && p.http_plugins.is_empty()
         );
     }
 }

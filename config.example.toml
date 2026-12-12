@@ -27,6 +27,7 @@
 # (`krill mcp` light by default, `krill mcp --full` for every tool).
 
 [general]
+keyless = false  # Set true to ignore saved and environment credentials (KRILL_KEYLESS=1).
 user_agent = "krill/0.1 (+https://github.com/krill-search/krill)"
 # Cache directory (defaults to OS cache dir, e.g. ~/.cache/krill)
 # cache_dir = "/var/cache/krill"

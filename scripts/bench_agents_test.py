@@ -38,6 +38,29 @@ class Fake:
 
 
 class Tests(unittest.TestCase):
+    def test_languages(self):
+        qs, _ = b.suite(True)
+        self.assertEqual(len({q["id"] for q in qs}), 60)
+        for lang in ("en", "es", "it", "fr", "de", "pt"):
+            self.assertEqual(sum(q["lang"] == lang for q in qs), 10)
+        for q in qs:
+            self.assertLess(b.coverage(q["evidence"], q["query"]), 1, q["id"])
+
+    def test_isolated_servers(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        for web in (True, False):
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(b.os.environ, {"OURRS_API_KEY": "test"}):
+                args = SimpleNamespace(engines="krill,free-search", bin="krill",
+                                       free_search="free-search", timeout=10, web_engines=web)
+                for engine in b.make_engines(args, Path(tmp)):
+                    env = engine.mcp.env
+                    self.assertNotIn("OURRS_API_KEY", env)
+                    self.assertEqual(env["HOME"], str(Path(tmp) / "home"))
+                    self.assertEqual(env["KRILL_KEYLESS"], "1")
+                    self.assertEqual(env["KRILL_ENABLE_WEB_ENGINES"], str(int(web)))
+
     def test_query_set(self):
         qs = b.queries()
         self.assertEqual(len(qs), 200)

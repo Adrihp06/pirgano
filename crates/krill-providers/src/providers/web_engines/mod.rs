@@ -127,10 +127,27 @@ fn accept_language(lang: &str) -> String {
     if primary.is_empty() || primary == "en" {
         "en-US,en;q=0.9".to_string()
     } else {
-        format!(
-            "{primary}-{},{primary};q=0.9,en;q=0.7",
-            primary.to_ascii_uppercase()
-        )
+        let region = match primary.as_str() {
+            "ja" => "JP",
+            "ko" => "KR",
+            "zh" => "CN",
+            "uk" => "UA",
+            "he" => "IL",
+            "ar" => "SA",
+            "fa" => "IR",
+            "hi" => "IN",
+            "el" => "GR",
+            "sv" => "SE",
+            "da" => "DK",
+            "cs" => "CZ",
+            "vi" => "VN",
+            "nb" => "NO",
+            "ca" | "eu" | "gl" => "ES",
+            "es" | "fr" | "de" | "it" | "pt" | "nl" | "pl" | "ru" | "tr" | "ro" | "fi" | "hu"
+            | "id" => &primary.to_ascii_uppercase(),
+            _ => return format!("{primary},en;q=0.7"),
+        };
+        format!("{primary}-{region},{primary};q=0.9,en;q=0.7")
     }
 }
 
@@ -632,6 +649,7 @@ mod tests {
     #[test]
     fn accept_language_follows_query_lang() {
         assert_eq!(accept_language("es"), "es-ES,es;q=0.9,en;q=0.7");
+        assert_eq!(accept_language("ja"), "ja-JP,ja;q=0.9,en;q=0.7");
         assert_eq!(accept_language("en"), "en-US,en;q=0.9");
     }
 }

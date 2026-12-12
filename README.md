@@ -78,6 +78,7 @@ return nothing. See the [agent benchmark](docs/BENCHMARK.md) for reproducible ev
 ## Connect it to your agent
 
 ```bash
+krill config enable keyless # ignore stored and environment API keys without deleting them
 krill setup                 # store the free OURRS key (and optional Bluesky app password)
 krill install --detected    # register Krill in the agents found that lack web search (Pi, OpenCode...)
 krill config                # what is on, what is off and how to enable it
@@ -93,8 +94,7 @@ krill config                # what is on, what is off and how to enable it
   frameworks (PydanticAI, LangChain, OpenAI Agents, Vercel AI SDK...), get the exact snippet.
 - `krill install skill` writes an Agent Skill to `~/.agents/skills/krill/` for agents that use
   skills and shell commands.
-- `krill mcp` is light by default: `web_search`, `web_fetch` and `krill_config`, about 570 tokens
-  of the agent's context. `krill mcp --full` adds research, site maps and images (~11k tokens).
+- `krill mcp` is light by default: `web_search`, `web_fetch` and `krill_config`. `krill mcp --full` adds research, site maps and images (~11k tokens).
   `krill mcp --http 127.0.0.1:8080` serves the full tool set over HTTP for clients that cannot start a
   process (n8n, Dify, Open WebUI).
 - Every agent and framework, with its config and source: [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
@@ -102,6 +102,13 @@ krill config                # what is on, what is off and how to enable it
 
 ## Why krill?
 
+- Krill detects the query language locally. For ambiguous queries pass `lang` to MCP
+  `web_search`, for example `{"query":"Dove mangiare a Roma","lang":"it"}`.
+  Use `KRILL_KEYLESS=1` for one run or `krill config enable keyless` persistently.
+  Web engines require a separate opt-in. See the [multilingual benchmark](docs/BENCHMARK.md).
+- For technical searches naming Python, Git, Docker, Kubernetes, Node.js or Redis,
+  `official_docs` searches the publisher's index locally. Disable it with
+  `krill config disable official-docs`.
 - **Sources** include (`OURRS / European Open Web Index 1.4B+ pages`, `OURRS Conversations`, `Wikidata P856`, `OSM Photon + OSM 0.6 tags`, `Wikipedia`, `Wikivoyage`, `Wikinews`, `Stack Exchange (SO + Travel)`, `MDN Web Docs`, `GitHub`, `Hacker News`, `OpenAlex`, `GDELT`, `RSS`, `Mwmbl` (open non-profit index), plus optional `Marginalia` with personal free key, and an opt-in web engines add-on (`DuckDuckGo`, `Bing`, `Seznam`, `RightDAO`) fetched directly, disabled by default; see `[providers.web_engines]` in `config.example.toml`), typed open-licensed image search (`Openverse`, `Wikimedia Commons`, `NASA`), plus direct site mapping (`llms.txt`, `sitemap.xml`, optional Common Crawl CDX).
 - **AI-first control:** Exposes `web_capabilities` (`/v1/capabilities`, `krill capabilities`) for live provider health & routing guidance, explicit `category` (`places`, `travel`, `tech`, `academic`, `news`, `general`, `auto`), `providers` / `exclude_providers`, multi-query fan-out, and structured `agent_hints` on full search responses.
 - **Single Rust binary** with rustls and optional BoringSSL for web engines, embedded L1 (`moka`) + L2 (`SQLite` WAL) cache with `ETag`/`304` revalidation, pure-Rust PDF extraction, and query-focused `web_fetch`.

@@ -21,6 +21,7 @@ pub mod lobsters;
 pub mod marginalia;
 pub mod mastodon;
 pub mod mdn;
+pub mod official_docs;
 pub mod openalex;
 pub mod openlibrary;
 pub mod osm;

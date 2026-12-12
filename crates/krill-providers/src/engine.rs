@@ -149,6 +149,11 @@ impl SearchEngine {
                 cfg.providers.stackexchange.clone(),
             )));
         }
+        if cfg.providers.official_docs.enabled {
+            providers.push(Arc::new(crate::providers::official_docs::OfficialDocs(
+                krill_fetch::Fetcher::new(cfg.clone(), cache.clone())?,
+            )));
+        }
         if cfg.providers.mdn.enabled {
             providers.push(Arc::new(MdnProvider::new(client.clone())));
         }
@@ -330,6 +335,7 @@ impl SearchEngine {
                     "ourrs_conversations" => "Forums, Q&A, reviews, and community threads indexed in the European Open Web Index (/api/public/v1/conversations, shares OURRS free key)",
                     "wikidata" => "CC0 structured entity graph: verified official websites (P856), coordinates (P625), and multilingual Wikipedia sitelinks for municipalities, museums, monuments, and organizations",
                     "stackexchange" => "Stack Exchange Q&A across Stack Overflow, Travel, Outdoors, Expatriates, Cooking, and SuperUser (300/day free keyless with auto-pacing, 10k/day with free StackApps key)",
+                    "official_docs" => "Local keyword search over official software documentation indexes",
                     "mdn" => "Official MDN Web Docs reference for JavaScript, TypeScript, Web APIs, HTTP, CSS, HTML, WASM",
                     "lemmy" => "Open-source federated Reddit alternative (ActivityPub / Lemmy v3 API, 0 EUR, zero key): community posts & discussions",
                     "discourse" => "Generic public Discourse forums (/search.json, 0 EUR, zero key): OSM community, Rust, Python + configurable extra_hosts",
@@ -1838,6 +1844,13 @@ pub fn fuse_rrf_with_town(
         if let Some(terms) = &general {
             let body = fold_basic(&format!("{} {}", hit.snippet, hit.url));
             hit.score = terms.score(&fold_basic(&hit.title), &body, hit.score, k);
+            if hit
+                .sources
+                .iter()
+                .any(|s| matches!(s.as_str(), "official_docs" | "mdn"))
+            {
+                hit.score *= 1.20;
+            }
             continue;
         }
         // Modulate RRF score strongly by entity_match so verified distinctive matches outrank

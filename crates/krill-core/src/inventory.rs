@@ -186,6 +186,11 @@ pub fn providers(cfg: &KrillConfig) -> Vec<ProviderStatus> {
             },
         },
         simple("github", "Code repositories", p.github.enabled),
+        simple(
+            "official_docs",
+            "Official software documentation indexes",
+            p.official_docs.enabled,
+        ),
         simple("mdn", "MDN web docs (JavaScript, CSS, HTTP)", p.mdn.enabled),
         simple("devto", "DEV.to developer articles", p.devto.enabled),
         simple(
