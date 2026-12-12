@@ -3,8 +3,8 @@
 //! connected instead of several thousand. `krill mcp --full` serves every tool with every option.
 
 use crate::config_cmd;
-use krill_core::{FetchRequest, KrillConfig, SearchRequest};
 use crate::lazy::LazyEngine;
+use krill_core::{FetchRequest, KrillConfig, SearchRequest};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
@@ -101,11 +101,7 @@ fn snippet(s: &str) -> String {
 
 #[tool_router]
 impl KrillMcpLite {
-    pub fn new(
-        engine: LazyEngine,
-        cfg: Arc<KrillConfig>,
-        config_path: Option<PathBuf>,
-    ) -> Self {
+    pub fn new(engine: LazyEngine, cfg: Arc<KrillConfig>, config_path: Option<PathBuf>) -> Self {
         Self {
             engine,
             cfg,

@@ -1,0 +1,31 @@
+# Python package: ships the `krill` binary in a wheel, so `uvx krill-search` / `pipx install
+# krill-search` / `pip install krill-search` work without Rust. No Python code inside.
+# Build: `uvx maturin build --release` (release wheels are built by .github/workflows/release.yml).
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "krill-search"
+description = "Federated web search, page reading and research for AI agents: one fast binary, CLI and MCP server, no API keys"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.8"
+keywords = ["search", "mcp", "agents", "llm", "web-search", "metasearch", "rag"]
+classifiers = [
+    "Programming Language :: Rust",
+    "License :: OSI Approved :: MIT License",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Topic :: Internet :: WWW/HTTP :: Indexing/Search",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/krill-search/krill"
+
+[tool.maturin]
+bindings = "bin"
+manifest-path = "crates/krill/Cargo.toml"
+strip = true

@@ -1,0 +1,126 @@
+# Release: push a tag `vX.Y.Z` (matching `version` in Cargo.toml) to build the binary for five
+# platforms and publish it to PyPI (`krill-search`), npm (`krill-search` + one package per
+# platform) and a GitHub release.
+#
+# One-time setup:
+# - PyPI: add a trusted publisher for this repo, workflow `release.yml`, environment `pypi`.
+# - npm: an automation token in the repo secret `NPM_TOKEN`.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish to PyPI, npm and GitHub (otherwise build only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build ${{ matrix.npm }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest,    target: x86_64-unknown-linux-gnu,  npm: linux-x64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, npm: linux-arm64 }
+          - { runner: macos-13,         target: x86_64-apple-darwin,       npm: darwin-x64 }
+          - { runner: macos-14,         target: aarch64-apple-darwin,      npm: darwin-arm64 }
+          - { runner: windows-latest,   target: x86_64-pc-windows-msvc,    npm: win32-x64 }
+    steps:
+      - uses: actions/checkout@v4
+      # BoringSSL (browser fingerprint for the web engines) needs NASM on Windows.
+      - if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@v1
+      - name: Check the tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          have=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$want" = "$have" ] || { echo "tag $want != Cargo.toml $have"; exit 1; }
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist
+          # manylinux_2_28 (glibc 2.28+): BoringSSL needs cmake and libclang for bindgen.
+          manylinux: "2_28"
+          before-script-linux: dnf install -y cmake clang-devel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.npm }}
+          path: dist/*.whl
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: write   # GitHub release
+      id-token: write   # PyPI trusted publishing, npm provenance
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: wheels
+      - name: Unpack the binaries from the wheels
+        run: |
+          set -euo pipefail
+          mkdir -p bins dist
+          for d in wheels/wheel-*; do
+            plat="${d#wheels/wheel-}"
+            whl=$(ls "$d"/*.whl)
+            cp "$whl" dist/
+            mkdir -p "bins/$plat"
+            unzip -j -o "$whl" '*.data/scripts/krill*' -d "bins/$plat"
+          done
+          ls -lR bins
+      - name: PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          for b in bins/*; do
+            plat="${b#bins/}"; os="${plat%-*}"; cpu="${plat#*-}"
+            exe=$(ls "$b"/krill*)
+            node packaging/npm/make-platform-package.mjs "$os" "$cpu" "$exe" "$version" npm-out
+            npm publish --provenance --access public "npm-out/krill-search-$plat"
+          done
+          cd packaging/npm/krill-search
+          cp ../../../README.md .
+          node -e '
+            const fs = require("fs"), v = process.argv[1];
+            const p = JSON.parse(fs.readFileSync("package.json"));
+            p.version = v;
+            for (const k of Object.keys(p.optionalDependencies)) p.optionalDependencies[k] = v;
+            fs.writeFileSync("package.json", JSON.stringify(p, null, 2) + "\n");
+          ' "$version"
+          npm publish --provenance --access public
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          for b in bins/*; do
+            plat="${b#bins/}"
+            tar -czf "assets/krill-$plat.tar.gz" -C "$b" .
+          done
+          gh release create "${GITHUB_REF_NAME}" assets/* dist/*.whl --generate-notes --verify-tag

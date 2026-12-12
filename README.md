@@ -5,6 +5,18 @@
 No paid APIs, no containers, no browser: one binary. One free key (OURRS, the European Open Web
 Index) unlocks the main web source; everything else works without keys.
 
+## Install
+
+```bash
+uvx krill-search --help        # run it without installing (uv); `krill-search` is the package name
+pipx install krill-search      # or: uv tool install krill-search / pip install krill-search
+npm install -g krill-search    # or run once with: npx krill-search
+```
+
+All three ship the same prebuilt binary (Linux x64/arm64, macOS Intel/Apple Silicon, Windows x64)
+and install a `krill` command; nothing is compiled on your machine. Prebuilt archives are also on
+the GitHub releases page. To build from source see [Quick Start](#quick-start).
+
 ## Connect it to your agent
 
 ```bash
@@ -47,6 +59,8 @@ krill config                # what is on, what is off and how to enable it
 - **Integrates anywhere:** CLI (`--json` / Markdown), MCP server (`stdio` + Streamable HTTP), HTTP REST + SSE + Prometheus `/metrics`, and embeddable Rust crates.
 
 ## Quick Start
+
+Building from source (the packages above already ship the binary):
 
 ```bash
 # Build the default binary. The `impersonate` feature builds BoringSSL, so it needs cmake, a C

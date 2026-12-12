@@ -11,3 +11,4 @@ secrets/
 config.toml
 .DS_Store
 krill.toml
+scripts/__pycache__/

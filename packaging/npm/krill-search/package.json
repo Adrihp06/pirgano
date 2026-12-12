@@ -1,0 +1,18 @@
+{
+  "name": "krill-search",
+  "version": "0.1.0",
+  "description": "Federated web search, page reading and research for AI agents: one fast binary, CLI and MCP server, no API keys",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/krill-search/krill.git" },
+  "keywords": ["search", "mcp", "agents", "llm", "web-search", "metasearch", "rag"],
+  "bin": { "krill": "bin/krill.js" },
+  "files": ["bin/krill.js", "README.md"],
+  "engines": { "node": ">=16" },
+  "optionalDependencies": {
+    "krill-search-linux-x64": "0.1.0",
+    "krill-search-linux-arm64": "0.1.0",
+    "krill-search-darwin-x64": "0.1.0",
+    "krill-search-darwin-arm64": "0.1.0",
+    "krill-search-win32-x64": "0.1.0"
+  }
+}

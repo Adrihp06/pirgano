@@ -191,7 +191,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("krill-cfg-{}", std::process::id()));
         let file = dir.join("config.toml");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(&file, "# mine\n[providers.bluesky]\nenabled = true # keep\n").unwrap();
+        std::fs::write(
+            &file,
+            "# mine\n[providers.bluesky]\nenabled = true # keep\n",
+        )
+        .unwrap();
 
         set_enabled(Some(&file), "web-engines", true).unwrap();
         set_enabled(Some(&file), "seznam", true).unwrap();
