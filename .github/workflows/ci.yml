@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -34,6 +35,7 @@ jobs:
           python3 scripts/bench_documents_fixtures.py --check
           python3 scripts/bench_documents_test.py
           python3 scripts/test_boe.py
+          python3 scripts/bench_documents.py --bin "$KRILL_BIN" --engines krill --skip-cold --warm-rounds 1
           python3 -m unittest discover -s extensions/documents/tests
           cargo check --locked -p krill-doc --no-default-features
       - name: Builds without the browser fingerprint
