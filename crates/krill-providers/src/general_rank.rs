@@ -45,10 +45,11 @@ pub(crate) struct GeneralTerms {
 
 impl GeneralTerms {
     pub(crate) fn new(query: &str, fold: impl Fn(&str) -> String) -> Self {
-        let words = tokens(&fold(query));
+        let folded = fold(query);
+        let words = tokens(&folded);
         let mut terms: Vec<String> = Vec::new();
         for (i, w) in words.iter().enumerate() {
-            if STOPWORDS.contains(&w.as_str()) {
+            if STOPWORDS.contains(w) {
                 continue;
             }
             let term = if w.chars().count() == 1 && i > 0 && w.chars().all(char::is_alphabetic) {
@@ -56,7 +57,7 @@ impl GeneralTerms {
             } else if w.chars().count() < 3 && !w.chars().all(|c| c.is_ascii_digit()) {
                 continue;
             } else {
-                w.clone()
+                w.to_string()
             };
             if !terms.contains(&term) {
                 terms.push(term);
@@ -64,7 +65,8 @@ impl GeneralTerms {
         }
         let words = words
             .into_iter()
-            .filter(|w| w.chars().count() >= 3 && !STOPWORDS.contains(&w.as_str()))
+            .filter(|w| w.chars().count() >= 3 && !STOPWORDS.contains(w))
+            .map(str::to_string)
             .collect();
         Self { terms, words }
     }
@@ -108,11 +110,10 @@ pub(crate) fn is_stopword(folded: &str) -> bool {
     STOPWORDS.contains(&folded)
 }
 
-fn tokens(folded: &str) -> Vec<String> {
+fn tokens(folded: &str) -> Vec<&str> {
     folded
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
-        .map(str::to_string)
         .collect()
 }
 
@@ -126,18 +127,18 @@ fn stem(w: &str) -> &str {
 
 /// Whole-word match, or for words over 4 characters a word starting with the term minus its last
 /// two characters (at least 5): "trails" matches "trail", "funciona" matches "funcionan".
-fn term_in(term: &str, words: &[String]) -> bool {
+fn term_in(term: &str, words: &[&str]) -> bool {
     if term.contains(' ') {
         let joined = format!(" {} ", words.join(" "));
         return joined.contains(&format!(" {term} "));
     }
     let len = term.chars().count();
     if len <= 4 {
-        return words.iter().any(|w| w == term);
+        return words.contains(&term);
     }
     let keep = (len - 2).max(5);
     let prefix: String = term.chars().take(keep).collect();
-    words.iter().any(|w| w == term || w.starts_with(&prefix))
+    words.iter().any(|&w| w == term || w.starts_with(&prefix))
 }
 
 #[cfg(test)]

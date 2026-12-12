@@ -51,6 +51,7 @@ use krill_core::{
 use krill_fetch::CacheStore;
 use reqwest::Client;
 use sha2::{Digest, Sha256};
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -613,7 +614,7 @@ impl SearchEngine {
         };
         let fusion = self.cfg.search.fusion_for(req.category);
         let mut results = fuse_rrf_with_town(
-            all_batches.clone(),
+            &all_batches,
             &queries,
             req.category,
             req.near,
@@ -684,7 +685,7 @@ impl SearchEngine {
                         if !qid_hits.is_empty() {
                             all_batches.push(("wikidata".to_string(), qid_hits));
                             results = fuse_rrf_with_town(
-                                all_batches.clone(),
+                                &all_batches,
                                 &queries,
                                 req.category,
                                 req.near,
@@ -757,7 +758,7 @@ impl SearchEngine {
             let _ =
                 tokio::time::timeout(rescue_cap(Duration::from_millis(2_400)), rescue_fut).await;
             results = fuse_rrf_with_town(
-                all_batches.clone(),
+                &all_batches,
                 &queries,
                 req.category,
                 req.near,
@@ -1802,7 +1803,8 @@ pub fn fuse_rrf(
 /// matches in `entity_match`.
 #[allow(clippy::too_many_arguments)]
 pub fn fuse_rrf_with_town(
-    batches: Vec<(String, Vec<RawHit>)>,
+    // Owned or borrowed: the live search keeps its batches for rescue passes and recording.
+    batches: impl AsRef<[(String, Vec<RawHit>)]>,
     queries: &[String],
     category: krill_core::SearchCategory,
     near: Option<krill_core::GeoNear>,
@@ -1820,8 +1822,8 @@ pub fn fuse_rrf_with_town(
     let is_places = matches!(category, krill_core::SearchCategory::Places);
     let mut map: HashMap<String, SearchHit> = HashMap::new();
 
-    for (provider, hits) in batches {
-        for (rank, hit) in hits.into_iter().enumerate() {
+    for (provider, hits) in batches.as_ref() {
+        for (rank, hit) in hits.iter().enumerate() {
             // Reject a known geographic contradiction before canonical URL merging.
             if is_places
                 && let (Some(anchor), Some(place)) = (near, &hit.place)
@@ -1832,29 +1834,28 @@ pub fn fuse_rrf_with_town(
             let Some(canonical) = normalize_url(&hit.url) else {
                 continue;
             };
-            let domain = extract_domain(&canonical);
-            if !domain_matches_filter(&domain, allow_domains, deny_domains) {
-                continue;
-            }
 
             // Per-category provider weight (`gemini_search` 2.2 unless configured).
-            let rrf_delta = fusion.weight(&provider) / (k + (rank as f64) + 1.0);
-            map.entry(canonical.clone())
-                .and_modify(|existing| {
+            let rrf_delta = fusion.weight(provider) / (k + (rank as f64) + 1.0);
+            match map.entry(canonical) {
+                Entry::Occupied(mut entry) => {
+                    let existing = entry.get_mut();
                     existing.score += rrf_delta;
-                    if !existing.sources.contains(&provider) {
+                    if !existing.sources.contains(provider) {
                         existing.sources.push(provider.clone());
                     }
                     // Deterministic title merge: always keep the title that best matches the
                     // query (e.g. native-script Wikidata label over Latin "— Wikimedia Commons"),
-                    // eliminating arrival-order race conditions between providers.
-                    if title_merge_quality(&hit.title, &profile)
-                        > title_merge_quality(&existing.title, &profile)
+                    // eliminating arrival-order race conditions between providers. Identical
+                    // titles rank the same, so they are not scored.
+                    if hit.title != existing.title
+                        && title_merge_quality(&hit.title, &profile)
+                            > title_merge_quality(&existing.title, &profile)
                     {
-                        existing.title = hit.title.clone();
+                        existing.title.clone_from(&hit.title);
                     }
                     if existing.snippet.len() < hit.snippet.len() {
-                        existing.snippet = hit.snippet.clone();
+                        existing.snippet.clone_from(&hit.snippet);
                     }
                     if existing.published_at.is_none() {
                         existing.published_at = hit.published_at;
@@ -1865,19 +1866,29 @@ pub fn fuse_rrf_with_town(
                             None => existing.place = Some(incoming_place.clone()),
                         }
                     }
-                })
-                .or_insert_with(|| SearchHit {
-                    url: hit.url,
-                    canonical_url: canonical,
-                    domain,
-                    title: hit.title,
-                    snippet: hit.snippet,
-                    sources: vec![provider.clone()],
-                    published_at: hit.published_at,
-                    score: rrf_delta,
-                    entity_match: 0.0,
-                    place: hit.place,
-                });
+                }
+                Entry::Vacant(entry) => {
+                    // The domain follows from the canonical URL, so a merged duplicate has
+                    // already passed this filter.
+                    let domain = extract_domain(entry.key());
+                    if !domain_matches_filter(&domain, allow_domains, deny_domains) {
+                        continue;
+                    }
+                    let canonical_url = entry.key().clone();
+                    entry.insert(SearchHit {
+                        url: hit.url.clone(),
+                        canonical_url,
+                        domain,
+                        title: hit.title.clone(),
+                        snippet: hit.snippet.clone(),
+                        sources: vec![provider.clone()],
+                        published_at: hit.published_at,
+                        score: rrf_delta,
+                        entity_match: 0.0,
+                        place: hit.place.clone(),
+                    });
+                }
+            }
         }
     }
 
@@ -2000,7 +2011,7 @@ pub(crate) fn rank_batches(
     fusion: &krill_core::config::Fusion,
 ) -> Vec<SearchHit> {
     let mut results = fuse_rrf_with_town(
-        rec.batches.clone(),
+        &rec.batches,
         &rec.queries,
         rec.category,
         rec.near,
@@ -2171,6 +2182,10 @@ fn diversify_places(results: &mut [SearchHit]) {
 }
 
 pub(crate) fn fold_basic(s: &str) -> String {
+    // Fusion folds every title and snippet; ASCII has no accents to strip.
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
     s.chars()
         .map(|c| match c.to_lowercase().next().unwrap_or(c) {
             'á' | 'à' | 'ä' | 'â' | 'ã' => 'a',
@@ -3164,6 +3179,9 @@ fn is_bureaucratic_municipal_hit(hit: &SearchHit, title_f: &str) -> bool {
 /// Pure-Rust Katakana/Hiragana -> Romaji transliterator so Latin place names (e.g. "Ladrio")
 /// match Japanese katakana titles (e.g. "ラドリオ" -> "radorio") with zero dependencies.
 fn kana_to_romaji(s: &str) -> String {
+    if s.is_ascii() {
+        return String::new();
+    }
     let chars: Vec<char> = s
         .chars()
         .map(|c| {
@@ -3692,6 +3710,88 @@ mod tests {
         assert!(is_web_engine_provider("bing"));
         assert!(!is_web_engine_provider("osm"));
         assert!(!is_web_engine_provider("wikipedia"));
+    }
+
+    #[test]
+    fn fold_basic_ascii_shortcut_matches_the_char_by_char_fold() {
+        fn reference(s: &str) -> String {
+            s.chars()
+                .map(|c| match c.to_lowercase().next().unwrap_or(c) {
+                    'á' | 'à' | 'ä' | 'â' | 'ã' => 'a',
+                    'é' | 'è' | 'ë' | 'ê' => 'e',
+                    'í' | 'ì' | 'ï' | 'î' => 'i',
+                    'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o',
+                    'ú' | 'ù' | 'ü' | 'û' => 'u',
+                    'ñ' => 'n',
+                    'ç' => 'c',
+                    other => other,
+                })
+                .collect()
+        }
+        let ascii: String = (0u8..128).map(char::from).collect();
+        let unicode: String = (0..=0x10FFFF).filter_map(char::from_u32).collect();
+        for s in [
+            "",
+            &ascii,
+            &unicode,
+            "Église de São João — ÑANDÚ İ ラドリオ",
+        ] {
+            assert_eq!(fold_basic(s), reference(s));
+        }
+        assert_eq!(kana_to_romaji(&ascii), "");
+    }
+
+    #[test]
+    fn borrowed_batches_filter_and_merge_duplicates() {
+        let batches = vec![
+            (
+                "wikipedia".to_string(),
+                vec![
+                    web_hit("https://blocked.com/a?utm_source=a", "Segovia", "x"),
+                    web_hit(
+                        "https://example.org/aqueduct?utm_source=a",
+                        "Segovia",
+                        "short",
+                    ),
+                ],
+            ),
+            (
+                "ourrs".to_string(),
+                vec![
+                    web_hit("https://blocked.com/a", "Segovia", "x"),
+                    web_hit(
+                        "https://example.org/aqueduct",
+                        "Segovia aqueduct",
+                        "longer text",
+                    ),
+                ],
+            ),
+        ];
+        let fuse = |allow: &[String], deny: &[String]| {
+            fuse_rrf_with_town(
+                &batches,
+                &["segovia aqueduct".to_string()],
+                krill_core::SearchCategory::General,
+                None,
+                allow,
+                deny,
+                10,
+                &[],
+                &krill_core::config::Fusion::default(),
+            )
+        };
+        for hits in [
+            fuse(&[], &["Blocked.com".to_string()]),
+            fuse(&["ORG".to_string()], &[]),
+        ] {
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].domain, "example.org");
+            assert_eq!(hits[0].title, "Segovia aqueduct");
+            assert_eq!(hits[0].snippet, "longer text");
+            assert_eq!(hits[0].sources, ["wikipedia", "ourrs"]);
+        }
+        assert_eq!(fuse(&[], &[]).len(), 2);
+        assert_eq!(batches[0].1.len(), 2);
     }
 
     #[test]
