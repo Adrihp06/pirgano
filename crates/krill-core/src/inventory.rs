@@ -289,7 +289,7 @@ pub fn providers(cfg: &KrillConfig) -> Vec<ProviderStatus> {
             how_to_enable: if p.web_engines.enabled {
                 String::new()
             } else {
-                "off by default (these engines block or poison automated clients); set `[providers.web_engines] enabled = true` or KRILL_ENABLE_WEB_ENGINES=1".into()
+                "off by default (these engines block or poison automated clients); turn on with `krill config enable web-engines` or KRILL_ENABLE_WEB_ENGINES=1".into()
             },
         },
     ]

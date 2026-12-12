@@ -292,6 +292,10 @@ enum ConfigAction {
     Example,
     /// Where the config file, keys and cache live
     Path,
+    /// Turn a provider on in the config file, e.g. `krill config enable web-engines`
+    Enable { provider: String },
+    /// Turn a provider off in the config file, e.g. `krill config disable bluesky`
+    Disable { provider: String },
 }
 
 #[cfg(feature = "web-engines")]
@@ -394,6 +398,26 @@ async fn run(args: Args) -> Result<()> {
             bluesky,
             non_interactive,
         });
+    }
+    if let Command::Config {
+        action: Some(ConfigAction::Enable { provider } | ConfigAction::Disable { provider }),
+        ..
+    } = &args.command
+    {
+        let on = matches!(
+            &args.command,
+            Command::Config {
+                action: Some(ConfigAction::Enable { .. }),
+                ..
+            }
+        );
+        let path = config_cmd::set_enabled(args.config.as_deref(), provider, on)?;
+        println!(
+            "{provider}: {} in {}",
+            if on { "on" } else { "off" },
+            path.display()
+        );
+        return Ok(());
     }
     let cfg = Arc::new(KrillConfig::load(args.config.as_deref())?);
 
@@ -639,6 +663,9 @@ async fn run(args: Args) -> Result<()> {
             Some(ConfigAction::Path) => {
                 let p = krill_core::inventory::ConfigPaths::resolve(&cfg, args.config.as_deref());
                 println!("{}", serde_json::to_string_pretty(&p)?);
+            }
+            Some(ConfigAction::Enable { .. } | ConfigAction::Disable { .. }) => {
+                unreachable!("handled before loading the engine")
             }
         },
         Command::Replay { paths } => {

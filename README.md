@@ -116,8 +116,9 @@ its own `mwmbl` provider for general, tech and travel searches.
 No Docker, no SearXNG, no Google, no headless browser, no API keys. Results join the normal
 provider fusion like any other provider.
 
-- **Off by default.** Nothing is queried until you set `[providers.web_engines] enabled = true`
-  (or `KRILL_ENABLE_WEB_ENGINES=1`).
+- **Off by default.** Nothing is queried until you turn it on with `krill config enable web-engines`
+  (or `[providers.web_engines] enabled = true`, or `KRILL_ENABLE_WEB_ENGINES=1`); `krill config
+  disable web-engines` turns it off again.
 - **Compiled behind the `web-engines` cargo feature** (on by default). To leave it out entirely:
   `cargo build --release --no-default-features`.
 - **Browser fingerprint.** With the `impersonate` feature (on by default) the scraped engines are
@@ -129,6 +130,13 @@ provider fusion like any other provider.
   Keep the volume low and treat it as a personal-use tool.
 
 ### Enable it
+
+```sh
+krill config enable web-engines      # writes `enabled = true` to the config file
+krill config enable seznam           # one engine of the add-on (seznam is off by default)
+```
+
+Or by hand, with every setting:
 
 ```toml
 [providers.web_engines]
@@ -146,7 +154,7 @@ rotate_over = 0                 # rotate: spread over only the first N engines o
 
 [providers.web_engines.duckduckgo]
 enabled = true
-min_interval_ms = 4000          # minimum spacing between requests to this engine
+min_interval_ms = 3000          # minimum spacing between requests to this engine
 
 [providers.web_engines.bing]
 enabled = true

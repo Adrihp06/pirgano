@@ -121,9 +121,91 @@ pub fn defaults() -> String {
     show(&KrillConfig::default())
 }
 
+/// The config table that holds a provider's `enabled` switch. Accepts `web-engines` for the
+/// add-on and the engine names (`duckduckgo`, `mwmbl`...) for its engines.
+fn provider_table(provider: &str) -> Option<Vec<String>> {
+    let name = provider.trim().to_ascii_lowercase().replace('-', "_");
+    let defaults: toml::Value = toml::from_str(&defaults()).ok()?;
+    let providers = defaults.get("providers")?;
+    let has_switch = |t: Option<&toml::Value>| t.and_then(|t| t.get("enabled")).is_some();
+    if has_switch(providers.get(&name)) {
+        return Some(vec!["providers".into(), name]);
+    }
+    if has_switch(providers.get("web_engines").and_then(|w| w.get(&name))) {
+        return Some(vec!["providers".into(), "web_engines".into(), name]);
+    }
+    None
+}
+
+/// Sets `enabled` for one provider in the config file (the `-c` path, `$KRILL_CONFIG` or the
+/// default file), creating the file if needed and keeping its comments. Returns the file path.
+pub fn set_enabled(
+    config: Option<&std::path::Path>,
+    provider: &str,
+    on: bool,
+) -> anyhow::Result<std::path::PathBuf> {
+    let Some(table) = provider_table(provider) else {
+        anyhow::bail!(
+            "unknown provider `{provider}`; `krill config` lists them (use `web-engines` for the add-on)"
+        );
+    };
+    let path = config
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var("KRILL_CONFIG").ok().map(Into::into))
+        .or_else(KrillConfig::default_config_file)
+        .ok_or_else(|| anyhow::anyhow!("no config dir on this system; pass -c <file>"))?;
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(anyhow::anyhow!("reading {}: {e}", path.display())),
+    };
+    let mut doc: toml_edit::DocumentMut = raw
+        .parse()
+        .map_err(|e| anyhow::anyhow!("parsing {}: {e}", path.display()))?;
+    let mut item = doc.as_item_mut();
+    for key in &table {
+        let t = item
+            .as_table_like_mut()
+            .ok_or_else(|| anyhow::anyhow!("`{key}` in {} is not a table", path.display()))?;
+        if t.get(key).is_none() {
+            let mut new = toml_edit::Table::new();
+            new.set_implicit(true);
+            t.insert(key, toml_edit::Item::Table(new));
+        }
+        item = t.get_mut(key).expect("inserted above");
+    }
+    item["enabled"] = toml_edit::value(on);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, doc.to_string())?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_enabled_writes_the_right_table_and_keeps_comments() {
+        let dir = std::env::temp_dir().join(format!("krill-cfg-{}", std::process::id()));
+        let file = dir.join("config.toml");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&file, "# mine\n[providers.bluesky]\nenabled = true # keep\n").unwrap();
+
+        set_enabled(Some(&file), "web-engines", true).unwrap();
+        set_enabled(Some(&file), "seznam", true).unwrap();
+        set_enabled(Some(&file), "bluesky", false).unwrap();
+        let raw = std::fs::read_to_string(&file).unwrap();
+        assert!(raw.contains("# mine"), "{raw}");
+        let cfg: KrillConfig = toml::from_str(&raw).unwrap();
+        assert!(cfg.providers.web_engines.enabled);
+        assert!(cfg.providers.web_engines.seznam.enabled);
+        assert!(!cfg.providers.bluesky.enabled);
+
+        assert!(set_enabled(Some(&file), "nope", true).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Every key in config.example.toml must exist in the real config, or a typo there would be
     /// silently ignored by whoever copies it.
