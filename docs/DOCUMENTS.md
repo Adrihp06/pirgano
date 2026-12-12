@@ -74,3 +74,5 @@ The auto profile exposes `web_auto` and POST `/v1/auto` with `url`, optional `pa
 Build `krill-doc` alone to omit search engines. It has scrape and watch CLI commands, and its stdio MCP offers web_auto and web_scrape. Its independent configuration uses defaults or an explicit TOML file, with private IPs blocked. Use `--no-default-features` for HTML CLI only, or add `--features pdf` or `--features mcp` to select capabilities. Building multiple workspace packages together may unify features. The last build overwrites the same target path.
 
 The [local document extension](../extensions/documents/README.md) handles Office, feeds, sitemaps, ZIP and OCR. The [browser extension](../extensions/browser/README.md) is a separate Linux service for the full fetch command. Explicit profiles disable browser rendering. Neither extension runs by default. Keep untrusted document content separate from agent instructions.
+
+The release build uses abort-on-panic. For untrusted or very large PDFs, run extraction in a supervised process with OS limits. PDF parsers can use significantly more memory than the downloaded bytes.

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 import shutil
 import socket
 import ssl
@@ -202,6 +203,32 @@ class BrowserTest(unittest.TestCase):
             self.assertEqual(headers["User-Agent"], kb.USER_AGENT)
 
     # Network isolation
+
+    def test_krill_fetch_uses_local_renderer_without_proxy(self):
+        default = Path(__file__).resolve().parents[2] / "target/release/krill"
+        binary = Path(os.environ.get("KRILL_BIN", default))
+        if not binary.is_file():
+            self.skipTest("build krill or set KRILL_BIN to verify the fetch client")
+        self.app.add("/app.js", """
+            document.getElementById("root").innerHTML =
+              "<article><h1>Tender</h1><p>KrillRenderedContent demonstrates that " +
+              "a script successfully loaded and produced enough readable article text " +
+              "for extraction. Agents can now read this public announcement.</p></article>";
+            """, "text/javascript")
+        url = self.app.add("/", '<div id="root"></div><script src="/app.js"></script>')
+        with tempfile.TemporaryDirectory() as home:
+            config = Path(home) / "config.toml"
+            port = self.server.server_address[1]
+            config.write_text('[fetch]\nallow_private_ips=true\n'
+                              f'playwright_url="http://127.0.0.1:{port}/render/{TOKEN}"\n')
+            run = subprocess.run([binary, "-c", config, "fetch", url, "--json"],
+                                 env=dict(HOME=home, PATH=os.environ["PATH"], KRILL_KEYLESS="1",
+                                          HTTP_PROXY="http://127.0.0.1:1"),
+                                 text=True, capture_output=True, timeout=20)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            page = json.loads(run.stdout)["pages"][0]
+            self.assertEqual(page["render_engine"], "playwright")
+            self.assertIn("KrillRenderedContent", page["content"])
 
     def test_hostile_page_reaches_nothing_outside_the_allowlist(self):
         html = self.html(self.app.add("/", hostile(self.canary)))

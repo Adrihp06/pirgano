@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "source": "Public BOE notices published in September and October 2026. The two listing pages are complete daily indexes; the notice HTML pages are the official text used for expected values and coverage reference.",
+  "files": {
+    "BOE-B-2026-31534.pdf": {
+      "bytes": 224275,
+      "sha256": "f11fef11b347c7d8092223f5f65ca9662772af9ae6c7c97755645900e89c9a04"
+    },
+    "BOE-B-2026-31537.pdf": {
+      "bytes": 229252,
+      "sha256": "1a5a08bb1b376fb79865e193f0d88e1df0533f3bcecb8699987ff607ea091a0a"
+    },
+    "BOE-B-2026-33965.pdf": {
+      "bytes": 226821,
+      "sha256": "c031e346f44e7a125991ce80abd10fe97de8168cdf2483008749b95c56b300c3"
+    },
+    "BOE-B-2026-34244.pdf": {
+      "bytes": 227569,
+      "sha256": "b416d022bde7589893b3dc4edb5cc5b3b96ecb7d6599858e03a92e47359ad528"
+    },
+    "BOE-B-2026-35459.pdf": {
+      "bytes": 216814,
+      "sha256": "a389a400d075c010b0687d922d4a13b380c90e95f2977606d1e4e350742eaeda"
+    },
+    "boe21.html": {
+      "bytes": 154500,
+      "sha256": "510f4dca16ceaa2638199c84e024d0833b0df3951eb2bd42017c422b01c36a94"
+    },
+    "boe29.html": {
+      "bytes": 212064,
+      "sha256": "3979f9e470dacc23225db29cd5a87c9a4e6241de8fd5731081f5856f48f9172d"
+    },
+    "reference.json": {
+      "bytes": 31314,
+      "sha256": "5c7fab097158fd1a659f4e03872c9c2df2786418fd0c183c1584c6b9873e721b"
+    }
+  }
+}

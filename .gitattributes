@@ -1,0 +1,5 @@
+# The document benchmark verifies the exact source bytes on all platforms.
+scripts/bench_documents_fixtures/*.pdf binary
+scripts/bench_documents_fixtures/*.html -text -diff
+scripts/bench_documents_fixtures/*.json -text
+examples/canarias/boe.toml text eol=lf
