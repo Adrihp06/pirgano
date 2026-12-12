@@ -4,11 +4,11 @@ Run from the repository root. This is a historical sample of notices published i
 
 ```sh
 cargo build --release --locked
-target/release/krill scrape https://www.boe.es/boe/dias/2026/10/30/ --recipe examples/canarias/boe.toml
-target/release/krill scrape https://www.boe.es/boe/dias/2026/10/30/ --recipe examples/canarias/boe.toml --format csv
+target/release/pirgano scrape https://www.boe.es/boe/dias/2026/10/30/ --recipe examples/canarias/boe.toml
+target/release/pirgano scrape https://www.boe.es/boe/dias/2026/10/30/ --recipe examples/canarias/boe.toml --format csv
 ```
 
-The optional Cargo feature `scrape` ships in the default build. It uses the fetch layer directly. The command starts neither a search nor an image engine. Pass a direct PDF URL instead of the listing to apply the same PDF captures. For plain text use `krill fetch URL --format text --json`.
+The optional Cargo feature `scrape` ships in the default build. It uses the fetch layer directly. The command starts neither a search nor an image engine. Pass a direct PDF URL instead of the listing to apply the same PDF captures. For plain text use `pirgano fetch URL --format text --json`.
 
 See the [document guide](../../docs/DOCUMENTS.md) for fast PDF extraction, evidence, validation and monitoring.
 
@@ -22,7 +22,7 @@ See the [document guide](../../docs/DOCUMENTS.md) for fast PDF extraction, evide
 
 ## Agent integration
 
-Use `krill mcp --full` and call `web_scrape`, or POST the same JSON to `/v1/scrape` on your local Krill server. The recipe is inline data and cannot read a local file on the server. Lite MCP retains its two tools.
+Use `pirgano mcp --full` and call `web_scrape`, or POST the same JSON to `/v1/scrape` on your local Pírgano server. The recipe is inline data and cannot read a local file on the server. Lite MCP retains its two tools.
 
 ```json
 {
@@ -43,12 +43,12 @@ Use `krill mcp --full` and call `web_scrape`, or POST the same JSON to `/v1/scra
 Use Python 3.11 or later. Each run starts a fresh process, checks robots, reads a daily BOE index, follows the PDF link, extracts three fields and emits JSON. The Python baseline uses Requests, Beautiful Soup and pypdf. The LangChain version uses the same functions through RunnableLambda. Neither uses an LLM or API key. Keep LangSmith tracing disabled.
 
 ```sh
-uv venv /tmp/krill-boe
-uv pip install --python /tmp/krill-boe/bin/python -r examples/canarias/requirements.txt
-/tmp/krill-boe/bin/python examples/canarias/bot.py https://www.boe.es/boe/dias/2026/10/30/
-/tmp/krill-boe/bin/python examples/canarias/compare.py --bin target/release/krill --rounds 3 --out /tmp/boe-results.jsonl
+uv venv /tmp/pirgano-boe
+uv pip install --python /tmp/pirgano-boe/bin/python -r examples/canarias/requirements.txt
+/tmp/pirgano-boe/bin/python examples/canarias/bot.py https://www.boe.es/boe/dias/2026/10/30/
+/tmp/pirgano-boe/bin/python examples/canarias/compare.py --bin target/release/pirgano --rounds 3 --out /tmp/boe-results.jsonl
 ```
 
 The comparator rotates order and checks URLs, identifiers, estimated values and deadlines against independently transcribed HTML notices [33965](https://www.boe.es/diario_boe/txt.php?id=BOE-B-2026-33965), [34244](https://www.boe.es/diario_boe/txt.php?id=BOE-B-2026-34244) and [35459](https://www.boe.es/diario_boe/txt.php?id=BOE-B-2026-35459). Times include network and interpreter startup. This measures a cold CLI workflow on three notices, not throughput in a persistent service or accuracy on arbitrary tenders.
 
-For a separate text check, run `/tmp/krill-boe/bin/python examples/canarias/quality.py --bin target/release/krill`. It counts overlapping five-word sequences from the official HTML body in each PDF text, preserving multiplicity. This is a coverage measure, not a check of layout, tables or legal meaning. Run `python3 scripts/test_scrape_cli.py` for the network-independent test using a generated PDF and a loopback-only fixture.
+For a separate text check, run `/tmp/pirgano-boe/bin/python examples/canarias/quality.py --bin target/release/pirgano`. It counts overlapping five-word sequences from the official HTML body in each PDF text, preserving multiplicity. This is a coverage measure, not a check of layout, tables or legal meaning. Run `python3 scripts/test_scrape_cli.py` for the network-independent test using a generated PDF and a loopback-only fixture.

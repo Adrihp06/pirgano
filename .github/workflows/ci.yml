@@ -25,21 +25,21 @@ jobs:
       - run: python3 scripts/bench_agents_test.py
       - name: Check document tools and isolated profiles
         env:
-          KRILL_BIN: target/debug/krill
+          PIRGANO_BIN: target/debug/pirgano
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
-          cargo build --locked -p krill -p krill-doc
+          cargo build --locked -p pirgano -p pirgano-doc
           python3 scripts/test_profiles.py
           python3 scripts/test_scrape_cli.py
           python3 scripts/test_watch.py
           python3 scripts/bench_documents_fixtures.py --check
           python3 scripts/bench_documents_test.py
           python3 scripts/test_boe.py
-          python3 scripts/bench_documents.py --bin "$KRILL_BIN" --engines krill --skip-cold --warm-rounds 1
+          python3 scripts/bench_documents.py --bin "$PIRGANO_BIN" --engines pirgano --skip-cold --warm-rounds 1
           python3 -m unittest discover -s extensions/documents/tests
-          cargo check --locked -p krill-doc --no-default-features
+          cargo check --locked -p pirgano-doc --no-default-features
       - name: Builds without the browser fingerprint
-        run: cargo check -p krill --no-default-features --features web-engines
+        run: cargo check -p pirgano --no-default-features --features web-engines
 
   packaging:
     runs-on: ubuntu-latest
@@ -54,6 +54,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p stub
-          printf '#!/bin/sh\necho "krill 0.1.0"\n' > stub/krill
-          chmod +x stub/krill
-          bash packaging/smoke-npm.sh linux x64 stub/krill 0.1.0
+          printf '#!/bin/sh\necho "pirgano 0.1.0"\n' > stub/pirgano
+          chmod +x stub/pirgano
+          bash packaging/smoke-npm.sh linux x64 stub/pirgano 0.1.0

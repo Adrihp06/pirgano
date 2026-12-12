@@ -1,46 +1,46 @@
 # Integrations
 
-How to plug Krill into your agent. 55 verified setups, checked against vendor docs on 2026-12-11.
+How to plug Pírgano into your agent. 55 verified setups, checked against vendor docs on 2026-12-11.
 
-If `krill` is not on your `PATH`, use its absolute path in every snippet below.
+If `pirgano` is not on your `PATH`, use its absolute path in every snippet below.
 
 ## 1. Quick start
 
 ```bash
-krill setup     # stores the free OURRS key (+ optional Bluesky credentials)
-krill config    # shows which sources are on/off and how to enable each
+pirgano setup     # stores the free OURRS key (+ optional Bluesky credentials)
+pirgano config    # shows which sources are on/off and how to enable each
 ```
 
 The OURRS key is the main web source. Without it, general web results are thin.
 
 Then pick one:
 
-- **Quickest:** `krill install --detected` registers Krill in every supported agent it finds on
+- **Quickest:** `pirgano install --detected` registers Pírgano in every supported agent it finds on
   your `PATH`, except those with their own web search (Claude Code, Codex, Gemini CLI, Cursor,
-  Amp: add `--include-own-search`, or name one); `krill uninstall <agent>` undoes it; `krill install <agent>` does one (`krill install` lists them). For agents with an
+  Amp: add `--include-own-search`, or name one); `pirgano uninstall <agent>` undoes it; `pirgano install <agent>` does one (`pirgano install` lists them). For agents with an
   `mcp add` command (Claude Code, Codex, Pi, OpenCode, Cline, Crush, Amp, Qwen Code) it runs that
-  command; for Gemini CLI, Cursor, VS Code Copilot, Warp and Junie it adds Krill to their JSON
-  config (keeping a `.krill-backup`); for the rest, and for frameworks, it prints the snippet.
+  command; for Gemini CLI, Cursor, VS Code Copilot, Warp and Junie it adds Pírgano to their JSON
+  config (keeping a `.pirgano-backup`); for the rest, and for frameworks, it prints the snippet.
   Add `--print` to see what it would do without changing anything.
-- **Skill:** `krill install skill` writes `~/.agents/skills/krill/SKILL.md` (agents below).
+- **Skill:** `pirgano install skill` writes `~/.agents/skills/pirgano/SKILL.md` (agents below).
 - **Manual:** copy the snippet for your agent from this page.
 
-Check it worked by asking the agent to search something; `krill config` shows which sources are on.
+Check it worked by asking the agent to search something; `pirgano config` shows which sources are on.
 
-### Ways to run Krill
+### Ways to run Pírgano
 
 | Mode | Command | Tools |
 |---|---|---|
-| MCP stdio (default) | `krill mcp` | `web_search`, `web_fetch`, `krill_config` (~470 tokens) |
-| MCP stdio, full | `krill mcp --full` | + `web_research`, `web_map`, `web_images`, `web_capabilities` (~11k tokens) |
-| MCP Streamable HTTP | `krill mcp --http 127.0.0.1:8080` | same tools, endpoint `http://127.0.0.1:8080/mcp` |
-| CLI | `krill search "q"`, `krill fetch URL` | any agent that can run a command |
+| MCP stdio (default) | `pirgano mcp` | `web_search`, `web_fetch`, `pirgano_config` (~470 tokens) |
+| MCP stdio, full | `pirgano mcp --full` | + `web_research`, `web_map`, `web_images`, `web_capabilities` (~11k tokens) |
+| MCP Streamable HTTP | `pirgano mcp --http 127.0.0.1:8080` | same tools, endpoint `http://127.0.0.1:8080/mcp` |
+| CLI | `pirgano search "q"`, `pirgano fetch URL` | any agent that can run a command |
 
 Use `--http` for clients that cannot launch a local process (n8n, Dify, Open WebUI, ...). Use the CLI where there is no MCP at all (Aider).
 
 ### The shared skill path
 
-Installing the skill once at `~/.agents/skills/krill/SKILL.md` covers the agents that read that shared directory: Codex CLI, Gemini CLI, Pi, Cursor, Roo Code, Kilo Code, Goose, Crush, Amp, OpenHands, Qwen Code, Kiro CLI (≥3.7.1), Warp, JetBrains Junie, Devin/Windsurf. Cline and VS Code Copilot are likely but only partly documented (see their sections).
+Installing the skill once at `~/.agents/skills/pirgano/SKILL.md` covers the agents that read that shared directory: Codex CLI, Gemini CLI, Pi, Cursor, Roo Code, Kilo Code, Goose, Crush, Amp, OpenHands, Qwen Code, Kiro CLI (≥3.7.1), Warp, JetBrains Junie, Devin/Windsurf. Cline and VS Code Copilot are likely but only partly documented (see their sections).
 
 ## 2. Summary table
 
@@ -107,7 +107,7 @@ Installing the skill once at `~/.agents/skills/krill/SKILL.md` covers the agents
 ### Claude Code
 
 ```bash
-claude mcp add krill -- krill mcp
+claude mcp add pirgano -- pirgano mcp
 ```
 
 or `.mcp.json` in the repo root:
@@ -115,27 +115,27 @@ or `.mcp.json` in the repo root:
 ```json
 {
   "mcpServers": {
-    "krill": {
-      "command": "krill",
+    "pirgano": {
+      "command": "pirgano",
       "args": ["mcp"]
     }
   }
 }
 ```
 
-Skill: `~/.claude/skills/krill/SKILL.md` (or project `.claude/skills/`).
+Skill: `~/.claude/skills/pirgano/SKILL.md` (or project `.claude/skills/`).
 Source: <https://code.claude.com/docs/en/mcp.md>
 
 ### OpenAI Codex CLI
 
 ```toml
 # ~/.codex/config.toml
-[mcp_servers.krill]
-command = "krill"
+[mcp_servers.pirgano]
+command = "pirgano"
 args = ["mcp"]
 ```
 
-or `codex mcp add krill -- krill mcp`. `/mcp` in the TUI lists servers.
+or `codex mcp add pirgano -- pirgano mcp`. `/mcp` in the TUI lists servers.
 Skill: `~/.agents/skills/` is read directly.
 Source: <https://developers.openai.com/codex/mcp.md>
 
@@ -144,8 +144,8 @@ Source: <https://developers.openai.com/codex/mcp.md>
 ```json
 {
   "mcpServers": {
-    "krill": {
-      "command": "krill",
+    "pirgano": {
+      "command": "pirgano",
       "args": ["mcp"]
     }
   }
@@ -159,7 +159,7 @@ Source: <https://raw.githubusercontent.com/google-gemini/gemini-cli/main/docs/to
 ### OpenCode
 
 ```bash
-opencode mcp add krill -- krill mcp
+opencode mcp add pirgano -- pirgano mcp
 ```
 
 which writes `~/.config/opencode/opencode.jsonc` (checked with OpenCode 1.19.6):
@@ -168,9 +168,9 @@ which writes `~/.config/opencode/opencode.jsonc` (checked with OpenCode 1.19.6):
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "krill": {
+    "pirgano": {
       "type": "local",
-      "command": ["krill", "mcp"]
+      "command": ["pirgano", "mcp"]
     }
   }
 }
@@ -179,16 +179,16 @@ which writes `~/.config/opencode/opencode.jsonc` (checked with OpenCode 1.19.6):
 `command` is one array holding the executable **and** its args.
 Caveat: the docs also describe a V2 layout with servers under `mcp.servers`; the 1.19.6 CLI still
 writes them directly under `mcp`. Prefer the CLI, which always writes the format your version reads.
-Skill: `.opencode/skills/krill/SKILL.md`.
+Skill: `.opencode/skills/pirgano/SKILL.md`.
 Source: <https://opencode.ai/docs/mcp-servers.md>
 
 ### Pi
 
 ```bash
-pi mcp add krill -- krill mcp
+pi mcp add pirgano -- pirgano mcp
 ```
 
-or `~/.pi/agent/mcp.json` (same `mcpServers` shape as Claude Code). Tools appear as `mcp__krill__<tool>`. Stdio and Streamable HTTP only, no legacy SSE.
+or `~/.pi/agent/mcp.json` (same `mcpServers` shape as Claude Code). Tools appear as `mcp__pirgano__<tool>`. Stdio and Streamable HTTP only, no legacy SSE.
 Skill: `~/.agents/skills/` or `~/.pi/agent/skills/`.
 Source: <https://raw.githubusercontent.com/badlogic/pi-mono/main/packages/coding-agent/docs/mcp.md>
 
@@ -197,9 +197,9 @@ Source: <https://raw.githubusercontent.com/badlogic/pi-mono/main/packages/coding
 ```json
 {
   "mcpServers": {
-    "krill": {
+    "pirgano": {
       "type": "stdio",
-      "command": "krill",
+      "command": "pirgano",
       "args": ["mcp"]
     }
   }
@@ -216,8 +216,8 @@ Caveat: medium confidence — Cursor's docs now redirect to "Grok Build" (`docs.
 ```json
 {
   "mcpServers": {
-    "krill": {
-      "command": "krill",
+    "pirgano": {
+      "command": "pirgano",
       "args": ["mcp"]
     }
   }
@@ -232,10 +232,10 @@ Caveat: medium confidence — Windsurf docs now redirect to "Devin Local", and t
 ### Cline
 
 ```bash
-cline mcp add krill --yes -- krill mcp
+cline mcp add pirgano --yes -- pirgano mcp
 ```
 
-or `~/.cline/data/settings/cline_mcp_settings.json` with the usual `{"mcpServers": {"krill": {"command": "krill", "args": ["mcp"]}}}`. Override the file with `CLINE_MCP_SETTINGS_PATH`.
+or `~/.cline/data/settings/cline_mcp_settings.json` with the usual `{"mcpServers": {"pirgano": {"command": "pirgano", "args": ["mcp"]}}}`. Override the file with `CLINE_MCP_SETTINGS_PATH`.
 Skill: `.agents/skills/` (Cline's own repo ships a skill there).
 Source: <https://docs.cline.bot/mcp/configuring-mcp-servers>
 Caveat: skills support is medium confidence — repo evidence only, no dedicated skills page read.
@@ -245,8 +245,8 @@ Caveat: skills support is medium confidence — repo evidence only, no dedicated
 ```json
 {
   "mcpServers": {
-    "krill": {
-      "command": "krill",
+    "pirgano": {
+      "command": "pirgano",
       "args": ["mcp"]
     }
   }
@@ -254,7 +254,7 @@ Caveat: skills support is medium confidence — repo evidence only, no dedicated
 ```
 
 `.roo/mcp.json` (project, "Edit Project MCP") or global `mcp_settings.json` ("Edit Global MCP"). Options include `cwd`, `env`, `alwaysAllow`.
-Skill: `.roo/skills/krill/SKILL.md`, `~/.roo/skills/krill/SKILL.md`, or `~/.agents/skills/`.
+Skill: `.roo/skills/pirgano/SKILL.md`, `~/.roo/skills/pirgano/SKILL.md`, or `~/.agents/skills/`.
 Source: <https://docs.roocode.com/features/mcp/using-mcp-in-roo>
 
 ### Kilo Code
@@ -262,9 +262,9 @@ Source: <https://docs.roocode.com/features/mcp/using-mcp-in-roo>
 ```json
 {
   "mcp": {
-    "krill": {
+    "pirgano": {
       "type": "local",
-      "command": ["krill", "mcp"],
+      "command": ["pirgano", "mcp"],
       "enabled": true
     }
   }
@@ -280,8 +280,8 @@ Source: <https://kilo.ai/docs/automate/mcp/using-in-kilo-code>
 ```yaml
 # ~/.continue/config.yaml
 mcpServers:
-  - name: krill
-    command: krill
+  - name: pirgano
+    command: pirgano
     args:
       - mcp
 ```
@@ -294,8 +294,8 @@ Caveat: medium confidence — shape taken from the YAML migration reference; `SK
 ```json
 {
   "context_servers": {
-    "krill": {
-      "command": "krill",
+    "pirgano": {
+      "command": "pirgano",
       "args": ["mcp"],
       "env": {}
     }
@@ -312,9 +312,9 @@ Caveat: Skill support not documented; treat as no.
 ```json
 {
   "mcpServers": {
-    "krill": {
+    "pirgano": {
       "type": "stdio",
-      "command": "krill",
+      "command": "pirgano",
       "args": ["mcp"],
       "tools": ["*"]
     }
@@ -332,9 +332,9 @@ Caveat: the docs say new Copilot setups should use the native destinations, not 
 ```yaml
 # ~/.config/goose/config.yaml
 extensions:
-  krill:
-    name: Krill
-    cmd: krill
+  pirgano:
+    name: Pírgano
+    cmd: pirgano
     args: [mcp]
     enabled: true
     type: stdio
@@ -349,7 +349,7 @@ Caveat: the deeplink builder restricts `cmd` to a few runners (`npx`, `uvx`, `do
 ### Crush
 
 ```bash
-crush mcp add krill --command krill --args mcp
+crush mcp add pirgano --command pirgano --args mcp
 ```
 
 or `crush.json` (`~/.local/share/crush/crush.json`):
@@ -357,9 +357,9 @@ or `crush.json` (`~/.local/share/crush/crush.json`):
 ```json
 {
   "mcp": {
-    "krill": {
+    "pirgano": {
       "type": "stdio",
-      "command": "krill",
+      "command": "pirgano",
       "args": ["mcp"],
       "timeout": 10
     }
@@ -373,7 +373,7 @@ Source: <https://crush.charm.land/integrations/mcps>
 ### Amp
 
 ```bash
-amp mcp add krill -- krill mcp
+amp mcp add pirgano -- pirgano mcp
 ```
 
 or `~/.config/amp/settings.json` (workspace `.amp/settings.json`):
@@ -381,8 +381,8 @@ or `~/.config/amp/settings.json` (workspace `.amp/settings.json`):
 ```json
 {
   "amp.mcpServers": {
-    "krill": {
-      "command": "krill",
+    "pirgano": {
+      "command": "pirgano",
       "args": ["mcp"]
     }
   }
@@ -399,7 +399,7 @@ Add a stdio server in the Agent Canvas GUI, or pass it to the SDK:
 ```python
 mcp_config = {
     "mcpServers": {
-        "krill": {"command": "krill", "args": ["mcp"]}
+        "pirgano": {"command": "pirgano", "args": ["mcp"]}
     }
 }
 agent = Agent(llm=llm, tools=tools, mcp_config=mcp_config)
@@ -414,16 +414,16 @@ Source: <https://docs.all-hands.dev/usage/mcp>
 ```json
 {
   "mcpServers": {
-    "krill": {
-      "command": "krill",
+    "pirgano": {
+      "command": "pirgano",
       "args": ["mcp"]
     }
   }
 }
 ```
 
-`~/.qwen/settings.json` or `.qwen/settings.json`, or `qwen mcp add krill krill mcp`.
-Skill: `~/.qwen/skills/krill/`, `.qwen/skills/krill/`, or `~/.agents/skills/`.
+`~/.qwen/settings.json` or `.qwen/settings.json`, or `qwen mcp add pirgano pirgano mcp`.
+Skill: `~/.qwen/skills/pirgano/`, `.qwen/skills/pirgano/`, or `~/.agents/skills/`.
 Source: <https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/>
 
 ### Kiro
@@ -431,8 +431,8 @@ Source: <https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/>
 ```json
 {
   "mcpServers": {
-    "krill": {
-      "command": "krill",
+    "pirgano": {
+      "command": "pirgano",
       "args": ["mcp"],
       "disabled": false
     }
@@ -450,8 +450,8 @@ Caveat: medium confidence — the docs page gives the palette command but not th
 ```json
 {
   "mcpServers": {
-    "krill": {
-      "command": "krill",
+    "pirgano": {
+      "command": "pirgano",
       "args": ["mcp"]
     }
   }
@@ -459,7 +459,7 @@ Caveat: medium confidence — the docs page gives the palette command but not th
 ```
 
 `~/.warp/.mcp.json` (global) or `{repo_root}/.warp/.mcp.json` (project). Set `working_directory` if your command uses relative paths.
-Skill: `.warp/skills/krill/SKILL.md`, or `~/.agents/skills/` (recommended).
+Skill: `.warp/skills/pirgano/SKILL.md`, or `~/.agents/skills/` (recommended).
 Source: <https://docs.warp.dev/agent-platform/capabilities/mcp>
 
 ### JetBrains AI Assistant
@@ -467,8 +467,8 @@ Source: <https://docs.warp.dev/agent-platform/capabilities/mcp>
 ```json
 {
   "mcpServers": {
-    "krill": {
-      "command": "krill",
+    "pirgano": {
+      "command": "pirgano",
       "args": ["mcp"]
     }
   }
@@ -484,8 +484,8 @@ Caveat: medium confidence — newer JetBrains agents share `~/.jetbrains/mcp/mcp
 ```json
 {
   "mcpServers": {
-    "krill": {
-      "command": "krill",
+    "pirgano": {
+      "command": "pirgano",
       "args": ["mcp"]
     }
   }
@@ -505,7 +505,7 @@ from fastmcp.client.transports import StdioTransport
 from pydantic_ai import Agent
 from pydantic_ai.mcp import MCPToolset
 
-toolset = MCPToolset(StdioTransport(command="krill", args=["mcp"]))
+toolset = MCPToolset(StdioTransport(command="pirgano", args=["mcp"]))
 agent = Agent("openai:gpt-6.1-sol", toolsets=[toolset])
 ```
 
@@ -516,7 +516,7 @@ Source: <https://ai.pydantic.dev/mcp/client/>
 ```python
 from langchain.mcp import MCPAdapter
 
-config = {"mcpServers": {"krill": {"command": "krill", "args": ["mcp"]}}}
+config = {"mcpServers": {"pirgano": {"command": "pirgano", "args": ["mcp"]}}}
 async with MCPAdapter(config) as adapter:
     tools = await adapter.list_tools()
 ```
@@ -529,7 +529,7 @@ Source: <https://docs.langchain.com/oss/python/migrate/langchain-mcp-adapters>
 ```python
 from llama_index.tools.mcp import BasicMCPClient, McpToolSpec
 
-mcp_client = BasicMCPClient("krill", args=["mcp"])
+mcp_client = BasicMCPClient("pirgano", args=["mcp"])
 tools = await McpToolSpec(client=mcp_client).to_tool_list_async()
 ```
 
@@ -545,7 +545,7 @@ agent = Agent(
     role="Research Analyst",
     goal="Research with web tools",
     backstory="Expert researcher",
-    mcps=[MCPServerStdio(command="krill", args=["mcp"])],
+    mcps=[MCPServerStdio(command="pirgano", args=["mcp"])],
 )
 ```
 
@@ -556,7 +556,7 @@ Source: <https://docs.crewai.com/en/mcp/overview>
 ```python
 from agent_framework import Agent, MCPStdioTool
 
-async with MCPStdioTool(name="krill", command="krill", args=["mcp"]) as mcp_server:
+async with MCPStdioTool(name="pirgano", command="pirgano", args=["mcp"]) as mcp_server:
     agent = Agent(client=..., name="ResearchAgent", instructions="...")
     result = await agent.run("search for X", tools=mcp_server)
 ```
@@ -569,7 +569,7 @@ Source: <https://learn.microsoft.com/en-us/agent-framework/agents/tools/local-mc
 ```python
 from autogen_ext.tools.mcp import McpWorkbench, StdioServerParams
 
-server_params = StdioServerParams(command="krill", args=["mcp"])
+server_params = StdioServerParams(command="pirgano", args=["mcp"])
 async with McpWorkbench(server_params) as workbench:
     ...
 ```
@@ -584,7 +584,7 @@ from ag2.tools import MCPStdioServerConfig, MCPToolkit
 
 agent = Agent(
     name="Research bot",
-    tools=[MCPToolkit(MCPStdioServerConfig(command="krill", args=["mcp"]))],
+    tools=[MCPToolkit(MCPStdioServerConfig(command="pirgano", args=["mcp"]))],
 )
 ```
 
@@ -597,8 +597,8 @@ from agents import Agent
 from agents.mcp import MCPServerStdio
 
 async with MCPServerStdio(
-    name="Krill",
-    params={"command": "krill", "args": ["mcp"]},
+    name="Pírgano",
+    params={"command": "pirgano", "args": ["mcp"]},
 ) as server:
     agent = Agent(name="Assistant", mcp_servers=[server])
 ```
@@ -614,7 +614,7 @@ from mcp import StdioServerParameters
 
 toolset = McpToolset(
     connection_params=StdioConnectionParams(
-        server_params=StdioServerParameters(command="krill", args=["mcp"]),
+        server_params=StdioServerParameters(command="pirgano", args=["mcp"]),
     ),
     tool_filter=["web_search", "web_fetch"],
 )
@@ -628,7 +628,7 @@ Source: <https://adk.dev/tools-custom/mcp-tools/index.md>
 from smolagents import MCPClient, CodeAgent
 from mcp import StdioServerParameters
 
-with MCPClient(StdioServerParameters(command="krill", args=["mcp"])) as tools:
+with MCPClient(StdioServerParameters(command="pirgano", args=["mcp"])) as tools:
     agent = CodeAgent(tools=tools, model=model, add_base_tools=True)
     agent.run("Find the latest on X")
 ```
@@ -640,7 +640,7 @@ Source: <https://huggingface.co/docs/smolagents/tutorials/tools>
 ```python
 from agno.tools.mcp import MCPTools
 
-agent = Agent(tools=[MCPTools(command="krill mcp")])
+agent = Agent(tools=[MCPTools(command="pirgano mcp")])
 ```
 
 One command string; stdio is used when no `url` is given.
@@ -651,7 +651,7 @@ Source: <https://docs.agno.com/tools/mcp/overview>
 ```python
 from haystack_integrations.tools.mcp import MCPTool, StdioServerInfo
 
-server_info = StdioServerInfo(command="krill", args=["mcp"])
+server_info = StdioServerInfo(command="pirgano", args=["mcp"])
 tool = MCPTool(name="web_search", server_info=server_info)
 ```
 
@@ -664,7 +664,7 @@ import dspy
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-async with stdio_client(StdioServerParameters(command="krill", args=["mcp"])) as (read, write):
+async with stdio_client(StdioServerParameters(command="pirgano", args=["mcp"])) as (read, write):
     async with ClientSession(read, write) as session:
         await session.initialize()
         response = await session.list_tools()
@@ -679,9 +679,9 @@ Source: <https://raw.githubusercontent.com/stanfordnlp/dspy/main/docs/docs/learn
 ```python
 from semantic_kernel.connectors.mcp import MCPStdioPlugin
 
-async with MCPStdioPlugin(name="Krill", command="krill", args=["mcp"]) as krill_plugin:
+async with MCPStdioPlugin(name="Pírgano", command="pirgano", args=["mcp"]) as pirgano_plugin:
     kernel = Kernel()
-    kernel.add_plugin(krill_plugin)
+    kernel.add_plugin(pirgano_plugin)
 ```
 
 Install `semantic-kernel[mcp]`.
@@ -695,7 +695,7 @@ from strands import Agent
 from strands.tools.mcp import MCPClient
 
 mcp_client = MCPClient(lambda: stdio_client(
-    StdioServerParameters(command="krill", args=["mcp"])
+    StdioServerParameters(command="pirgano", args=["mcp"])
 ))
 agent = Agent(tools=[mcp_client])
 agent("what's new in Rust 1.9x?")
@@ -708,8 +708,8 @@ Source: <https://strandsagents.com/docs/user-guide/sdk/tools/mcp-tools/>
 
 ```python
 client.mcp_servers.create(
-    server_name="krill",
-    config={"mcp_server_type": "stdio", "command": "krill", "args": ["mcp"]},
+    server_name="pirgano",
+    config={"mcp_server_type": "stdio", "command": "pirgano", "args": ["mcp"]},
 )
 ```
 
@@ -721,8 +721,8 @@ Source: <https://docs.letta.com/guides/agents/mcp>
 ```json
 {
   "mcpServers": {
-    "krill": {
-      "command": "krill",
+    "pirgano": {
+      "command": "pirgano",
       "args": ["mcp"]
     }
   }
@@ -742,8 +742,8 @@ Source: <https://docs.camel-ai.org/key_modules/tools>
 
 ```python
 options = ClaudeAgentOptions(
-    mcp_servers={"krill": {"command": "krill", "args": ["mcp"]}},
-    allowed_tools=["mcp__krill__*"],
+    mcp_servers={"pirgano": {"command": "pirgano", "args": ["mcp"]}},
+    allowed_tools=["mcp__pirgano__*"],
 )
 ```
 
@@ -759,7 +759,7 @@ import { createMCPClient } from '@ai-sdk/mcp';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const mcpClient = await createMCPClient({
-  transport: new StdioClientTransport({ command: 'krill', args: ['mcp'] }),
+  transport: new StdioClientTransport({ command: 'pirgano', args: ['mcp'] }),
 });
 const tools = await mcpClient.tools();
 ```
@@ -772,8 +772,8 @@ Source: <https://ai-sdk.dev/docs/ai-sdk-core/mcp-tools>
 import { MCPClient } from '@mastra/mcp';
 
 export const mcpClient = new MCPClient({
-  id: 'krill',
-  servers: { krill: { command: 'krill', args: ['mcp'] } },
+  id: 'pirgano',
+  servers: { pirgano: { command: 'pirgano', args: ['mcp'] } },
 });
 // then: tools: await mcpClient.listTools()
 ```
@@ -786,7 +786,7 @@ Source: <https://mastra.ai/docs/mcp/overview>
 import { MCPAdapter } from "@langchain/mcp-adapters";
 
 const adapter = new MCPAdapter({
-  servers: { krill: { command: "krill", args: ["mcp"] } },
+  servers: { pirgano: { command: "pirgano", args: ["mcp"] } },
 });
 
 try {
@@ -804,7 +804,7 @@ Source: <https://docs.langchain.com/oss/javascript/langchain/mcp>
 ```ts
 import { Agent, MCPServerStdio } from '@openai/agents';
 
-const mcpServer = new MCPServerStdio({ name: 'Krill', fullCommand: 'krill mcp' });
+const mcpServer = new MCPServerStdio({ name: 'Pírgano', fullCommand: 'pirgano mcp' });
 await mcpServer.connect();
 const agent = new Agent({ name: 'Research', instructions: '...', mcpServers: [mcpServer] });
 ```
@@ -819,7 +819,7 @@ import { MCPConfiguration } from "@voltagent/core";
 
 const mcpConfig = new MCPConfiguration({
   servers: {
-    krill: { type: "stdio", command: "krill", args: ["mcp"], timeout: 10000 },
+    pirgano: { type: "stdio", command: "pirgano", args: ["mcp"], timeout: 10000 },
   },
 });
 ```
@@ -833,11 +833,11 @@ Source: <https://voltagent.dev/docs/agents/mcp/>
 No stdio: the MCP Client Tool node connects to an endpoint.
 
 ```bash
-krill mcp --http 127.0.0.1:8080
+pirgano mcp --http 127.0.0.1:8080
 # node URL: http://127.0.0.1:8080/mcp
 ```
 
-Fallback: the Execute Command node running `krill search "{{$json.q}}" --json`.
+Fallback: the Execute Command node running `pirgano search "{{$json.q}}" --json`.
 Source: <https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-langchain.mcpclient>
 
 ### Dify
@@ -845,11 +845,11 @@ Source: <https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-langchain
 HTTP only ("Only MCP servers with HTTP transport are supported").
 
 ```bash
-krill mcp --http 127.0.0.1:8080
+pirgano mcp --http 127.0.0.1:8080
 # Tools → MCP Server, URL: http://127.0.0.1:8080/mcp
 ```
 
-In Docker use `http://host.docker.internal:8080/mcp`. Second option: import the REST API from `krill serve` as a Custom Tool.
+In Docker use `http://host.docker.internal:8080/mcp`. Second option: import the REST API from `pirgano serve` as a Custom Tool.
 Source: <https://docs.dify.ai/en/cloud/use-dify/workspace/tools>
 
 ### Open WebUI
@@ -857,11 +857,11 @@ Source: <https://docs.dify.ai/en/cloud/use-dify/workspace/tools>
 Native MCP is Streamable HTTP only.
 
 ```bash
-krill mcp --http 127.0.0.1:8080
+pirgano mcp --http 127.0.0.1:8080
 # Admin → Tools → Connections → + → MCP, URL: http://127.0.0.1:8080/mcp
 ```
 
-For stdio, bridge it: `uvx mcpo --port 8000 -- krill mcp`.
+For stdio, bridge it: `uvx mcpo --port 8000 -- pirgano mcp`.
 Source: <https://docs.openwebui.com/features/tools/mcp>
 
 ### LibreChat
@@ -869,9 +869,9 @@ Source: <https://docs.openwebui.com/features/tools/mcp>
 ```yaml
 # librechat.yaml
 mcpServers:
-  krill:
+  pirgano:
     type: stdio
-    command: krill
+    command: pirgano
     args:
       - mcp
     serverInstructions: true
@@ -887,8 +887,8 @@ Right sidebar → Program tab → Install → Edit `mcp.json`:
 ```json
 {
   "mcpServers": {
-    "krill": {
-      "command": "krill",
+    "pirgano": {
+      "command": "pirgano",
       "args": ["mcp"]
     }
   }
@@ -903,8 +903,8 @@ Caveat: medium confidence on the exact stdio field names — the docs page only 
 
 Settings → MCP Servers → **+**, then:
 
-- Server Name: `krill`
-- Command: `krill`
+- Server Name: `pirgano`
+- Command: `pirgano`
 - Arguments: `mcp`
 - Env: empty
 
@@ -912,8 +912,8 @@ Source: <https://jan.ai/docs/mcp>
 
 ### Flowise
 
-Agent node → Add tool → Custom MCP, transport Stdio (command `krill`, args `mcp`) or Streamable HTTP to `krill mcp --http`. Stored in Flowise's database, no config file.
-Hosted Flowise: use HTTP, or a Custom Tool against `krill serve`.
+Agent node → Add tool → Custom MCP, transport Stdio (command `pirgano`, args `mcp`) or Streamable HTTP to `pirgano mcp --http`. Stored in Flowise's database, no config file.
+Hosted Flowise: use HTTP, or a Custom Tool against `pirgano serve`.
 Source: <https://docs.flowiseai.com/tutorials/tools-and-mcp>
 Caveat: medium confidence — UI-driven, no JSON to copy. Stdio is local-only.
 
@@ -926,8 +926,8 @@ spring:
       client:
         stdio:
           connections:
-            krill:
-              command: krill
+            pirgano:
+              command: pirgano
               args:
                 - mcp
 ```
@@ -937,11 +937,11 @@ Source: <https://docs.spring.io/spring-ai/reference/api/mcp/mcp-client-boot-star
 
 ### Rig (Rust)
 
-Krill is reachable as `rig::tool::rmcp` / `rig-rmcp`, but the only worked example in the repo uses a Streamable HTTP transport. For stdio you must supply your own rmcp child-process transport (`Command::new("krill").arg("mcp")`) and call `.serve(transport)`.
+Pírgano is reachable as `rig::tool::rmcp` / `rig-rmcp`, but the only worked example in the repo uses a Streamable HTTP transport. For stdio you must supply your own rmcp child-process transport (`Command::new("pirgano").arg("mcp")`) and call `.serve(transport)`.
 
 Caveat: low confidence — the exact stdio type names are not written verbatim in Rig's docs. Two verified options instead:
-1. Point Rig at HTTP: `krill mcp --http 127.0.0.1:8080` with `StreamableHttpClientTransport` (this is the documented example).
-2. Shell out: `std::process::Command::new("krill").args(["search", q, "--json"])` as a native tool.
+1. Point Rig at HTTP: `pirgano mcp --http 127.0.0.1:8080` with `StreamableHttpClientTransport` (this is the documented example).
+2. Shell out: `std::process::Command::new("pirgano").args(["search", q, "--json"])` as a native tool.
 Sources: <https://raw.githubusercontent.com/0xPlaygrounds/rig/main/crates/rig-rmcp/README.md>, <https://raw.githubusercontent.com/0xPlaygrounds/rig/main/examples/rmcp/src/main.rs>
 
 ## 6. No MCP: use the CLI
@@ -951,17 +951,17 @@ Sources: <https://raw.githubusercontent.com/0xPlaygrounds/rig/main/crates/rig-rm
 Aider has no MCP support. Give it the CLI:
 
 ```bash
-krill search "your query" --json
-krill fetch https://example.com/page
+pirgano search "your query" --json
+pirgano fetch https://example.com/page
 ```
 
 Two ways to make it stick:
 
-1. Aider's `/run` executes a command and adds its output to the chat: `/run krill search "rust 1.9 release notes"`.
+1. Aider's `/run` executes a command and adds its output to the chat: `/run pirgano search "rust 1.9 release notes"`.
 2. Put the instruction in `CONVENTIONS.md` (read automatically) or `.aider.conf.yml` → `read: CONVENTIONS.md`:
 
 ```markdown
-For web lookups run `krill search "…" --json`, for page text `krill fetch <url>`.
+For web lookups run `pirgano search "…" --json`, for page text `pirgano fetch <url>`.
 ```
 
 Source: <https://aider.chat/docs/usage/conventions.html>
@@ -971,9 +971,9 @@ Source: <https://aider.chat/docs/usage/conventions.html>
 Same recipe: expose the CLI as a tool.
 
 ```bash
-krill search "query" --max-results 8 --json
-krill fetch URL --max-tokens 3000
-krill search "place name" --category places --lat 41.40 --lon 2.17
+pirgano search "query" --max-results 8 --json
+pirgano fetch URL --max-tokens 3000
+pirgano search "place name" --category places --lat 41.40 --lon 2.17
 ```
 
-Add `--help` to any subcommand for the full flag list. `krill config` tells you which sources are live.
+Add `--help` to any subcommand for the full flag list. `pirgano config` tells you which sources are live.

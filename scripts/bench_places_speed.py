@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Speed bench for `web_search` with category `places` and `near` (stdlib only).
 
-Starts `krill serve` on a free localhost port with a fresh cache dir and the web engines add-on
+Starts `pirgano serve` on a free localhost port with a fresh cache dir and the web engines add-on
 on, sends N place searches at concurrency C, and reports wall time, latency percentiles,
 per-provider status counts and, per place, the result URLs with entity_match >= 0.6 ("good").
 
-    scripts/bench_places_speed.py --bin target/release/krill --out /tmp/after.json \
+    scripts/bench_places_speed.py --bin target/release/pirgano --out /tmp/after.json \
         [--sample sample150.jsonl] [-n 150] [-c 20] [--rate 0.8] [--locality] \
         [--compare /tmp/base.json]
 
 Queries are built like travel-ruter's `search_query`: the place name (English name when it is
 Latin), then up to two area names in the same script. `near` is the place's coordinates with
 radius_km 5. `--locality` also sends `locality` (the place's address locality, else its first
-area in the query's script), which lets Krill skip the reverse geocoding lookup.
+area in the query's script), which lets Pirgano skip the reverse geocoding lookup.
 `--compare` prints the share of the other run's good URLs still present, and the new ones.
 """
 
@@ -129,7 +129,7 @@ def compare(cur: dict, other_path: str) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--bin", default="target/release/krill")
+    ap.add_argument("--bin", default="target/release/pirgano")
     ap.add_argument("--sample", default=DEFAULT_SAMPLE)
     ap.add_argument("-n", type=int, default=150, help="places (first N lines)")
     ap.add_argument("-c", "--concurrency", type=int, default=20)
@@ -141,7 +141,7 @@ def main() -> int:
         "allows). Paced providers (Bing 1/s, OURRS 100/min) then see the same load whatever "
         "the binary's speed, which makes quality comparable between runs.",
     )
-    ap.add_argument("--config", help="krill config.toml (default: built-in defaults)")
+    ap.add_argument("--config", help="pirgano config.toml (default: built-in defaults)")
     ap.add_argument("--locality", action="store_true", help="send `locality` with each search")
     ap.add_argument("--out", required=True, help="JSON output path")
     ap.add_argument("--compare", help="earlier output JSON to compare good URLs with")
@@ -151,16 +151,16 @@ def main() -> int:
     with open(args.sample) as f:
         places = [json.loads(line) for line in f if line.strip()][: args.n]
 
-    cache = tempfile.mkdtemp(prefix="krill-bench-cache-")
+    cache = tempfile.mkdtemp(prefix="pirgano-bench-cache-")
     port = free_port()
-    env = dict(os.environ, KRILL_ENABLE_WEB_ENGINES="1", KRILL_CACHE_DIR=cache)
+    env = dict(os.environ, PIRGANO_ENABLE_WEB_ENGINES="1", PIRGANO_CACHE_DIR=cache)
     if args.config:
-        env["KRILL_CONFIG"] = args.config
+        env["PIRGANO_CONFIG"] = args.config
     else:
         # Make sure no user config leaks in: point at an empty file.
         empty = os.path.join(cache, "empty.toml")
         open(empty, "w").close()
-        env["KRILL_CONFIG"] = empty
+        env["PIRGANO_CONFIG"] = empty
     log_path = args.out + ".server.log"
     log = open(log_path, "w")
     srv = subprocess.Popen(

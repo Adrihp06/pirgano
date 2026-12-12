@@ -15,7 +15,7 @@ from pypdf import PdfReader
 
 RECIPE = tomllib.loads(Path(__file__).with_name("boe.toml").read_text())
 ORIGIN = "https://www.boe.es"
-AGENT = "krill"
+AGENT = "pirgano"
 SESSION = requests.Session()
 SESSION.headers["User-Agent"] = AGENT
 ROBOTS = RobotFileParser()

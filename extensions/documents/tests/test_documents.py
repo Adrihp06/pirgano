@@ -21,7 +21,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent.parent / "krill_documents.py"
+SCRIPT = Path(__file__).resolve().parent.parent / "pirgano_documents.py"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -412,7 +412,7 @@ class PathAndCliTests(Base):
         env = self.fake_tesseract('cat "$1"; echo "$@"\n')
         image = self.write("-rf.png", b"\x89PNG\r\n\x1a\nxx")
         text = self.cli("ocr", "--", image.name, env=env)["data"]["pages"][0]["text"]
-        self.assertRegex(text, r"/krill-ocr-\w+/input\.png\n.*/images\.txt stdout -l eng$")
+        self.assertRegex(text, r"/pirgano-ocr-\w+/input\.png\n.*/images\.txt stdout -l eng$")
 
     def test_timeout_kills_the_tool(self):
         marker = self.tmp / "pid"
@@ -512,10 +512,10 @@ class RealOcrTests(Base):
         for flags, kind in ((("-png",), "png"), (("-jpeg",), "jpg"), (("-tiff",), "tif"),
                             (("-gray",), "pnm")):
             with self.subTest(kind):
-                image = self.render(["Krill reads scanned pages", "Invoice 48213"], *flags)
+                image = self.render(["Pirgano reads scanned pages", "Invoice 48213"], *flags)
                 result, text = self.read(image)
                 self.assertEqual(result["format"], kind)
-                self.assertIn("Krill reads scanned pages", text)
+                self.assertIn("Pirgano reads scanned pages", text)
                 self.assertIn("48213", text)
                 image.unlink()
 
@@ -554,7 +554,7 @@ class RealOcrTests(Base):
         self.fails("unsupported_format", 1, "ocr", trap)
         # Second layer: even past that check, the named file is never opened.
         sys.dont_write_bytecode = True
-        spec = importlib.util.spec_from_file_location("krill_documents", SCRIPT)
+        spec = importlib.util.spec_from_file_location("pirgano_documents", SCRIPT)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         args = module.build_parser().parse_args(["ocr", str(trap)])

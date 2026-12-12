@@ -1,6 +1,6 @@
 # Document benchmark
 
-How fast, how heavy and how correct is Krill at one bounded document task compared with
+How fast, how heavy and how correct is Pírgano at one bounded document task compared with
 the Python, LangChain and Playwright equivalents? `scripts/bench_documents.py` answers
 that question offline, on frozen public fixtures, with the existing release binary and no
 provider credentials.
@@ -38,7 +38,7 @@ parsing. All five notices are text PDFs. There is no OCR fixture.
 
 | Name | Cold path | Warm path |
 |---|---|---|
-| `krill` | `krill scrape` in a fresh process | `krill mcp --full`, `web_scrape` |
+| `pirgano` | `pirgano scrape` in a fresh process | `pirgano mcp --full`, `web_scrape` |
 | `python` | `bot.py` functions in a fresh interpreter | persistent `bot.py` worker |
 | `langchain` | `RunnableLambda` chain in a fresh interpreter | persistent chain worker |
 | `playwright` | headless Chromium in a fresh interpreter | persistent browser worker |
@@ -52,14 +52,14 @@ parsing. All five notices are text PDFs. There is no OCR fixture.
   `page.set_content`, disables JavaScript and aborts page subresources. PDF extraction
   is pypdf. This is an HTML DOM plus browser-process baseline, not a rendered-page
   benchmark. Direct-PDF requests do not use the page at all.
-- **Krill warm** needs `mcp --full`: the light MCP surface does not expose
+- **Pírgano warm** needs `mcp --full`: the light MCP surface does not expose
   `web_scrape`, and a named `scrape` or `pdf` profile hard-sets
   `fetch.allow_private_ips=false`, so it cannot reach the loopback fixture. `--full`
   exposes every tool and its schema. That context cost is measured separately; see
   [Assumptions and limits](#assumptions-and-limits).
 
-The cold and warm paths are different interfaces. Compare Krill cold with Python cold,
-and Krill warm with Python warm. Do not compare a cold CLI process with a warm worker.
+The cold and warm paths are different interfaces. Compare Pírgano cold with Python cold,
+and Pírgano warm with Python warm. Do not compare a cold CLI process with a warm worker.
 
 ## Run it
 
@@ -67,7 +67,7 @@ No Cargo build is required. Pass an existing binary.
 
 ```sh
 python3 -B scripts/bench_documents_test.py
-python3 -B scripts/bench_documents.py --bin target/release/krill --out "$HOME/.cache/krill-results/run1"
+python3 -B scripts/bench_documents.py --bin target/release/pirgano --out "$HOME/.cache/pirgano-results/run1"
 ```
 
 The default run uses 3 cold rounds, 5 warm rounds and 1 discarded warmup per warm engine.
@@ -75,10 +75,10 @@ A full run with all four engines takes roughly one to two minutes on a current l
 
 | Option | Meaning |
 |---|---|
-| `--bin PATH` | existing Krill binary (default `target/release/krill`) |
+| `--bin PATH` | existing Pírgano binary (default `target/release/pirgano`) |
 | `--out DIR` | output directory; default a fresh directory under the system temp dir |
 | `--force` | allow a non-empty output directory |
-| `--engines krill,python,langchain,playwright` | run a subset; unavailable names produce a warning |
+| `--engines pirgano,python,langchain,playwright` | run a subset; unavailable names produce a warning |
 | `--python PATH` | interpreter with Requests, Beautiful Soup and pypdf |
 | `--langchain PATH` | interpreter with `langchain-core` and the same Python packages |
 | `--playwright PATH` | interpreter with Playwright and pypdf |
@@ -98,9 +98,9 @@ A full run with all four engines takes roughly one to two minutes on a current l
 Scenario and engine order rotate each round, so a slow first request or a warm page cache
 does not always hit the same side. The random seed is recorded in `meta.json`.
 
-Missing optional engines are skipped with a warning; Krill never depends on them. The
+Missing optional engines are skipped with a warning; Pírgano never depends on them. The
 harness clears `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` is set for loopback,
-and Krill runs with `KRILL_KEYLESS=1` and a temporary `HOME`.
+and Pírgano runs with `PIRGANO_KEYLESS=1` and a temporary `HOME`.
 
 ## One-time environments
 
@@ -111,16 +111,16 @@ has no isolated environment size. When no interpreter is specified, the current 
 A minimal setup with `uv`:
 
 ```sh
-uv venv "$HOME/.cache/krill-bench"/plain
-uv pip install --python "$HOME/.cache/krill-bench"/plain/bin/python requests beautifulsoup4 pypdf
+uv venv "$HOME/.cache/pirgano-bench"/plain
+uv pip install --python "$HOME/.cache/pirgano-bench"/plain/bin/python requests beautifulsoup4 pypdf
 
-uv venv "$HOME/.cache/krill-bench"/chain
-uv pip install --python "$HOME/.cache/krill-bench"/chain/bin/python \
+uv venv "$HOME/.cache/pirgano-bench"/chain
+uv pip install --python "$HOME/.cache/pirgano-bench"/chain/bin/python \
   -r examples/canarias/requirements.txt
 
-uv venv "$HOME/.cache/krill-bench"/browser
-uv pip install --python "$HOME/.cache/krill-bench"/browser/bin/python playwright pypdf
-"$HOME/.cache/krill-bench"/browser/bin/python -m playwright install chromium
+uv venv "$HOME/.cache/pirgano-bench"/browser
+uv pip install --python "$HOME/.cache/pirgano-bench"/browser/bin/python playwright pypdf
+"$HOME/.cache/pirgano-bench"/browser/bin/python -m playwright install chromium
 ```
 
 Then pass the paths explicitly, or set `BENCH_DOCUMENTS_PYTHON`,
@@ -168,7 +168,7 @@ fixtures are regenerated or the expected values are updated deliberately.
 
 | Metric | Definition |
 |---|---|
-| startup | spawn to ready. Krill: MCP `initialize` plus `tools/list`. Workers: ready line after imports and, for Playwright, browser launch. |
+| startup | spawn to ready. Pírgano: MCP `initialize` plus `tools/list`. Workers: ready line after imports and, for Playwright, browser launch. |
 | cold | fresh process: spawn, imports, browser launch when applicable, robots, listing and PDF. Wall clock to process exit. |
 | warm | persistent process: request written to completion of the response. Startup and discarded warmup are excluded. |
 | CPU | user plus system CPU seconds, not a percentage. Cold uses a `RUSAGE_CHILDREN` delta around one process. Warm reads `/proc/<pid>/stat` for the process tree (`utime + stime + cutime + cstime`). |
@@ -182,7 +182,7 @@ during the call window. It does not include wall-clock waiting for I/O.
   Falling back to `VmRSS` is supported when `smaps_rollup` is unavailable.
 - Cold peak PSS is sampled every 5 ms. Warm working PSS is sampled every 50 ms; the
   median and peak of the working phase are reported. The startup peak is reported apart.
-- **Footprint** is allocated disk blocks (`st_blocks * 512`) of the Krill binary, a Python
+- **Footprint** is allocated disk blocks (`st_blocks * 512`) of the Pírgano binary, a Python
   virtual environment, or a virtual environment plus the selected Chromium directory.
   It excludes the operating-system Python and shared libraries and does not follow
   symlinks.
@@ -198,10 +198,10 @@ the character count, `payload_bytes` the UTF-8 byte count, and `tokens_est` is
 and is not a tokenizer count.
 
 The payload is the engine's actual response, including provenance and envelope fields.
-Krill adds `pages`, `warnings` and `truncated`; Python adds the PDF URL on direct-PDF
+Pírgano adds `pages`, `warnings` and `truncated`; Python adds the PDF URL on direct-PDF
 requests. Read quality and payload size together.
 
-For Krill MCP only, `context_chars` and `context_tokens_est` cover initialization
+For Pírgano MCP only, `context_chars` and `context_tokens_est` cover initialization
 instructions plus the tool list. The workers have no MCP schema, so the value is `n/a`.
 The `--full` tool set makes this cost large; it is reported because a real agent pays it.
 
@@ -216,7 +216,7 @@ Each scored result is checked against the reference for its scenario:
 - `complete` requires the exact expected row set, no unknown rows, every field and every
   expected title.
 
-The separate quality pass requests `_pdf_text` (20,000 character limit). Krill uses
+The separate quality pass requests `_pdf_text` (20,000 character limit). Pírgano uses
 `text_chars = 20000` in the recipe; the workers extract PDF text with pypdf. **Coverage**
 is the multiset overlap of five-word sequences between that text and the official notice
 body, preserving multiplicity, divided by the reference total. It is lexical, not
@@ -269,8 +269,8 @@ count and Python version.
   browser effect.
 - **LangChain is not an agent.** `RunnableLambda` composition measures framework
   overhead only. It says nothing about LangChain with an LLM, tools, memory or retries.
-- **Krill MCP uses `--full`.** The light surface has no `web_scrape`; named profiles force
-  private-IP blocking, so they cannot reach the loopback fixture. This inflates Krill's
+- **Pírgano MCP uses `--full`.** The light surface has no `web_scrape`; named profiles force
+  private-IP blocking, so they cannot reach the loopback fixture. This inflates Pírgano's
   warm startup, RAM and context tokens relative to a scrape-only service. The REST
   `/v1/scrape` endpoint is not measured. That endpoint would avoid the tool-schema cost.
 - **Different interfaces.** Cold CLI, MCP and custom workers are not interchangeable.
@@ -292,14 +292,14 @@ count and Python version.
   change visible.
 - **Machine-specific.** CPU count, kernel, Python build, Chromium build, page cache,
   thermal state and other processes all matter. Compare runs on the same machine.
-- **Author bias.** The workload, harness and rubric live in the Krill repository, written
+- **Author bias.** The workload, harness and rubric live in the Pírgano repository, written
   by its side of the comparison. Treat that as a possible bias and inspect the fixtures.
 
 ## Privacy and safety
 
 Only public BOE documents are stored. The run needs no provider keys, search engine,
 cookies or external network. Each engine gets a temporary `HOME`; proxy variables are
-cleared; Krill runs keyless. Use a separate output directory. Review local paths and captured errors before sharing a report.
+cleared; Pírgano runs keyless. Use a separate output directory. Review local paths and captured errors before sharing a report.
 
 ## Files
 
@@ -308,6 +308,6 @@ cleared; Krill runs keyless. Use a separate output directory. Review local paths
 - `scripts/bench_documents_worker.py`: one-shot or persistent Python, LangChain and
   Playwright worker.
 - `scripts/bench_documents_fixtures.py`: fixture loader, verifier and importer.
-- `scripts/bench_documents_test.py`: offline unit tests and an optional Krill binary
+- `scripts/bench_documents_test.py`: offline unit tests and an optional Pírgano binary
   integration test.
 - `scripts/bench_documents_fixtures/`: frozen public fixtures, reference and manifest.

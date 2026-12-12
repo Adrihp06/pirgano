@@ -1,4 +1,4 @@
-"""Offline, reproducible document benchmark: Krill vs Python, LangChain and Playwright.
+"""Offline, reproducible document benchmark: Pirgano vs Python, LangChain and Playwright.
 
 The workload is the historical Canary Islands BOE tender example. A local HTTP
 server serves frozen public listing pages and PDFs; no external network or
@@ -37,7 +37,7 @@ import bench_documents_fixtures as fixtures_mod
 HERE = Path(__file__).resolve().parent
 PROJECT_ROOT = HERE.parent
 DEFAULT_FIXTURES = fixtures_mod.DEFAULT_FIXTURES
-DEFAULT_BIN = PROJECT_ROOT / "target" / "release" / "krill"
+DEFAULT_BIN = PROJECT_ROOT / "target" / "release" / "pirgano"
 DEFAULT_WORKER = HERE / "bench_documents_worker.py"
 BENCH_VERSION = 1
 SCHEMA = 1
@@ -604,7 +604,7 @@ class Engine:
 
     def cold_cmd(self, scenario, base, recipe, chrome):
         url = scenario.url(base)
-        if self.kind == "krill":
+        if self.kind == "pirgano":
             return [str(self.binary), "-c", str(recipe["config"]), "scrape", url,
                     "--recipe", str(recipe["speed"])]
         cmd = [str(self.python), str(DEFAULT_WORKER), "--mode", self.mode,
@@ -614,7 +614,7 @@ class Engine:
         return cmd
 
     def warm_cmd(self, recipe, config):
-        if self.kind == "krill":
+        if self.kind == "pirgano":
             return [str(self.binary), "-c", str(config), "mcp", "--full"]
         cmd = [str(self.python), str(DEFAULT_WORKER), "--mode", self.mode,
                "--recipe", str(recipe)]
@@ -646,7 +646,7 @@ class WarmRuntime:
     def start(self):
         self.speed_recipe = tomllib.loads(self.recipe.read_text())
         started = time.perf_counter()
-        if self.engine.kind == "krill":
+        if self.engine.kind == "pirgano":
             self.client = McpClient(self.engine.warm_cmd(self.recipe, self.config),
                                     self.env, self.timeout)
             self.client.open()
@@ -675,7 +675,7 @@ class WarmRuntime:
             raise ToolError("engine is not running")
         cpu_before = tree_cpu_s(self.client.pid)
         started = time.perf_counter()
-        if self.engine.kind == "krill":
+        if self.engine.kind == "pirgano":
             content = self.client.call("web_scrape", {
                 "url": url,
                 "recipe": self.quality_recipe if text else self.speed_recipe,
@@ -734,7 +734,7 @@ def parse_cold(engine: Engine, cold: ColdResult):
     if cold.timed_out:
         return None, f"timeout after {cold.seconds:.1f}s"
     text = cold.stdout.strip()
-    if engine.kind == "krill":
+    if engine.kind == "pirgano":
         if not text:
             return None, (cold.stderr.strip() or f"exit {cold.returncode}")
         try:
@@ -955,17 +955,17 @@ def detect_engines(args, warnings):
     engines = []
     binary = Path(args.bin or DEFAULT_BIN).resolve()
     if binary.is_file():
-        engine = Engine("krill", "krill", binary=binary,
+        engine = Engine("pirgano", "pirgano", binary=binary,
                         footprint_paths=[("binary", binary)])
         try:
             version = subprocess.run([str(binary), "--version"], capture_output=True,
                                      text=True, timeout=20, cwd=PROJECT_ROOT)
-            engine.versions = {"krill": version.stdout.strip() or version.stderr.strip()}
+            engine.versions = {"pirgano": version.stdout.strip() or version.stderr.strip()}
         except (OSError, subprocess.TimeoutExpired):
-            engine.versions = {"krill": "unknown"}
+            engine.versions = {"pirgano": "unknown"}
         engines.append(engine)
     else:
-        warnings.append("Krill binary not found")
+        warnings.append("Pirgano binary not found")
 
     specs = [
         ("python", "plain", "python", args.python,
@@ -1055,11 +1055,11 @@ def write_json(path, data):
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bin", default=str(DEFAULT_BIN), help="existing Krill binary")
+    parser.add_argument("--bin", default=str(DEFAULT_BIN), help="existing Pirgano binary")
     parser.add_argument("--fixtures", type=Path, default=DEFAULT_FIXTURES)
     parser.add_argument("--out", type=Path, help="output directory (default: a fresh temp dir)")
     parser.add_argument("--force", action="store_true", help="allow a non-empty output directory")
-    parser.add_argument("--engines", help="comma-separated: krill,python,langchain,playwright")
+    parser.add_argument("--engines", help="comma-separated: pirgano,python,langchain,playwright")
     parser.add_argument("--python", help="Python interpreter with requests, bs4 and pypdf")
     parser.add_argument("--langchain", help="Python interpreter with langchain-core and the Python deps")
     parser.add_argument("--playwright", help="Python interpreter with playwright and pypdf")
@@ -1111,7 +1111,7 @@ def main(argv=None) -> int:
             "LANG": "C.UTF-8",
             "LC_ALL": "C.UTF-8",
             "PYTHONDONTWRITEBYTECODE": "1",
-            "KRILL_KEYLESS": "1",
+            "PIRGANO_KEYLESS": "1",
             "NO_COLOR": "1",
             "XDG_CACHE_HOME": str(home / ".cache"),
             "XDG_CONFIG_HOME": str(home / ".config"),
@@ -1196,7 +1196,7 @@ def main(argv=None) -> int:
             try:
                 seconds, cpu, envelope, pss = runtime.call(url, text=text)
                 result, error = parse_worker_envelope(envelope)
-                if result is None and engine.kind == "krill":
+                if result is None and engine.kind == "pirgano":
                     result = envelope.get("result") if isinstance(envelope, dict) else None
                     if result is not None:
                         error = None

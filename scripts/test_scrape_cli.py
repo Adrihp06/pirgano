@@ -10,7 +10,7 @@ import tempfile
 import threading
 import unittest
 
-BIN = os.environ.get("KRILL_BIN", "target/release/krill")
+BIN = os.environ.get("PIRGANO_BIN", "target/release/pirgano")
 
 
 def pdf():

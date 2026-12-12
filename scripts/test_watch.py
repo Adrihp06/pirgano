@@ -69,7 +69,7 @@ amount="amount"
 ''')
             def call(command, *args, fail=False):
                 proc = subprocess.run([BIN, "-c", cfg, command, url, *args], capture_output=True,
-                                      env=dict(os.environ, KRILL_CACHE_DIR=d, KRILL_KEYLESS="1"),
+                                      env=dict(os.environ, PIRGANO_CACHE_DIR=d, PIRGANO_KEYLESS="1"),
                                       text=True, timeout=20)
                 if fail:
                     self.assertNotEqual(proc.returncode, 0)

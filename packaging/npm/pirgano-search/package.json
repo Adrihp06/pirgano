@@ -1,0 +1,18 @@
+{
+  "name": "pirgano-search",
+  "version": "0.1.0",
+  "description": "Federated web search, page reading and research for AI agents: one Rust binary, CLI and MCP server, optional API keys",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/Adrihp06/pirgano.git" },
+  "keywords": ["search", "mcp", "agents", "llm", "web-search", "metasearch", "rag"],
+  "bin": { "pirgano": "bin/pirgano.js" },
+  "files": ["bin/pirgano.js", "README.md"],
+  "engines": { "node": ">=16" },
+  "optionalDependencies": {
+    "pirgano-search-linux-x64": "0.1.0",
+    "pirgano-search-linux-arm64": "0.1.0",
+    "pirgano-search-darwin-x64": "0.1.0",
+    "pirgano-search-darwin-arm64": "0.1.0",
+    "pirgano-search-win32-x64": "0.1.0"
+  }
+}

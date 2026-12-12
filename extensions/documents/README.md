@@ -1,8 +1,8 @@
-# krill-documents
+# pirgano-documents
 
 An optional, standalone extension that turns local files into JSON for an agent:
 Office documents, ZIP archives, RSS/Atom feeds, sitemaps and OCR of PDFs and images.
-The Krill binary neither depends on it nor calls it. It never opens a network connection.
+The Pírgano binary neither depends on it nor calls it. It never opens a network connection.
 
 ## Install
 
@@ -10,9 +10,9 @@ Requires Python 3.10 or later on Linux or another Unix (tested on Linux only; Wi
 supported). There are no Python dependencies: the tool is one file.
 
 ```bash
-install -m 755 extensions/documents/krill_documents.py ~/.local/bin/krill-documents
+install -m 755 extensions/documents/pirgano_documents.py ~/.local/bin/pirgano-documents
 # or run it in place
-python3 -I extensions/documents/krill_documents.py doctor
+python3 -I extensions/documents/pirgano_documents.py doctor
 ```
 
 OCR is optional and uses [Tesseract](https://github.com/tesseract-ocr/tesseract) for images,
@@ -21,7 +21,7 @@ plus Poppler (`pdfinfo`, `pdftoppm`) for PDFs:
 ```bash
 sudo apt-get install tesseract-ocr tesseract-ocr-spa poppler-utils   # Debian, Ubuntu
 brew install tesseract tesseract-lang poppler                        # macOS, untested
-krill-documents doctor                                               # what was found
+pirgano-documents doctor                                               # what was found
 ```
 
 Tools are looked up on the absolute entries of `PATH`. `TESSDATA_PREFIX` and `LD_LIBRARY_PATH`
@@ -30,12 +30,12 @@ are passed on, so a private unpacked copy also works.
 ## Interface
 
 ```text
-krill-documents office FILE [--max-cells N]          docx, xlsx or pptx
-krill-documents zip list FILE
-krill-documents zip read FILE MEMBER                 exact member name
-krill-documents feed FILE [--max-items N]            RSS 1.0/2.0, Atom, sitemap, index; .gz too
-krill-documents ocr FILE [--lang eng+spa] [--first-page N] [--max-pages N] [--dpi N]
-krill-documents doctor
+pirgano-documents office FILE [--max-cells N]          docx, xlsx or pptx
+pirgano-documents zip list FILE
+pirgano-documents zip read FILE MEMBER                 exact member name
+pirgano-documents feed FILE [--max-items N]            RSS 1.0/2.0, Atom, sitemap, index; .gz too
+pirgano-documents ocr FILE [--lang eng+spa] [--first-page N] [--max-pages N] [--dpi N]
+pirgano-documents doctor
 ```
 
 The format is detected from the content, not the file extension. Put `--` before a file name
@@ -135,7 +135,7 @@ matters too: `--max-chars 200000` on a numeric sheet printed about 600 KB.
 - Feed dates are passed through as written. Relative links and `xml:base` are not resolved, and
   an HTML page is not a feed even if it links to one.
 - OCR rasterises every PDF page, even one with a text layer, so it can introduce errors that
-  plain text extraction would not. Krill's own page reader is the better choice for web PDFs.
+  plain text extraction would not. Pírgano's own page reader is the better choice for web PDFs.
   Accuracy depends on scan quality and on `--lang`; no confidence scores are returned, and
   rotation and layout are left to Tesseract's defaults. Multi-frame TIFF, GIF and WebP yield
   only the first frame. Password-protected PDFs fail.

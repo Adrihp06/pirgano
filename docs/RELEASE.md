@@ -1,4 +1,4 @@
-# Releasing krill
+# Releasing pirgano
 
 Releases are built and published by `.github/workflows/release.yml`. Nothing is published until
 every platform has passed its smoke test and every artifact has a checksum.
@@ -18,8 +18,8 @@ every platform has passed its smoke test and every artifact has a checksum.
 Each of the five targets (linux x64/arm64, macOS x64/arm64, Windows x64) builds a wheel with
 maturin, then:
 
-- installs the wheel into a fresh virtualenv and runs `krill --version` and `krill --help`;
-- packs `krill-search` (launcher) and `krill-search-<os>-<cpu>` (this platform's binary), installs
+- installs the wheel into a fresh virtualenv and runs `pirgano --version` and `pirgano --help`;
+- packs `pirgano-search` (launcher) and `pirgano-search-<os>-<cpu>` (this platform's binary), installs
   both tarballs into an empty npm project and runs the launcher — the same layout npm produces on
   a real install;
 - writes a `SHA256SUMS` covering the wheel and the raw binary.
@@ -29,19 +29,19 @@ filename carries the released version before it uploads anything to PyPI, npm or
 
 ## Published artifacts
 
-- PyPI: `krill-search` (wheels, trusted publishing + PEP 740 attestations).
-- npm: `krill-search` and one `krill-search-<os>-<cpu>` package per platform, with provenance.
-- GitHub release: `krill-<os>-<cpu>.tar.gz` (binary plus a `krill.sha256` or `krill.exe.sha256`), the wheels, and a
+- PyPI: `pirgano-search` (wheels, trusted publishing + PEP 740 attestations).
+- npm: `pirgano-search` and one `pirgano-search-<os>-<cpu>` package per platform, with provenance.
+- GitHub release: `pirgano-<os>-<cpu>.tar.gz` (binary plus a `pirgano.sha256` or `pirgano.exe.sha256`), the wheels, and a
   `SHA256SUMS` file covering every asset.
 
 ## Verifying a download
 
 ```sh
 sha256sum -c SHA256SUMS                                  # GitHub release assets
-sha256sum -c krill.sha256                                # inside a platform tarball
+sha256sum -c pirgano.sha256                                # inside a platform tarball
 shasum -a 256 -c SHA256SUMS                              # macOS
-pip download --no-deps krill-search && pip hash krill_search-*.whl
-npm view krill-search dist.integrity                     # npm integrity
+pip download --no-deps pirgano-search && pip hash pirgano_search-*.whl
+npm view pirgano-search dist.integrity                     # npm integrity
 ```
 
 ## One-time setup

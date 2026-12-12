@@ -79,7 +79,7 @@ class PythonBaseline:
                 raise ValueError(f"robots unavailable: HTTP {response.status_code}")
             self.bot.ROBOTS.parse(response.text.splitlines())
             self.robots_ready = True
-        if not self.bot.ROBOTS.can_fetch("krill", url):
+        if not self.bot.ROBOTS.can_fetch("pirgano", url):
             raise ValueError(f"forbidden by robots: {url}")
         response = self.bot.SESSION.get(url, timeout=15, allow_redirects=False)
         if response.status_code != 200:
@@ -119,7 +119,7 @@ class PlaywrightBaseline:
         self.robots_ready = False
         self.pw = sync_playwright().start()
         self.browser = self.pw.chromium.launch(executable_path=chrome, headless=True)
-        self.context = self.browser.new_context(user_agent="krill", java_script_enabled=False)
+        self.context = self.browser.new_context(user_agent="pirgano", java_script_enabled=False)
         self.page = self.context.new_page()
         self.page.route("**/*", lambda route: route.abort())
 
@@ -139,7 +139,7 @@ class PlaywrightBaseline:
             self.robots.parse(response.body().decode("utf-8").splitlines())
             response.dispose()
             self.robots_ready = True
-        if not self.robots.can_fetch("krill", url):
+        if not self.robots.can_fetch("pirgano", url):
             raise ValueError(f"forbidden by robots: {url}")
         response = self.context.request.get(url, timeout=15000, max_redirects=0)
         if response.status != 200:

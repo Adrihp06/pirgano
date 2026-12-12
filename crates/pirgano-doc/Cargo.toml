@@ -1,0 +1,21 @@
+[package]
+name = "pirgano-doc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["pdf", "mcp"]
+pdf = ["pirgano-scrape/pdf"]
+mcp = ["dep:rmcp"]
+
+[dependencies]
+pirgano-scrape = { path = "../pirgano-scrape", default-features = false }
+pirgano-core.workspace = true
+pirgano-fetch = { path = "../pirgano-fetch", default-features = false }
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tokio.workspace = true
+rmcp = { version = "3.12", default-features = false, features = ["server", "macros", "transport-io"], optional = true }

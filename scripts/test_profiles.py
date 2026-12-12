@@ -12,7 +12,7 @@ import urllib.request
 from bench_agents import Mcp, ToolError
 from bench_places_speed import free_port
 
-BIN = os.environ.get("KRILL_BIN", "target/release/krill")
+BIN = os.environ.get("PIRGANO_BIN", "target/release/pirgano")
 
 
 class Profiles(unittest.TestCase):
@@ -23,9 +23,9 @@ class Profiles(unittest.TestCase):
         poison = self.root / "not-a-config.toml"
         poison.write_text("[invalid")
         self.env = dict(os.environ, HOME=tmp.name, XDG_CACHE_HOME=tmp.name,
-                        XDG_CONFIG_HOME=tmp.name, KRILL_CONFIG=str(poison),
-                        KRILL_CACHE_DIR=str(self.root / "global"),
-                        KRILL_ENABLE_WEB_ENGINES="0")
+                        XDG_CONFIG_HOME=tmp.name, PIRGANO_CONFIG=str(poison),
+                        PIRGANO_CACHE_DIR=str(self.root / "global"),
+                        PIRGANO_ENABLE_WEB_ENGINES="0")
 
     def start(self, name, *args):
         mcp = Mcp([BIN, "--profile", name, *args, "mcp"], self.env, 20)
@@ -50,9 +50,9 @@ class Profiles(unittest.TestCase):
         self.assertNotEqual(self.cli("pdf", "-c", invalid, "config").returncode, 0)
 
     def test_document_executable(self):
-        binary = Path(os.environ.get("KRILL_DOC_BIN", str(Path(BIN).with_name("krill-doc"))))
+        binary = Path(os.environ.get("PIRGANO_DOC_BIN", str(Path(BIN).with_name("pirgano-doc"))))
         if not binary.exists():
-            self.skipTest("build krill-doc with MCP to check its stdio interface")
+            self.skipTest("build pirgano-doc with MCP to check its stdio interface")
         client = Mcp([str(binary), "mcp"], self.env, 20)
         client.start()
         self.addCleanup(client.p.stdout.close)
@@ -75,9 +75,9 @@ class Profiles(unittest.TestCase):
         paths = []
         for name in ("web", "pdf"):
             cfg = json.loads(self.cli(name, "config").stdout)
-            self.assertIn("krill-" + name, cfg["mcpServers"])
+            self.assertIn("pirgano-" + name, cfg["mcpServers"])
             folder = Path(cfg["cache_dir"])
-            self.assertTrue((folder / "krill_cache.db").exists())
+            self.assertTrue((folder / "pirgano_cache.db").exists())
             paths.append(folder)
         self.assertNotEqual(*paths)
         self.assertFalse((self.root / "global").exists())

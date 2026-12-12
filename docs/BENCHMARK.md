@@ -1,7 +1,7 @@
 # Agent benchmark
 
 How fast, and how well, does a search tool put useful evidence in front of an agent?
-`scripts/bench_agents.py` compares Krill (`krill mcp`, light) with
+`scripts/bench_agents.py` compares Pírgano (`pirgano mcp`, light) with
 [free-search-mcp](https://github.com/sweetcornna/free-search-mcp) 1.0.1 over MCP stdio without provider credentials. Python standard library only.
 
 No results are published here: run it and read the limits below first.
@@ -11,33 +11,33 @@ No results are published here: run it and read the limits below first.
 ```bash
 cargo build --release
 python3 scripts/bench_agents_test.py                               # offline tests
-python3 scripts/bench_agents.py --bin target/release/krill --smoke # 2 live queries
-python3 scripts/bench_agents.py --bin target/release/krill         # all 200
+python3 scripts/bench_agents.py --bin target/release/pirgano --smoke # 2 live queries
+python3 scripts/bench_agents.py --bin target/release/pirgano         # all 200
 ```
 
 | Option | Meaning |
 |---|---|
-| `--engines krill,free-search` | the first one is the baseline of the paired comparison |
+| `--engines pirgano,free-search` | the first one is the baseline of the paired comparison |
 | `--limit 40` / `--lang es` / `--seed` | seeded sample (all languages of an intent stay together) / one language |
 | `--out DIR --resume` | continue an interrupted run |
 | `--report DIR` | score a finished run again, without network |
 | `--top-k 8 --fetches 3 --fetch-tokens 3000` | the agent's budget |
 | `--pause 2 --timeout 60` | seconds between queries / per tool call |
 | `--multilingual` | 10 shared intents in English, Spanish, Italian, French, German and Portuguese |
-| `--web-engines` | enable optional web engines for this Krill process only |
+| `--web-engines` | enable optional web engines for this Pírgano process only |
 
 A run directory holds `meta.json` (versions, settings, query set hash), `rows.jsonl` (every result,
 fetched text and error), `summary.json` and `summary.md`. The default is
 `<temp dir>/bench-runs/<time>`; pass `--out` to keep it somewhere durable.
 
-Each run uses a temporary home and empty provider caches. Krill runs with
-`KRILL_KEYLESS=1`. The harness passes only selected environment variables to the servers.
+Each run uses a temporary home and empty provider caches. Pírgano runs with
+`PIRGANO_KEYLESS=1`. The harness passes only selected environment variables to the servers.
 It preserves the uv package cache for `uvx free-search-mcp@1.0.1`. Use `--free-search`
 to supply a local executable. Run each configuration in a separate directory.
 
 ```bash
-python3 scripts/bench_agents.py --multilingual --fetches 1 --timeout 12 --pause .6 --out /tmp/krill-base
-python3 scripts/bench_agents.py --multilingual --fetches 1 --timeout 12 --pause .6 --web-engines --engines krill --out /tmp/krill-web
+python3 scripts/bench_agents.py --multilingual --fetches 1 --timeout 12 --pause .6 --out /tmp/pirgano-base
+python3 scripts/bench_agents.py --multilingual --fetches 1 --timeout 12 --pause .6 --web-engines --engines pirgano --out /tmp/pirgano-web
 ```
 
 The multilingual suite in `scripts/bench_agents_languages.py` sends the original text
@@ -59,7 +59,7 @@ The same for every engine, with no LLM:
 2. If one result's title and snippet match every evidence group, stop.
 3. Otherwise fetch results 1 to 3 in order until a page matches.
 
-Krill: `web_search`, `web_fetch` (with the query, so long pages are focused). free-search: `search`,
+Pírgano: `web_search`, `web_fetch` (with the query, so long pages are focused). free-search: `search`,
 and `web.fetch` through `exec`.
 Engines run one after another on each query, in a shuffled order.
 
@@ -89,7 +89,7 @@ and the median time difference where both did.
 - **The stop rule is an oracle.** A real agent does not know when it has the answer, may rewrite the
   query, pick another result or call other tools. TTE is a lower bound for this fixed policy.
 - **One tool path per engine.** free-search's `ask`, `scope`, `freshness` and `exec` pipelines,
-  Krill's `category` and `--full` tools are not measured.
+  Pírgano's `category` and `--full` tools are not measured.
 - **Token counts are estimates** (4 characters per token, lower accuracy for Spanish and code). The
   fetch budget is requested from each tool, and each applies it in its own way.
 - **Freshness is what the text shows.** Dates are read from the URL, title, snippet and the engine's
@@ -101,7 +101,7 @@ and the median time difference where both did.
   cache directory.
 - **Rubrics age.** Current-fact rubrics (news, releases) were written in December 2026. Re-check
   them for a later run; the query set hash in `meta.json` tells runs apart.
-- The query set and the harness were written in the Krill repository, by its side of the
+- The query set and the harness were written in the Pírgano repository, by its side of the
   comparison. Treat that as a possible bias.
 
 ## Place page discovery
@@ -111,13 +111,13 @@ optionally `all_names`. The sample is external. Each command runs one local MCP 
 with a temporary profile. Use fresh output filenames.
 
 ```bash
-python3 scripts/bench_places_quality.py --sample sample150.jsonl --bin /path/to/old/krill --web-engines --out old.jsonl
-python3 scripts/bench_places_quality.py --sample sample150.jsonl --bin target/release/krill --web-engines --typed --out new.jsonl
+python3 scripts/bench_places_quality.py --sample sample150.jsonl --bin /path/to/old/pirgano --web-engines --out old.jsonl
+python3 scripts/bench_places_quality.py --sample sample150.jsonl --bin target/release/pirgano --web-engines --typed --out new.jsonl
 python3 scripts/bench_places_quality.py --sample sample150.jsonl --engines free-search --out free.jsonl
 python3 scripts/bench_places_quality.py --sample sample150.jsonl --report --out new.jsonl
 ```
 
-All engines receive the same place and area text and a limit of eight hits. Krill also
+All engines receive the same place and area text and a limit of eight hits. Pírgano also
 gets coordinates (5 km radius), category places and, with `--typed`, the sample's venue type.
 The test compares workflows. Isolate the effect of the type by running the same binary
 again without `--typed`. The default 1.55 s minimum start interval exercises pacing.
@@ -130,7 +130,7 @@ These are discovery proxies. Homonyms, translations, abbreviations and generic n
 require manual review. Neither a matching name nor a domain proves official status,
 geographic identity, opening hours or content quality.
 
-For a paced run, pass `--batch --interval 0` to the Krill benchmark. Keep the same
+For a paced run, pass `--batch --interval 0` to the Pírgano benchmark. Keep the same
 sample, type hints, result count and web options for both runs. The client submits
 one request at a time. Queue time counts towards call latency and the client timeout.
 The server owns the spacing. The interactive baseline below uses a 1.55 s minimum
@@ -141,7 +141,7 @@ python3 scripts/bench_places_quality.py --sample sample150.jsonl --web-engines -
 python3 scripts/bench_places_quality.py --sample sample150.jsonl --web-engines --typed --batch --interval 0 --out batch.jsonl
 ```
 
-Use recorded provider batches with `krill replay` to isolate ranking changes from
+Use recorded provider batches with `pirgano replay` to isolate ranking changes from
 network variation. Replay includes each hit's `place` field, when present. Count
 nearby contact records separately from raw occurrences. Verify examples for the same
 business and town before treating a phone number or website as useful.

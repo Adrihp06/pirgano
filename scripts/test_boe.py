@@ -50,9 +50,9 @@ class TenderRecipe(unittest.TestCase):
                 for scenario in fixtures.scenarios:
                     with self.subTest(fast=fast, case=scenario.name):
                         run = subprocess.run(
-                            [os.environ.get("KRILL_BIN", "target/release/krill"), "-c", config,
+                            [os.environ.get("PIRGANO_BIN", "target/release/pirgano"), "-c", config,
                              "scrape", scenario.url(base), "--recipe", recipe],
-                            env=dict(os.environ, KRILL_KEYLESS="1", KRILL_CACHE_DIR=d),
+                            env=dict(os.environ, PIRGANO_KEYLESS="1", PIRGANO_CACHE_DIR=d),
                             text=True, capture_output=True, timeout=30)
                         self.assertEqual(run.returncode, 0, run.stderr)
                         output = json.loads(run.stdout)

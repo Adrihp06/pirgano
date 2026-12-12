@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Talk to `krill mcp` over stdio like an agent: list tools (with their context cost) and call them.
+"""Talk to `pirgano mcp` over stdio like an agent: list tools (with their context cost) and call them.
 usage: mcp_smoke.py [--full] [--bin PATH] [tool JSON_ARGS]...   e.g. mcp_smoke.py web_search '{"query":"heat pump"}'"""
 import json, subprocess, sys
 args = sys.argv[1:]
 full = "--full" in args; args = [a for a in args if a != "--full"]
-bin_ = "krill"
+bin_ = "pirgano"
 if "--bin" in args:
     i = args.index("--bin"); bin_ = args[i + 1]; del args[i:i + 2]
 p = subprocess.Popen([bin_, "mcp"] + (["--full"] if full else []), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)

@@ -1,0 +1,285 @@
+use crate::chunker::CandidateChunk;
+use crate::lexical::{score_bm25f, simhash_similarity, simhash64};
+use crate::semantic::{try_neural_cross_encoder, try_static_embed, vector_cosine};
+use pirgano_core::config::RetrievalConfig;
+use pirgano_core::{ContextChunk, Freshness, RerankMode};
+use std::collections::HashMap;
+
+pub struct RerankOutcome {
+    pub chunks: Vec<ContextChunk>,
+    pub total_tokens: usize,
+    pub rerank_used: String,
+}
+
+/// 3-Stage SOTA Reranking Cascade + MMR Diversity + Exact `max_tokens` Packing:
+/// - Stage A: BM25F + proximity + recency (<5ms, 0 MB models)
+/// - Stage B (`balanced`/`auto` w/ `static-embed`): RRF(BM25F, model2vec-rs) + semantic MMR
+/// - Stage C (`precision` w/ `neural`): Cross-Encoder mmBERT/ModernBERT INT8 on top-20
+pub fn rerank_and_pack(
+    queries: &[String],
+    candidates: Vec<CandidateChunk>,
+    freshness: Freshness,
+    mode: RerankMode,
+    max_tokens: usize,
+    cfg: &RetrievalConfig,
+) -> RerankOutcome {
+    if candidates.is_empty() {
+        return RerankOutcome {
+            chunks: Vec::new(),
+            total_tokens: 0,
+            rerank_used: "none (no candidates)".to_string(),
+        };
+    }
+
+    // Stage A: Pure Rust BM25F + proximity + recency
+    let bm25_scores = score_bm25f(queries, &candidates, freshness);
+    let mut final_scores = normalize_min_max(&bm25_scores);
+    let mut rerank_used = "fast (bm25f+proximity+mmr)".to_string();
+
+    let combined_query = queries.join(" ");
+    let mut chunk_vectors: Option<Vec<Vec<f32>>> = None;
+    let mut semantic_sims: Option<Vec<f64>> = None;
+
+    // Stage B: Static multilingual embeddings (model2vec-rs)
+    let want_static = matches!(
+        mode,
+        RerankMode::Balanced | RerankMode::Precision | RerankMode::Auto
+    );
+    if want_static {
+        let passages: Vec<String> = candidates
+            .iter()
+            .map(|c| c.contextual_content.clone())
+            .collect();
+        if let Some(sem) = try_static_embed(&cfg.static_embed_model, &combined_query, &passages) {
+            final_scores = fuse_ranks_rrf(&bm25_scores, &sem.query_similarities);
+            semantic_sims = Some(sem.query_similarities);
+            chunk_vectors = Some(sem.chunk_vectors);
+            rerank_used = "balanced (bm25f+model2vec+mmr)".to_string();
+        }
+    }
+
+    // Stage C: Neural INT8 Cross-Encoder on top-20 candidates
+    let want_neural = matches!(mode, RerankMode::Precision);
+    if want_neural {
+        let mut top_idx: Vec<usize> = (0..candidates.len()).collect();
+        top_idx.sort_by(|&a, &b| {
+            final_scores[b]
+                .partial_cmp(&final_scores[a])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        top_idx.truncate(20);
+
+        let top_passages: Vec<String> = top_idx
+            .iter()
+            .map(|&i| candidates[i].contextual_content.clone())
+            .collect();
+
+        if let Ok(Some(neural_scores)) =
+            try_neural_cross_encoder(&cfg.neural_rerank_model, &combined_query, &top_passages)
+        {
+            for (&idx, &ns) in top_idx.iter().zip(neural_scores.iter()) {
+                // Blend cross-encoder logit probability (80%) with Stage A/B prior (20%)
+                final_scores[idx] = 0.80 * ns + 0.20 * final_scores[idx];
+            }
+            rerank_used = "precision (bm25f+neural-int8+mmr)".to_string();
+        }
+    }
+
+    // Precompute SimHashes for fast lexical diversity fallback
+    let simhashes: Vec<u64> = candidates.iter().map(|c| simhash64(&c.body)).collect();
+
+    // Relevance floor: drop off-topic chunks with zero lexical match AND weak semantic similarity
+    let mut remaining: Vec<usize> = (0..candidates.len())
+        .filter(|&idx| {
+            let lex_ok = bm25_scores[idx] > 0.05;
+            let sem_ok = semantic_sims
+                .as_ref()
+                .map(|s| s[idx] >= 0.30)
+                .unwrap_or(false);
+            lex_ok || sem_ok
+        })
+        .collect();
+    if remaining.is_empty() {
+        remaining = (0..candidates.len()).collect();
+    }
+
+    // MMR Selection + Domain Cap + Exact `max_tokens` Budget Packing
+    let lambda = cfg.mmr_lambda.clamp(0.3, 0.98);
+    let max_per_domain = cfg.max_chunks_per_domain.max(1);
+    let mut selected_indices: Vec<usize> = Vec::new();
+    let mut domain_counts: HashMap<&str, usize> = HashMap::new();
+    let mut used_tokens = 0usize;
+
+    while !remaining.is_empty() && used_tokens < max_tokens {
+        let mut best_pos: Option<usize> = None;
+        let mut best_mmr = f64::NEG_INFINITY;
+
+        for (pos, &idx) in remaining.iter().enumerate() {
+            let cand = &candidates[idx];
+            if used_tokens + cand.token_count > max_tokens && !selected_indices.is_empty() {
+                continue;
+            }
+            let d_count = *domain_counts.get(cand.domain.as_str()).unwrap_or(&0);
+            if d_count >= max_per_domain {
+                continue;
+            }
+
+            let rel = final_scores[idx];
+            let max_sim = selected_indices
+                .iter()
+                .map(|&s_idx| {
+                    if let Some(vecs) = &chunk_vectors {
+                        vector_cosine(&vecs[idx], &vecs[s_idx]).max(0.0)
+                    } else {
+                        simhash_similarity(simhashes[idx], simhashes[s_idx])
+                    }
+                })
+                .fold(0.0f64, f64::max);
+
+            // Hard near-duplicate rejection
+            if max_sim > 0.92 {
+                continue;
+            }
+
+            let mmr = lambda * rel - (1.0 - lambda) * max_sim;
+            if mmr > best_mmr {
+                best_mmr = mmr;
+                best_pos = Some(pos);
+            }
+        }
+
+        let Some(pos) = best_pos else {
+            break;
+        };
+        let idx = remaining.swap_remove(pos);
+        let cand = &candidates[idx];
+        *domain_counts.entry(cand.domain.as_str()).or_insert(0) += 1;
+        used_tokens += cand.token_count;
+        selected_indices.push(idx);
+    }
+
+    // Build final ContextChunks sorted by score (deterministic, prompt-cache friendly)
+    selected_indices.sort_by(|&a, &b| {
+        final_scores[b]
+            .partial_cmp(&final_scores[a])
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| candidates[a].url.cmp(&candidates[b].url))
+    });
+
+    let chunks: Vec<ContextChunk> = selected_indices
+        .into_iter()
+        .enumerate()
+        .map(|(i, idx)| {
+            let c = &candidates[idx];
+            ContextChunk {
+                citation_id: i + 1,
+                url: c.url.clone(),
+                domain: c.domain.clone(),
+                title: c.title.clone(),
+                heading: c.heading.clone(),
+                published_at: c.published_at,
+                content: c.contextual_content.clone(),
+                score: (final_scores[idx] * 10_000.0).round() / 10_000.0,
+                token_count: c.token_count,
+            }
+        })
+        .collect();
+
+    let total_tokens = chunks.iter().map(|c| c.token_count).sum();
+
+    RerankOutcome {
+        chunks,
+        total_tokens,
+        rerank_used,
+    }
+}
+
+fn normalize_min_max(scores: &[f64]) -> Vec<f64> {
+    let max = scores.iter().copied().fold(0.0f64, f64::max);
+    if max <= 0.0 {
+        return vec![0.0; scores.len()];
+    }
+    scores.iter().map(|&s| (s / max).clamp(0.0, 1.0)).collect()
+}
+
+fn fuse_ranks_rrf(scores_a: &[f64], scores_b: &[f64]) -> Vec<f64> {
+    const K: f64 = 60.0;
+    let n = scores_a.len();
+    let ranks_a = to_ranks(scores_a);
+    let ranks_b = to_ranks(scores_b);
+    let raw: Vec<f64> = (0..n)
+        .map(|i| 1.0 / (K + ranks_a[i] as f64) + 1.0 / (K + ranks_b[i] as f64))
+        .collect();
+    normalize_min_max(&raw)
+}
+
+fn to_ranks(scores: &[f64]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..scores.len()).collect();
+    order.sort_by(|&a, &b| {
+        scores[b]
+            .partial_cmp(&scores[a])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut ranks = vec![0usize; scores.len()];
+    for (rank, idx) in order.into_iter().enumerate() {
+        ranks[idx] = rank + 1;
+    }
+    ranks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk(url: &str, domain: &str, title: &str, body: &str) -> CandidateChunk {
+        CandidateChunk {
+            url: url.into(),
+            domain: domain.into(),
+            title: title.into(),
+            heading: None,
+            published_at: None,
+            body: body.into(),
+            contextual_content: format!("[Source: {domain} | Title: {title}]\n{body}"),
+            token_count: 50,
+            is_snippet_fallback: false,
+        }
+    }
+
+    #[test]
+    fn mmr_deduplicates_and_respects_token_budget() {
+        let cfg = RetrievalConfig::default();
+        let cands = vec![
+            mk(
+                "https://a.com/1",
+                "a.com",
+                "Rust Search",
+                "Rust enables fast memory safe web search engines and rerankers.",
+            ),
+            mk(
+                "https://b.com/1",
+                "b.com",
+                "Rust Search Copy",
+                "Rust enables fast memory safe web search engines and rerankers.",
+            ),
+            mk(
+                "https://c.com/1",
+                "c.com",
+                "Rust Benchmarks",
+                "Benchmarks show Rust HTTP clients achieve low tail latency under high concurrency.",
+            ),
+        ];
+        let out = rerank_and_pack(
+            &["rust web search benchmarks".into()],
+            cands,
+            Freshness::Any,
+            RerankMode::Fast,
+            120,
+            &cfg,
+        );
+        assert_eq!(out.chunks.len(), 2);
+        assert!(out.total_tokens <= 120);
+        // Should pick diverse domains instead of the near-duplicate copy
+        let domains: Vec<&str> = out.chunks.iter().map(|c| c.domain.as_str()).collect();
+        assert!(domains.contains(&"c.com"));
+    }
+}

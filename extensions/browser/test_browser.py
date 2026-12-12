@@ -19,11 +19,11 @@ from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import krill_browser as kb  # noqa: E402
+import pirgano_browser as kb  # noqa: E402
 
 from playwright.async_api import async_playwright  # noqa: E402
 
-CHROMIUM = os.environ.get("KRILL_BROWSER_CHROMIUM") or None
+CHROMIUM = os.environ.get("PIRGANO_BROWSER_CHROMIUM") or None
 TOKEN = "test-token-0123456789"
 
 
@@ -166,7 +166,7 @@ class BrowserTest(unittest.TestCase):
         return response.status, json.loads(response.read())
 
     def render(self, url, **extra):
-        # Same body as krill-fetch's try_playwright_render.
+        # Same body as pirgano-fetch's try_playwright_render.
         return self.post({"url": url, "block_media": True, "timeout_ms": 9000, **extra})
 
     def html(self, url):
@@ -204,14 +204,14 @@ class BrowserTest(unittest.TestCase):
 
     # Network isolation
 
-    def test_krill_fetch_uses_local_renderer_without_proxy(self):
-        default = Path(__file__).resolve().parents[2] / "target/release/krill"
-        binary = Path(os.environ.get("KRILL_BIN", default))
+    def test_pirgano_fetch_uses_local_renderer_without_proxy(self):
+        default = Path(__file__).resolve().parents[2] / "target/release/pirgano"
+        binary = Path(os.environ.get("PIRGANO_BIN", default))
         if not binary.is_file():
-            self.skipTest("build krill or set KRILL_BIN to verify the fetch client")
+            self.skipTest("build pirgano or set PIRGANO_BIN to verify the fetch client")
         self.app.add("/app.js", """
             document.getElementById("root").innerHTML =
-              "<article><h1>Tender</h1><p>KrillRenderedContent demonstrates that " +
+              "<article><h1>Tender</h1><p>PirganoRenderedContent demonstrates that " +
               "a script successfully loaded and produced enough readable article text " +
               "for extraction. Agents can now read this public announcement.</p></article>";
             """, "text/javascript")
@@ -222,13 +222,13 @@ class BrowserTest(unittest.TestCase):
             config.write_text('[fetch]\nallow_private_ips=true\n'
                               f'playwright_url="http://127.0.0.1:{port}/render/{TOKEN}"\n')
             run = subprocess.run([binary, "-c", config, "fetch", url, "--json"],
-                                 env=dict(HOME=home, PATH=os.environ["PATH"], KRILL_KEYLESS="1",
+                                 env=dict(HOME=home, PATH=os.environ["PATH"], PIRGANO_KEYLESS="1",
                                           HTTP_PROXY="http://127.0.0.1:1"),
                                  text=True, capture_output=True, timeout=20)
             self.assertEqual(run.returncode, 0, run.stderr)
             page = json.loads(run.stdout)["pages"][0]
             self.assertEqual(page["render_engine"], "playwright")
-            self.assertIn("KrillRenderedContent", page["content"])
+            self.assertIn("PirganoRenderedContent", page["content"])
 
     def test_hostile_page_reaches_nothing_outside_the_allowlist(self):
         html = self.html(self.app.add("/", hostile(self.canary)))
@@ -259,7 +259,7 @@ class BrowserTest(unittest.TestCase):
                 browser = await p.chromium.launch(
                     executable_path=kb.WRAPPER, chromium_sandbox=True,
                     env={"PATH": os.defpath, "HOME": os.environ["HOME"],
-                         "KRILL_BROWSER_CHROMIUM": CHROMIUM or p.chromium.executable_path})
+                         "PIRGANO_BROWSER_CHROMIUM": CHROMIUM or p.chromium.executable_path})
                 page = await browser.new_page()
                 try:
                     with self.assertRaisesRegex(Exception, "net::ERR_"):

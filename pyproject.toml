@@ -1,12 +1,12 @@
-# Python package: ships the `krill` binary in a wheel, so `uvx krill-search` / `pipx install
-# krill-search` / `pip install krill-search` work without Rust. No Python code inside.
+# Python package: ships the `pirgano` binary in a wheel, so `uvx pirgano-search` / `pipx install
+# pirgano-search` / `pip install pirgano-search` work without Rust. No Python code inside.
 # Build: `uvx maturin build --release` (release wheels are built by .github/workflows/release.yml).
 [build-system]
 requires = ["maturin>=1.7,<2"]
 build-backend = "maturin"
 
 [project]
-name = "krill-search"
+name = "pirgano-search"
 description = "Federated web search, page reading and research for AI agents: one Rust binary, CLI and MCP server, optional API keys"
 readme = "README.md"
 license = { text = "MIT" }
@@ -23,9 +23,9 @@ classifiers = [
 dynamic = ["version"]
 
 [project.urls]
-Repository = "https://github.com/Adrihp06/krill"
+Repository = "https://github.com/Adrihp06/pirgano"
 
 [tool.maturin]
 bindings = "bin"
-manifest-path = "crates/krill/Cargo.toml"
+manifest-path = "crates/pirgano/Cargo.toml"
 strip = true

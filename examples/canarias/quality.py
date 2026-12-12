@@ -22,7 +22,7 @@ def grams(text):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--bin", default="krill")
+    parser.add_argument("--bin", default="pirgano")
     args = parser.parse_args()
     response = SESSION.get(ORIGIN + "/robots.txt", timeout=15, allow_redirects=False)
     if response.status_code != 200:
@@ -45,7 +45,7 @@ def main():
             doc = PdfReader(io.BytesIO(get(row["pdf"])))
             python = " ".join(page.extract_text() for page in doc.pages)
             print(json.dumps(dict(day=day, reference=ref.total(),
-                                  krill=(ref & grams(row["_pdf_text"])).total(),
+                                  pirgano=(ref & grams(row["_pdf_text"])).total(),
                                   pypdf=(ref & grams(python)).total())))
 
 

@@ -1,0 +1,232 @@
+use chrono::Utc;
+use moka::future::Cache;
+use pirgano_core::{FetchedPage, PirganoError, Result};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct CachedPageEntry {
+    pub page: FetchedPage,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub expires_at: i64,
+}
+
+#[derive(Clone)]
+pub struct CacheStore {
+    page_l1: Cache<String, CachedPageEntry>,
+    kv_l1: Cache<String, (String, i64)>,
+    db: Arc<Mutex<Connection>>,
+}
+
+impl CacheStore {
+    pub fn open(cache_dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(cache_dir)?;
+        let db_path = cache_dir.join("pirgano_cache.db");
+        let conn = Connection::open(&db_path)
+            .map_err(|e| PirganoError::Cache(format!("open sqlite {}: {e}", db_path.display())))?;
+
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA temp_store = MEMORY;
+             CREATE TABLE IF NOT EXISTS page_cache (
+                 url TEXT PRIMARY KEY,
+                 page_json TEXT NOT NULL,
+                 etag TEXT,
+                 last_modified TEXT,
+                 expires_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS kv_cache (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL,
+                 expires_at INTEGER NOT NULL
+             );",
+        )
+        .map_err(|e| PirganoError::Cache(format!("init schema: {e}")))?;
+
+        Ok(Self {
+            page_l1: Cache::builder()
+                .max_capacity(512)
+                .time_to_live(Duration::from_secs(1_800))
+                .build(),
+            kv_l1: Cache::builder()
+                .max_capacity(1_024)
+                .time_to_live(Duration::from_secs(600))
+                .build(),
+            db: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()
+            .map_err(|e| PirganoError::Cache(format!("open in-memory sqlite: {e}")))?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS page_cache (
+                 url TEXT PRIMARY KEY,
+                 page_json TEXT NOT NULL,
+                 etag TEXT,
+                 last_modified TEXT,
+                 expires_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS kv_cache (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL,
+                 expires_at INTEGER NOT NULL
+             );",
+        )
+        .map_err(|e| PirganoError::Cache(format!("init in-memory schema: {e}")))?;
+
+        Ok(Self {
+            page_l1: Cache::builder()
+                .max_capacity(256)
+                .time_to_live(Duration::from_secs(600))
+                .build(),
+            kv_l1: Cache::builder()
+                .max_capacity(512)
+                .time_to_live(Duration::from_secs(300))
+                .build(),
+            db: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    /// Returns cached page entry even if expired (so callers can use ETag/If-Modified-Since).
+    pub async fn get_page(&self, canonical_url: &str) -> Option<CachedPageEntry> {
+        if let Some(hit) = self.page_l1.get(canonical_url).await {
+            return Some(hit);
+        }
+
+        let db = self.db.clone();
+        let key = canonical_url.to_string();
+        let res = tokio::task::spawn_blocking(move || -> Option<CachedPageEntry> {
+            let conn = db.lock().ok()?;
+            let row: Option<(String, Option<String>, Option<String>, i64)> = conn
+                .query_row(
+                    "SELECT page_json, etag, last_modified, expires_at FROM page_cache WHERE url = ?1",
+                    params![key],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()
+                .ok()?;
+            let (json, etag, last_modified, expires_at) = row?;
+            let page: FetchedPage = serde_json::from_str(&json).ok()?;
+            Some(CachedPageEntry {
+                page,
+                etag,
+                last_modified,
+                expires_at,
+            })
+        })
+        .await
+        .ok()?;
+
+        if let Some(entry) = &res {
+            self.page_l1
+                .insert(canonical_url.to_string(), entry.clone())
+                .await;
+        }
+        res
+    }
+
+    pub async fn put_page(
+        &self,
+        canonical_url: &str,
+        page: &FetchedPage,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        ttl_secs: u64,
+    ) {
+        let now = Utc::now().timestamp();
+        let expires_at = now + ttl_secs as i64;
+        let entry = CachedPageEntry {
+            page: page.clone(),
+            etag: etag.clone(),
+            last_modified: last_modified.clone(),
+            expires_at,
+        };
+        self.page_l1.insert(canonical_url.to_string(), entry).await;
+
+        let Ok(json) = serde_json::to_string(page) else {
+            return;
+        };
+        let db = self.db.clone();
+        let key = canonical_url.to_string();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(conn) = db.lock() {
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO page_cache (url, page_json, etag, last_modified, expires_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![key, json, etag, last_modified, expires_at, now],
+                );
+            }
+        })
+        .await;
+    }
+
+    pub async fn get_kv(&self, key: &str) -> Option<String> {
+        let now = Utc::now().timestamp();
+        if let Some((v, expires_at)) = self.kv_l1.get(key).await
+            && expires_at > now
+        {
+            return Some(v);
+        }
+
+        let db = self.db.clone();
+        let k = key.to_string();
+        let val = tokio::task::spawn_blocking(move || -> Option<(String, i64)> {
+            let conn = db.lock().ok()?;
+            conn.query_row(
+                "SELECT value, expires_at FROM kv_cache WHERE key = ?1 AND expires_at > ?2",
+                params![k, now],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ok()?
+        })
+        .await
+        .ok()?;
+
+        if let Some(v) = &val {
+            self.kv_l1.insert(key.to_string(), v.clone()).await;
+        }
+        val.map(|(v, _)| v)
+    }
+
+    pub async fn put_kv(&self, key: &str, value: &str, ttl_secs: u64) {
+        let expires_at = Utc::now()
+            .timestamp()
+            .saturating_add(i64::try_from(ttl_secs).unwrap_or(i64::MAX));
+        self.kv_l1
+            .insert(key.to_string(), (value.to_string(), expires_at))
+            .await;
+        let db = self.db.clone();
+        let k = key.to_string();
+        let v = value.to_string();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(conn) = db.lock() {
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO kv_cache (key, value, expires_at) VALUES (?1, ?2, ?3)",
+                    params![k, v, expires_at],
+                );
+            }
+        })
+        .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn memory_cache_respects_each_records_expiration() {
+        let cache = CacheStore::open_in_memory().unwrap();
+        cache.put_kv("a", "valid", 60).await;
+        assert_eq!(cache.get_kv("a").await.as_deref(), Some("valid"));
+        cache.put_kv("a", "expired", 0).await;
+        assert!(cache.get_kv("a").await.is_none());
+    }
+}

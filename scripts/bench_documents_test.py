@@ -1,7 +1,7 @@
 """Offline tests for scripts/bench_documents.py. Standard library only.
 
 Run: python3 -B scripts/bench_documents_test.py
-The optional integration test uses the existing Krill binary and never builds.
+The optional integration test uses the existing Pirgano binary and never builds.
 """
 from __future__ import annotations
 
@@ -212,12 +212,12 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("python", versions)
 
 
-BINARY = Path(os.environ.get("KRILL_BIN", HERE.parent / "target/release/krill"))
+BINARY = Path(os.environ.get("PIRGANO_BIN", HERE.parent / "target/release/pirgano"))
 
 
 @unittest.skipUnless(BINARY.is_file(),
                      "existing release binary not found")
-class KrillIntegrationTests(unittest.TestCase):
+class PirganoIntegrationTests(unittest.TestCase):
     def test_cold_listing(self):
         binary = BINARY.resolve()
         fixtures = fixtures_mod.load_fixtures()
@@ -232,7 +232,7 @@ class KrillIntegrationTests(unittest.TestCase):
             config.write_text("[general]\nkeyless=true\n[fetch]\n"
                               "allow_private_ips=true\nper_domain_rps=1000\n")
             env = {"HOME": str(root), "PATH": os.environ.get("PATH", ""),
-                   "KRILL_KEYLESS": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+                   "PIRGANO_KEYLESS": "1", "PYTHONDONTWRITEBYTECODE": "1"}
             cold = bench.run_cold([str(binary), "-c", str(config), "scrape",
                                    scenario.url(server.base), "--recipe",
                                    str(fixtures_mod.RECIPE_PATH)], env, 30)

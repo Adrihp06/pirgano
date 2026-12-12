@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "krill-pdf": { "command": "krill", "args": ["--profile", "pdf", "mcp"] },
-    "krill-web": { "command": "krill", "args": ["--profile", "web", "mcp"] }
+    "pirgano-pdf": { "command": "pirgano", "args": ["--profile", "pdf", "mcp"] },
+    "pirgano-web": { "command": "pirgano", "args": ["--profile", "web", "mcp"] }
   }
 }

@@ -52,14 +52,14 @@ class Tests(unittest.TestCase):
         from unittest.mock import patch
         for web in (True, False):
             with tempfile.TemporaryDirectory() as tmp, patch.dict(b.os.environ, {"OURRS_API_KEY": "test"}):
-                args = SimpleNamespace(engines="krill,free-search", bin="krill",
+                args = SimpleNamespace(engines="pirgano,free-search", bin="pirgano",
                                        free_search="free-search", timeout=10, web_engines=web)
                 for engine in b.make_engines(args, Path(tmp)):
                     env = engine.mcp.env
                     self.assertNotIn("OURRS_API_KEY", env)
                     self.assertEqual(env["HOME"], str(Path(tmp) / "home"))
-                    self.assertEqual(env["KRILL_KEYLESS"], "1")
-                    self.assertEqual(env["KRILL_ENABLE_WEB_ENGINES"], str(int(web)))
+                    self.assertEqual(env["PIRGANO_KEYLESS"], "1")
+                    self.assertEqual(env["PIRGANO_ENABLE_WEB_ENGINES"], str(int(web)))
 
     def test_query_set(self):
         qs = b.queries()
@@ -82,11 +82,11 @@ class Tests(unittest.TestCase):
         self.assertEqual([h["url"] for h in hits], ["https://endoflife.date/python", "https://example.com/x"])
         self.assertEqual(hits[0]["date"], "2026-12-08")
         self.assertNotIn("ignore", hits[1]["snippet"])
-        k = b.parse_krill('{"results":[{"title":"t","url":"u","snippet":"s","published_at":"2026-01-02","place":{"phone":"1"}}]}')
+        k = b.parse_pirgano('{"results":[{"title":"t","url":"u","snippet":"s","published_at":"2026-01-02","place":{"phone":"1"}}]}')
         self.assertEqual(k[0]["snippet"], "s 1")
         self.assertEqual(k[0]["date"], "2026-01-02")
         with self.assertRaises(b.ToolError):
-            b.parse_krill('{"error":"boom"}')
+            b.parse_pirgano('{"error":"boom"}')
 
     def test_dates(self):
         today = dt.date(2026, 12, 12)

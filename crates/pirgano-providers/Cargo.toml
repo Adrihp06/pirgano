@@ -1,0 +1,36 @@
+[package]
+name = "pirgano-providers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["web-engines", "impersonate"]
+# Opt-in (config-gated) secondary web engines add-on: DuckDuckGo HTML, Bing, Mwmbl, Seznam, RightDAO.
+web-engines = ["dep:scraper"]
+# Scraped engines connect with Chrome's TLS and HTTP/2 fingerprint (wreq). Without it DuckDuckGo
+# flags the client within a few dozen searches. Needs cmake and libclang to build; turn it off
+# with --no-default-features --features web-engines.
+impersonate = ["web-engines", "dep:wreq", "dep:wreq-util"]
+
+[dependencies]
+pirgano-core.workspace = true
+pirgano-fetch.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+futures.workspace = true
+governor.workspace = true
+metrics.workspace = true
+percent-encoding.workspace = true
+quick-xml.workspace = true
+reqwest.workspace = true
+scraper = { workspace = true, optional = true }
+wreq = { workspace = true, optional = true }
+wreq-util = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true

@@ -3,7 +3,7 @@
 
 usage: make_ranking_fixtures.py REC_DIR GRADES.json OUT.json [--queries N]
 
-REC_DIR holds FusionRecord files written with KRILL_RECORD_DIR; GRADES.json maps
+REC_DIR holds FusionRecord files written with PIRGANO_RECORD_DIR; GRADES.json maps
 "<query>\t<url>" to 0/1/2 (LLM judge). The fixture keeps the first N queries (sorted by name)
 with every provider list cut to 10 hits and snippets to 200 characters. Social posts with a
 person's handle (bsky.app/profile, mastodon /@user) are dropped so no personal data lands in the

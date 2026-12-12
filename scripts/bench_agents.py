@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Agent benchmark: how fast and how well does a search tool give an agent useful evidence?
 
-Compares local Krill and free-search-mcp over MCP stdio without provider credentials.
-    scripts/bench_agents.py --bin target/release/krill
+Compares local Pirgano and free-search-mcp over MCP stdio without provider credentials.
+    scripts/bench_agents.py --bin target/release/pirgano
     scripts/bench_agents.py --multilingual --web-engines
     scripts/bench_agents.py --report RUN_DIR
 """
@@ -308,7 +308,7 @@ def hit(title, url, snippet, date=None):
     return {"title": title or "", "url": url or "", "snippet": (snippet or "")[:1200], "date": date}
 
 
-def parse_krill(text: str) -> list[dict]:
+def parse_pirgano(text: str) -> list[dict]:
     d = json.loads(text)
     if d.get("error"):
         raise RpcError(str(d["error"])[:300])
@@ -333,15 +333,15 @@ def parse_free_search(text: str) -> list[dict]:
     return out
 
 
-class Krill:
-    name, search_only = "krill", False
+class Pirgano:
+    name, search_only = "pirgano", False
 
     def __init__(self, mcp):
         self.mcp = mcp
 
     def search(self, query, k):
         text = self.mcp.call("web_search", {"query": query, "max_results": k})
-        return parse_krill(text), text
+        return parse_pirgano(text), text
 
     def fetch(self, url, query, tokens):
         text = self.mcp.call("web_fetch", {"url": url, "query": query, "max_tokens": tokens})
@@ -411,27 +411,27 @@ def run_query(engine, q: dict, top_k=TOP_K, fetches=FETCHES, fetch_tokens=FETCH_
 
 
 def make_engines(args, tmp: Path) -> list:
-    # Do not inherit credentials, the personal Krill config, or custom provider URLs.
+    # Do not inherit credentials, the personal Pirgano config, or custom provider URLs.
     env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "SSL_CERT_FILE") if k in os.environ}
     home = tmp / "home"
     home.mkdir()
     env.update(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
-               XDG_CONFIG_HOME=str(home / "config"), KRILL_KEYLESS="1",
-               KRILL_ENABLE_WEB_ENGINES="1" if args.web_engines else "0")
+               XDG_CONFIG_HOME=str(home / "config"), PIRGANO_KEYLESS="1",
+               PIRGANO_ENABLE_WEB_ENGINES="1" if args.web_engines else "0")
     # Keep the uv executable cache, but isolate the MCP providers' own state.
     env["UV_CACHE_DIR"] = os.environ.get("UV_CACHE_DIR", str(Path.home() / ".cache/uv"))
-    env["KRILL_CACHE_DIR"] = str(tmp / "krill-cache")
+    env["PIRGANO_CACHE_DIR"] = str(tmp / "pirgano-cache")
     env["SEARCH_MCP_CACHE_DIR"] = str(tmp / "fs-cache")
     out = []
     for name in args.engines.split(","):
-        if name == "krill":
-            out.append(Krill(Mcp([args.bin, "mcp"], env, args.timeout)))
+        if name == "pirgano":
+            out.append(Pirgano(Mcp([args.bin, "mcp"], env, args.timeout)))
         elif name == "free-search":
             out.append(FreeSearch(Mcp(shlex.split(args.free_search), env, args.timeout)))
         else:
             sys.exit(f"unknown engine {name!r}")
     if not out:
-        sys.exit("Select krill or free-search.")
+        sys.exit("Select pirgano or free-search.")
     return out
 
 
@@ -472,7 +472,7 @@ def write_report(run: Path):
     all_queries, digest = suite(meta.get("multilingual", False))
     if meta.get("set_hash") != digest:
         print("warning: the query set changed since this run", file=sys.stderr)
-    summary = summarize(load_rows(run / "rows.jsonl"), {q["id"]: q for q in all_queries}, meta.get("baseline", "krill"))
+    summary = summarize(load_rows(run / "rows.jsonl"), {q["id"]: q for q in all_queries}, meta.get("baseline", "pirgano"))
     (run / "summary.json").write_text(json.dumps(summary, indent=1))
     text = markdown(summary, meta)
     (run / "summary.md").write_text(text)
@@ -482,8 +482,8 @@ def write_report(run: Path):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--engines", default="krill,free-search", help="krill,free-search")
-    ap.add_argument("--bin", default=shutil.which("krill") or "target/release/krill")
+    ap.add_argument("--engines", default="pirgano,free-search", help="pirgano,free-search")
+    ap.add_argument("--bin", default=shutil.which("pirgano") or "target/release/pirgano")
     ap.add_argument("--free-search", default="uvx free-search-mcp@1.0.1", help="command of the free-search server")
     ap.add_argument("--out", type=Path, help="run directory (default bench-runs/<time> under the system temp dir)")
     ap.add_argument("--resume", action="store_true", help="skip pairs already in --out")
@@ -498,7 +498,7 @@ def main(argv=None) -> int:
     ap.add_argument("--fetch-tokens", type=int, default=FETCH_TOKENS)
     ap.add_argument("--timeout", type=float, default=60, help="seconds per tool call")
     ap.add_argument("--pause", type=float, default=2.0, help="seconds between queries (rate limits)")
-    ap.add_argument("--web-engines", action="store_true", help="enable optional web engines for the Krill benchmark process only")
+    ap.add_argument("--web-engines", action="store_true", help="enable optional web engines for the Pirgano benchmark process only")
     args = ap.parse_args(argv)
     if args.report:
         write_report(args.report)
@@ -522,7 +522,7 @@ def main(argv=None) -> int:
                 "top_k": args.top_k, "fetches": args.fetches, "fetch_tokens": args.fetch_tokens,
                 "timeout_s": args.timeout, "pause_s": args.pause, "seed": args.seed,
                 "web_engines": args.web_engines, "free_search": args.free_search, "context_tokens": {}}
-        for name, cmd in (("krill", [args.bin, "--version"]), ("free-search", shlex.split(args.free_search) + ["--version"])):
+        for name, cmd in (("pirgano", [args.bin, "--version"]), ("free-search", shlex.split(args.free_search) + ["--version"])):
             if name in meta["engines"]:
                 meta[f"{name}_version"] = subprocess.run(cmd, capture_output=True, text=True, timeout=180).stdout.strip()
         if done:

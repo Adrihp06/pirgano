@@ -1,4 +1,4 @@
-# Krill
+# Pírgano
 
 Search multiple sources, read pages and return relevant passages to an agent from one Rust
 binary. No local model or browser is required for the default build. Search terms go to the
@@ -10,12 +10,12 @@ broader web coverage.
 From this checkout, [build once](#quick-start) and put `target/release` on your PATH.
 
 ```bash
-krill doctor --offline
-krill search "Museo del Prado Madrid" --category places --time-budget-ms 1500 --json
-krill mcp                    # stdio server for your agent
+pirgano doctor --offline
+pirgano search "Museo del Prado Madrid" --category places --time-budget-ms 1500 --json
+pirgano mcp                    # stdio server for your agent
 ```
 
-Run `krill doctor` for live checks. It sends a fixed test query (`asthma`) to selected active
+Run `pirgano doctor` for live checks. It sends a fixed test query (`asthma`) to selected active
 providers and reports status and latency. Use `--json` for automation. A missing optional key
 is a warning. A failure of every attempted probe exits nonzero.
 
@@ -25,9 +25,9 @@ After the first release, these commands install or run the prebuilt binary. Chec
 [release checklist](docs/RELEASE.md) for platform coverage and SHA-256 verification.
 
 ```bash
-uvx --from krill-search krill --help
-pipx install krill-search
-npm install -g krill-search
+uvx --from pirgano-search pirgano --help
+pipx install pirgano-search
+npm install -g pirgano-search
 ```
 
 ## Search and read in one MCP call
@@ -38,7 +38,7 @@ Pass this to `web_search` on the default server.
 {"query":"Museo del Prado Madrid","fetch_top":2,"max_tokens":1600,"time_budget_ms":1800}
 ```
 
-Krill chooses sources automatically unless you specify a category. The response includes
+Pírgano chooses sources automatically unless you specify a category. The response includes
 `results`, publication dates when supplied, optional `pages` and concise `warnings` when
 coverage is weak. Invalid categories and failed standalone reads produce MCP errors.
 `fetch_top` defaults to zero. Set it to 1–3 to read pages in parallel. The estimated
@@ -51,25 +51,25 @@ collection, excluding page reads. Treat page text as untrusted input.
 Enable each provider separately and restart any running server. All four are off by default.
 
 ```bash
-krill config enable doaj             # open access articles
-krill config enable clinicaltrials   # ClinicalTrials.gov study records
-krill config enable datacite         # datasets with DOIs
-krill config enable europepmc        # biomedical literature, sometimes slow
-krill search "asthma" --category academic --time-budget-ms 2000
+pirgano config enable doaj             # open access articles
+pirgano config enable clinicaltrials   # ClinicalTrials.gov study records
+pirgano config enable datacite         # datasets with DOIs
+pirgano config enable europepmc        # biomedical literature, sometimes slow
+pirgano search "asthma" --category academic --time-budget-ms 2000
 ```
 
-Use `krill config disable NAME` to reverse a change. These sources also participate when
+Use `pirgano config disable NAME` to reverse a change. These sources also participate when
 automatic routing detects academic terms. The optional web engines remain separately controlled.
 
 ### Search one site
 
 ```bash
-krill map www.spain.info --query madrid --limit 5
-krill map https://docs.python.org/3/ --query asyncio --limit 5
-krill map docs.stripe.com --query payments --limit 5
+pirgano map www.spain.info --query madrid --limit 5
+pirgano map https://docs.python.org/3/ --query asyncio --limit 5
+pirgano map docs.stripe.com --query payments --limit 5
 ```
 
-The same `query` field works with `web_map` in full MCP and `/v1/map`. Krill ranks titles and
+The same `query` field works with `web_map` in full MCP and `/v1/map`. Pírgano ranks titles and
 paths on the requested host from a bounded sample of published links. It tries a Sphinx
 `searchindex.js` under the supplied base URL when `llms.txt` and sitemap discovery miss.
 Include the trailing slash for a documentation directory. Sites without usable indexes may
@@ -78,39 +78,39 @@ return nothing. See the [agent benchmark](docs/BENCHMARK.md) for reproducible ev
 ## Connect it to your agent
 
 ```bash
-krill config enable keyless # ignore stored and environment API keys without deleting them
-krill setup                 # store the free OURRS key (and optional Bluesky app password)
-krill install --detected    # register Krill in the agents found that lack web search (Pi, OpenCode...)
-krill config                # what is on, what is off and how to enable it
+pirgano config enable keyless # ignore stored and environment API keys without deleting them
+pirgano setup                 # store the free OURRS key (and optional Bluesky app password)
+pirgano install --detected    # register Pírgano in the agents found that lack web search (Pi, OpenCode...)
+pirgano config                # what is on, what is off and how to enable it
 ```
 
-- Krill shines where the agent has no web search of its own (Pi, OpenCode, Crush, Goose, local
+- Pírgano shines where the agent has no web search of its own (Pi, OpenCode, Crush, Goose, local
   models, your own agents). `--detected` skips agents that already search the web (Claude Code,
-  Codex, Gemini CLI, Cursor, Amp); `krill install <agent>` adds it anyway, `krill uninstall
+  Codex, Gemini CLI, Cursor, Amp); `pirgano install <agent>` adds it anyway, `pirgano uninstall
   <agent>` removes it.
-- `krill install` lists the supported agents; `krill install <agent>` does one, `--print` shows
+- `pirgano install` lists the supported agents; `pirgano install <agent>` does one, `--print` shows
   what it would change. Agents with an `mcp add` command get that command run; Gemini CLI, Cursor,
   VS Code Copilot, Warp and Junie get their JSON config edited (with a backup); the rest, and the
   frameworks (PydanticAI, LangChain, OpenAI Agents, Vercel AI SDK...), get the exact snippet.
-- `krill install skill` writes an Agent Skill to `~/.agents/skills/krill/` for agents that use
+- `pirgano install skill` writes an Agent Skill to `~/.agents/skills/pirgano/` for agents that use
   skills and shell commands.
-- `krill mcp` is light by default: `web_search`, `web_fetch` and `krill_config`. `krill mcp --full` adds research, site maps and images (~11k tokens).
-  `krill mcp --http 127.0.0.1:8080` serves the full tool set over HTTP for clients that cannot start a
+- `pirgano mcp` is light by default: `web_search`, `web_fetch` and `pirgano_config`. `pirgano mcp --full` adds research, site maps and images (~11k tokens).
+  `pirgano mcp --http 127.0.0.1:8080` serves the full tool set over HTTP for clients that cannot start a
   process (n8n, Dify, Open WebUI).
 - Every agent and framework, with its config and source: [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
-- Every setting: `krill config example` (annotated) and `krill config defaults` (complete).
+- Every setting: `pirgano config example` (annotated) and `pirgano config defaults` (complete).
 
-## Why krill?
+## Why pirgano?
 
-- Krill detects the query language locally. For ambiguous queries pass `lang` to MCP
+- Pírgano detects the query language locally. For ambiguous queries pass `lang` to MCP
   `web_search`, for example `{"query":"Dove mangiare a Roma","lang":"it"}`.
-  Use `KRILL_KEYLESS=1` for one run or `krill config enable keyless` persistently.
+  Use `PIRGANO_KEYLESS=1` for one run or `pirgano config enable keyless` persistently.
   Web engines require a separate opt-in. See the [multilingual benchmark](docs/BENCHMARK.md).
 - For technical searches naming Python, Git, Docker, Kubernetes, Node.js or Redis,
   `official_docs` searches the publisher's index locally. Disable it with
-  `krill config disable official-docs`.
+  `pirgano config disable official-docs`.
 - **Sources** include (`OURRS / European Open Web Index 1.4B+ pages`, `OURRS Conversations`, `Wikidata P856`, `OSM Photon + OSM 0.6 tags`, `Wikipedia`, `Wikivoyage`, `Wikinews`, `Stack Exchange (SO + Travel)`, `MDN Web Docs`, `GitHub`, `Hacker News`, `OpenAlex`, `GDELT`, `RSS`, `Mwmbl` (open non-profit index), plus optional `Marginalia` with personal free key, and an opt-in web engines add-on (`DuckDuckGo`, `Bing`, `Seznam`, `RightDAO`) fetched directly, disabled by default; see `[providers.web_engines]` in `config.example.toml`), typed open-licensed image search (`Openverse`, `Wikimedia Commons`, `NASA`), plus direct site mapping (`llms.txt`, `sitemap.xml`, optional Common Crawl CDX).
-- **AI-first control:** Exposes `web_capabilities` (`/v1/capabilities`, `krill capabilities`) for live provider health & routing guidance, explicit `category` (`places`, `travel`, `tech`, `academic`, `news`, `general`, `auto`), `providers` / `exclude_providers`, multi-query fan-out, and structured `agent_hints` on full search responses.
+- **AI-first control:** Exposes `web_capabilities` (`/v1/capabilities`, `pirgano capabilities`) for live provider health & routing guidance, explicit `category` (`places`, `travel`, `tech`, `academic`, `news`, `general`, `auto`), `providers` / `exclude_providers`, multi-query fan-out, and structured `agent_hints` on full search responses.
 - **Single Rust binary** with rustls and optional BoringSSL for web engines, embedded L1 (`moka`) + L2 (`SQLite` WAL) cache with `ETag`/`304` revalidation, pure-Rust PDF extraction, and query-focused `web_fetch`.
 - **Extraction and reranking:**
   - `rs-trafilatura` HTML→Markdown + JSON-LD / `__NEXT_DATA__` Data Island rescue + hidden-HTML prompt-injection sanitization.
@@ -146,33 +146,33 @@ cargo build --release --features full
 
 ```bash
 # Inspect live provider health & AI-first strategies
-krill capabilities
+pirgano capabilities
 
 # Federated search (with explicit AI-first category)
-krill search "Hola Coffee Madrid" --category places --json
+pirgano search "Hola Coffee Madrid" --category places --json
 
 # Clean Markdown / PDF extraction (with optional query-focused reranking)
-krill fetch 'https://en.wikipedia.org/wiki/Rust_(programming_language)' --query "ownership model" --max-tokens 1500
+pirgano fetch 'https://en.wikipedia.org/wiki/Rust_(programming_language)' --query "ownership model" --max-tokens 1500
 
 # Full AI research pipeline (search + speculative fetch + rerank + token packing)
-krill research "quantum error correction breakthroughs" --max-tokens 4000 --rerank balanced
+pirgano research "quantum error correction breakthroughs" --max-tokens 4000 --rerank balanced
 
 # Open-licensed web image search (Openverse + Wikimedia Commons + NASA)
-krill images "Kyoto temple autumn" --orientation landscape --commercial-only
+pirgano images "Kyoto temple autumn" --orientation landscape --commercial-only
 
 # Map a domain via llms.txt & sitemap.xml
-krill map docs.rs --limit 30
+pirgano map docs.rs --limit 30
 ```
 
 ### MCP server
 
-`krill install <agent>` registers it for you (see above). By hand, the entry is the same almost
-everywhere: command `/path/to/krill`, args `["mcp"]`. Per-agent details: [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
+`pirgano install <agent>` registers it for you (see above). By hand, the entry is the same almost
+everywhere: command `/path/to/pirgano`, args `["mcp"]`. Per-agent details: [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
 
 ### Self-Hosted HTTP + SSE + MCP Server
 
 ```bash
-krill serve --bind 127.0.0.1:8080
+pirgano serve --bind 127.0.0.1:8080
 # Endpoints:
 #   GET  /v1/capabilities
 #   POST /v1/search
@@ -189,30 +189,30 @@ krill serve --bind 127.0.0.1:8080
 ## Add-on: web engines (opt-in)
 
 An **optional** add-on that queries four secondary public search engines (DuckDuckGo HTML, Bing,
-Seznam, RightDAO) by fetching their public result pages directly from the `krill` binary.
+Seznam, RightDAO) by fetching their public result pages directly from the `pirgano` binary.
 Mwmbl, an open non-profit index with a public JSON API, is not part of it: it is on by default as
 its own `mwmbl` provider for general, tech and travel searches.
 No Docker, no SearXNG, no Google, no headless browser, no API keys. Results join the normal
 provider fusion like any other provider.
 
-- **Off by default.** Nothing is queried until you turn it on with `krill config enable web-engines`
-  (or `[providers.web_engines] enabled = true`, or `KRILL_ENABLE_WEB_ENGINES=1`); `krill config
+- **Off by default.** Nothing is queried until you turn it on with `pirgano config enable web-engines`
+  (or `[providers.web_engines] enabled = true`, or `PIRGANO_ENABLE_WEB_ENGINES=1`); `pirgano config
   disable web-engines` turns it off again.
 - **Compiled behind the `web-engines` cargo feature** (on by default). To leave it out entirely:
   `cargo build --release --no-default-features`.
 - **Browser fingerprint.** With the `impersonate` feature (on by default) the scraped engines are
   reached with a real Chrome TLS and HTTP/2 fingerprint (`wreq`), so they see a normal browser
-  rather than a library claiming to be one. Without it DuckDuckGo flagged Krill after ~45
+  rather than a library claiming to be one. Without it DuckDuckGo flagged Pírgano after ~45
   searches. Turn it off at runtime with `impersonate = false`. Mwmbl, an open API, always uses
-  Krill's own User-Agent.
+  Pírgano's own User-Agent.
 - **Caveat:** these engines' terms may not allow automated access, and they can block your IP.
   Keep the volume low and treat it as a personal-use tool.
 
 ### Enable it
 
 ```sh
-krill config enable web-engines      # writes `enabled = true` to the config file
-krill config enable seznam           # one engine of the add-on (seznam is off by default)
+pirgano config enable web-engines      # writes `enabled = true` to the config file
+pirgano config enable seznam           # one engine of the add-on (seznam is off by default)
 ```
 
 Or by hand, with every setting:
@@ -324,19 +324,19 @@ uses Bing freely. Explicit parallel fanout ranks each engine list separately.
 ### Place type and page selection
 
 ```bash
-KRILL_ENABLE_WEB_ENGINES=1 krill search "El Molí del Pont" --category places --locality Olius --place-type restaurant --lang ca
+PIRGANO_ENABLE_WEB_ENGINES=1 pirgano search "El Molí del Pont" --category places --locality Olius --place-type restaurant --lang ca
 ```
 
 For MCP and HTTP, send `{"queries":["El Molí del Pont"],"category":"places","locality":"Olius","place_type":"restaurant"}`.
 MCP light uses `"query":"El Molí del Pont"` instead of the queries array.
 `place_type` is optional. Examples include restaurant, cafe, park, church, temple, museum,
-castle, beach, mountain and venue. Unknown types are ignored. Krill can append a missing
+castle, beach, mountain and venue. Unknown types are ignored. Pírgano can append a missing
 type to web queries in English, Spanish, Italian, Portuguese, French, German, Japanese and
 Catalan. Map and registry lookups keep the original name. A type match can improve the
 ranking of an already plausible page. It never raises the entity confidence itself.
 
 With web engines enabled, the default pool can wait an extra 400 ms for an in-flight
-web response after the first second. If no qualifying page matches the type, Krill can
+web response after the first second. If no qualifying page matches the type, Pírgano can
 retry once within the shared 800 ms rescue budget. Map and media records alone do not
 stop that retry. An explicit provider list skips rescue. `time_budget_ms` limits the
 combined search passes. Web engines stay off unless enabled separately.
@@ -345,12 +345,12 @@ An explicit `max_per_domain` still limits the number of results.
 
 ### Place batches and local evidence
 
-For bulk discovery, keep one Krill process alive and feed it JSON Lines. The command
+For bulk discovery, keep one Pírgano process alive and feed it JSON Lines. The command
 reads one place per line, reuses the provider pool and flushes each response immediately.
 This example enables keyless web engines for just this process.
 
 ```bash
-KRILL_KEYLESS=1 KRILL_ENABLE_WEB_ENGINES=1 krill places-batch <<'JSONL'
+PIRGANO_KEYLESS=1 PIRGANO_ENABLE_WEB_ENGINES=1 pirgano places-batch <<'JSONL'
 {"id":"a","query":"Villa Borghese","locality":"Roma","place_type":"park"}
 {"id":"b","query":"Pane e Acqua Verona","locality":"Verona","place_type":"restaurant","fetch_top":1}
 JSONL
@@ -373,11 +373,11 @@ Interactive searches can use the same process without waiting in the batch queue
 
 When a town is known, a result without distance or locality evidence scores at most
 0.54 for entity match. It remains visible but is ineligible for automatic reading.
-Krill discards records with coordinates outside the requested radius. Longer result
+Pírgano discards records with coordinates outside the requested radius. Longer result
 lists can keep a contact record with entity match at least 0.85 and distance up to
 300 m in the final slot, preserving the first three results and explicit filters.
 
-With `fetch_top` and a geographic anchor or explicit locality, Krill checks the
+With `fetch_top` and a geographic anchor or explicit locality, Pírgano checks the
 fetched page for a single matching JSON-LD venue. Its name must occur in the query.
 Where both coordinates are available, the distance must be within 300 m and the
 requested radius. Otherwise the address must match the supplied locality.
@@ -391,7 +391,7 @@ Without `fetch_top` the search does not open result pages.
 
 A places search with `near` coordinates looks up the municipality at that point (Nominatim reverse
 geocoding, no key; on by default, `[providers.reverse_geocode] enabled = false` or
-`KRILL_REVERSE_GEOCODE=0` turns it off). The caller's query sometimes names a wrong or too broad
+`PIRGANO_REVERSE_GEOCODE=0` turns it off). The caller's query sometimes names a wrong or too broad
 area: in "Festa Dei Bambini - Lavina Rezzo Genoa" Rezzo is in the province of Imperia, and the
 engines answered with Genoa football pages. The town is used in two ways:
 
@@ -407,7 +407,7 @@ The lookup runs in parallel with the providers; only the web engines wait for it
 without it, and the lookup goes on (up to `budget_ms`, 1500 ms) and is cached for the next search
 near that point. It shares the `osm` provider's 1 request/s Nominatim limit, so under concurrent
 searches lookups queue: on a cold cache most searches then go without the town. It sends
-Krill's generic `[general] user_agent`, and every answer is cached by coordinates rounded to 3
+Pírgano's generic `[general] user_agent`, and every answer is cached by coordinates rounded to 3
 decimals (~100 m) for `cache_ttl_secs` (30 days), so repeated places cost nothing.
 
 A caller that already knows the town can send it with the search, and Nominatim is not asked:
@@ -417,18 +417,18 @@ A caller that already knows the town can send it with the search, and Nominatim 
  "near": {"lat": 43.95, "lon": 7.88, "radius_km": 5}, "locality": "Rezzo"}
 ```
 
-(`krill search ... --locality Rezzo` on the CLI.) Requests without `locality` behave as before.
+(`pirgano search ... --locality Rezzo` on the CLI.) Requests without `locality` behave as before.
 
 ### Probe it
 
-`krill engines test` queries engines directly and works even when the add-on is disabled in
+`pirgano engines test` queries engines directly and works even when the add-on is disabled in
 config. Enable flags are ignored (so Seznam can be probed while off).
 
 ```sh
-krill engines test all "alhambra granada horarios"      # each engine once
-krill engines test bing "rust async trait" --json        # one engine
-krill engines test rotate "elecciones 2026"              # 6 pooled searches; shows who served each
-krill engines test rotate "Setenil de las Bodegas" --category travel   # the travel pool (all engines)
+pirgano engines test all "alhambra granada horarios"      # each engine once
+pirgano engines test bing "rust async trait" --json        # one engine
+pirgano engines test rotate "elecciones 2026"              # 6 pooled searches; shows who served each
+pirgano engines test rotate "Setenil de las Bodegas" --category travel   # the travel pool (all engines)
 ```
 
 `rotate` uses the pools from your config (default category `general`); the other forms probe the
@@ -438,7 +438,7 @@ Blocks are reported with their reason (`rate_limited HTTP 429`, `blocked HTTP 40
 captcha/challenge page`) instead of silently returning empty results.
 
 A flagged client can also get HTTP 200 with results unrelated to the query (Bing has answered
-"best hiking trails in the Dolomites" with besthotels.es). Krill drops such a page as `poisoned`
+"best hiking trails in the Dolomites" with besthotels.es). Pírgano drops such a page as `poisoned`
 when none of its top 5 hits shares a distinctive query word, and the search falls over to the next
 engine; three poisoned pages in a row put the engine in cooldown like a block.
 
@@ -448,7 +448,7 @@ Use `--time-budget-ms` or `time_budget_ms` in MCP and HTTP. Zero leaves the conf
 policy unchanged. Positive values are clamped to 100–600,000 ms and can shorten the configured
 deadline. With a caller budget, unfiltered searches outside Places may finish after a grace
 period when enough URLs agree across multiple providers. In a long-running process, after 20
-consecutive empty responses or timeouts for a provider, category and language, Krill shortens
+consecutive empty responses or timeouts for a provider, category and language, Pírgano shortens
 the wait for that provider and checks again every tenth request. Explicit provider lists,
 filtered requests and Places skip this adaptation.
 
@@ -479,7 +479,7 @@ Places and general searches do not wait for their slowest provider. Defaults (`[
 `wikivoyage` is no longer routed for `places` (city guides; 1 useful page in 240 place searches);
 `travel` keeps it.
 
-Measure with `scripts/bench_places_speed.py` (stdlib Python): it starts `krill serve` with a
+Measure with `scripts/bench_places_speed.py` (stdlib Python): it starts `pirgano serve` with a
 fresh cache and the web engines on, sends place searches built from a travel-ruter sample, and
 reports wall time, latency percentiles, per-provider status counts and the good URLs
 (`entity_match >= 0.6`) per place; `--compare` gives the overlap with an earlier run, `--rate`
@@ -503,8 +503,8 @@ Live comparisons of ranking changes are noisy: providers answer differently from
 the raw provider lists once, then re-rank them offline under any config:
 
 ```bash
-KRILL_RECORD_DIR=./rec krill serve            # every search writes ./rec/<ms>-<query>.json
-krill --config tuned.toml replay ./rec        # same fusion + filters, prints the new top lists
+PIRGANO_RECORD_DIR=./rec pirgano serve            # every search writes ./rec/<ms>-<query>.json
+pirgano --config tuned.toml replay ./rec        # same fusion + filters, prints the new top lists
 ```
 
 A record holds each provider's ranked hits (rescue passes included) and the request fields the
@@ -512,7 +512,7 @@ ranking reads. `replay` runs the same fusion and post-filters as a live search, 
 config it reproduces the live order exactly. Useful knobs: `[search.rrf_k_by_category]` and
 `[search.provider_weights.<category>]`.
 
-`cargo test` guards the general ranking: `crates/krill-providers/tests/ranking_regression.rs`
+`cargo test` guards the general ranking: `crates/pirgano-providers/tests/ranking_regression.rs`
 replays 30 recorded searches (`tests/fixtures/ranking/general.json`, built with
 `scripts/make_ranking_fixtures.py` from records plus LLM grades) and fails if mean DCG@10 drops
 below its floor. Raise the floor when a change improves it.
@@ -523,12 +523,22 @@ MIT — see [LICENSE](LICENSE).
 
 ## Structured scraping
 
-Use `krill scrape URL --recipe recipe.toml`, full MCP `web_scrape` or HTTP `POST /v1/scrape` for direct HTML rows, pagination and PDF fields. See the [Canary Islands tender example](examples/canarias/README.md).
+Use `pirgano scrape URL --recipe recipe.toml`, full MCP `web_scrape` or HTTP `POST /v1/scrape` for direct HTML rows, pagination and PDF fields. See the [Canary Islands tender example](examples/canarias/README.md).
 
-Use `krill scrape URL --auto` to discover a listing, then `krill watch URL --recipe recipe.toml --key id --changes-only` to compare snapshots. The [document guide](docs/DOCUMENTS.md) covers the standalone Rust executable, PDF evidence, optional OCR, Office, feeds, archives and JavaScript rendering.
+Use `pirgano scrape URL --auto` to discover a listing, then `pirgano watch URL --recipe recipe.toml --key id --changes-only` to compare snapshots. The [document guide](docs/DOCUMENTS.md) covers the standalone Rust executable, PDF evidence, optional OCR, Office, feeds, archives and JavaScript rendering.
 
 Run the [offline document benchmark](docs/BENCH_DOCUMENTS.md) to compare the same BOE inputs with Python, LangChain and Playwright.
 
 ## Independent profiles
 
-Run `krill --profile pdf mcp` and `krill --profile web mcp` side by side with separate tools and caches. See [profiles](docs/PROFILES.md) and [two MCP entries](examples/profiles/mcp.json).
+Run `pirgano --profile pdf mcp` and `pirgano --profile web mcp` side by side with separate tools and caches. See [profiles](docs/PROFILES.md) and [two MCP entries](examples/profiles/mcp.json).
+
+## Moving from Krill
+
+Update your CLI scripts and MCP launch command from `krill` to `pirgano`, and rename
+`KRILL_*` environment variables to `PIRGANO_*`. On Linux, the default configuration
+directory is now `~/.config/pirgano/`. To reuse a previous configuration file, set
+`PIRGANO_CONFIG="$HOME/.config/krill/config.toml"`. This selects the TOML file only.
+Secrets and caches stay separate. Pírgano does not move your files.
+If you registered the old MCP server, remove its `krill` entry before registering
+`pirgano` in the same agent.

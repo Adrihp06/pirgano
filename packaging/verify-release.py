@@ -15,12 +15,12 @@ def sha256(path):
 def prepare(version):
     for platform in PLATFORMS:
         source = Path("wheels", f"dist-{platform}")
-        wheel, = source.glob(f"krill_search-{version}-*.whl")
-        binary = source / f"krill-{platform}"
+        wheel, = source.glob(f"pirgano_search-{version}-*.whl")
+        binary = source / f"pirgano-{platform}"
         expected = {f"{sha256(p)}  {p.name}" for p in (wheel, binary)}
         if set((source / "SHA256SUMS").read_text().splitlines()) != expected:
             sys.exit(f"Invalid checksum manifest for {platform}")
-        name = "krill.exe" if platform.startswith("win32") else "krill"
+        name = "pirgano.exe" if platform.startswith("win32") else "pirgano"
         with zipfile.ZipFile(wheel) as archive:
             script, = [p for p in archive.namelist() if p.endswith(f".data/scripts/{name}")]
             if archive.read(script) != binary.read_bytes():

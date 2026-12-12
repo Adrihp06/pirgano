@@ -1,20 +1,20 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/krill-core",
-    "crates/krill-fetch",
-    "crates/krill-scrape",
-    "crates/krill-doc",
-    "crates/krill-providers",
-    "crates/krill-retrieval",
-    "crates/krill",
+    "crates/pirgano-core",
+    "crates/pirgano-fetch",
+    "crates/pirgano-scrape",
+    "crates/pirgano-doc",
+    "crates/pirgano-providers",
+    "crates/pirgano-retrieval",
+    "crates/pirgano",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/Adrihp06/krill"
+repository = "https://github.com/Adrihp06/pirgano"
 description = "Federated web search, extraction and reranking for agents in Rust"
 
 [workspace.dependencies]
@@ -22,10 +22,10 @@ description = "Federated web search, extraction and reranking for agents in Rust
 wreq = { version = "=0.16.5", default-features = false, features = ["webpki-roots", "tokio-rt", "gzip", "brotli", "zstd", "deflate"] }
 wreq-util = { version = "=0.2.1", default-features = false, features = ["emulation", "emulation-compression"] }
 # Internal crates
-krill-core = { path = "crates/krill-core" }
-krill-fetch = { path = "crates/krill-fetch" }
-krill-providers = { path = "crates/krill-providers", default-features = false }
-krill-retrieval = { path = "crates/krill-retrieval" }
+pirgano-core = { path = "crates/pirgano-core" }
+pirgano-fetch = { path = "crates/pirgano-fetch" }
+pirgano-providers = { path = "crates/pirgano-providers", default-features = false }
+pirgano-retrieval = { path = "crates/pirgano-retrieval" }
 
 # Async & networking
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "signal", "io-std"] }

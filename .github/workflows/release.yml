@@ -1,6 +1,6 @@
 # Release: push a tag `vX.Y.Z` (matching `version` in Cargo.toml) to build the binary for five
 # platforms, smoke-test every wheel and npm package in a clean environment, and only then publish
-# to PyPI (`krill-search`), npm (`krill-search` + one package per platform) and a GitHub release
+# to PyPI (`pirgano-search`), npm (`pirgano-search` + one package per platform) and a GitHub release
 # with SHA-256 checksums.
 #
 # `workflow_dispatch` builds and smoke-tests the artifacts but never publishes; publishing is
@@ -77,10 +77,10 @@ jobs:
           python3 -m venv .venv-smoke 2>/dev/null || python -m venv .venv-smoke
           if [ -x .venv-smoke/bin/python ]; then bindir=.venv-smoke/bin; else bindir=.venv-smoke/Scripts; fi
           "$bindir/python" -m pip install --disable-pip-version-check --no-input --no-deps dist/*.whl
-          krill="$bindir/krill"; [ -f "$krill" ] || krill="$bindir/krill.exe"
-          test "$("$krill" --version)" = "krill ${{ steps.version.outputs.value }}"
-          "$krill" doctor --offline
-          "$krill" --help >/dev/null
+          pirgano="$bindir/pirgano"; [ -f "$pirgano" ] || pirgano="$bindir/pirgano.exe"
+          test "$("$pirgano" --version)" = "pirgano ${{ steps.version.outputs.value }}"
+          "$pirgano" doctor --offline
+          "$pirgano" --help >/dev/null
       # Clean install: pack the launcher and this platform package, install both tarballs into an
       # empty project, and run the launcher exactly as npm would.
       - name: Smoke test the npm launcher
@@ -88,8 +88,8 @@ jobs:
         run: |
           set -euo pipefail
           plat='${{ matrix.npm }}'; os="${plat%-*}"; cpu="${plat#*-}"
-          if [ -x .venv-smoke/bin/krill ]; then krill=.venv-smoke/bin/krill; else krill=.venv-smoke/Scripts/krill.exe; fi
-          bash packaging/smoke-npm.sh "$os" "$cpu" "$krill" '${{ steps.version.outputs.value }}'
+          if [ -x .venv-smoke/bin/pirgano ]; then pirgano=.venv-smoke/bin/pirgano; else pirgano=.venv-smoke/Scripts/pirgano.exe; fi
+          bash packaging/smoke-npm.sh "$os" "$cpu" "$pirgano" '${{ steps.version.outputs.value }}'
       # Ship the wheel, the raw binary and a SHA256SUMS so the publish job can refuse tampered
       # artifacts and the GitHub release can carry verifiable checksums.
       - name: Collect artifacts and checksums
@@ -98,8 +98,8 @@ jobs:
           set -euo pipefail
           mkdir -p out
           cp dist/*.whl out/
-          if [ -x .venv-smoke/bin/krill ]; then krill=.venv-smoke/bin/krill; else krill=.venv-smoke/Scripts/krill.exe; fi
-          cp "$krill" "out/krill-${{ matrix.npm }}"
+          if [ -x .venv-smoke/bin/pirgano ]; then pirgano=.venv-smoke/bin/pirgano; else pirgano=.venv-smoke/Scripts/pirgano.exe; fi
+          cp "$pirgano" "out/pirgano-${{ matrix.npm }}"
           PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
           "$PY" - <<'PY'
           import hashlib, pathlib
@@ -156,21 +156,21 @@ jobs:
           version='${{ steps.version.outputs.value }}'
           for b in bins/*; do
             plat="${b#bins/}"; os="${plat%-*}"; cpu="${plat#*-}"
-            case "$plat" in win32-*) exe="$b/krill.exe";; *) exe="$b/krill";; esac
+            case "$plat" in win32-*) exe="$b/pirgano.exe";; *) exe="$b/pirgano";; esac
             node packaging/npm/make-platform-package.mjs "$os" "$cpu" "$exe" "$version" npm-out
-            npm publish --provenance --access public "./npm-out/krill-search-$plat"
+            npm publish --provenance --access public "./npm-out/pirgano-search-$plat"
           done
           rm -rf npm-launcher && mkdir -p npm-launcher
-          cp -R packaging/npm/krill-search npm-launcher/krill-search
-          cp README.md npm-launcher/krill-search/
+          cp -R packaging/npm/pirgano-search npm-launcher/pirgano-search
+          cp README.md npm-launcher/pirgano-search/
           node -e '
             const fs = require("fs"), v = process.argv[1];
             const p = JSON.parse(fs.readFileSync(v + "/package.json"));
             p.version = process.argv[2];
             for (const k of Object.keys(p.optionalDependencies)) p.optionalDependencies[k] = process.argv[2];
             fs.writeFileSync(v + "/package.json", JSON.stringify(p, null, 2) + "\n");
-          ' npm-launcher/krill-search "$version"
-          npm publish --provenance --access public ./npm-launcher/krill-search
+          ' npm-launcher/pirgano-search "$version"
+          npm publish --provenance --access public ./npm-launcher/pirgano-search
       - name: GitHub release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
@@ -180,7 +180,7 @@ jobs:
           mkdir -p assets
           for b in bins/*; do
             plat="${b#bins/}"
-            tar -czf "assets/krill-$plat.tar.gz" -C "$b" .
+            tar -czf "assets/pirgano-$plat.tar.gz" -C "$b" .
           done
           cp dist/*.whl assets/
           PY=python3; command -v python3 >/dev/null 2>&1 || PY=python

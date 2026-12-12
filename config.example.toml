@@ -1,36 +1,36 @@
-# Krill configuration reference. Every value shown is the default, so you only need the lines
-# you change. Krill runs fine with no config file at all.
+# Pirgano configuration reference. Every value shown is the default, so you only need the lines
+# you change. Pirgano runs fine with no config file at all.
 #
-#   krill config            what this install has: providers on/off, missing keys, how to enable
-#   krill config show       the settings in effect          krill config defaults   every setting
-#   krill config example    this file                       krill config path       where files go
-#   krill setup             store the free keys (OURRS, Bluesky)
+#   pirgano config            what this install has: providers on/off, missing keys, how to enable
+#   pirgano config show       the settings in effect          pirgano config defaults   every setting
+#   pirgano config example    this file                       pirgano config path       where files go
+#   pirgano setup             store the free keys (OURRS, Bluesky)
 #
-# Where it goes: ~/.config/krill/config.toml on Linux (`krill config path` shows the OS path), or
-# --config FILE / KRILL_CONFIG=FILE. Precedence: environment variables > config file > defaults.
+# Where it goes: ~/.config/pirgano/config.toml on Linux (`pirgano config path` shows the OS path), or
+# --config FILE / PIRGANO_CONFIG=FILE. Precedence: environment variables > config file > defaults.
 #
-# Keys never go in this file. They live one per file in the keys dir (~/.config/krill/secrets/,
-# mode 0600; `krill setup` writes them) or in environment variables:
+# Keys never go in this file. They live one per file in the keys dir (~/.config/pirgano/secrets/,
+# mode 0600; `pirgano setup` writes them) or in environment variables:
 #   ourrs.key          OURRS_API_KEY           main web index, free at https://ourrs.eu
 #   bluesky.key        BLUESKY_HANDLE + BLUESKY_APP_PASSWORD   (file: handle:app-password)
 #   stackexchange.key  STACKEXCHANGE_API_KEY   optional, raises the Stack Exchange quota
 #   marginalia.key     MARGINALIA_API_KEY      turns Marginalia on
 #   hotpepper.key      HOTPEPPER_API_KEY       turns HotPepper (restaurants in Japan) on
-#   gemini.key         GEMINI_API_KEY          only with KRILL_ENABLE_GEMINI_ORACLE=1
+#   gemini.key         GEMINI_API_KEY          only with PIRGANO_ENABLE_GEMINI_ORACLE=1
 #
-# Other environment switches: KRILL_ENABLE_WEB_ENGINES=1, KRILL_REVERSE_GEOCODE=0,
-# KRILL_CACHE_DIR, KRILL_PLAYWRIGHT_URL, KRILL_RECORD_DIR (record searches for `krill replay`).
+# Other environment switches: PIRGANO_ENABLE_WEB_ENGINES=1, PIRGANO_REVERSE_GEOCODE=0,
+# PIRGANO_CACHE_DIR, PIRGANO_PLAYWRIGHT_URL, PIRGANO_RECORD_DIR (record searches for `pirgano replay`).
 #
 # Off by default on purpose: the web engines add-on (DuckDuckGo, Bing... block or poison automated
 # clients) and Gemini (a Google service). Not configurable: the ranking formula of general
 # searches and the places scoring (they are measured and tested, see README), and the MCP tool set
-# (`krill mcp` light by default, `krill mcp --full` for every tool).
+# (`pirgano mcp` light by default, `pirgano mcp --full` for every tool).
 
 [general]
-keyless = false  # Set true to ignore saved and environment credentials (KRILL_KEYLESS=1).
-user_agent = "krill/0.1"
-# Cache directory (defaults to OS cache dir, e.g. ~/.cache/krill)
-# cache_dir = "/var/cache/krill"
+keyless = false  # Set true to ignore saved and environment credentials (PIRGANO_KEYLESS=1).
+user_agent = "pirgano/0.1"
+# Cache directory (defaults to OS cache dir, e.g. ~/.cache/pirgano)
+# cache_dir = "/var/cache/pirgano"
 
 [fetch]
 timeout_ms = 8000
@@ -73,7 +73,7 @@ general = ["ourrs"]
 places = ["web_engines"]
 
 # Fusion (RRF) knobs per category; empty by default (k = 60, every provider weight 1.0). Measure
-# changes with `krill replay` before keeping them, see README.
+# changes with `pirgano replay` before keeping them, see README.
 [search.rrf_k_by_category]
 # general = 60.0
 [search.provider_weights]
@@ -81,7 +81,7 @@ places = ["web_engines"]
 
 [providers.ourrs]
 # European Open Web Index (1.4B+ web pages, 1.2B+ entities, 100 req/min free via ourrs.eu).
-# Recommended: store your key in ~/.config/krill/secrets/ourrs.key (chmod 600)
+# Recommended: store your key in ~/.config/pirgano/secrets/ourrs.key (chmod 600)
 # or export OURRS_API_KEY instead of placing secrets in config.toml.
 enabled = true
 base_url = "https://ourrs.eu"
@@ -91,7 +91,7 @@ latency_mode = "adaptive"
 
 [providers.marginalia]
 # Disabled by default until a personal (free non-commercial) API key is configured via
-# ~/.config/krill/secrets/marginalia.key (chmod 600) or KRILL_MARGINALIA_KEY.
+# ~/.config/pirgano/secrets/marginalia.key (chmod 600) or PIRGANO_MARGINALIA_KEY.
 enabled = false
 base_url = "https://api2.marginalia-search.com"
 
@@ -100,7 +100,7 @@ base_url = "https://api2.marginalia-search.com"
 # cargo feature (build without it: cargo build --release --no-default-features).
 # Automated access may breach these sites' terms and they can block your IP: keep volume low.
 [providers.web_engines]
-enabled = false                 # master switch; env override: KRILL_ENABLE_WEB_ENGINES=1
+enabled = false                 # master switch; env override: PIRGANO_ENABLE_WEB_ENGINES=1
 mode = "rotate"                 # "rotate" (default): one pooled provider; "all": one provider per engine
 fanout = 1                      # rotate: engines asked per search where `fanouts` has no entry (0 = whole pool)
 max_attempts = 3                # rotate: real engine requests per search, incl. fallbacks (never below fanout)
@@ -158,7 +158,7 @@ min_interval_ms = 2000
 # Places searches with `near`: look up the town at the coordinates (Nominatim reverse, no key,
 # shares the osm provider's 1 req/s limit, cached by coordinates rounded to 3 decimals). The town
 # counts as a locality match, and web engine queries that lack it get it added.
-# Env override: KRILL_REVERSE_GEOCODE=0
+# Env override: PIRGANO_REVERSE_GEOCODE=0
 # A caller that knows the town can send it as `locality` in the search request: no lookup then.
 [providers.reverse_geocode]
 enabled = true
@@ -173,7 +173,7 @@ enabled = true
 
 [providers.stackexchange]
 # Free keyless (300 req/day with auto-pacing). Optional free StackApps key via
-# ~/.config/krill/secrets/stackexchange.key or STACKEXCHANGE_API_KEY raises limit to 10k/day.
+# ~/.config/pirgano/secrets/stackexchange.key or STACKEXCHANGE_API_KEY raises limit to 10k/day.
 enabled = true
 
 [providers.mdn]
@@ -195,7 +195,7 @@ enabled = true
 
 [providers.rss]
 enabled = true
-# 26 curated press, science and security feeds by default (`krill config defaults` lists them).
+# 26 curated press, science and security feeds by default (`pirgano config defaults` lists them).
 # Setting `feeds` REPLACES that list, so copy the defaults first if you only want to add some.
 # feeds = ["https://feeds.bbci.co.uk/news/world/rss.xml", "https://lobste.rs/rss"]
 
@@ -218,7 +218,7 @@ enabled = true
 extra_hosts = []                # more public Discourse forums, e.g. ["discuss.python.org"]
 
 [providers.gemini_search]
-# Google Search through the Gemini API. Off by design so Krill does not depend on Google.
+# Google Search through the Gemini API. Off by design so Pirgano does not depend on Google.
 enabled = false
 model = "gemini-3.5-flash-lite"
 daily_limit = 450
@@ -252,7 +252,7 @@ enabled = false
 bind = "127.0.0.1:8080"
 enable_metrics = true
 
-# Additional academic sources (off by default). Enable individually with krill config enable NAME.
+# Additional academic sources (off by default). Enable individually with pirgano config enable NAME.
 
 [providers.doaj] # Open access articles
 enabled = false

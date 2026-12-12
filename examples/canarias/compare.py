@@ -15,17 +15,17 @@ REFERENCE = {
     "30": ("35459", "LIC-26-008", "68.536,65", "23:59 horas del 30 de octubre de 2026"),
 }
 parser = argparse.ArgumentParser()
-parser.add_argument("--bin", default="krill")
+parser.add_argument("--bin", default="pirgano")
 parser.add_argument("--out", type=Path, required=True)
 parser.add_argument("--rounds", type=int, default=1, choices=range(1, 6))
 args = parser.parse_args()
-timings = {name: [] for name in ("krill", "python", "langchain")}
+timings = {name: [] for name in ("pirgano", "python", "langchain")}
 with args.out.open("x") as f:
     for n in range(args.rounds):
         for i, (day, (doc, *expected)) in enumerate(REFERENCE.items()):
             url = f"https://www.boe.es/boe/dias/2026/10/{day}/"
             cmds = [
-                ("krill", [args.bin, "scrape", url, "--recipe", HERE / "boe.toml"]),
+                ("pirgano", [args.bin, "scrape", url, "--recipe", HERE / "boe.toml"]),
                 ("python", [sys.executable, HERE / "bot.py", url, "--plain"]),
                 ("langchain", [sys.executable, HERE / "bot.py", url]),
             ]
