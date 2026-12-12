@@ -20,7 +20,7 @@ const pkg = {
   version,
   description: `The krill binary for ${os}-${cpu} (installed by krill-search)`,
   license: "MIT",
-  repository: { type: "git", url: "git+https://github.com/krill-search/krill.git" },
+  repository: { type: "git", url: "git+https://github.com/Adrihp06/krill.git" },
   os: [os],
   cpu: [cpu],
   files: [`bin/${exe}`],

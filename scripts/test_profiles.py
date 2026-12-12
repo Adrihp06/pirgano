@@ -42,6 +42,26 @@ class Profiles(unittest.TestCase):
         return subprocess.run([BIN, "--profile", name, *args], env=self.env,
                               capture_output=True, text=True, timeout=15)
 
+    def test_tenders_profile(self):
+        path = Path(__file__).resolve().parents[1] / "examples/profiles/tenders.toml"
+        self.assertEqual(self.tools(self.start("tenders", "-c", path)), {"web_scrape"})
+        invalid = self.root / "invalid.toml"
+        invalid.write_text('[fetch]\nper_domain_burst = 0\n')
+        self.assertNotEqual(self.cli("pdf", "-c", invalid, "config").returncode, 0)
+
+    def test_document_executable(self):
+        binary = Path(os.environ.get("KRILL_DOC_BIN", str(Path(BIN).with_name("krill-doc"))))
+        if not binary.exists():
+            self.skipTest("build krill-doc with MCP to check its stdio interface")
+        client = Mcp([str(binary), "mcp"], self.env, 20)
+        client.start()
+        self.addCleanup(client.p.stdout.close)
+        self.addCleanup(client.p.stdin.close)
+        self.addCleanup(client.close)
+        self.assertEqual(self.tools(client), {"web_scrape", "web_auto"})
+        with self.assertRaises(ToolError):
+            client.call("web_auto", {"url":"http://127.0.0.1/"})
+
     def test_two_servers(self):
         pdf = self.start("pdf")
         web = self.start("web")
@@ -69,6 +89,8 @@ class Profiles(unittest.TestCase):
         self.assertEqual(self.tools(custom), {"web_map", "web_scrape"})
         self.assertEqual(self.tools(self.start("fetch")), {"web_fetch"})
         self.assertEqual(self.tools(self.start("scrape")), {"web_scrape"})
+        self.assertEqual(self.tools(self.start("auto")), {"web_auto"})
+        self.assertEqual(self.tools(self.start("watch")), {"web_watch"})
         conf.write_text('[profile]\nmodules = ["search_typo"]\n')
         self.assertNotEqual(self.cli("catalog", "-c", conf, "config").returncode, 0)
         self.assertNotEqual(self.cli("../escape", "config").returncode, 0)

@@ -2214,6 +2214,7 @@ dependencies = [
  "directories",
  "futures",
  "krill-core",
+ "krill-doc",
  "krill-fetch",
  "krill-providers",
  "krill-retrieval",
@@ -2250,10 +2251,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "krill-doc"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "krill-core",
+ "krill-fetch",
+ "krill-scrape",
+ "rmcp",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "krill-fetch"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "encoding_rs",
  "futures",
  "governor",
  "hickory-resolver",
@@ -2329,12 +2346,17 @@ name = "krill-scrape"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures",
+ "krill-core",
  "krill-fetch",
+ "lopdf",
  "regex",
+ "rusqlite",
  "schemars",
  "scraper",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "url",
 ]

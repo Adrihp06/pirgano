@@ -9,7 +9,7 @@ mod mcp_lite;
 mod places_batch;
 mod profile;
 #[cfg(feature = "scrape")]
-mod scrape;
+use krill_doc as scrape;
 mod setup;
 
 use anyhow::Result;
@@ -53,6 +53,9 @@ enum Command {
     /// Extract structured rows and linked PDFs from a known URL without search
     #[cfg(feature = "scrape")]
     Scrape(scrape::Options),
+    /// Compare a complete listing with the last successful snapshot
+    #[cfg(feature = "scrape")]
+    Watch(scrape::Watch),
     /// Read place requests as JSON Lines from stdin and write one response per line
     PlacesBatch,
     /// Validate local configuration and test connectivity to selected search providers
@@ -482,6 +485,10 @@ async fn run(args: Args) -> Result<()> {
     }
 
     #[cfg(feature = "scrape")]
+    if let Command::Watch(opts) = args.command {
+        return scrape::watch(cfg, opts).await;
+    }
+    #[cfg(feature = "scrape")]
     if let Command::Scrape(opts) = args.command {
         return scrape::run(cfg, opts).await;
     }
@@ -629,7 +636,7 @@ async fn run(args: Args) -> Result<()> {
 
     match args.command {
         #[cfg(feature = "scrape")]
-        Command::Scrape(_) => unreachable!(),
+        Command::Scrape(_) | Command::Watch(_) => unreachable!(),
         Command::PlacesBatch => places_batch::run(&engine).await?,
         Command::Doctor { offline, json } => {
             doctor::run(&engine, &cfg, args.config.as_deref(), offline, json).await?

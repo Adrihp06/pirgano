@@ -9,6 +9,7 @@ default = ["pdf"]
 pdf = ["dep:pdf-extract"]
 
 [dependencies]
+encoding_rs = "0.8"
 krill-core.workspace = true
 chrono.workspace = true
 futures.workspace = true

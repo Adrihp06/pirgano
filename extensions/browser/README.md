@@ -1,0 +1,130 @@
+# Krill browser renderer (optional)
+
+A small local service that runs a page's JavaScript for Krill when the static fetch returns an empty
+SPA shell. It implements the endpoint `krill-fetch` already calls through `playwright_url`. Nothing in
+Krill starts it or enables it by default.
+
+## Requirements
+
+- **Linux** with unprivileged user namespaces and `unshare` from util-linux. There is no fallback: if
+  the network namespace cannot be created, the service refuses to start. Containers usually block this
+  (Docker's default seccomp profile does).
+- Python 3.11 or later, Playwright, and a Chromium for it.
+
+```sh
+python3 -m venv ~/.venvs/krill-browser
+~/.venvs/krill-browser/bin/pip install -r extensions/browser/requirements.txt
+~/.venvs/krill-browser/bin/playwright install chromium
+```
+
+## Run
+
+```sh
+export KRILL_BROWSER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+export KRILL_BROWSER_ALLOW_ORIGINS="https://app.example.com,https://api.example.com"
+~/.venvs/krill-browser/bin/python extensions/browser/krill_browser.py
+```
+
+In the environment that runs Krill (same token):
+
+```sh
+export KRILL_PLAYWRIGHT_URL="http://127.0.0.1:8765/render/$KRILL_BROWSER_TOKEN"
+```
+
+or in `config.toml`: `[fetch]` `playwright_url = "http://127.0.0.1:8765/render/<token>"`.
+
+Krill disables proxying and redirects for renderer calls. Protect the endpoint token as a local secret.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `KRILL_BROWSER_TOKEN` | none, required | Secret in the URL path. 16+ characters of `A-Za-z0-9_-`. |
+| `KRILL_BROWSER_ALLOW_ORIGINS` | empty: refuse all | Comma-separated exact origins: `scheme://host[:port]`. No wildcards or paths. Non-ASCII names as punycode. |
+| `KRILL_BROWSER_PORT` | `8765` | Port on `127.0.0.1`. The bind address cannot be changed. |
+| `KRILL_BROWSER_CHROMIUM` | Playwright's Chromium | Path to another Chromium binary. |
+
+List **every** origin the page needs, including script CDNs and API hosts. An origin in the list can be
+both a render target and a source of subresources. To find them, open the page in your own browser's
+network panel.
+
+## What the page can do
+
+| | |
+|---|---|
+| Allowed | `GET` of the document, scripts, XHR and `fetch` to allowed origins |
+| Stubbed | Stylesheets get an empty response, nothing is downloaded |
+| Blocked | Every other method and resource type, redirects (even within one origin), a second navigation (JS, meta refresh, forms), popups, iframes, workers, service workers, WebSocket, WebRTC, downloads |
+
+No cookies are sent or stored. The only request headers passed on are `Accept` and `Origin`; the
+User-Agent is `krill-browser/1`. Each render uses a new browser. The service logs error class names,
+never URLs or page content.
+
+## How SSRF is prevented
+
+Filtering requests inside a connected browser is not enough: Playwright does not route redirected
+requests, and WebRTC, preconnect and similar features do not all pass through request interception.
+DNS rebinding can also change the answer between a check and the browser's own lookup. So the browser
+gets no network at all:
+
+1. Chromium runs, with its own sandbox on, inside an empty network namespace
+   ([offline-chromium.sh](offline-chromium.sh)). It cannot reach the internet, the LAN or loopback.
+2. Playwright drives it over pipes. Each request the page makes is answered by the service or aborted.
+3. The service checks the origin, resolves the name once, refuses it if **any** address is not public,
+   and connects to that address. TLS still verifies the hostname. It ignores proxy variables and never
+   follows redirects.
+
+A private or loopback address is reachable only when the allowed origin **is that IP literal**
+(`http://127.0.0.1:3000`). A name that resolves to a private address, `localhost` included, is refused.
+Link-local addresses (cloud metadata) are always refused.
+
+Serving only preloaded HTML with everything else blocked would be simpler, but an SPA shell needs its
+scripts and data to render anything, so those are fetched under the same rules.
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| Whole render | 8.5 s at most (the caller's `timeout_ms`, if lower); downloads stop up to 1.5 s earlier |
+| One resource | 2 MiB |
+| All downloads of one render | 5 MiB |
+| Returned HTML | 2 MiB, larger renders fail |
+| Requests per render | 50 |
+| Concurrent renders | 2, then `503` |
+| JS heap | 256 MiB (not total process memory) |
+
+They are constants at the top of [krill_browser.py](krill_browser.py). A failed render returns a non-2xx
+status and Krill keeps its static result.
+
+## Assumptions to keep in mind
+
+- **The output is untrusted web content.** A script can write any text into the page.
+- **Loopback is not authentication.** Web pages and other local users can reach it, hence the token and
+  the `Host`/`Origin` checks. Anyone who can read Krill's environment or config has the token.
+- **An allowed origin is trusted with your network position.** Its scripts can send any `GET`, with data
+  in the URL, to any allowed origin. Do not allow an intranet or admin origin next to public ones.
+- **The namespace is not a VM.** A Chromium exploit that also escapes its sandbox runs as your user, and
+  local Unix sockets are still reachable. Keep Chromium updated; for hostile sites use a separate user
+  or machine. For a hard memory cap run it under `systemd-run --user -p MemoryMax=1G`.
+- **DNS lookups** use the system resolver and its timeouts, not the render deadline.
+
+## Compatibility notes
+
+- Krill calls the renderer only when the static text is very short or marked as needing JS, and keeps
+  the render only if it is longer. It never calls it with `--profile`.
+- Krill's own SSRF guard runs first, so a loopback or LAN page reaches the renderer only if
+  `allow_private_ips = true`. Keep that `false` outside local tests.
+- The document is downloaded a second time. Subresources are not checked against `robots.txt` or
+  Krill's per-domain rate limit.
+- Pages that need `POST` (many GraphQL apps), cookies, custom request headers, workers, iframes or
+  redirected assets will render partly or not at all. A JS redirect stops parsing at that point.
+- System HTTP proxies are not supported for the service's downloads.
+
+## Tests
+
+Local fixtures only, with real Chromium:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 ~/.venvs/krill-browser/bin/python extensions/browser/test_browser.py
+```
+
+They include a control showing that the hostile fixture does reach its canary from an unisolated
+Chromium, so the "zero connections" result of the isolated one is meaningful.

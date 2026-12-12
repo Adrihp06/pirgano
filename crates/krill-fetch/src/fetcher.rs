@@ -1,3 +1,6 @@
+#[path = "adaptive.rs"]
+mod adaptive;
+
 use crate::cache::CacheStore;
 use crate::extract::{
     extract_html_full, extract_jsonld_by_schema, extract_links_from_html, extract_pdf_bytes,
@@ -5,7 +8,9 @@ use crate::extract::{
 };
 use crate::robots::{RobotsCache, RobotsRules};
 use crate::ssrf::SsrfGuard;
+use adaptive::Pacer;
 use chrono::Utc;
+use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252, X_USER_DEFINED};
 use futures::stream::{self, StreamExt};
 use governor::{Quota, RateLimiter};
 use krill_core::tokens::{detect_language, estimate_tokens, truncate_to_tokens};
@@ -16,13 +21,31 @@ use krill_core::{
 };
 use reqwest::header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED};
 use reqwest::redirect::Policy;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use tracing::{debug, warn};
 use url::Url;
+
+/// Attempts per scrape download, including the first one.
+const SCRAPE_ATTEMPTS: u32 = 3;
+/// Error prefixes, since `KrillError::Http` carries only a message.
+const TRANSPORT_ERROR: &str = "transport: ";
+const COOLDOWN_ERROR: &str = "host cooldown";
+
+/// How one request is paced and checked.
+#[derive(Clone, Copy, PartialEq)]
+enum Gate {
+    /// robots.txt, sitemaps and other discovery files: not paced.
+    Internal,
+    /// Page and API requests: quota and slowdown on every hop.
+    Fetch,
+    /// Like `Fetch`, plus same-origin redirects and robots.txt on every hop.
+    Scrape,
+}
 
 type DomainLimiter = RateLimiter<
     String,
@@ -38,6 +61,8 @@ pub struct Fetcher {
     clients: moka::future::Cache<(String, std::net::SocketAddr), reqwest::Client>,
     cache: CacheStore,
     limiter: Arc<DomainLimiter>,
+    pacer: Pacer,
+    renderer: Arc<OnceLock<reqwest::Client>>,
     semaphore: Arc<Semaphore>,
 }
 
@@ -78,11 +103,20 @@ impl Default for FetchOptions {
     }
 }
 
+/// A conditional document request returns None only for a validated HTTP 304.
+pub struct ScrapeBody {
+    pub url: Url,
+    pub bytes: Vec<u8>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+
 impl Fetcher {
     pub fn new(cfg: Arc<KrillConfig>, cache: CacheStore) -> Result<Self> {
         let ssrf = SsrfGuard::new(cfg.fetch.allow_private_ips)?;
         let rps = NonZeroU32::new(cfg.fetch.per_domain_rps.max(1)).unwrap();
-        let limiter = Arc::new(RateLimiter::dashmap(Quota::per_second(rps)));
+        let quota = Quota::per_second(rps).allow_burst(cfg.fetch.per_domain_burst.unwrap_or(rps));
+        let limiter = Arc::new(RateLimiter::dashmap(quota));
         let semaphore = Arc::new(Semaphore::new(cfg.fetch.max_concurrency.max(1)));
 
         Ok(Self {
@@ -95,6 +129,8 @@ impl Fetcher {
                 .build(),
             cache,
             limiter,
+            pacer: Pacer::new(Duration::from_secs(1) / rps.get()),
+            renderer: Arc::default(),
             semaphore,
         })
     }
@@ -211,6 +247,8 @@ impl Fetcher {
         }
         metrics::counter!("krill_fetch_cache_misses_total").increment(1);
 
+        // Do not hold a global permit while this host cools down.
+        self.pacer.cooled(&domain).await;
         let _permit = match self.semaphore.acquire().await {
             Ok(p) => p,
             Err(_) => {
@@ -340,7 +378,7 @@ impl Fetcher {
                         body_bytes,
                         etag: new_etag,
                         last_modified: new_last_mod,
-                    }) = self.safe_http_get(&sc_parsed, None, None, None).await
+                    }) = self.paced_http_get(&sc_parsed, None, None).await
                     {
                         if status_code < 400 && !body_bytes.is_empty() {
                             let extracted = extract_response_bytes(
@@ -414,15 +452,12 @@ impl Fetcher {
             );
         }
 
-        // 4. Per-domain politeness rate limit
-        self.limiter.until_key_ready(&domain).await;
-
         let etag = cached_entry.as_ref().and_then(|c| c.etag.clone());
         let last_mod = cached_entry.as_ref().and_then(|c| c.last_modified.clone());
 
-        // 5. Safe SSRF-checked fetch with manual redirect revalidation
+        // 4. Safe SSRF-checked fetch with manual redirect revalidation, paced on every hop
         match self
-            .safe_http_get(&parsed, etag.as_deref(), last_mod.as_deref(), None)
+            .paced_http_get(&parsed, etag.as_deref(), last_mod.as_deref())
             .await
         {
             Ok(SafeHttpResponse::NotModified) => {
@@ -529,7 +564,7 @@ impl Fetcher {
                 let is_html =
                     ct_lower.contains("html") || ct_lower.contains("xhtml") || ct_lower.is_empty();
                 let mut html_for_subpages = if is_html {
-                    Some(String::from_utf8_lossy(&body_bytes).into_owned())
+                    Some(decode_text(&body_bytes, &content_type).into_owned())
                 } else {
                     None
                 };
@@ -666,6 +701,7 @@ impl Fetcher {
                     KrillError::TooLarge { .. } => FetchStatus::TooLarge,
                     KrillError::RobotsDisallowed(_) => FetchStatus::RobotsDisallowed,
                     KrillError::UnsupportedContentType(_) => FetchStatus::UnsupportedContentType,
+                    KrillError::Http(m) if m.starts_with(COOLDOWN_ERROR) => FetchStatus::Blocked,
                     _ => FetchStatus::Error,
                 };
                 debug!("fetch failed for {raw_url}: {err}");
@@ -727,16 +763,12 @@ impl Fetcher {
         );
         let parsed_api = Url::parse(&api_url).ok()?;
         let domain = extract_domain(url.as_str());
-        self.limiter.until_key_ready(&domain).await;
 
         let SafeHttpResponse::Body {
             status_code,
             body_bytes,
             ..
-        } = self
-            .safe_http_get(&parsed_api, None, None, None)
-            .await
-            .ok()?
+        } = self.paced_http_get(&parsed_api, None, None).await.ok()?
         else {
             return None;
         };
@@ -873,14 +905,12 @@ impl Fetcher {
             .append_pair("parentHeight", "3");
 
         let domain = extract_domain(url.as_str());
-        let bsky_api_host = "public.api.bsky.app".to_string();
-        self.limiter.until_key_ready(&bsky_api_host).await;
 
         let SafeHttpResponse::Body {
             status_code,
             body_bytes,
             ..
-        } = self.safe_http_get(&api_url, None, None, None).await.ok()?
+        } = self.paced_http_get(&api_url, None, None).await.ok()?
         else {
             return None;
         };
@@ -1168,11 +1198,19 @@ impl Fetcher {
         if endpoint.is_empty() {
             return None;
         }
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(10_000))
-            .user_agent(&self.cfg.general.user_agent)
-            .build()
-            .ok()?;
+        let client = match self.renderer.get() {
+            Some(client) => client,
+            None => {
+                let client = reqwest::Client::builder()
+                    .no_proxy()
+                    .redirect(Policy::none())
+                    .timeout(Duration::from_millis(10_000))
+                    .user_agent(&self.cfg.general.user_agent)
+                    .build()
+                    .ok()?;
+                self.renderer.get_or_init(|| client)
+            }
+        };
 
         let resp = client
             .post(endpoint)
@@ -1401,15 +1439,26 @@ impl Fetcher {
             return rules.is_allowed(&path_q);
         }
 
-        let robots_url = format!("{origin}/robots.txt");
+        let Ok(robots_url) = Url::parse(&format!("{origin}/robots.txt")) else {
+            return false;
+        };
         let rules = match tokio::time::timeout(
             Duration::from_millis(2_500),
-            self.fetch_raw_text(&robots_url),
+            self.safe_http_get(&robots_url, None, None, None),
         )
         .await
         {
-            Ok(Ok(Some(body))) => RobotsRules::parse(&body, "krill"),
-            _ => RobotsRules::default(),
+            Ok(Ok(SafeHttpResponse::Body {
+                status_code: 200..=299,
+                body_bytes,
+                ..
+            })) => RobotsRules::parse(&String::from_utf8_lossy(&body_bytes), "krill"),
+            Ok(Ok(SafeHttpResponse::Body {
+                status_code: 400..=428 | 430..=499,
+                ..
+            })) => RobotsRules::default(),
+            // Never cache permission to crawl when robots is temporarily unavailable.
+            _ => return false,
         };
         let allowed = rules.is_allowed(&path_q);
         self.robots.insert(origin, rules).await;
@@ -1423,30 +1472,97 @@ impl Fetcher {
         last_modified: Option<&str>,
         truncate_at_bytes: Option<usize>,
     ) -> Result<SafeHttpResponse> {
-        self.http_get_inner(initial_url, etag, last_modified, truncate_at_bytes, false)
+        self.http_get_inner(
+            initial_url,
+            etag,
+            last_modified,
+            truncate_at_bytes,
+            Gate::Internal,
+        )
+        .await
+    }
+
+    async fn paced_http_get(
+        &self,
+        initial_url: &Url,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+    ) -> Result<SafeHttpResponse> {
+        self.http_get_inner(initial_url, etag, last_modified, None, Gate::Fetch)
             .await
     }
 
     /// Download an explicit scrape input. Check origin, robots and pacing on every hop.
+    /// Transient failures are retried within the same quota. Text comes back as UTF-8.
     pub async fn scrape_body(&self, url: &Url) -> Result<(Url, Vec<u8>)> {
-        let _permit = self
-            .semaphore
-            .acquire()
-            .await
-            .map_err(|e| KrillError::Http(e.to_string()))?;
-        match self.http_get_inner(url, None, None, None, true).await? {
+        let response = self
+            .scrape_conditional(url, None, None)
+            .await?
+            .ok_or_else(|| KrillError::Http("unexpected 304".into()))?;
+        Ok((response.url, response.bytes))
+    }
+
+    pub async fn scrape_conditional(
+        &self,
+        url: &Url,
+        etag: Option<&str>,
+        modified: Option<&str>,
+    ) -> Result<Option<ScrapeBody>> {
+        let host = extract_domain(url.as_str());
+        let mut attempt = 1;
+        let response = loop {
+            self.pacer.cooled(&host).await;
+            let result = {
+                let _permit = self
+                    .semaphore
+                    .acquire()
+                    .await
+                    .map_err(|e| KrillError::Http(e.to_string()))?;
+                self.http_get_inner(url, etag, modified, None, Gate::Scrape)
+                    .await
+            };
+            let (transient, throttled) = match &result {
+                Ok(SafeHttpResponse::Body { status_code, .. }) => (
+                    matches!(status_code, 408 | 429 | 502 | 503 | 504),
+                    matches!(status_code, 429 | 503),
+                ),
+                Err(KrillError::Timeout(_)) => (true, false),
+                Err(KrillError::Http(m)) => (m.starts_with(TRANSPORT_ERROR), false),
+                _ => (false, false),
+            };
+            if !transient || attempt == SCRAPE_ATTEMPTS {
+                break result?;
+            }
+            debug!("retrying scrape of {url} after attempt {attempt}");
+            // The pacer already delays the next attempt after a 429 or 503.
+            if !throttled {
+                tokio::time::sleep(Duration::from_millis(250 << attempt)).await;
+            }
+            attempt += 1;
+        };
+        match response {
             SafeHttpResponse::Body {
                 final_url,
                 status_code: 200..=299,
+                content_type,
                 body_bytes,
-                ..
-            } => Ok((
-                Url::parse(&final_url).map_err(|e| KrillError::InvalidUrl(e.to_string()))?,
-                body_bytes,
-            )),
+                etag,
+                last_modified,
+            } => {
+                let final_url =
+                    Url::parse(&final_url).map_err(|e| KrillError::InvalidUrl(e.to_string()))?;
+                let direct = &final_url == url;
+                Ok(Some(ScrapeBody {
+                    url: final_url,
+                    bytes: text_to_utf8(body_bytes, &content_type),
+                    etag: etag.filter(|_| direct),
+                    last_modified: last_modified.filter(|_| direct),
+                }))
+            }
             SafeHttpResponse::Body { status_code, .. } => {
                 Err(KrillError::Http(format!("HTTP {status_code}")))
             }
+            SafeHttpResponse::NotModified if etag.is_some() || modified.is_some() => Ok(None),
             SafeHttpResponse::NotModified => Err(KrillError::Http("unexpected 304".into())),
         }
     }
@@ -1457,14 +1573,15 @@ impl Fetcher {
         etag: Option<&str>,
         last_modified: Option<&str>,
         truncate_at_bytes: Option<usize>,
-        scrape: bool,
+        gate: Gate,
     ) -> Result<SafeHttpResponse> {
         let mut current = initial_url.clone();
         let timeout = Duration::from_millis(self.cfg.fetch.timeout_ms);
         let max_bytes = truncate_at_bytes.unwrap_or(self.cfg.fetch.max_body_bytes);
 
         for hop in 0..=self.cfg.fetch.max_redirects {
-            if scrape {
+            let resolved = self.ssrf.validate_and_resolve(&current).await?;
+            if gate == Gate::Scrape {
                 if current.origin() != initial_url.origin()
                     || !current.username().is_empty()
                     || current.password().is_some()
@@ -1476,11 +1593,21 @@ impl Fetcher {
                 if !Box::pin(self.check_robots(&current)).await {
                     return Err(KrillError::Http("scrape disallowed by robots.txt".into()));
                 }
-                self.limiter
-                    .until_key_ready(&current.host_str().unwrap_or_default().to_owned())
-                    .await;
             }
-            let resolved = self.ssrf.validate_and_resolve(&current).await?;
+            let ticket = if gate == Gate::Internal {
+                None
+            } else {
+                let host = extract_domain(current.as_str());
+                let quota = self.limiter.until_key_ready(&host);
+                let ticket = self.pacer.acquire(&host, quota).await.map_err(|r| {
+                    KrillError::Http(format!(
+                        "{COOLDOWN_ERROR}: HTTP {}, retry after {}s",
+                        r.status,
+                        r.wait.as_secs_f64().ceil()
+                    ))
+                })?;
+                Some(ticket)
+            };
 
             // Validate every hop above. Never reuse connections across origins or DNS pins.
             let key = (current.origin().ascii_serialization(), resolved.pinned_addr);
@@ -1488,10 +1615,15 @@ impl Fetcher {
                 .clients
                 .try_get_with(key, async {
                     reqwest::Client::builder()
+                        .no_proxy()
                         .redirect(Policy::none())
                         .timeout(timeout)
                         .user_agent(&self.cfg.general.user_agent)
-                        .resolve(&resolved.host, resolved.pinned_addr)
+                        // The URL's own spelling: a trailing dot must not bypass the pin.
+                        .resolve(
+                            current.host_str().unwrap_or(&resolved.host),
+                            resolved.pinned_addr,
+                        )
                         .build()
                 })
                 .await
@@ -1514,12 +1646,22 @@ impl Fetcher {
                 if e.is_timeout() {
                     KrillError::Timeout(e.to_string())
                 } else {
-                    KrillError::Http(e.to_string())
+                    KrillError::Http(format!("{TRANSPORT_ERROR}{e}"))
                 }
             })?;
 
             let status = resp.status();
+            if let Some(ticket) = ticket {
+                let retry_after = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok());
+                self.pacer.observe(ticket, status.as_u16(), retry_after);
+            }
             if status.as_u16() == 304 {
+                if hop != 0 {
+                    return Err(KrillError::Http("unexpected 304 on redirect".into()));
+                }
                 return Ok(SafeHttpResponse::NotModified);
             }
 
@@ -1535,6 +1677,10 @@ impl Fetcher {
                 current = current
                     .join(loc)
                     .map_err(|e| KrillError::InvalidUrl(e.to_string()))?;
+                // Reading a small body lets the connection be reused.
+                if resp.content_length().is_some_and(|n| n <= 64 * 1024) {
+                    let _ = resp.bytes().await;
+                }
                 continue;
             }
 
@@ -1566,7 +1712,7 @@ impl Fetcher {
             let mut stream = resp.bytes_stream();
             let mut buf = Vec::with_capacity(32 * 1024);
             while let Some(chunk) = stream.next().await {
-                let bytes = chunk.map_err(|e| KrillError::Http(e.to_string()))?;
+                let bytes = chunk.map_err(|e| KrillError::Http(format!("{TRANSPORT_ERROR}{e}")))?;
                 if buf.len() + bytes.len() > max_bytes {
                     if truncate_at_bytes.is_some() {
                         let remain = max_bytes.saturating_sub(buf.len());
@@ -1605,6 +1751,134 @@ enum SafeHttpResponse {
     },
 }
 
+/// Decode text as a browser would: BOM, then the HTTP charset, then `<meta>` for HTML.
+/// Without a declaration it is UTF-8, or windows-1252 if it does not look like UTF-8.
+fn decode_text<'a>(body: &'a [u8], content_type: &str) -> Cow<'a, str> {
+    if let Some((encoding, bom)) = Encoding::for_bom(body) {
+        return encoding.decode_without_bom_handling(&body[bom..]).0;
+    }
+    let content_type = content_type.to_ascii_lowercase();
+    let is_html = content_type.is_empty() || content_type.contains("html");
+    let declared = charset_param(content_type.as_bytes())
+        .or_else(|| is_html.then(|| meta_charset(body)).flatten());
+    if let Some(encoding) = declared {
+        return encoding.decode_without_bom_handling(body).0;
+    }
+    let utf8 = String::from_utf8_lossy(body);
+    if let Cow::Owned(text) = &utf8 {
+        // A few stray bytes in UTF-8 text must not turn every accent into mojibake.
+        let bad = text.matches('\u{fffd}').count();
+        let non_ascii = text.chars().filter(|c| !c.is_ascii()).count();
+        if non_ascii - bad <= bad {
+            return WINDOWS_1252.decode_without_bom_handling(body).0;
+        }
+    }
+    utf8
+}
+
+/// Transcode textual scrape inputs. PDFs and binary types keep their bytes.
+fn text_to_utf8(body: Vec<u8>, content_type: &str) -> Vec<u8> {
+    let ct = content_type.to_ascii_lowercase();
+    let textual = ct.is_empty() || ["html", "text/", "xml"].iter().any(|t| ct.contains(t));
+    if !textual || body.starts_with(b"%PDF-") {
+        return body;
+    }
+    decode_text(&body, content_type).into_owned().into_bytes()
+}
+
+/// The `charset` parameter of a `Content-Type` value.
+fn charset_param(content_type: &[u8]) -> Option<&'static Encoding> {
+    content_type.split(|&b| b == b';').find_map(|param| {
+        let eq = param.iter().position(|&b| b == b'=')?;
+        if !param[..eq].trim_ascii().eq_ignore_ascii_case(b"charset") {
+            return None;
+        }
+        let label = param[eq + 1..].trim_ascii();
+        let quoted = |b: &u8| matches!(b, b'"' | b'\'');
+        let label = label.strip_prefix(b"\"").unwrap_or(label);
+        let end = label.iter().position(quoted).unwrap_or(label.len());
+        Encoding::for_label(&label[..end])
+    })
+}
+
+/// Find `<meta charset>` or its `http-equiv` form near the start, ignoring comments.
+fn meta_charset(body: &[u8]) -> Option<&'static Encoding> {
+    let mut rest = &body[..body.len().min(4_096)];
+    while let Some(start) = rest.iter().position(|&b| b == b'<') {
+        rest = &rest[start + 1..];
+        if let Some(comment) = rest.strip_prefix(b"!--") {
+            let end = comment.windows(3).position(|w| w == b"-->")?;
+            rest = &comment[end + 3..];
+            continue;
+        }
+        if !rest.first().is_some_and(u8::is_ascii_alphabetic) {
+            continue;
+        }
+        let len = rest
+            .iter()
+            .position(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>'))
+            .unwrap_or(rest.len());
+        let is_meta = rest[..len].eq_ignore_ascii_case(b"meta");
+        rest = &rest[len..];
+        let (mut direct, mut content, mut pragma) = (None, None, false);
+        while let Some((name, value, tail)) = html_attribute(rest) {
+            rest = tail;
+            if name.eq_ignore_ascii_case(b"charset") {
+                direct = Encoding::for_label(value);
+            } else if name.eq_ignore_ascii_case(b"content") {
+                content = charset_param(value);
+            } else if name.eq_ignore_ascii_case(b"http-equiv") {
+                pragma = value.eq_ignore_ascii_case(b"content-type");
+            }
+        }
+        if let Some(found) = direct.or(content.filter(|_| pragma))
+            && is_meta
+        {
+            // An ASCII-readable declaration cannot really be UTF-16 (HTML standard).
+            return Some(if found == UTF_16LE || found == UTF_16BE {
+                UTF_8
+            } else if found == X_USER_DEFINED {
+                WINDOWS_1252
+            } else {
+                found
+            });
+        }
+    }
+    None
+}
+
+/// Split the next attribute off the inside of a tag: `(name, value, rest)`.
+fn html_attribute(mut tag: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+    while tag
+        .first()
+        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/')
+    {
+        tag = &tag[1..];
+    }
+    if tag.first().is_none_or(|&b| b == b'>') {
+        return None;
+    }
+    let len = tag[1..]
+        .iter()
+        .position(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b'>' | b'/'))
+        .map_or(tag.len(), |i| i + 1);
+    let (name, rest) = tag.split_at(len);
+    let rest = rest.trim_ascii_start();
+    let Some(value) = rest.strip_prefix(b"=") else {
+        return Some((name, b"", rest));
+    };
+    let value = value.trim_ascii_start();
+    if let Some(&quote @ (b'"' | b'\'')) = value.first() {
+        let end = value[1..].iter().position(|&b| b == quote)? + 1;
+        return Some((name, &value[1..end], &value[end + 1..]));
+    }
+    let len = value
+        .iter()
+        .position(|b| b.is_ascii_whitespace() || *b == b'>')
+        .unwrap_or(value.len());
+    Some((name, &value[..len], &value[len..]))
+}
+
 async fn extract_response_bytes(
     body_bytes: &[u8],
     content_type: &str,
@@ -1640,7 +1914,7 @@ async fn extract_response_bytes(
             });
     }
 
-    let body = String::from_utf8_lossy(body_bytes);
+    let body = decode_text(body_bytes, content_type);
     if ct_lower.contains("text/markdown") {
         return extract_plain_or_json(&body, "text/markdown", final_url);
     }
@@ -1902,6 +2176,150 @@ fn is_garbage_or_blocked_subpage(sp: &FetchedPage) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn burst_is_shared_by_clones_and_scoped_to_each_host() {
+        for (rate, burst, expected) in
+            [(2, None, 2), (1, None, 1), (2, Some(3), 3), (2, Some(1), 1)]
+        {
+            let mut cfg = KrillConfig::default();
+            cfg.fetch.per_domain_rps = rate;
+            cfg.fetch.per_domain_burst = burst.and_then(NonZeroU32::new);
+            let f = Fetcher::new(Arc::new(cfg), CacheStore::open_in_memory().unwrap()).unwrap();
+            let host = "a.example".to_owned();
+            for _ in 0..expected {
+                assert!(f.limiter.check_key(&host).is_ok());
+            }
+            assert!(f.clone().limiter.check_key(&host).is_err());
+            assert!(f.limiter.check_key(&"b.example".to_owned()).is_ok());
+        }
+    }
+
+    /// Serve one canned reply per connection on loopback. robots.txt is always missing.
+    fn serve(replies: Vec<&'static [u8]>) -> (Url, Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/list", listener.local_addr().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            let mut replies = replies.into_iter();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut chunk) {
+                        Ok(n) if n > 0 => request.extend_from_slice(&chunk[..n]),
+                        _ => break,
+                    }
+                }
+                let request = String::from_utf8_lossy(&request);
+                let path = request.split_whitespace().nth(1).unwrap_or("").to_owned();
+                let reply: &[u8] = if path == "/robots.txt" {
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    log.lock().unwrap().push(path);
+                    replies.next().unwrap_or(b"")
+                };
+                let _ = stream.write_all(reply);
+            }
+        });
+        (Url::parse(&url).unwrap(), seen)
+    }
+
+    fn local_fetcher(allow_private: bool) -> Fetcher {
+        let mut cfg = KrillConfig::default();
+        cfg.fetch.allow_private_ips = allow_private;
+        Fetcher::new(Arc::new(cfg), CacheStore::open_in_memory().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn scrape_retries_throttling_and_returns_utf8() {
+        let (url, seen) = serve(vec![
+            b"HTTP/1.1 503 Busy\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=ISO-8859-1\r\nContent-Length: 11\r\nConnection: close\r\n\r\n<p>Caf\xe9</p>",
+        ]);
+        let start = Instant::now();
+        let (_, body) = local_fetcher(true).scrape_body(&url).await.unwrap();
+        assert_eq!(body, "<p>Café</p>".as_bytes());
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        assert!(start.elapsed() >= Duration::from_millis(900), "no slowdown");
+    }
+
+    #[tokio::test]
+    async fn scrape_retries_are_bounded_and_skip_permanent_errors() {
+        const BAD_GATEWAY: &[u8] =
+            b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let (url, seen) = serve(vec![BAD_GATEWAY; 5]);
+        assert!(local_fetcher(true).scrape_body(&url).await.is_err());
+        assert_eq!(seen.lock().unwrap().len(), SCRAPE_ATTEMPTS as usize);
+
+        let (url, seen) = serve(vec![
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ]);
+        assert!(local_fetcher(true).scrape_body(&url).await.is_err());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+
+        let (url, seen) = serve(vec![BAD_GATEWAY]);
+        let err = local_fetcher(false).scrape_body(&url).await.unwrap_err();
+        assert!(matches!(err, KrillError::SsrfBlocked(_)), "{err}");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn long_retry_after_stops_scrape_and_fetch_without_more_requests() {
+        let (url, seen) = serve(vec![
+            b"HTTP/1.1 429 Slow Down\r\nRetry-After: 120\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ]);
+        let f = local_fetcher(true);
+        let err = f.scrape_body(&url).await.unwrap_err().to_string();
+        assert!(err.contains("HTTP 429, retry after"), "{err}");
+        let page = f
+            .fetch_one(url.as_str(), FetchFormat::default(), None, false, true)
+            .await;
+        assert_eq!(page.status, FetchStatus::Blocked);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn decodes_declared_and_legacy_charsets() {
+        let latin = |head: &str| [head.as_bytes(), b"Espa\xf1a"].concat();
+        for (head, content_type) in [
+            ("", "text/html; charset=\"windows-1252\""),
+            ("<meta charset=iso-8859-1>", "text/html"),
+            (
+                "<!-- <meta charset=utf-8> --><META content='text/html; charset=latin1' http-equiv=Content-Type>",
+                "",
+            ),
+            (
+                "<div title='>'><meta data-x='a>b' charset='ISO-8859-15'>",
+                "text/html",
+            ),
+            ("", "text/html"),
+        ] {
+            let body = latin(head);
+            let text = decode_text(&body, content_type);
+            assert!(text.ends_with("España"), "{head} {content_type}: {text}");
+        }
+        // The header wins over meta, and a BOM wins over both.
+        let utf8 = "<meta charset=latin1>España";
+        assert_eq!(
+            decode_text(utf8.as_bytes(), "text/html; charset=utf-8"),
+            utf8
+        );
+        assert_eq!(
+            decode_text(b"\xef\xbb\xbfa\xc3\xb1o", "text/html; charset=latin1"),
+            "año"
+        );
+        // One stray byte does not demote undeclared UTF-8.
+        assert!(decode_text(b"a\xc3\xb1o c\xc3\xb3mo \xff", "text/html").starts_with("año cómo"));
+        assert_eq!(
+            text_to_utf8(b"%PDF-\xff".to_vec(), "text/html"),
+            b"%PDF-\xff"
+        );
+        assert_eq!(text_to_utf8(vec![0xff], "application/octet-stream"), [0xff]);
+    }
 
     #[test]
     fn clean_shortcuts_map_arxiv_and_github() {

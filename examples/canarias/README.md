@@ -10,9 +10,11 @@ target/release/krill scrape https://www.boe.es/boe/dias/2026/10/30/ --recipe exa
 
 The optional Cargo feature `scrape` ships in the default build. It uses the fetch layer directly. The command starts neither a search nor an image engine. Pass a direct PDF URL instead of the listing to apply the same PDF captures. For plain text use `krill fetch URL --format text --json`.
 
+See the [document guide](../../docs/DOCUMENTS.md) for fast PDF extraction, evidence, validation and monitoring.
+
 ## Recipe
 
-- `item` selects repeated elements in a static UTF-8 HTML listing. Each `fields` entry selects the first matching descendant per item. Append `@href` or `@src` to resolve a URL against the final listing URL, or `@attribute` to read another attribute. Missing fields are omitted. Use names without a leading underscore.
+- `item` selects repeated elements in a static HTML listing. Each `fields` entry selects the first matching descendant per item. Append `@href` or `@src` to resolve a URL against the final listing URL, or `@attribute` to read another attribute. Missing fields are omitted. Use names without a leading underscore.
 - Optional `filter` is a Rust regex over the joined row values. Optional `next` selects an anchor on each page. Set `--pages` (1–20, default 1) and `--limit` (1–200, default 25). Following a link to another origin is refused. Repeated PDF URLs share parsed data within a run. Repeated listings stop pagination.
 - Optional `pdf` names a link field. Each `captures` regex runs on PDF text with whitespace collapsed. It returns the first capture or the entire match if there are no groups. `text_chars` optionally returns up to 20000 characters. This reads embedded text, with no OCR or JavaScript rendering. The recipe preserves decimal punctuation and extracts the deadline as printed, without timezone conversion. Verify amendments, timezone notes and current status in the original documents.
 - JSON includes `pages`, `rows`, `warnings` and `truncated`. Each row includes `_source`. PDF failures use `_error`, unmatched captures use `_missing`. CLI exits nonzero after emitting partial rows in either case. JSONL and CSV emit rows only. Treat scraped text as untrusted, including spreadsheet formulas in CSV.

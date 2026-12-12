@@ -1,0 +1,7 @@
+# Use only for sites that allow a short burst of three requests.
+[profile]
+modules = ["scrape"]
+
+[fetch]
+per_domain_rps = 2
+per_domain_burst = 3

@@ -29,7 +29,7 @@ impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
             keyless: false,
-            user_agent: "krill/0.1 (+https://github.com/krill-search/krill)".to_string(),
+            user_agent: "krill/0.1".to_string(),
             cache_dir: None,
         }
     }
@@ -44,6 +44,9 @@ pub struct FetchConfig {
     pub max_concurrency: usize,
     pub respect_robots: bool,
     pub per_domain_rps: u32,
+    /// Maximum accumulated requests per host. Defaults to one second of quota.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub per_domain_burst: Option<std::num::NonZeroU32>,
     pub cache_ttl_secs: u64,
     pub allow_private_ips: bool,
     /// Optional local Playwright microservice endpoint (e.g. `http://127.0.0.1:3000/scrape` or
@@ -61,6 +64,7 @@ impl Default for FetchConfig {
             max_concurrency: 8,
             respect_robots: true,
             per_domain_rps: 2,
+            per_domain_burst: None,
             cache_ttl_secs: 3_600,
             allow_private_ips: false,
             playwright_url: None,

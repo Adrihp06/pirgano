@@ -4,6 +4,7 @@ members = [
     "crates/krill-core",
     "crates/krill-fetch",
     "crates/krill-scrape",
+    "crates/krill-doc",
     "crates/krill-providers",
     "crates/krill-retrieval",
     "crates/krill",
@@ -13,7 +14,7 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/krill-search/krill"
+repository = "https://github.com/Adrihp06/krill"
 description = "Federated web search, extraction and reranking for agents in Rust"
 
 [workspace.dependencies]

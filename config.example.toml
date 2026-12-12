@@ -28,7 +28,7 @@
 
 [general]
 keyless = false  # Set true to ignore saved and environment credentials (KRILL_KEYLESS=1).
-user_agent = "krill/0.1 (+https://github.com/krill-search/krill)"
+user_agent = "krill/0.1"
 # Cache directory (defaults to OS cache dir, e.g. ~/.cache/krill)
 # cache_dir = "/var/cache/krill"
 
@@ -39,6 +39,7 @@ max_redirects = 5
 max_concurrency = 8
 respect_robots = true
 per_domain_rps = 2
+# per_domain_burst = 3  # Optional for short batches where permitted. Defaults to per_domain_rps.
 cache_ttl_secs = 3600
 # Allow private IPs ONLY for local testing (keep false in production!)
 allow_private_ips = false

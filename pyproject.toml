@@ -23,7 +23,7 @@ classifiers = [
 dynamic = ["version"]
 
 [project.urls]
-Repository = "https://github.com/krill-search/krill"
+Repository = "https://github.com/Adrihp06/krill"
 
 [tool.maturin]
 bindings = "bin"

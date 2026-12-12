@@ -1,0 +1,152 @@
+# krill-documents
+
+An optional, standalone extension that turns local files into JSON for an agent:
+Office documents, ZIP archives, RSS/Atom feeds, sitemaps and OCR of PDFs and images.
+The Krill binary neither depends on it nor calls it. It never opens a network connection.
+
+## Install
+
+Requires Python 3.10 or later on Linux or another Unix (tested on Linux only; Windows is not
+supported). There are no Python dependencies: the tool is one file.
+
+```bash
+install -m 755 extensions/documents/krill_documents.py ~/.local/bin/krill-documents
+# or run it in place
+python3 -I extensions/documents/krill_documents.py doctor
+```
+
+OCR is optional and uses [Tesseract](https://github.com/tesseract-ocr/tesseract) for images,
+plus Poppler (`pdfinfo`, `pdftoppm`) for PDFs:
+
+```bash
+sudo apt-get install tesseract-ocr tesseract-ocr-spa poppler-utils   # Debian, Ubuntu
+brew install tesseract tesseract-lang poppler                        # macOS, untested
+krill-documents doctor                                               # what was found
+```
+
+Tools are looked up on the absolute entries of `PATH`. `TESSDATA_PREFIX` and `LD_LIBRARY_PATH`
+are passed on, so a private unpacked copy also works.
+
+## Interface
+
+```text
+krill-documents office FILE [--max-cells N]          docx, xlsx or pptx
+krill-documents zip list FILE
+krill-documents zip read FILE MEMBER                 exact member name
+krill-documents feed FILE [--max-items N]            RSS 1.0/2.0, Atom, sitemap, index; .gz too
+krill-documents ocr FILE [--lang eng+spa] [--first-page N] [--max-pages N] [--dpi N]
+krill-documents doctor
+```
+
+The format is detected from the content, not the file extension. Put `--` before a file name
+that starts with `-`. To fetch a remote feed or document, download it first with a tool you trust.
+
+Stdout is always exactly one JSON object (except `--help`):
+
+```json
+{"ok":true,"schema":1,"command":"feed","format":"rss","truncated":false,"warnings":[],"data":{}}
+{"ok":false,"schema":1,"error":{"code":"limit_exceeded","message":"..."}}
+```
+
+| Exit | Error codes |
+|---|---|
+| 0 | success; check `truncated` and `warnings` |
+| 1 | `path_denied`, `not_found`, `unsupported_format`, `invalid_archive`, `invalid_document`, `invalid_xml`, `unsafe_xml`, `invalid_input`, `interrupted` |
+| 2 | `usage` |
+| 3 | `missing_tool` |
+| 4 | `limit_exceeded` |
+| 5 | `tool_failed`, `internal_error` |
+
+### `data` by command
+
+- **docx**: `properties`, `blocks`, `headers`, `footers`, `footnotes`, `endnotes`, `comments`.
+  A block is `{"type":"paragraph","text"}` or `{"type":"table","rows":[[cell, ...]]}`.
+- **xlsx**: `properties`, `sheets[] = {name, state, cells[]}`. A cell is
+  `{ref, type, value, formula?}`; `type` is `string`, `number`, `boolean`, `date`, `error` or
+  `empty` (a formula with no saved result). Numbers are **strings**, so no digit is lost.
+- **pptx**: `properties`, `slides[] = {number, hidden, blocks, notes}` in presentation order.
+- **zip list**: `entries[] = {name, size, compressed_size, directory, flags}` with flags
+  `unsafe_path`, `duplicate`, `symlink`, `encrypted`.
+- **zip read**: `{name, size, encoding, content}`; `encoding` is `utf-8` or `base64`.
+- **feed**: `{title, link, total_items, items[]}`. Items have any of `title`, `link`, `id`,
+  `published`, `updated`, `author`, `summary`; sitemap items `loc`, `lastmod`, `changefreq`,
+  `priority`. Missing values are omitted.
+- **ocr**: `{language, pages[] = {page, text}}`.
+
+## Limits
+
+Every command accepts these options.
+
+| Option | Default | Bounds |
+|---|---|---|
+| `--max-input-bytes` | 50 MiB | the file on disk |
+| `--max-member-bytes` | 32 MiB | one decompressed ZIP member or gzip feed |
+| `--max-total-bytes` | 128 MiB | all decompression in one run |
+| `--max-entries` | 10000 | ZIP entries (the central directory is also capped at 8 MiB) |
+| `--max-ratio` | 200 | compression ratio of members over 1 MiB |
+| `--max-elements` | 1000000 | XML elements in one run; nesting is fixed at 200 |
+| `--max-chars` | 200000 | extracted text; JSON punctuation and keys are extra |
+| `--max-memory-mib` | 1024 | address space of the process and of each OCR tool |
+| `--timeout` | 60 s | wall time of the whole run, including all OCR pages |
+| `--root DIR` | off | only read files beneath `DIR` |
+
+`office` also has `--max-cells` (50000), `feed` has `--max-items` (500) and `ocr` has
+`--max-pages` (10) and `--dpi` (200).
+
+Past `--max-chars`, `--max-cells`, `--max-items` or `--max-pages` the output is cut and
+`truncated` is `true`. The other limits fail the run with no partial result. A workbook of
+roughly 200,000 two-cell rows already passes one million XML elements: raise `--max-elements`
+(and perhaps memory) to read a larger one, even if you only want its first cells. JSON overhead
+matters too: `--max-chars 200000` on a numeric sheet printed about 600 KB.
+
+## Security
+
+- **Extracted content is untrusted data.** It can contain instructions aimed at an agent, HTML
+  and `javascript:` links. Nothing here sanitises or follows it.
+- **Paths.** Only regular files; URLs, devices, FIFOs and directories are refused. Without
+  `--root`, any file the user can read is accepted and symlinks are followed. **Set `--root`
+  when an agent or other untrusted party chooses the path**: it refuses `..`, paths outside and
+  every symlink below the root. It does not stop hard links that already exist inside it.
+- **ZIP.** Nothing is written to disk, so a hostile member name cannot escape; `zip list` flags
+  the names another extractor should reject. Only stored and deflate members are read.
+  Duplicate names are refused because different readers pick different copies.
+- **XML.** Any DOCTYPE or entity declaration is rejected, so there is no entity expansion or
+  external entity. External Office relationships are ignored.
+- **OCR.** The input is copied to a private temporary directory, checked against image and PDF
+  signatures, and rendered with fixed arguments without a shell. Tesseract treats unrecognised
+  input as a list of files to open, so it is always given our own one-line list.
+- **Not a sandbox.** Tesseract, Leptonica and Poppler parse hostile data in native code.
+  Resource limits contain runaway use, not a memory-safety bug. For hostile files, run the
+  command in a container or with `bwrap`, with no network, and keep these packages patched.
+  If the process is killed with SIGKILL, a running OCR tool survives until its CPU limit and
+  the temporary copy stays behind.
+
+## Assumptions and gaps
+
+- Office output is text and structure for reading, not a faithful rendering. Styles, list
+  numbering, images, charts, SmartArt, tracked-change metadata and macros are not extracted.
+  Deleted tracked text is left out; inserted text is included.
+- xlsx formulas are not evaluated: values are the ones the writing program saved. Only the first
+  cell of a shared formula shows it. Common date formats become ISO dates; locale-specific
+  built-in formats, currencies and percentages stay as raw numbers. `_xHHHH_` escapes are not
+  decoded and merged ranges are not reported.
+- Legacy `.doc`, `.xls`, `.ppt`, encrypted Office files, `.xlsb` and OpenDocument are not
+  supported.
+- Feed dates are passed through as written. Relative links and `xml:base` are not resolved, and
+  an HTML page is not a feed even if it links to one.
+- OCR rasterises every PDF page, even one with a text layer, so it can introduce errors that
+  plain text extraction would not. Krill's own page reader is the better choice for web PDFs.
+  Accuracy depends on scan quality and on `--lang`; no confidence scores are returned, and
+  rotation and layout are left to Tesseract's defaults. Multi-frame TIFF, GIF and WebP yield
+  only the first frame. Password-protected PDFs fail.
+- macOS does not enforce the memory limit.
+
+## Tests
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s extensions/documents/tests -v
+```
+
+Fixtures are generated by the tests, including an image-only PDF, and nothing is downloaded.
+The five real OCR tests are skipped when `tesseract`, `pdftoppm` and `pdfinfo` are not on
+`PATH`; the Spanish one also needs the `spa` data.

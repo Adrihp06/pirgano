@@ -19,6 +19,7 @@ impl RobotsRules {
         let agent_lc = agent_token.to_ascii_lowercase();
         let mut sitemaps = Vec::new();
         let mut specific_rules = Vec::new();
+        let mut matched_specific = false;
         let mut wildcard_rules = Vec::new();
 
         #[derive(PartialEq)]
@@ -57,6 +58,7 @@ impl RobotsRules {
                     let ua = val.to_ascii_lowercase();
                     if ua == agent_lc || agent_lc.starts_with(&ua) && ua != "*" && !ua.is_empty() {
                         scope = Scope::Specific;
+                        matched_specific = true;
                     } else if ua == "*" && scope != Scope::Specific {
                         scope = Scope::Wildcard;
                     } else if scope == Scope::None {
@@ -82,7 +84,7 @@ impl RobotsRules {
             }
         }
 
-        let rules = if !specific_rules.is_empty() {
+        let rules = if matched_specific {
             specific_rules
         } else {
             wildcard_rules
@@ -206,4 +208,13 @@ Sitemap: https://example.com/sitemap.xml
         assert!(!rules.is_allowed("/files/report.pdf"));
         assert_eq!(rules.sitemaps, vec!["https://example.com/sitemap.xml"]);
     }
+}
+
+#[test]
+fn empty_specific_disallow_overrides_wildcard() {
+    let rules = RobotsRules::parse(
+        "User-agent: *\nDisallow: /\nUser-agent: krill\nDisallow:",
+        "krill",
+    );
+    assert!(rules.is_allowed("/listing"));
 }

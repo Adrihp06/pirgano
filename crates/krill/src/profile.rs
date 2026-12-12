@@ -28,6 +28,8 @@ enum Module {
     Web,
     Fetch,
     Scrape,
+    Auto,
+    Watch,
     Map,
 }
 impl Module {
@@ -36,6 +38,8 @@ impl Module {
             Self::Web => "web_search",
             Self::Fetch => "web_fetch",
             Self::Scrape => "web_scrape",
+            Self::Auto => "web_auto",
+            Self::Watch => "web_watch",
             Self::Map => "web_map",
         }
     }
@@ -86,6 +90,8 @@ impl Profile {
                 "pdf" => vec![Module::Fetch, Module::Scrape],
                 "web" => vec![Module::Web],
                 "scrape" => vec![Module::Scrape],
+                "auto" => vec![Module::Auto],
+                "watch" => vec![Module::Watch],
                 "fetch" => vec![Module::Fetch],
                 "map" => vec![Module::Map],
                 _ => bail!("unknown profile '{name}': supply a TOML file with [profile].modules"),
@@ -96,7 +102,10 @@ impl Profile {
             ensure!(!modules[..i].contains(m), "duplicate module {m:?}");
         }
         ensure!(
-            cfg!(feature = "scrape") || !modules.contains(&Module::Scrape),
+            cfg!(feature = "scrape")
+                || !modules
+                    .iter()
+                    .any(|m| matches!(m, Module::Scrape | Module::Auto | Module::Watch)),
             "profile requires the scrape feature"
         );
         ensure!(
@@ -160,7 +169,9 @@ impl Profile {
                 ..
             } => self.has(Module::Fetch),
             #[cfg(feature = "scrape")]
-            Scrape(_) => self.has(Module::Scrape),
+            Scrape(opts) => self.has(Module::Scrape) || (opts.auto && self.has(Module::Auto)),
+            #[cfg(feature = "scrape")]
+            Watch(_) => self.has(Module::Watch) || self.has(Module::Scrape),
             Map { .. } => self.has(Module::Map),
             Mcp { full: false, .. } | Serve { .. } | Config { action: None, .. } => true,
             _ => false,
@@ -319,6 +330,29 @@ impl Tools {
                     ),
                 );
         }
+        #[cfg(feature = "scrape")]
+        if self.profile.has(Module::Auto) {
+            app=app.route("/v1/auto",post(|State(s):State<Self>,axum::Json(r):axum::Json<krill_scrape::Discovery>| async move{
+                r.run(s.fetcher()).await.map(axum::Json).map_err(|e|(axum::http::StatusCode::UNPROCESSABLE_ENTITY,e.to_string()))
+            }));
+        }
+        #[cfg(feature = "scrape")]
+        if self.profile.has(Module::Watch) {
+            app = app.route(
+                "/v1/watch",
+                post(
+                    |State(s): State<Self>,
+                     axum::Json(r): axum::Json<krill_scrape::watch::Poll>| async move {
+                        r.run(s.fetcher(), &s.profile.cfg.resolved_cache_dir())
+                            .await
+                            .map(axum::Json)
+                            .map_err(|e| {
+                                (axum::http::StatusCode::UNPROCESSABLE_ENTITY, e.to_string())
+                            })
+                    },
+                ),
+            );
+        }
         app.with_state(self)
     }
 }
@@ -401,6 +435,35 @@ impl Server {
 #[cfg(feature = "scrape")]
 #[tool_router(router=scrape_router)]
 impl Server {
+    #[tool(
+        name = "web_auto",
+        description = "Inspect a known URL for tables, repeated rows, links to documents and JSON-LD."
+    )]
+    async fn web_auto(
+        &self,
+        Parameters(r): Parameters<krill_scrape::Discovery>,
+    ) -> Result<String, ErrorData> {
+        r.run(self.tools.fetcher())
+            .await
+            .map(|v| v.to_string())
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))
+    }
+    #[tool(
+        name = "web_watch",
+        description = "Poll a listing once. Compare to the last complete snapshot and persist changes locally."
+    )]
+    async fn web_watch(
+        &self,
+        Parameters(r): Parameters<krill_scrape::watch::Poll>,
+    ) -> Result<String, ErrorData> {
+        r.run(
+            self.tools.fetcher(),
+            &self.tools.profile.cfg.resolved_cache_dir(),
+        )
+        .await
+        .map(|v| v.to_string())
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))
+    }
     #[tool(
         name = "web_scrape",
         description = "Extract rows and PDF fields from a known URL with an inline recipe."

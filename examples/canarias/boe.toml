@@ -1,5 +1,6 @@
+fast_pdf = true
 item = "li.dispo"
-filter = '(?i)Anuncio de licitación de:.*(?:Canarias|Tenerife|Gran Canaria|Lanzarote|Fuerteventura|La Gomera|El Hierro|La Palma\b)'
+filter = '(?i)Anuncio de licitación de:.*(?:Canarias|Tenerife|Gran Canaria|Lanzarote|Fuerteventura|La Gomera|El Hierro|Las Palmas\b|La Palma\b)'
 pdf = "pdf"
 
 [fields]

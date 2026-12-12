@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Federated web search, page reading and research for AI agents: one Rust binary, CLI and MCP server, optional API keys",
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+https://github.com/krill-search/krill.git" },
+  "repository": { "type": "git", "url": "git+https://github.com/Adrihp06/krill.git" },
   "keywords": ["search", "mcp", "agents", "llm", "web-search", "metasearch", "rag"],
   "bin": { "krill": "bin/krill.js" },
   "files": ["bin/krill.js", "README.md"],

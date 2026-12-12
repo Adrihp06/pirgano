@@ -11,4 +11,7 @@ secrets/
 config.toml
 .DS_Store
 krill.toml
-scripts/__pycache__/
+
+**/__pycache__/
+watch.sqlite3
+watch.sqlite3-*
