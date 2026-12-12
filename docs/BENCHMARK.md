@@ -1,0 +1,97 @@
+# Agent benchmark
+
+How fast, and how well, does a search tool put useful evidence in front of an agent?
+`scripts/bench_agents.py` compares Krill (`krill mcp`, light) with
+[free-search-mcp](https://github.com/sweetcornna/free-search-mcp) 1.0.1 over MCP stdio, and
+optionally with Tavily and Brave over HTTP. Python standard library only.
+
+No results are published here: run it and read the limits below first.
+
+## Run it
+
+```bash
+cargo build --release
+python3 scripts/bench_agents_test.py                               # offline tests
+python3 scripts/bench_agents.py --bin target/release/krill --smoke # 2 live queries
+python3 scripts/bench_agents.py --bin target/release/krill         # all 200
+```
+
+| Option | Meaning |
+|---|---|
+| `--engines krill,free-search,tavily,brave` | the first one is the baseline of the paired comparison |
+| `--limit 40` / `--lang es` / `--seed` | seeded sample (both languages of an intent stay together) / one language |
+| `--out DIR --resume` | continue an interrupted run |
+| `--report DIR` | score a finished run again, without network |
+| `--top-k 8 --fetches 3 --fetch-tokens 3000` | the agent's budget |
+| `--pause 2 --timeout 60` | seconds between queries / per tool call |
+| `--shared-cache` | use the normal caches instead of empty ones |
+
+A run directory holds `meta.json` (versions, settings, query set hash), `rows.jsonl` (every result,
+fetched text and error), `summary.json` and `summary.md`. The default is
+`<temp dir>/bench-runs/<time>`; pass `--out` to keep it somewhere durable.
+
+Keys: `TAVILY_API_KEY`, `BRAVE_API_KEY`. An engine without its key is skipped. The keys are not
+written to the run, and are removed from the environment of the MCP servers so those stay keyless.
+Krill still reads its own `config.toml` (the free OURRS key, if set up): record `krill config` with
+your results. free-search is fetched by `uvx`; use `--free-search` to point at another command.
+
+## Queries
+
+`scripts/bench_agents_queries.py`: 100 intents, each in English and Spanish (200 queries): tech,
+facts, science, health, legal, travel, product, news and release lookups. They are hand-written to
+look like agent lookups. **They are not sampled from real user logs.** Each has an evidence rubric
+(regex groups that hold the answer) and authoritative domains.
+
+## The agent policy
+
+The same for every engine, with no LLM:
+
+1. `search(query, 8)`: the query and the count, nothing engine-specific.
+2. If one result's title and snippet match every evidence group, stop.
+3. Otherwise fetch results 1 to 3 in order until a page matches.
+
+Krill: `web_search`, `web_fetch` (with the query, so long pages are focused). free-search: `search`,
+and `web.fetch` through `exec`. Tavily: `/search` basic and `/extract`. Brave: search only.
+Engines run one after another on each query, in a shuffled order.
+
+## Metrics
+
+| Column | Definition |
+|---|---|
+| solved | evidence found in a snippet or a fetched page (proxy) |
+| snippets only | some result's title and snippet hold all the evidence; the comparable number for Brave |
+| TTE p50/p90 | summed tool time until the first evidence, solved queries only |
+| mean s, calls | all tool time and calls per query, solved or not |
+| ~tokens | characters of the tool responses / 4; the tool list's own cost is reported apart |
+| P@3 | top 3 results that match half the evidence groups or come from an authority domain |
+| authority@3 | some top 3 result is from an authority domain |
+| fresh@3 / dated@3 | news and releases only: top 3 with a date within 365 days / with any date |
+| errors, empty | queries with a failed call / with no results |
+
+`summary.md` splits every number by language and category, gives a 95% bootstrap interval for
+solved (resampling intents) and a paired comparison with the baseline: queries only one side solved,
+and the median time difference where both did.
+
+## Limits
+
+- **Solved is not correct.** A regex match can be a false positive (the number is there for another
+  reason) or a false negative (another wording). Read a sample of `rows.jsonl` for both engines
+  before quoting a difference. P@3 and authority come from the same hand-made rubric.
+- **The stop rule is an oracle.** A real agent does not know when it has the answer, may rewrite the
+  query, pick another result or call other tools. TTE is a lower bound for this fixed policy.
+- **One tool path per engine.** free-search's `ask`, `scope`, `freshness` and `exec` pipelines,
+  Krill's `category` and `--full` tools, and Tavily's advanced depth are not measured.
+- **Token counts are estimates** (4 characters per token, lower accuracy for Spanish and code). The
+  fetch budget is requested from each tool, and each applies it in its own way.
+- **Freshness is what the text shows.** Dates are read from the URL, title, snippet and the engine's
+  date field; an undated result is not necessarily old, and a date is not necessarily the publication.
+- **The network decides a lot.** Keyless engines get rate-limited or blocked depending on IP and
+  time of day. Check `errors` and `empty`, run more than once, and report date, place and versions.
+  A long run can degrade the later queries; the shuffled order spreads that across engines.
+- **Cold caches, warm server.** Server start is not timed. free-search may keep state outside its
+  cache directory.
+- **HTTP adapters are not MCP**, so Tavily and Brave times carry no MCP overhead.
+- **Rubrics age.** Current-fact rubrics (news, releases) were written in December 2026. Re-check
+  them for a later run; the query set hash in `meta.json` tells runs apart.
+- The query set and the harness were written in the Krill repository, by its side of the
+  comparison. Treat that as a possible bias.
