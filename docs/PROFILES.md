@@ -1,0 +1,56 @@
+# Independent profiles
+
+Use one installation with separate processes for separate jobs. Selecting a profile explicitly opts into its modules. Without `--profile`, Krill uses the existing configuration and MCP lite/full modes.
+
+| Profile | MCP tools | CLI |
+|---|---|---|
+| `web` | `web_search` | `search` |
+| `pdf` | `web_fetch`, `web_scrape` | `fetch`, `scrape` |
+| `fetch` | `web_fetch` | `fetch` |
+| `scrape` | `web_scrape` | `scrape` |
+| `map` | `web_map` | `map` |
+
+```sh
+krill --profile web search "island microgrid projects" --json
+krill --profile pdf scrape https://www.boe.es/boe/dias/2026/10/30/ --recipe examples/canarias/boe.toml
+krill --profile pdf config
+```
+
+For two different agents, put the relevant entry from [mcp.json](../examples/profiles/mcp.json) in each agent's MCP settings. For one agent with both sets of tools, use both entries. The names must differ. If Krill is outside the agent's PATH, use the absolute command shown by `krill --profile NAME config`. Each command starts a separate stdio process. There is no global active profile.
+
+The web profile explicitly enables the web engines add-on alone. It does not construct the full federated search engine's other providers, geocoder, image engine or page reader. MCP takes `query` and optional `category`, `lang`, `max_results` and `time_budget_ms`. Search profiles return snippets. Use a separate fetch call for pages. The PDF profile reads known URLs including HTML and PDFs. It does not initialize search providers. It is not a MIME-type sandbox. For structured output see the [BOE example](../examples/canarias/README.md).
+
+## Custom combinations
+
+Choose a unique name per project. Use lowercase ASCII letters, digits, underscores and hyphens, up to 48 characters.
+
+```sh
+krill --profile catalog --config examples/profiles/catalog.toml config
+krill --profile catalog --config examples/profiles/catalog.toml mcp
+```
+
+Or save a TOML file in the OS config folder under `profiles/NAME.toml` (Linux defaults to `~/.config/krill/profiles/NAME.toml`). Select it with `krill --profile NAME mcp`. Always supply the profile flag. Use the same flag with CLI and HTTP. Built-in names also accept a profile file.
+
+```toml
+[profile]
+modules = ["web", "fetch"]
+
+[providers.web_engines]
+fanout = 1
+
+[fetch]
+per_domain_rps = 1
+```
+
+The supported module names are `web`, `fetch`, `scrape` and `map`. A profile uses built-in defaults plus its own file. It ignores the ordinary config, provider secrets, KRILL_CONFIG, KRILL_CACHE_DIR and ambient add-on switches. Profiles are keyless, respect robots for scrape and fetch, disallow private network targets, and disable the optional browser renderer. Optional Cargo features still need to be compiled in. A missing required feature, invalid module or disabled command is an error. Use the regular CLI for setup, installation, provider configuration, research and full MCP.
+
+Each profile appends `profiles/NAME` to the default cache root or its own `[general].cache_dir`. Reusing the same name and root shares storage, even with two different configuration files. The scrape command uses in-memory storage. Separate processes have independent pacing counters. Coordinate aggregate traffic when accessing the same site.
+
+For HTTP use distinct addresses, for example in two terminals:
+
+```sh
+krill --profile pdf serve --bind 127.0.0.1:8090
+krill --profile web serve --bind 127.0.0.1:8091
+```
+
+Each server has `/health`, `/mcp` and only the POST routes for enabled modules (`/v1/search`, `/v1/fetch`, `/v1/scrape`, `/v1/map`). The API uses the regular request objects. Combined search and page reading, fetch reranking and `--full` are unavailable with profiles. Profiles limit the running service's capabilities. They are not authentication or OS-level isolation.

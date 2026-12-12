@@ -524,3 +524,7 @@ MIT — see [LICENSE](LICENSE).
 ## Structured scraping
 
 Use `krill scrape URL --recipe recipe.toml`, full MCP `web_scrape` or HTTP `POST /v1/scrape` for direct HTML rows, pagination and PDF fields. See the [Canary Islands tender example](examples/canarias/README.md).
+
+## Independent profiles
+
+Run `krill --profile pdf mcp` and `krill --profile web mcp` side by side with separate tools and caches. See [profiles](docs/PROFILES.md) and [two MCP entries](examples/profiles/mcp.json).

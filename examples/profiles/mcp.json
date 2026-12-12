@@ -1,0 +1,6 @@
+{
+  "mcpServers": {
+    "krill-pdf": { "command": "krill", "args": ["--profile", "pdf", "mcp"] },
+    "krill-web": { "command": "krill", "args": ["--profile", "web", "mcp"] }
+  }
+}

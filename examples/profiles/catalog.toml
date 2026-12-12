@@ -1,0 +1,10 @@
+[profile]
+modules = ["map", "scrape"]
+
+[fetch]
+per_domain_rps = 1
+max_concurrency = 2
+timeout_ms = 12000
+
+[server]
+bind = "127.0.0.1:8092"

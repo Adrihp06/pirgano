@@ -296,6 +296,37 @@ fn fetch_error(p: &FetchedPage) -> CallToolResult {
     ))])
 }
 
+pub(crate) fn compact_search(
+    resp: SearchResponse,
+    fetch_top: usize,
+    fetch_tokens: usize,
+) -> Result<String, ErrorData> {
+    let (pages, failed) = fetch_pages(&resp.fetched_pages, fetch_tokens);
+    let warnings = compact_warnings(&resp, fetch_top, pages.len(), failed);
+    let results = resp.results.into_iter().map(to_hit).collect();
+    to_text(&SearchOut {
+        results,
+        pages,
+        warnings,
+    })
+}
+pub(crate) fn compact_fetch(resp: krill_core::FetchResponse) -> Result<CallToolResult, ErrorData> {
+    let Some(page) = resp.pages.into_iter().next() else {
+        return Ok(CallToolResult::error(vec![ContentBlock::text(
+            "No page returned",
+        )]));
+    };
+    if page.error.is_some() || page.content.trim().is_empty() {
+        return Ok(fetch_error(&page));
+    }
+    let text = to_text(&FetchOut {
+        url: page.final_url,
+        title: page.title,
+        content: page.content,
+        opening_hours_hints: hours(&page.opening_hours_hints),
+    })?;
+    Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+}
 #[tool_router]
 impl KrillMcpLite {
     pub fn new(engine: LazyEngine, cfg: Arc<KrillConfig>, config_path: Option<PathBuf>) -> Self {
@@ -368,14 +399,7 @@ impl KrillMcpLite {
             .await
             .map_err(|e| ErrorData::internal_error(e, None))?;
         let resp = engine.search_with_fetch(&req).await;
-        let (pages, failed) = fetch_pages(&resp.fetched_pages, fetch_tokens);
-        let warnings = compact_warnings(&resp, fetch_top, pages.len(), failed);
-        let results = resp.results.into_iter().map(to_hit).collect();
-        to_text(&SearchOut {
-            results,
-            pages,
-            warnings,
-        })
+        compact_search(resp, fetch_top, fetch_tokens)
     }
 
     #[tool(
@@ -401,21 +425,7 @@ impl KrillMcpLite {
             .get()
             .await
             .map_err(|e| ErrorData::internal_error(e, None))?;
-        let Some(page) = engine.fetch(&req).await.pages.into_iter().next() else {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "No page returned",
-            )]));
-        };
-        if page.error.is_some() || page.content.trim().is_empty() {
-            return Ok(fetch_error(&page));
-        }
-        let text = to_text(&FetchOut {
-            url: page.final_url,
-            title: page.title,
-            content: page.content,
-            opening_hours_hints: hours(&page.opening_hours_hints),
-        })?;
-        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+        compact_fetch(engine.fetch(&req).await)
     }
 
     #[tool(

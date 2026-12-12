@@ -1,6 +1,6 @@
 use krill_core::{
     FetchFormat, FetchResponse, Freshness, ImageOrientation, ImageSearchRequest, MapRequest,
-    RerankMode, ResearchRequest, SearchCategory, SearchRequest,
+    RerankMode, ResearchRequest, SearchCategory,
 };
 use krill_retrieval::ResearchEngine;
 
@@ -51,8 +51,7 @@ pub fn parse_orientation(s: &str) -> Option<ImageOrientation> {
     }
 }
 
-pub async fn run_search_cli(engine: &ResearchEngine, req: SearchRequest, json: bool) {
-    let resp = engine.search_with_fetch(&req).await;
+pub fn print_search_cli(resp: krill_core::SearchResponse, json: bool) {
     if json {
         println!(
             "{}",

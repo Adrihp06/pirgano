@@ -7,6 +7,7 @@ mod lazy;
 mod mcp;
 mod mcp_lite;
 mod places_batch;
+mod profile;
 #[cfg(feature = "scrape")]
 mod scrape;
 mod setup;
@@ -35,6 +36,9 @@ struct Args {
     /// Path to config.toml (defaults to $KRILL_CONFIG or OS config dir)
     #[arg(short, long, global = true)]
     config: Option<PathBuf>,
+    /// Isolated modules and cache: web, pdf, fetch, scrape, map or a named profile TOML
+    #[arg(long, global = true)]
+    profile: Option<String>,
 
     /// Emit structured JSON logs to stderr
     #[arg(long, global = true)]
@@ -392,6 +396,14 @@ async fn run(args: Args) -> Result<()> {
     let is_stdio_mcp = matches!(&args.command, Command::Mcp { http: None, .. });
     init_tracing(args.log_json, is_stdio_mcp || true);
 
+    let profile = args
+        .profile
+        .as_deref()
+        .map(|name| profile::Profile::load(name, args.config.as_deref()))
+        .transpose()?;
+    if let Some(p) = &profile {
+        p.check(&args.command)?;
+    }
     if let Command::Uninstall { agent, print } = &args.command {
         return install::uninstall(agent, *print);
     }
@@ -449,7 +461,25 @@ async fn run(args: Args) -> Result<()> {
         );
         return Ok(());
     }
-    let cfg = Arc::new(KrillConfig::load(args.config.as_deref())?);
+    let cfg = if let Some(p) = profile.as_ref() {
+        p.cfg.clone()
+    } else {
+        Arc::new(KrillConfig::load(args.config.as_deref())?)
+    };
+    if let Some(p) = profile.as_ref() {
+        match &args.command {
+            Command::Config { .. } => return p.show(),
+            Command::Mcp { http, .. } => return p.serve(http.clone()).await,
+            Command::Serve { bind } => {
+                return p
+                    .serve(Some(
+                        bind.clone().unwrap_or_else(|| cfg.server.bind.clone()),
+                    ))
+                    .await;
+            }
+            _ => {}
+        }
+    }
 
     #[cfg(feature = "scrape")]
     if let Command::Scrape(opts) = args.command {
@@ -516,6 +546,69 @@ async fn run(args: Args) -> Result<()> {
         cli::run_map_cli(&fetcher, req, json).await;
         return Ok(());
     }
+    if let Command::Search {
+        time_budget_ms,
+        queries,
+        category,
+        lang,
+        max_results,
+        freshness,
+        allow_domain,
+        deny_domain,
+        provider,
+        exclude_provider,
+        lat,
+        lon,
+        radius_km,
+        locality,
+        place_type,
+        fetch_top,
+        follow_place_links,
+        json,
+    } = args.command
+    {
+        let near = match (lat, lon) {
+            (Some(la), Some(lo)) => Some(GeoNear {
+                lat: la,
+                lon: lo,
+                radius_km,
+            }),
+            _ => None,
+        };
+        let req = SearchRequest {
+            time_budget_ms,
+            queries,
+            category: cli::parse_category(&category),
+            lang,
+            max_results,
+            freshness: cli::parse_freshness(&freshness),
+            allow_domains: allow_domain,
+            deny_domains: deny_domain,
+            providers: provider,
+            exclude_providers: exclude_provider,
+            near,
+            locality,
+            place_type,
+            batch: false,
+            fetch_top,
+            follow_place_links,
+            follow_links: 0,
+            max_per_domain: None,
+            min_entity_match: None,
+            require_dated: false,
+            output_format: krill_core::OutputFormat::Json,
+            verbosity: krill_core::OutputVerbosity::Standard,
+        };
+        let resp = if let Some(p) = profile {
+            p.search(CacheStore::open(&cfg.resolved_cache_dir())?)?
+                .search(&req)
+                .await
+        } else {
+            build_engine(cfg)?.search_with_fetch(&req).await
+        };
+        cli::print_search_cli(resp, json);
+        return Ok(());
+    }
     // Stdio MCP answers the handshake before the engine is built (see `lazy`).
     if let Command::Mcp { http: None, full } = args.command {
         let engine = lazy::LazyEngine::spawn(cfg.clone());
@@ -541,60 +634,7 @@ async fn run(args: Args) -> Result<()> {
         Command::Doctor { offline, json } => {
             doctor::run(&engine, &cfg, args.config.as_deref(), offline, json).await?
         }
-        Command::Search {
-            time_budget_ms,
-            queries,
-            category,
-            lang,
-            max_results,
-            freshness,
-            allow_domain,
-            deny_domain,
-            provider,
-            exclude_provider,
-            lat,
-            lon,
-            radius_km,
-            locality,
-            place_type,
-            fetch_top,
-            follow_place_links,
-            json,
-        } => {
-            let near = match (lat, lon) {
-                (Some(la), Some(lo)) => Some(GeoNear {
-                    lat: la,
-                    lon: lo,
-                    radius_km,
-                }),
-                _ => None,
-            };
-            let req = SearchRequest {
-                time_budget_ms,
-                queries,
-                category: cli::parse_category(&category),
-                lang,
-                max_results,
-                freshness: cli::parse_freshness(&freshness),
-                allow_domains: allow_domain,
-                deny_domains: deny_domain,
-                providers: provider,
-                exclude_providers: exclude_provider,
-                near,
-                locality,
-                place_type,
-                batch: false,
-                fetch_top,
-                follow_place_links,
-                follow_links: 0,
-                max_per_domain: None,
-                min_entity_match: None,
-                require_dated: false,
-                output_format: krill_core::OutputFormat::Json,
-                verbosity: krill_core::OutputVerbosity::Standard,
-            };
-            cli::run_search_cli(&engine, req, json).await;
-        }
+        Command::Search { .. } => unreachable!(),
         Command::Fetch { .. } => unreachable!(),
         Command::Research {
             queries,

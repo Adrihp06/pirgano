@@ -85,14 +85,7 @@ pub struct StreamedBatch {
 
 impl SearchEngine {
     pub fn new(cfg: Arc<KrillConfig>, cache: CacheStore) -> Result<Self> {
-        let client = Client::builder()
-            .timeout(Duration::from_millis(
-                cfg.search.provider_timeout_ms.max(4_000) + 1_500,
-            ))
-            .user_agent(&cfg.general.user_agent)
-            .build()
-            .map_err(|e| KrillError::Http(format!("provider http client: {e}")))?;
-
+        let client = Self::provider_client(&cfg)?;
         let mut providers: Vec<Arc<dyn SearchProvider>> = Vec::new();
         if cfg.providers.ourrs.enabled && cfg.providers.ourrs.has_api_key() {
             let shared_limiter = new_shared_ourrs_limiter();
@@ -277,6 +270,49 @@ impl SearchEngine {
             }
         }
 
+        Ok(Self::from_parts(
+            cfg,
+            cache,
+            providers,
+            wikidata_provider,
+            geocoder,
+            crate::replay::record_dir_from_env(),
+        ))
+    }
+
+    fn provider_client(cfg: &KrillConfig) -> Result<Client> {
+        Client::builder()
+            .timeout(Duration::from_millis(
+                cfg.search.provider_timeout_ms.max(4_000) + 1_500,
+            ))
+            .user_agent(&cfg.general.user_agent)
+            .build()
+            .map_err(|e| KrillError::Http(format!("provider http client: {e}")))
+    }
+
+    /// Build just the explicitly selected web add-on. No federated providers,
+    /// geocoder, external credential plugins or ambient replay directory.
+    #[cfg(feature = "web-engines")]
+    pub fn web_only(cfg: Arc<KrillConfig>, cache: CacheStore) -> Result<Self> {
+        let client = Self::provider_client(&cfg)?;
+        let providers =
+            crate::providers::web_engines::build_providers(&client, &cfg.providers.web_engines);
+        if providers.is_empty() {
+            return Err(KrillError::Config(
+                "no web engines enabled for this profile".into(),
+            ));
+        }
+        Ok(Self::from_parts(cfg, cache, providers, None, None, None))
+    }
+
+    fn from_parts(
+        cfg: Arc<KrillConfig>,
+        cache: CacheStore,
+        providers: Vec<Arc<dyn SearchProvider>>,
+        wikidata_provider: Option<Arc<WikidataProvider>>,
+        geocoder: Option<Arc<ReverseGeocoder>>,
+        record_dir: Option<std::path::PathBuf>,
+    ) -> Self {
         let breaker = Arc::new(CircuitBreaker::new(
             cfg.search.circuit_breaker_failures,
             cfg.search.circuit_breaker_cooldown_secs,
@@ -285,10 +321,10 @@ impl SearchEngine {
         let names: Vec<&str> = providers.iter().map(|p| p.name()).collect();
         let provider_fingerprint: Arc<str> = provider_fingerprint(&names, &cfg).into();
 
-        Ok(Self {
+        Self {
             cfg,
             cache,
-            record_dir: crate::replay::record_dir_from_env(),
+            record_dir,
             provider_fingerprint,
             providers: Arc::new(providers),
             wikidata: wikidata_provider,
@@ -296,7 +332,7 @@ impl SearchEngine {
             geocoder,
             inflight: Arc::default(),
             productivity: Arc::default(),
-        })
+        }
     }
 
     pub fn available_providers(&self) -> Vec<&'static str> {
