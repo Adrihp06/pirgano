@@ -4,10 +4,16 @@
 <h1 align="center">Pírgano</h1>
 <p align="center">Modular web search, document extraction and change monitoring for agents.</p>
 
-Search multiple sources, read pages and return relevant passages to an agent from one Rust
-binary. No local model or browser is required for the default build. Search terms go to the
-providers selected for each request. You can start without keys and add a free OURRS key for
-broader web coverage.
+Use one Rust binary to search the web, read a PDF or track changes to a listing.
+Connect it to an agent over MCP, run commands in a terminal or serve a local HTTP API.
+The default build works without an API key, browser or local model.
+
+**Give each agent just the tools it needs.** A search assistant can use the web profile
+while a procurement bot reads notices and PDFs from known URLs. Each profile runs in
+its own process with a separate cache. Search queries go to the selected providers.
+
+[Build from source](#quick-start) · [Connect an agent](docs/INTEGRATIONS.md) ·
+[Choose a profile](docs/PROFILES.md) · [Extract documents](docs/DOCUMENTS.md)
 
 ## First search
 
@@ -23,7 +29,32 @@ Run `pirgano doctor` for live checks. It sends a fixed test query (`asthma`) to 
 providers and reports status and latency. Use `--json` for automation. A missing optional key
 is a warning. A failure of every attempted probe exits nonzero.
 
-### Packages
+## Try a document workflow
+
+From the repository root, extract contract IDs, estimated amounts and deadlines from
+two linked PDFs in a historical Spanish government bulletin.
+
+```sh
+pirgano --profile pdf scrape https://www.boe.es/boe/dias/2026/09/29/ \
+  --recipe examples/canarias/boe.toml
+```
+
+The [recipe](examples/canarias/boe.toml) selects notices by title. Check the original
+documents for amendments and dates. To run the same example without contacting the
+live site, use the [offline benchmark](docs/BENCH_DOCUMENTS.md). In a local run on
+five text PDFs and two listings, Pírgano matched all 24 expected field values across
+seven scenarios. The test excludes OCR and internet latency.
+
+To give two agents different tools, use these commands in separate MCP configurations.
+
+```sh
+pirgano --profile web mcp  # search only
+pirgano --profile pdf mcp  # fetch and scrape only
+```
+
+See the [two-server configuration](examples/profiles/mcp.json) for a copyable example.
+
+## Packages
 
 After the first release, these commands install or run the prebuilt binary. Check the
 [release checklist](docs/RELEASE.md) for platform coverage and SHA-256 verification.
@@ -129,15 +160,25 @@ pirgano config                # what is on, what is off and how to enable it
 
 ## Quick Start
 
-Build from source with Rust and Cargo.
+Install stable Rust with Cargo, C and C++ compilers, CMake and libclang.
+On Ubuntu the native packages are `build-essential cmake libclang-dev`.
+
+```sh
+git clone https://github.com/Adrihp06/pirgano.git
+cd pirgano
+cargo build --release --locked -p pirgano
+export PATH="$PWD/target/release:$PATH"
+pirgano doctor --offline
+```
+
+### Alternative builds
 
 ```bash
-# Build the default binary. The `impersonate` feature builds BoringSSL, so it needs cmake, a C
-# compiler and libclang (without a system libclang: `. scripts/build-env.sh`, see the script).
-cargo build --release
+# Linux fallback for libclang (see the prerequisites in scripts/build-env.sh)
+. scripts/build-env.sh && cargo build --release --locked -p pirgano
 
 # Without the browser fingerprint for the web engines (no cmake/libclang needed)
-cargo build --release --no-default-features --features web-engines
+cargo build --release --locked -p pirgano --no-default-features --features web-engines,scrape
 
 # Or include static multilingual embeddings (model2vec-rs)
 cargo build --release --features static-embed

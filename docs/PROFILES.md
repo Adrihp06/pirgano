@@ -10,9 +10,7 @@ Use one installation with separate processes for separate jobs. Selecting a prof
 | `scrape` | `web_scrape` | `scrape` |
 | `auto` | `web_auto` | `scrape --auto` |
 | `watch` | `web_watch` | `watch` |
-| `map` | `web_map` | `auto` | `web_auto` | `scrape --auto` |
-| `watch` | `web_watch` | `watch` |
-| `map` |
+| `map` | `web_map` | `map` |
 
 ```sh
 pirgano --profile web search "island microgrid projects" --json

@@ -56,3 +56,18 @@ npm view pirgano-search dist.integrity                     # npm integrity
 Runners are pinned to currently supported images: `ubuntu-24.04`, `ubuntu-24.04-arm`,
 `macos-15-intel` (Intel), `macos-15` (Apple Silicon) and `windows-2025`. Linux wheels are built
 in the `manylinux_2_28` container, so they need glibc 2.28 or newer.
+
+## First public release
+
+Run the manual workflow on the candidate commit while the repository is private.
+Check all five builds and the final verification job. The manual workflow skips all
+three publication steps. Keep the candidate untagged until the following are complete.
+
+- Review the repository history, fixtures, CI logs and artifacts for public disclosure.
+- Confirm the repository is public and the PyPI publisher is bound to
+  `Adrihp06/pirgano`, `release.yml`, environment `pypi`, project `pirgano-search`.
+- Check npm access to the launcher and all five platform packages. Set `NPM_TOKEN`
+  in GitHub Actions. A tag build checks repository visibility and token presence
+  before uploading to PyPI. It cannot verify package ownership or token permissions.
+- Tag the exact tested commit. If a registry upload fails, check the versions already
+  published before retrying. Publication across registries is not atomic.

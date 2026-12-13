@@ -5,7 +5,24 @@ the Python, LangChain and Playwright equivalents? `scripts/bench_documents.py` a
 that question offline, on frozen public fixtures, with the existing release binary and no
 provider credentials.
 
-No results are published here. Run it and read the limits before quoting a number.
+## Local baseline for 0.1.0
+
+A Linux x86-64 run on an Intel Core i5-13600KF at commit `cfae7fa` used the default
+26.2 MiB release binary and frozen fixtures served over loopback. All 56 timed
+requests succeeded. In a separate quality pass all 7 scenarios matched, including
+8 expected rows, 24 field values and 3 listing titles. Those rows include repeated
+notices across scenarios.
+
+Across the seven scenarios, median latency was 17 ms for 21 fresh CLI calls and
+7 ms for 35 calls to a persistent MCP process. For the September listing with
+two linked PDFs, the medians were 23 ms and 14 ms respectively. The small sample
+excludes public internet latency, browser rendering and OCR. It does not predict
+response times from the live BOE site.
+
+```sh
+cargo build --release --locked -p pirgano
+python3 scripts/bench_documents.py --bin target/release/pirgano --engines pirgano --cold-rounds 3 --warm-rounds 5
+```
 
 ## Workload
 
