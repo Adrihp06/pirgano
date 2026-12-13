@@ -15,9 +15,27 @@ its own process with a separate cache. Search queries go to the selected provide
 [Build from source](#quick-start) · [Connect an agent](docs/INTEGRATIONS.md) ·
 [Choose a profile](docs/PROFILES.md) · [Extract documents](docs/DOCUMENTS.md)
 
-## First search
+## Install Pírgano 0.1.0
 
-From this checkout, [build once](#quick-start) and put `target/release` on your PATH.
+With [uv](https://docs.astral.sh/uv/), install the matching executable directly from GitHub.
+
+```sh
+uv tool install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.1.0 pirgano-search==0.1.0
+```
+
+If the command is missing from your PATH, run `uv tool update-shell` and reopen the terminal.
+For pip, use an active virtual environment.
+
+```sh
+python -m pip install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.1.0 pirgano-search==0.1.0
+```
+
+You can also [download a standalone executable](https://github.com/Adrihp06/pirgano/releases/tag/0.1.0)
+for Linux (glibc 2.28+, x64 or ARM64), macOS (Intel or Apple Silicon) or Windows x64.
+Extract the archive and place the executable on your PATH. See the [verification guide](docs/RELEASE.md#verifying-a-download)
+for SHA-256 checksums. This version is distributed through GitHub Releases.
+
+## First search
 
 ```bash
 pirgano doctor --offline
@@ -53,17 +71,6 @@ pirgano --profile pdf mcp  # fetch and scrape only
 ```
 
 See the [two-server configuration](examples/profiles/mcp.json) for a copyable example.
-
-## Packages
-
-After the first release, these commands install or run the prebuilt binary. Check the
-[release checklist](docs/RELEASE.md) for platform coverage and SHA-256 verification.
-
-```bash
-uvx --from pirgano-search pirgano --help
-pipx install pirgano-search
-npm install -g pirgano-search
-```
 
 ## Choose the agent interface
 
