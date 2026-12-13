@@ -31,10 +31,12 @@ Check it worked by asking the agent to search something; `pirgano config` shows 
 
 | Mode | Command | Tools |
 |---|---|---|
-| MCP stdio (default) | `pirgano mcp` | `web_search`, `web_fetch`, `pirgano_config` (~470 tokens) |
-| MCP stdio, full | `pirgano mcp --full` | + `web_research`, `web_map`, `web_images`, `web_capabilities` (~11k tokens) |
-| MCP Streamable HTTP | `pirgano mcp --http 127.0.0.1:8080` | same tools, endpoint `http://127.0.0.1:8080/mcp` |
+| MCP stdio (default) | `pirgano mcp` | `web_search`, `web_fetch`, `pirgano_config` |
+| MCP stdio, full | `pirgano mcp --full` | `web_search` (queries), `web_fetch` (urls), `web_research`, `web_map`, `web_images`, `web_capabilities`, `web_scrape` (default build) |
+| MCP Streamable HTTP | `pirgano mcp --http 127.0.0.1:8080` | full tools, endpoint `http://127.0.0.1:8080/mcp` |
 | CLI | `pirgano search "q"`, `pirgano fetch URL` | any agent that can run a command |
+
+For discovery and monitoring use [isolated profiles](PROFILES.md). Check [the agent guide](../integrations/skills/pirgano/SKILL.md) for mode-specific arguments and error handling.
 
 Use `--http` for clients that cannot launch a local process (n8n, Dify, Open WebUI, ...). Use the CLI where there is no MCP at all (Aider).
 

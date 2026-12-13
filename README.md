@@ -65,6 +65,22 @@ pipx install pirgano-search
 npm install -g pirgano-search
 ```
 
+## Choose the agent interface
+
+Use `tools/list` on the connected server. [Agent instructions](integrations/skills/pirgano/SKILL.md)
+cover tool selection, JSON examples and partial results.
+
+| Server | Search input | Fetch input | Additional tools |
+|---|---|---|---|
+| `pirgano mcp` | `query`, optional `fetch_top` | `url` | `pirgano_config` |
+| `pirgano mcp --full` | `queries` array | `urls` array | Research, maps, images, capabilities and structured scraping |
+| `pirgano --profile web mcp` | `query`, snippets only | — | — |
+| `pirgano --profile pdf mcp` | — | `url` | `web_scrape` with inline recipe |
+
+Use `--profile auto` for `web_auto` and `--profile watch` for `web_watch`.
+These [profiles](docs/PROFILES.md) run independently of full mode. Scraping, discovery
+and monitoring require the default scrape feature.
+
 ## Search and read in one MCP call
 
 Pass this to `web_search` on the default server.
@@ -129,7 +145,7 @@ pirgano config                # what is on, what is off and how to enable it
   frameworks (PydanticAI, LangChain, OpenAI Agents, Vercel AI SDK...), get the exact snippet.
 - `pirgano install skill` writes an Agent Skill to `~/.agents/skills/pirgano/` for agents that use
   skills and shell commands.
-- `pirgano mcp` is light by default: `web_search`, `web_fetch` and `pirgano_config`. `pirgano mcp --full` adds research, site maps and images (~11k tokens).
+- `pirgano mcp` is light by default: `web_search`, `web_fetch` and `pirgano_config`. `pirgano mcp --full` uses array inputs, replaces the config tool with capabilities and includes research, maps, images and structured extraction.
   `pirgano mcp --http 127.0.0.1:8080` serves the full tool set over HTTP for clients that cannot start a
   process (n8n, Dify, Open WebUI).
 - Every agent and framework, with its config and source: [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).

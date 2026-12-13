@@ -100,6 +100,8 @@ class Profiles(unittest.TestCase):
                            ("pdf", ["search", "test"]),
                            ("web", ["search", "test", "--fetch-top", "1"]),
                            ("web", ["config", "enable", "bluesky"]),
+                           ("pdf", ["watch", "https://example.org", "--recipe", "unused.toml"]),
+                           ("scrape", ["scrape", "https://example.org", "--auto"]),
                            ("web", ["mcp", "--full"])]:
             self.assertIn("not enabled", self.cli(name, *args).stderr)
 

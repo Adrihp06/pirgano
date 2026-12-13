@@ -36,7 +36,7 @@ struct Args {
     /// Path to config.toml (defaults to $PIRGANO_CONFIG or OS config dir)
     #[arg(short, long, global = true)]
     config: Option<PathBuf>,
-    /// Isolated modules and cache: web, pdf, fetch, scrape, map or a named profile TOML
+    /// Isolated modules and cache: web, pdf, fetch, scrape, auto, watch, map or a named profile TOML
     #[arg(long, global = true)]
     profile: Option<String>,
 
@@ -74,13 +74,13 @@ enum Command {
         /// Provider collection budget (milliseconds), excluding optional page reads
         #[arg(long)]
         time_budget_ms: Option<u64>,
-        #[arg(long, default_value = "auto")]
+        #[arg(long, default_value = "auto", ignore_case = true, value_parser = ["auto","general","places","tech","news","academic","travel","all"])]
         category: String,
         #[arg(long)]
         lang: Option<String>,
         #[arg(long, default_value_t = 10)]
         max_results: usize,
-        #[arg(long, default_value = "any")]
+        #[arg(long, default_value = "any", ignore_case = true, value_parser = ["any","day","week","month","1d","1w","1m"])]
         freshness: String,
         #[arg(long)]
         allow_domain: Vec<String>,
@@ -150,11 +150,11 @@ enum Command {
     Research {
         #[arg(required = true)]
         queries: Vec<String>,
-        #[arg(long, default_value = "auto")]
+        #[arg(long, default_value = "auto", ignore_case = true, value_parser = ["auto","general","places","tech","news","academic","travel","all"])]
         category: String,
         #[arg(long)]
         lang: Option<String>,
-        #[arg(long, default_value = "any")]
+        #[arg(long, default_value = "any", ignore_case = true, value_parser = ["any","day","week","month","1d","1w","1m"])]
         freshness: String,
         #[arg(long, default_value_t = 4000)]
         max_tokens: usize,
@@ -241,9 +241,9 @@ enum Command {
         /// Optional bind address (e.g. 127.0.0.1:8080) to serve Streamable HTTP instead of stdio
         #[arg(long)]
         http: Option<String>,
-        /// Serve every tool with every option (web_search, web_fetch, web_research, web_map,
-        /// web_images, web_capabilities). Default: the light set (web_search, web_fetch,
-        /// pirgano_config) with short descriptions and compact answers.
+        /// Full stdio uses queries/urls arrays and offers research, maps, images,
+        /// capabilities and (with scrape) web_scrape. Default stdio uses query/url
+        /// and pirgano_config. For web_auto or web_watch use --profile auto or watch instead.
         #[arg(long)]
         full: bool,
     },
@@ -574,6 +574,19 @@ async fn run(args: Args) -> Result<()> {
         json,
     } = args.command
     {
+        anyhow::ensure!(
+            queries.iter().all(|q| !q.trim().is_empty()),
+            "queries must not be blank"
+        );
+        anyhow::ensure!(
+            lat.is_some() == lon.is_some(),
+            "provide both --lat and --lon"
+        );
+        anyhow::ensure!(
+            lat.is_none_or(|v| (-90.0..=90.0).contains(&v))
+                && lon.is_none_or(|v| (-180.0..=180.0).contains(&v)),
+            "invalid coordinates"
+        );
         let near = match (lat, lon) {
             (Some(la), Some(lo)) => Some(GeoNear {
                 lat: la,

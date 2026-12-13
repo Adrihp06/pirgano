@@ -141,7 +141,9 @@ pub async fn poll(
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Poll {
+    /// Same url, inline recipe and limits as web_scrape. Reuse unchanged for later polls.
     pub request: Request,
+    /// Unique field name for matching rows. Defaults to the PDF field.
     pub key: Option<String>,
     #[serde(default)]
     pub changes_only: bool,

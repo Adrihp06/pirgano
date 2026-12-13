@@ -30,6 +30,7 @@ jobs:
         run: |
           cargo build --locked -p pirgano -p pirgano-doc
           python3 scripts/test_profiles.py
+          python3 scripts/test_agent_contract.py
           python3 scripts/test_scrape_cli.py
           python3 scripts/test_watch.py
           python3 scripts/bench_documents_fixtures.py --check

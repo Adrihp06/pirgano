@@ -440,16 +440,29 @@ impl Fetcher {
         }
 
         // 3. robots.txt check (always on for automated crawls; opt-out only for explicit user URLs)
-        if self.cfg.fetch.respect_robots && !opts.ignore_robots && !self.check_robots(&parsed).await
-        {
-            metrics::counter!("pirgano_fetch_robots_blocked_total").increment(1);
-            return error_page(
-                raw_url,
-                &domain,
-                FetchStatus::RobotsDisallowed,
-                "disallowed by robots.txt",
-                start,
-            );
+        if self.cfg.fetch.respect_robots && !opts.ignore_robots {
+            match self.check_robots(&parsed).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    metrics::counter!("pirgano_fetch_robots_blocked_total").increment(1);
+                    return error_page(
+                        raw_url,
+                        &domain,
+                        FetchStatus::RobotsDisallowed,
+                        "disallowed by robots.txt",
+                        start,
+                    );
+                }
+                Err(err) => {
+                    return error_page(
+                        raw_url,
+                        &domain,
+                        fetch_failure_status(&err),
+                        &format!("could not verify robots.txt: {err}"),
+                        start,
+                    );
+                }
+            }
         }
 
         let etag = cached_entry.as_ref().and_then(|c| c.etag.clone());
@@ -695,15 +708,7 @@ impl Fetcher {
                 page
             }
             Err(err) => {
-                let status = match &err {
-                    PirganoError::SsrfBlocked(_) => FetchStatus::SsrfBlocked,
-                    PirganoError::Timeout(_) => FetchStatus::Timeout,
-                    PirganoError::TooLarge { .. } => FetchStatus::TooLarge,
-                    PirganoError::RobotsDisallowed(_) => FetchStatus::RobotsDisallowed,
-                    PirganoError::UnsupportedContentType(_) => FetchStatus::UnsupportedContentType,
-                    PirganoError::Http(m) if m.starts_with(COOLDOWN_ERROR) => FetchStatus::Blocked,
-                    _ => FetchStatus::Error,
-                };
+                let status = fetch_failure_status(&err);
                 debug!("fetch failed for {raw_url}: {err}");
                 error_page(raw_url, &domain, status, &err.to_string(), start)
             }
@@ -1423,7 +1428,7 @@ impl Fetcher {
         page.token_count = estimate_tokens(&page.content);
     }
 
-    async fn check_robots(&self, url: &Url) -> bool {
+    async fn check_robots(&self, url: &Url) -> Result<bool> {
         let origin = format!(
             "{}://{}{}",
             url.scheme(),
@@ -1436,12 +1441,11 @@ impl Fetcher {
         };
 
         if let Some(rules) = self.robots.get(&origin).await {
-            return rules.is_allowed(&path_q);
+            return Ok(rules.is_allowed(&path_q));
         }
 
-        let Ok(robots_url) = Url::parse(&format!("{origin}/robots.txt")) else {
-            return false;
-        };
+        let robots_url = Url::parse(&format!("{origin}/robots.txt"))
+            .map_err(|e| PirganoError::InvalidUrl(e.to_string()))?;
         let rules = match tokio::time::timeout(
             Duration::from_millis(2_500),
             self.safe_http_get(&robots_url, None, None, None),
@@ -1458,11 +1462,20 @@ impl Fetcher {
                 ..
             })) => RobotsRules::default(),
             // Never cache permission to crawl when robots is temporarily unavailable.
-            _ => return false,
+            Err(_) => return Err(PirganoError::Timeout("robots.txt".into())),
+            Ok(Err(err)) => return Err(err),
+            Ok(Ok(SafeHttpResponse::Body { status_code, .. })) => {
+                return Err(PirganoError::Http(format!(
+                    "robots.txt unavailable (HTTP {status_code})"
+                )));
+            }
+            Ok(Ok(SafeHttpResponse::NotModified)) => {
+                return Err(PirganoError::Http("unexpected 304 for robots.txt".into()));
+            }
         };
         let allowed = rules.is_allowed(&path_q);
         self.robots.insert(origin, rules).await;
-        allowed
+        Ok(allowed)
     }
 
     async fn safe_http_get(
@@ -1590,7 +1603,7 @@ impl Fetcher {
                         "scrape redirect outside origin or with credentials".into(),
                     ));
                 }
-                if !Box::pin(self.check_robots(&current)).await {
+                if !Box::pin(self.check_robots(&current)).await? {
                     return Err(PirganoError::Http("scrape disallowed by robots.txt".into()));
                 }
             }
@@ -2067,6 +2080,18 @@ pub fn suggest_clean_shortcut(url: &Url) -> Option<String> {
     }
 
     None
+}
+
+fn fetch_failure_status(err: &PirganoError) -> FetchStatus {
+    match err {
+        PirganoError::SsrfBlocked(_) => FetchStatus::SsrfBlocked,
+        PirganoError::Timeout(_) => FetchStatus::Timeout,
+        PirganoError::TooLarge { .. } => FetchStatus::TooLarge,
+        PirganoError::RobotsDisallowed(_) => FetchStatus::RobotsDisallowed,
+        PirganoError::UnsupportedContentType(_) => FetchStatus::UnsupportedContentType,
+        PirganoError::Http(m) if m.starts_with(COOLDOWN_ERROR) => FetchStatus::Blocked,
+        _ => FetchStatus::Error,
+    }
 }
 
 fn error_page(

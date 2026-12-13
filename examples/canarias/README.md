@@ -22,7 +22,7 @@ See the [document guide](../../docs/DOCUMENTS.md) for fast PDF extraction, evide
 
 ## Agent integration
 
-Use `pirgano mcp --full` and call `web_scrape`, or POST the same JSON to `/v1/scrape` on your local Pírgano server. The recipe is inline data and cannot read a local file on the server. Lite MCP retains its two tools.
+Use `pirgano mcp --full` and call `web_scrape`, or POST the same JSON to `/v1/scrape` on your local Pírgano server. The recipe is inline data and cannot read a local file on the server. Default MCP has no scraper. The PDF profile exposes `web_fetch` and `web_scrape`.
 
 ```json
 {

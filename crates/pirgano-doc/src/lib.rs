@@ -7,13 +7,16 @@ use std::{collections::BTreeSet, io::Write, path::PathBuf, sync::Arc};
 #[derive(Args)]
 pub struct Options {
     url: String,
+    /// Path to a TOML file with item and [fields]. Use --auto to discover a listing first.
     #[arg(long, required_unless_present = "auto", conflicts_with = "auto")]
     recipe: Option<PathBuf>,
     /// Discover tables, repeated rows, document links and JSON-LD. JSON only.
     #[arg(long)]
     pub auto: bool,
+    /// Listing pages (1..=20, default 1).
     #[arg(long)]
     pages: Option<usize>,
+    /// Record limit (1..=200, default 25).
     #[arg(long)]
     limit: Option<usize>,
     #[arg(long, value_enum, default_value = "json")]
@@ -116,13 +119,16 @@ fn write_output(mut w: impl Write, out: &Output, format: Format) -> Result<()> {
 #[derive(Args)]
 pub struct Watch {
     url: String,
+    /// Path to a TOML recipe. The first complete poll establishes the baseline.
     #[arg(long)]
     recipe: PathBuf,
     /// Stable row identity. Defaults to the PDF field.
     #[arg(long)]
     key: Option<String>,
+    /// Listing pages (1..=20, default 1).
     #[arg(long)]
     pages: Option<usize>,
+    /// Record limit (1..=200, default 25).
     #[arg(long)]
     limit: Option<usize>,
     #[arg(long)]

@@ -124,7 +124,7 @@ where
 {
     ensure!(
         (1..=20).contains(&pages) && (1..=200).contains(&limit),
-        "invalid pages or limit"
+        "pages must be 1..=20 and limit must be 1..=200"
     );
     let start = crate::link(&Url::parse(url)?, url)?;
     let mut current = start.clone();

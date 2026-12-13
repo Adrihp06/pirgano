@@ -1509,7 +1509,12 @@ fn build_agent_hints(
     let mut hints = Vec::new();
     let degraded: Vec<&str> = stats
         .iter()
-        .filter(|s| matches!(s.status.as_str(), "error" | "timeout" | "circuit_open"))
+        .filter(|s| {
+            matches!(
+                s.status.as_str(),
+                "error" | "timeout" | "circuit_open" | "late" | "paced"
+            )
+        })
         .map(|s| s.provider.as_str())
         .collect();
     if !degraded.is_empty() {
@@ -1537,7 +1542,9 @@ fn build_agent_hints(
         .map(|r| r.entity_match)
         .fold(0.0_f32, f32::max);
 
-    if results.is_empty() {
+    if results.is_empty() && !stats.iter().any(|s| s.status == "ok") {
+        hints.push("No provider completed. Check enabled sources, connectivity and time budget before retrying. This is not evidence of absence.".into());
+    } else if results.is_empty() {
         hints.push(
             "No verified hits matched. Retry with shorter entity terms (drop country suffix/filler words), pass `near: {lat, lon, radius_km}` if you know coordinates, or use quoted exact names `\"...\"`."
                 .to_string(),

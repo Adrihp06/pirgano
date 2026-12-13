@@ -341,7 +341,7 @@ async fn scrape(
     let limit = req.limit.unwrap_or(25);
     ensure!(
         (1..=20).contains(&pages) && (1..=200).contains(&limit),
-        "invalid pages or limit"
+        "pages must be 1..=20 and limit must be 1..=200"
     );
     let recipe = req.recipe;
     let chars = recipe.text_chars;

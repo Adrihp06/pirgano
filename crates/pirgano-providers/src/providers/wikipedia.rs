@@ -114,20 +114,25 @@ impl SearchProvider for WikipediaProvider {
                 ),
                 self.query_geosearch_multilang(lang, hinted_lang, near, &query_terms)
             );
-            (t.ok().and_then(|r| r.ok()).unwrap_or_default(), g)
+            (t, g)
         } else {
             let t = tokio::time::timeout(
                 std::time::Duration::from_millis(1_600),
                 self.query_once(&url, lang, &primary_q, limit, !is_places),
             )
-            .await
-            .ok()
-            .and_then(|r| r.ok())
-            .unwrap_or_default();
+            .await;
             (t, Vec::new())
         };
 
-        let mut text_hits = text_res;
+        // Preserve the primary failure unless geosearch or another fallback finds evidence.
+        let (mut text_hits, primary_error) = match text_res {
+            Ok(Ok(hits)) => (hits, None),
+            Ok(Err(err)) => (Vec::new(), Some(err)),
+            Err(_) => (
+                Vec::new(),
+                Some(PirganoError::Timeout("wikipedia search".into())),
+            ),
+        };
 
         // Place-specific primary-language clean fallback (e.g. "Parroquia de San Matías Madrid" ->
         // "San Matías Madrid", "Portada Romànica Dins l'Església de Sant Hilari" -> "Església de Sant Hilari",
@@ -345,6 +350,11 @@ impl SearchProvider for WikipediaProvider {
             }
         }
 
+        if combined.is_empty() {
+            if let Some(err) = primary_error {
+                return Err(err);
+            }
+        }
         combined.truncate(limit);
         Ok(combined)
     }
