@@ -1,4 +1,8 @@
-# Pírgano
+<p align="center">
+  <img src="docs/assets/pirgano.png" width="160" alt="A pixel art Canary Island palm frond inside a magnifying glass">
+</p>
+<h1 align="center">Pírgano</h1>
+<p align="center">Modular web search, document extraction and change monitoring for agents.</p>
 
 Search multiple sources, read pages and return relevant passages to an agent from one Rust
 binary. No local model or browser is required for the default build. Search terms go to the
