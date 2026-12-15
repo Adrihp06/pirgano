@@ -102,6 +102,9 @@ pub(super) fn parse(html: &str, limit: usize) -> Vec<RawHit> {
                 .into_iter()
                 .flatten()
         });
+    let channel_name = data
+        .pointer("/metadata/channelMetadataRenderer/title")
+        .and_then(Value::as_str);
     let channel = contents
         .pointer("/twoColumnBrowseResultsRenderer/tabs")
         .and_then(Value::as_array)
@@ -117,8 +120,15 @@ pub(super) fn parse(html: &str, limit: usize) -> Vec<RawHit> {
         .filter_map(|i| i.pointer("/richItemRenderer/content"));
     let mut seen = HashSet::new();
     results
-        .chain(channel)
         .filter_map(hit)
+        .chain(channel.filter_map(hit).map(|result| {
+            if result.social.as_ref().is_some_and(|s| s.author.is_none())
+                && let Some(name) = channel_name
+            {
+                return super::pages::credit(result, super::Youtube, Some(name.to_owned()));
+            }
+            result
+        }))
         .filter(|v| seen.insert(v.url.clone()))
         .take(limit)
         .collect()

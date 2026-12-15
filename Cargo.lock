@@ -2205,164 +2205,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pirgano"
-version = "0.2.1"
-dependencies = [
- "anyhow",
- "axum",
- "clap",
- "directories",
- "futures",
- "pirgano-core",
- "pirgano-doc",
- "pirgano-fetch",
- "pirgano-providers",
- "pirgano-retrieval",
- "pirgano-scrape",
- "metrics",
- "metrics-exporter-prometheus",
- "rmcp",
- "schemars",
- "serde",
- "serde_json",
- "tokio",
- "tokio-stream",
- "toml",
- "toml_edit",
- "tower-http",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "pirgano-core"
-version = "0.2.1"
-dependencies = [
- "chrono",
- "directories",
- "schemars",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "toml",
- "url",
- "whatlang",
- "whichlang",
-]
-
-[[package]]
-name = "pirgano-doc"
-version = "0.2.1"
-dependencies = [
- "anyhow",
- "clap",
- "pirgano-core",
- "pirgano-fetch",
- "pirgano-scrape",
- "rmcp",
- "serde_json",
- "tokio",
- "toml",
-]
-
-[[package]]
-name = "pirgano-fetch"
-version = "0.2.1"
-dependencies = [
- "chrono",
- "encoding_rs",
- "futures",
- "governor",
- "hickory-resolver",
- "htmd",
- "pirgano-core",
- "metrics",
- "moka",
- "pdf-extract",
- "quick-xml",
- "regex",
- "reqwest 0.13.5",
- "rs-trafilatura",
- "rusqlite",
- "scraper",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "pirgano-providers"
-version = "0.2.1"
-dependencies = [
- "async-trait",
- "chrono",
- "futures",
- "governor",
- "hex",
- "pirgano-core",
- "pirgano-fetch",
- "metrics",
- "percent-encoding",
- "quick-xml",
- "reqwest 0.13.5",
- "rusqlite",
- "scraper",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
- "url",
- "wreq",
- "wreq-util",
-]
-
-[[package]]
-name = "pirgano-retrieval"
-version = "0.2.1"
-dependencies = [
- "async-trait",
- "chrono",
- "futures",
- "hf-hub",
- "pirgano-core",
- "pirgano-fetch",
- "pirgano-providers",
- "metrics",
- "model2vec-rs",
- "ndarray 0.16.1",
- "ort",
- "reqwest 0.13.5",
- "serde",
- "serde_json",
- "tokenizers",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "pirgano-scrape"
-version = "0.2.1"
-dependencies = [
- "anyhow",
- "futures",
- "pirgano-core",
- "pirgano-fetch",
- "lopdf",
- "regex",
- "rusqlite",
- "schemars",
- "scraper",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "url",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3136,6 +2978,164 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
 
 [[package]]
+name = "pirgano"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "directories",
+ "futures",
+ "metrics",
+ "metrics-exporter-prometheus",
+ "pirgano-core",
+ "pirgano-doc",
+ "pirgano-fetch",
+ "pirgano-providers",
+ "pirgano-retrieval",
+ "pirgano-scrape",
+ "rmcp",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "toml",
+ "toml_edit",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "pirgano-core"
+version = "0.2.1"
+dependencies = [
+ "chrono",
+ "directories",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml",
+ "url",
+ "whatlang",
+ "whichlang",
+]
+
+[[package]]
+name = "pirgano-doc"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "pirgano-core",
+ "pirgano-fetch",
+ "pirgano-scrape",
+ "rmcp",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "pirgano-fetch"
+version = "0.2.1"
+dependencies = [
+ "chrono",
+ "encoding_rs",
+ "futures",
+ "governor",
+ "hickory-resolver",
+ "htmd",
+ "metrics",
+ "moka",
+ "pdf-extract",
+ "pirgano-core",
+ "quick-xml",
+ "regex",
+ "reqwest 0.13.5",
+ "rs-trafilatura",
+ "rusqlite",
+ "scraper",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "pirgano-providers"
+version = "0.2.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures",
+ "governor",
+ "hex",
+ "metrics",
+ "percent-encoding",
+ "pirgano-core",
+ "pirgano-fetch",
+ "quick-xml",
+ "reqwest 0.13.5",
+ "rusqlite",
+ "scraper",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "url",
+ "wreq",
+ "wreq-util",
+]
+
+[[package]]
+name = "pirgano-retrieval"
+version = "0.2.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures",
+ "hf-hub",
+ "metrics",
+ "model2vec-rs",
+ "ndarray 0.16.1",
+ "ort",
+ "pirgano-core",
+ "pirgano-fetch",
+ "pirgano-providers",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tokenizers",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "pirgano-scrape"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "futures",
+ "lopdf",
+ "pirgano-core",
+ "pirgano-fetch",
+ "regex",
+ "rusqlite",
+ "schemars",
+ "scraper",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3236,6 +3236,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "331e97a1af0bf59823e6eadffe373d7b27f485be8748f71471c662c1f269b7fb"
 dependencies = [
  "memchr",
+ "serde",
 ]
 
 [[package]]

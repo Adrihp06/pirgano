@@ -7,7 +7,7 @@ license.workspace = true
 [features]
 default = ["web-engines", "impersonate"]
 # Opt-in (config-gated) secondary web engines add-on: DuckDuckGo HTML, Bing, Mwmbl, Seznam, RightDAO.
-web-engines = ["dep:scraper", "dep:rusqlite"]
+web-engines = ["dep:scraper", "dep:rusqlite", "quick-xml/serialize"]
 # Scraped engines connect with Chrome's TLS and HTTP/2 fingerprint (wreq). Without it DuckDuckGo
 # flags the client within a few dozen searches. Needs cmake and libclang to build; turn it off
 # with --no-default-features --features web-engines.

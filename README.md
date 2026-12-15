@@ -257,7 +257,7 @@ pirgano serve --bind 127.0.0.1:8080
 ## Search social sites
 
 Select `--provider social` for all four sites or name individual providers. Automatic routing
-and `--category all` never select these four providers. They use public HTML, with
+and `--category all` never select these four providers. They use public HTML and Atom feeds, with
 no platform API key, browser, Monid account or daily Pírgano allowance. Build with
 the `web-engines` Cargo feature to include them.
 
@@ -276,17 +276,28 @@ the IP is banned or the requested content is absent. A missing policy (404 or 41
 permits access. Other policy fetch failures stop the direct read. Website terms
 and access restrictions still apply.
 
-| Provider | Direct HTML where permitted | Observed restrictions in December 2026 |
+| Provider | Direct access where permitted | Observed restrictions in December 2026 |
 |---|---|---|
-| `youtube` | `@channel`, watch, Shorts, live, embed or `youtu.be` URL | robots.txt excluded the keyword path. Channels may require consent. |
+| `youtube` | `@channel`, channel URL or feed, watch, Shorts, live, embed or `youtu.be` URL | robots.txt excluded keyword and feed paths. Channels may require consent. |
 | `tiktok` | `@handle`, full video URL, public counts and descriptions | robots.txt excluded the keyword path. |
 | `instagram` | Profile, post, reel or topic metadata | Site excluded direct reads. |
-| `reddit` | Posts in a community, posts and comments in a thread, including `old.reddit.com` links | Site excluded direct reads. |
+| `reddit` | Community and thread pages or their `.rss` feeds, including `old.reddit.com` links | Site excluded direct reads. |
+
+For channel URLs and Reddit communities or threads, Pírgano can try the
+corresponding public feed when the HTML is empty or disallowed. A YouTube
+handle needs a public channel ID in the page metadata for feed lookup.
+Each feed needs its own robots.txt permission. Feed entries link to the
+original and carry the published byline when available. They remain unverified
+until Pírgano reads the individual page. Channel lookups can follow one
+same-channel redirect. Login and consent redirects stop the lookup.
 
 Pírgano converts supported share links to the platform's standard HTTPS URL
 before checking robots.txt. It drops tracking parameters and merges duplicate
 links within each index. A video ID or Instagram shortcode that conflicts
-with the page metadata invalidates the result.
+with the page metadata invalidates the result. For TikTok, the reader supports
+several embedded JSON layouts. If only Open Graph metadata is available,
+the canonical or shared URL must identify the requested profile or video.
+Such previews supply no view counts.
 
 The built-in `--profile web` opts into sending keywords and subreddit names to
 HTML search engines when a direct read is unavailable, including a robots.txt

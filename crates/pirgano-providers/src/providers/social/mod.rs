@@ -1,9 +1,10 @@
-//! Explicit-only social search. Direct requests go to a fixed public HTML origin.
+//! Explicit-only social search. Direct requests go to a fixed platform origin.
 //! An enabled web add-on can provide indexed links when the site sends a JS shell.
 mod discover;
 mod index;
 use super::ProviderGroup;
 pub(crate) use discover::Batch;
+mod feeds;
 mod gate;
 mod pages;
 mod youtube;
@@ -62,6 +63,9 @@ impl Site {
             return None;
         }
         let url = self.target(raw)?;
+        if self == Reddit && url.path().trim_end_matches('/').ends_with("/.rss") {
+            return None;
+        }
         if self == Reddit
             && terms.starts_with("r/")
             && !url
@@ -83,7 +87,7 @@ impl Site {
                 return None;
             }
             let parts: Vec<_> = input.path().trim_matches('/').split('/').collect();
-            // Parse known aliases locally. Never connect to a supplied host or follow a redirect.
+            // Parse known aliases locally. Never connect to a supplied host or follow an arbitrary redirect.
             if input.host_str() == Some("youtu.be") {
                 let [id] = parts.as_slice() else { return None };
                 if id.len() != 11 || !content_id(id) {
@@ -187,6 +191,11 @@ fn handle(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
 }
 
+enum Download {
+    Body(Vec<u8>),
+    Redirect(Url),
+}
+
 struct Social {
     site: Site,
     client: Client,
@@ -244,12 +253,21 @@ impl Social {
         }
     }
 
-    async fn download(&self, turn: &mut Turn<'_>, url: &Url, robots: bool) -> Result<Vec<u8>> {
+    async fn download(&self, turn: &mut Turn<'_>, url: &Url, robots: bool) -> Result<Download> {
         turn.before().await?;
         let mut response = match self
             .client
             .get(url.clone())
-            .header("Accept", if robots { "text/plain" } else { "text/html" })
+            .header(
+                "Accept",
+                if robots {
+                    "text/plain"
+                } else if feeds::is_feed(url) {
+                    "application/atom+xml, application/xml"
+                } else {
+                    "text/html"
+                },
+            )
             .send()
             .await
         {
@@ -274,6 +292,18 @@ impl Social {
             turn.failed(status.as_u16(), retry)?;
             return Err(self.error(format!("public page unavailable (HTTP {status})")));
         }
+        if !robots
+            && self.site == Youtube
+            && retry.is_none()
+            && matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
+            && let Some(next) = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|location| feeds::redirect(url, location))
+        {
+            return Ok(Download::Redirect(next));
+        }
         if !status.is_success() {
             if status.is_server_error()
                 || status.is_redirection()
@@ -282,7 +312,7 @@ impl Social {
             {
                 turn.failed(status.as_u16(), retry)?;
             } else if robots && matches!(status.as_u16(), 404 | 410) {
-                return Ok(Vec::new());
+                return Ok(Download::Body(Vec::new()));
             }
             return Err(self.error(format!(
                 "{}HTTP {status}{}",
@@ -309,7 +339,7 @@ impl Social {
                     }
                     body.extend_from_slice(&chunk);
                 }
-                Ok(None) => return Ok(body),
+                Ok(None) => return Ok(Download::Body(body)),
                 Err(e) => {
                     turn.failed(0, None)?;
                     return Err(self.error(e.without_url().to_string()));
@@ -326,7 +356,9 @@ impl Social {
         let text = match self.gate.cache.get_kv(&key).await {
             Some(s) => s,
             None => {
-                let bytes = self.download(turn, &robots, true).await?;
+                let Download::Body(bytes) = self.download(turn, &robots, true).await? else {
+                    return Err(self.error("robots.txt redirect rejected"));
+                };
                 let text = String::from_utf8_lossy(&bytes)
                     .trim_start_matches('\u{feff}')
                     .to_owned();
@@ -353,45 +385,75 @@ impl Social {
     ) -> Result<Vec<RawHit>> {
         // Hold the platform lock for its own requests and cache publication only.
         let mut turn = self.gate.enter(self.site).await?;
-        self.check_robots(&mut turn, url).await?;
-        let key = format!(
-            "social:page:v7:{}:{:x}",
-            self.gate.token,
-            Sha256::digest(url.as_str())
-        );
-        if let Some(data) = self.gate.cache.get_kv(&key).await
-            && let Ok(mut hits) = serde_json::from_str::<Vec<RawHit>>(&data)
-        {
-            hits.truncate(limit);
-            return Ok(hits);
-        }
-        let body = self.download(&mut turn, url, false).await?;
-        let html = String::from_utf8_lossy(&body);
-        let (mut hits, stats) = pages::extract(self.site, url, &html, 100);
-        if hits.is_empty() {
-            // A 200 listing with no readable posts is not a site-wide block.
-            // Keep normal spacing and any previous failure streak. Explicit
-            // server backoff and challenges still take priority.
-            let lower = html.to_ascii_lowercase();
-            let listing = matches!(url.path(), "/search" | "/search/" | "/results")
-                || url.path().starts_with("/popular/")
-                || (self.site == Reddit && !url.path().contains("/comments/"));
-            if !listing
-                || [
+        let mut current = url.clone();
+        let mut redirected = false;
+        let (key, mut hits, stats) = loop {
+            if let Err(err) = self.check_robots(&mut turn, &current).await {
+                if matches!(err, PirganoError::RobotsDisallowed(_))
+                    && let Some(feed) = feeds::alternative(self.site, &current, "")
+                {
+                    current = feed;
+                    continue;
+                }
+                return Err(err);
+            }
+            let url = &current;
+            let key = format!(
+                "social:page:v8:{}:{:x}",
+                self.gate.token,
+                Sha256::digest(url.as_str())
+            );
+            if let Some(data) = self.gate.cache.get_kv(&key).await
+                && let Ok(mut hits) = serde_json::from_str::<Vec<RawHit>>(&data)
+            {
+                hits.truncate(limit);
+                return Ok(hits);
+            }
+            let body = match self.download(&mut turn, url, false).await? {
+                Download::Body(body) => body,
+                Download::Redirect(next) if !redirected => {
+                    current = next;
+                    redirected = true;
+                    continue;
+                }
+                Download::Redirect(_) => return Err(self.error("too many public page redirects")),
+            };
+            let html = String::from_utf8_lossy(&body);
+            let (hits, stats) = if feeds::is_feed(url) {
+                (feeds::parse(self.site, url, &html, 100), None)
+            } else {
+                pages::extract(self.site, url, &html, 100)
+            };
+            if hits.is_empty() {
+                // A 200 listing with no readable posts is not a site-wide block.
+                // Keep normal spacing and any previous failure streak. Explicit
+                // server backoff and challenges still take priority.
+                let lower = html.to_ascii_lowercase();
+                let listing = matches!(url.path(), "/search" | "/search/" | "/results")
+                    || url.path().starts_with("/popular/")
+                    || (self.site == Reddit && !url.path().contains("/comments/"));
+                let challenge = [
                     "captcha",
                     "challenge-platform",
                     "consent.youtube.com/s",
                     "login_required",
                 ]
                 .iter()
-                .any(|marker| lower.contains(marker))
-            {
-                turn.failed(0, None)?;
-            }
-            return Err(self.error(
-                "no readable public results in HTML (empty, restricted or JavaScript-only page)",
+                .any(|marker| lower.contains(marker));
+                if !challenge && let Some(feed) = feeds::alternative(self.site, url, &html) {
+                    current = feed;
+                    continue;
+                }
+                if challenge || (!listing && !feeds::is_feed(url)) {
+                    turn.failed(0, None)?;
+                }
+                return Err(self.error(
+                "no readable public results in response (empty, restricted or JavaScript-only page)",
             ));
-        }
+            }
+            break (key, hits, stats);
+        };
+        let url = &current;
         turn.success()?;
         let verified_at = Utc::now();
         for hit in &mut hits {
@@ -464,9 +526,8 @@ impl SearchProvider for Social {
 
 impl Social {
     async fn run(&self, q: &ProviderQuery, batch: &Batch) -> Result<ProviderAnswer> {
-        let url = self
-            .site
-            .target(&q.query)
+        let url = feeds::target(self.site, &q.query)
+            .or_else(|| self.site.target(&q.query))
             .ok_or_else(|| self.error("unsupported social URL or handle"))?;
         let err = match self.direct(&url, q.limit, q.deadline).await {
             Ok(hits) => {

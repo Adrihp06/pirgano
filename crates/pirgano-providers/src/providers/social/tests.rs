@@ -176,10 +176,14 @@ fn fallback_filters_every_ranked_list_and_keeps_provenance() {
 #[test]
 fn selected_channel_grid_only() {
     let item = serde_json::json!({"richItemRenderer":{"content":{"lockupViewModel":{"contentId":"0jjHnvAa_9-","contentType":"LOCKUP_CONTENT_TYPE_VIDEO","metadata":{"lockupMetadataViewModel":{"title":{"content":"Space"}}}}}}});
-    let data = serde_json::json!({"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"selected":true,"content":{"richGridRenderer":{"contents":[item]}}}}]}}});
+    let data = serde_json::json!({"metadata":{"channelMetadataRenderer":{"title":"NASA"}},"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"selected":true,"content":{"richGridRenderer":{"contents":[item]}}}}]}}});
     let html = format!("var ytInitialData = {data};");
     let hits = pages::parse(Youtube, &Youtube.target("@NASA").unwrap(), &html, 5);
     assert_eq!(hits[0].title, "Space");
+    assert_eq!(
+        hits[0].social.as_ref().unwrap().author.as_deref(),
+        Some("NASA")
+    );
 }
 
 #[test]
@@ -846,4 +850,181 @@ fn reddit_accepts_epoch_timestamps_in_seconds_or_milliseconds() {
             1700000000
         );
     }
+}
+
+#[test]
+fn channel_redirects_are_bound_to_the_same_identity() {
+    let source = Youtube.target("@NASA").unwrap();
+    assert_eq!(feeds::redirect(&source, "/@NASA").unwrap().path(), "/@NASA");
+    for url in [
+        "/@other",
+        "/watch?v=0123456789A",
+        "/@NASA?next=x",
+        "/@NASA/videos",
+        "https://consent.youtube.com/m",
+        "https://evil.org/@NASA",
+        "http://www.youtube.com/@NASA",
+        "https://user@www.youtube.com/@NASA",
+    ] {
+        assert!(feeds::redirect(&source, url).is_none(), "{url}");
+    }
+}
+
+#[test]
+fn channel_feed_matches_the_requested_channel_and_each_video() {
+    let id = "UCLA_DiR1FfKNvjuUpBHmylQ";
+    let url = feeds::target(Youtube, &format!("https://youtube.com/channel/{id}")).unwrap();
+    let feed = feeds::alternative(Youtube, &url, "").unwrap();
+    assert_eq!(feeds::target(Youtube, feed.as_str()), Some(feed.clone()));
+    assert!(Youtube.indexed_url(url.as_str(), "").is_none());
+    let html = format!(
+        r#"<script>var ytInitialData = {{"metadata":{{"channelMetadataRenderer":{{"externalId":"{id}","vanityChannelUrl":"https://www.youtube.com/@NASA"}}}}}};</script>"#
+    );
+    assert_eq!(
+        feeds::alternative(Youtube, &Youtube.target("@NASA").unwrap(), &html),
+        Some(feed.clone())
+    );
+    assert!(feeds::alternative(Youtube, &Youtube.target("@other").unwrap(), &html).is_none());
+    let entry = format!(
+        r#"<entry><yt:channelId>{id}</yt:channelId><yt:videoId>0123456789A</yt:videoId>
+    <title>Orbit &amp; Earth</title><link rel="alternate" href="https://youtube.com/shorts/0123456789A"/>
+    <author><name>NASA</name></author><published>2026-01-02T03:04:05Z</published>
+    <media:group><media:description>Moon</media:description></media:group></entry>"#
+    );
+    let xml = format!(
+        r#"<feed xmlns:yt="urn:youtube" xmlns:media="urn:media"><yt:channelId>{id}</yt:channelId>{entry}{entry}</feed>"#
+    );
+    let hits = feeds::parse(Youtube, &feed, &xml, 4);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "Orbit & Earth");
+    assert_eq!(hits[0].snippet, "Moon");
+    assert!(hits[0].published_at.is_some());
+    let source = hits[0].social.as_ref().unwrap();
+    assert_eq!(source.author.as_deref(), Some("NASA"));
+    assert!(source.verified_at.is_none());
+    for bad in [
+        xml.replace("UCLA_", "UCLB_"),
+        xml.replace("/shorts/0123456789A", "/shorts/0123456789B"),
+        xml.replace("</entry>", ""),
+    ] {
+        assert!(feeds::parse(Youtube, &feed, &bad, 2).is_empty());
+    }
+}
+
+const THREAD_FEED: &str = r#"<feed><entry><title>Trip</title><link href="https://reddit.com/r/travel/comments/abc/trip/"/>
+<author><name>/u/reader</name></author><content type="html">&lt;p&gt;Train &amp;amp; bus&lt;/p&gt;</content></entry></feed>"#;
+
+#[test]
+fn thread_feeds_keep_only_comments_from_the_requested_thread() {
+    let url = feeds::target(
+        Reddit,
+        "https://www.reddit.com/r/travel/comments/abc/trip/.rss",
+    )
+    .unwrap();
+    assert_eq!(url.path(), "/r/travel/comments/abc/trip/.rss");
+    let hits = feeds::parse(Reddit, &url, THREAD_FEED, 1);
+    assert_eq!(hits[0].snippet, "Train & bus");
+    assert_eq!(
+        hits[0].social.as_ref().unwrap().author.as_deref(),
+        Some("/u/reader")
+    );
+    for wrong in [
+        THREAD_FEED.replace("/abc/", "/def/"),
+        THREAD_FEED.replace("/travel/", "/travelx/"),
+        THREAD_FEED.replace("reddit.com", "reddit.com.example.org"),
+    ] {
+        assert!(feeds::parse(Reddit, &url, &wrong, 2).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn subreddit_feed_needs_its_own_permission_and_never_verifies_the_post() {
+    for allowed in [true, false] {
+        let mut responses = vec![http_ok(if allowed {
+            "User-agent: *\nDisallow: /r/travel/$\n"
+        } else {
+            "User-agent: *\nDisallow: /r/\n"
+        })];
+        if allowed {
+            responses.push(http_ok(THREAD_FEED));
+        }
+        let (url, requests) = fixture(responses).await;
+        let mut s = test_provider(CacheStore::open_in_memory().unwrap());
+        s.site = Reddit;
+        let answer = read_direct(&s, &url.join("/r/travel/").unwrap()).await;
+        if allowed {
+            assert!(
+                answer.unwrap()[0]
+                    .social
+                    .as_ref()
+                    .unwrap()
+                    .verified_at
+                    .is_none()
+            );
+            assert_eq!(
+                requests.await.unwrap(),
+                ["GET /robots.txt HTTP/1.1", "GET /r/travel/.rss HTTP/1.1"]
+            );
+        } else {
+            assert!(matches!(answer, Err(PirganoError::RobotsDisallowed(_))));
+            assert_eq!(requests.await.unwrap(), ["GET /robots.txt HTTP/1.1"]);
+        }
+    }
+}
+
+#[test]
+fn tiktok_alternate_layouts_require_the_requested_author_and_id() {
+    let video = Tiktok
+        .target("https://www.tiktok.com/@nasa/video/1234")
+        .unwrap();
+    let account = Tiktok.target("@nasa").unwrap();
+    let legacy = r#"<script id="SIGI_STATE">{"UserModule":{"users":{"NASA":{"uniqueId":"nasa","nickname":"NASA"}},"stats":{"NASA":{"videoCount":8}}},"ItemModule":{"1234":{"id":"1234","author":"nasa","desc":"Orbit","statsV2":{"playCount":"23"}}}}</script>"#;
+    let (hits, stats) = pages::extract(Tiktok, &video, legacy, 1);
+    assert_eq!(hits[0].snippet, "23 views");
+    assert_eq!(stats.unwrap().views, 23);
+    assert_eq!(
+        pages::parse(Tiktok, &account, legacy, 1)[0].snippet,
+        "8 videos"
+    );
+    assert!(
+        pages::parse(
+            Tiktok,
+            &video,
+            &legacy.replace("author\":\"nasa", "author\":\"someone"),
+            1
+        )
+        .is_empty()
+    );
+    let next = r#"<script id="__NEXT_DATA__">{"props":{"pageProps":{"itemInfo":{"itemStruct":{"id":1234,"author":{"uniqueId":"NASA"},"desc":"Voyager"}}}}}</script>"#;
+    assert!(
+        pages::parse(Tiktok, &video, next, 1)[0]
+            .title
+            .contains("Voyager")
+    );
+    let og = r#"<link rel="canonical" href="https://www.tiktok.com/@nasa/video/1234"><meta property="og:title" content="NASA"><meta property="og:description" content="Earth">"#;
+    let (hits, stats) = pages::extract(Tiktok, &video, og, 1);
+    assert_eq!(
+        hits[0].social.as_ref().unwrap().author.as_deref(),
+        Some("@nasa")
+    );
+    assert!(stats.is_none());
+    assert!(pages::parse(Tiktok, &video, &og.replace("canonical", "alternate"), 1).is_empty());
+    assert!(
+        pages::parse(
+            Tiktok,
+            &video,
+            &format!("{og}{}", next.replace("1234", "1235")),
+            1
+        )
+        .is_empty()
+    );
+    assert!(
+        pages::parse(
+            Tiktok,
+            &video,
+            &format!("{legacy}{}", og.replace("1234", "1235")),
+            1
+        )
+        .is_empty()
+    );
 }

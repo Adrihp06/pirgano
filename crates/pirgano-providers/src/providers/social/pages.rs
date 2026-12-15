@@ -171,10 +171,26 @@ fn metrics(v: &Value, fields: &[(&str, &str)]) -> String {
         .join(" · ")
 }
 
+fn video_author(item: &Value) -> Option<&str> {
+    item["author"]["uniqueId"]
+        .as_str()
+        .or_else(|| item["author"].as_str())
+        .filter(|a| handle(a))
+}
+
+fn video_stats(item: &Value) -> &Value {
+    item.get("statsV2")
+        .filter(|s| s.get("playCount").is_some())
+        .unwrap_or(&item["stats"])
+}
+
 fn video(item: &Value) -> Option<RawHit> {
-    let author = item.pointer("/author/uniqueId")?.as_str()?;
-    let id = item["id"].as_str()?;
-    if !handle(author) || id.is_empty() || !id.bytes().all(|c| c.is_ascii_digit()) {
+    let author = video_author(item)?;
+    let id = item["id"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| item["id"].as_u64().map(|n| n.to_string()))?;
+    if id.is_empty() || !id.bytes().all(|c| c.is_ascii_digit()) {
         return None;
     }
     let date = item["createTime"]
@@ -183,7 +199,7 @@ fn video(item: &Value) -> Option<RawHit> {
         .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0));
     let caption = item["desc"].as_str().unwrap_or_default();
     let stats = metrics(
-        &item["stats"],
+        video_stats(item),
         &[
             ("playCount", "views"),
             ("diggCount", "likes"),
@@ -207,52 +223,131 @@ fn video(item: &Value) -> Option<RawHit> {
 }
 
 fn tiktok(url: &Url, doc: &Html, limit: usize, stats: &mut Option<Metrics>) -> Vec<RawHit> {
-    let selector = Selector::parse("script#__UNIVERSAL_DATA_FOR_REHYDRATION__").unwrap();
-    let Some(data) = doc
-        .select(&selector)
-        .next()
-        .and_then(|s| s.text().next())
-        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-    else {
-        return vec![];
-    };
+    let exact = url.path().starts_with("/@");
+    let og = meta(doc, "meta[property='og:url']");
+    let mut matched = false;
+    if exact {
+        for raw in canonical(doc).into_iter().chain(og.as_deref()) {
+            let Ok(page) = url.join(raw) else {
+                return vec![];
+            };
+            if !Tiktok.accepts(&page)
+                || !page
+                    .path()
+                    .trim_end_matches('/')
+                    .eq_ignore_ascii_case(url.path())
+            {
+                return vec![];
+            }
+            matched = true;
+        }
+    }
+    for selector in [
+        "script#__UNIVERSAL_DATA_FOR_REHYDRATION__",
+        "script#SIGI_STATE",
+        "script#__NEXT_DATA__",
+    ] {
+        let Some(data) = doc
+            .select(&Selector::parse(selector).unwrap())
+            .next()
+            .and_then(|s| s.text().next())
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        else {
+            continue;
+        };
+        if let Some(hits) = tiktok_data(url, &data, limit, stats) {
+            return hits;
+        }
+    }
+    // A shell with generic Open Graph tags is insufficient evidence of identity.
+    if exact
+        && matched
+        && let Some(title) = meta(doc, "meta[property='og:title']")
+        && !title.eq_ignore_ascii_case("TikTok")
+        && let Some(description) = meta(doc, "meta[property='og:description']")
+    {
+        return vec![credit(
+            RawHit::simple(
+                url.to_string(),
+                title.chars().take(200).collect(),
+                description.chars().take(600).collect(),
+                published(doc),
+            ),
+            Tiktok,
+            url.path_segments()
+                .and_then(|mut s| s.next())
+                .map(str::to_owned),
+        )];
+    }
+    vec![]
+}
+
+// Missing data can fall through to a different layout. A conflicting identity
+// ends the lookup instead of borrowing metadata from a recommended video.
+fn tiktok_data(
+    url: &Url,
+    data: &Value,
+    limit: usize,
+    stats: &mut Option<Metrics>,
+) -> Option<Vec<RawHit>> {
     let scope = &data["__DEFAULT_SCOPE__"];
-    if url.path().contains("/video/") {
-        let item = &scope["webapp.video-detail"]["itemInfo"]["itemStruct"];
+    let props = &data["props"]["pageProps"];
+    if let Some((_, id)) = url.path().split_once("/video/") {
+        let item = [
+            scope.pointer("/webapp.video-detail/itemInfo/itemStruct"),
+            props.pointer("/itemInfo/itemStruct"),
+            data["ItemModule"].get(id),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|item| item.get("id").is_some())?;
         let Some(mut hit) = video(item).filter(|v| v.url.eq_ignore_ascii_case(url.as_str())) else {
-            return vec![];
+            return Some(vec![]);
         };
         hit.url = url.to_string();
-        if let Some(views) = counter(&item["stats"]["playCount"]) {
+        if let Some(views) = counter(&video_stats(item)["playCount"]) {
             *stats = Some(Metrics {
-                author: item["author"]["uniqueId"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase(),
+                author: video_author(item).unwrap_or_default().to_ascii_lowercase(),
                 views,
             });
         }
-        return vec![hit];
+        return Some(vec![hit]);
     }
     if let Some(user) = url.path().strip_prefix("/@") {
-        let info = &scope["webapp.user-detail"]["userInfo"];
-        if !info["user"]["uniqueId"]
+        let (profile, counts) = if let Some(info) = [
+            scope.pointer("/webapp.user-detail/userInfo"),
+            props.get("userInfo"),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|i| i["user"].get("uniqueId").is_some())
+        {
+            (&info["user"], &info["stats"])
+        } else {
+            let module = &data["UserModule"];
+            let (key, profile) = module["users"]
+                .as_object()?
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(user))?;
+            (profile, &module["stats"][key])
+        };
+        if !profile["uniqueId"]
             .as_str()
             .is_some_and(|id| id.eq_ignore_ascii_case(user))
         {
-            return vec![];
+            return Some(vec![]);
         }
         let stats = metrics(
-            &info["stats"],
+            counts,
             &[
                 ("followerCount", "followers"),
                 ("videoCount", "videos"),
                 ("heartCount", "likes"),
             ],
         );
-        let bio = info["user"]["signature"].as_str().unwrap_or_default();
-        let name = info["user"]["nickname"].as_str().unwrap_or_default();
-        return vec![credit(
+        let bio = profile["signature"].as_str().unwrap_or_default();
+        let name = profile["nickname"].as_str().unwrap_or_default();
+        return Some(vec![credit(
             RawHit::simple(
                 url.to_string(),
                 format!("{name} (@{user})"),
@@ -261,17 +356,18 @@ fn tiktok(url: &Url, doc: &Html, limit: usize, stats: &mut Option<Metrics>) -> V
             ),
             Tiktok,
             Some(format!("@{user}")),
-        )];
+        )]);
     }
     let mut ids = HashSet::new();
-    scope["webapp.search"]["itemList"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(video)
-        .filter(|v| ids.insert(v.url.clone()))
-        .take(limit)
-        .collect()
+    Some(
+        scope["webapp.search"]["itemList"]
+            .as_array()?
+            .iter()
+            .filter_map(video)
+            .filter(|v| ids.insert(v.url.clone()))
+            .take(limit)
+            .collect(),
+    )
 }
 
 fn reddit(url: &Url, doc: &Html, limit: usize) -> Vec<RawHit> {
