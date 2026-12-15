@@ -254,6 +254,62 @@ pirgano serve --bind 127.0.0.1:8080
 #   GET  /health
 ```
 
+## Find profiles, pages or discussions on one domain (experimental)
+
+Available from **0.2.1**. For this experimental feature, [build from source](#quick-start).
+The 0.2.0 downloads above do not include it. Coverage depends on the public
+indexes and can be sparse, especially for profiles described by topic.
+
+Use the web profile and specify one host without a scheme or path. The search
+includes subdomains. All three providers require explicit selection, even with
+`--category all`.
+
+```bash
+pirgano --profile web search "open source maintainers" --provider people --allow-domain github.com --json
+pirgano --profile web search "@rust-lang" --provider people --allow-domain github.com --json
+pirgano --profile web search "ownership and borrowing" --provider pages --allow-domain doc.rust-lang.org --json
+pirgano --profile web search "trip planning app" --provider discussions --allow-domain reddit.com --json
+```
+
+In the web profile's MCP `web_search`, pass `{"query":"ownership and borrowing","providers":["pages"],"allow_domains":["doc.rust-lang.org"]}`.
+
+- `people` recognizes common profile paths, including `/author/name`, `/team/name`,
+  LinkedIn `/in/name`, Stack Exchange users and social handles. Use a single
+  `@handle` for an exact match. An account may represent an organization.
+  Known profile aliases and YouTube channel tabs are grouped before ranking.
+- `pages` looks for other indexed URLs on the host. The site may have unindexed
+  pages or custom profile paths that these rules miss.
+- `discussions` recognizes thread links on Reddit, GitHub, Stack Exchange,
+  Discourse and forums with common topic URL patterns. It returns indexed
+  snippets with the original thread URL. It does not read the comment tree.
+
+For a narrower search, try `'+Japan "trip planner" -USA'` as the query. A
+leading `+` requires the term, quotes require a phrase and `-` excludes a
+term or phrase. These checks use indexed titles, links and snippets. They
+can miss pages whose relevant text only appears in the full article.
+
+All three use existing search indexes and return links with snippets. In rotation
+mode, empty or unusable answers allow the next eligible engine to try within
+the configured attempt and time limits. In all mode, the enabled engines in
+the general pool run in parallel. Use `--exclude-provider bing` to omit Bing.
+MCP accepts `exclude_providers` for engines and `deny_domains` for sites.
+In either mode, `partial` means at least one index responded without matches
+while another was unavailable. Check the warning for the affected indexes.
+An empty search cannot establish that an account or page is absent.
+
+To check the local build against public indexes, run
+`python3 scripts/bench_discovery.py --live --bin target/debug/pirgano`.
+The seven searches use one MCP process to share engine cooldowns. The
+report separates nonempty replies from those matching topic keywords.
+Keyword matches are a rough check and still need human review.
+
+The same running search engine can reuse up to 128 recent profile hits for five
+minutes in memory. An exact handle can be served immediately. A name matching
+the handle and the start of the title can be recovered after an empty search.
+Reused hits retain their original source and carry a warning. Separate CLI
+invocations do not share this memory. Check the original page before drawing
+conclusions about identity, activity or interest.
+
 ## Search social sites
 
 Select `--provider social` for all four sites or name individual providers. Automatic routing

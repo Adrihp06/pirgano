@@ -26,7 +26,11 @@ impl Batch {
         }
     }
 
-    fn permits(&self, engine: &str) -> bool {
+    pub(crate) fn exclusions(&self) -> &[String] {
+        &self.excluded
+    }
+
+    pub(crate) fn permits(&self, engine: &str) -> bool {
         !self
             .excluded
             .iter()

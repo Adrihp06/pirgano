@@ -263,6 +263,8 @@ impl SearchEngine {
         ));
         #[cfg(feature = "web-engines")]
         crate::providers::social::register(&mut providers, &cfg, &cache)?;
+        #[cfg(feature = "web-engines")]
+        crate::providers::domain_search::register(&mut providers, &cfg);
         for plugin in &cfg.providers.http_plugins {
             if plugin.enabled && !plugin.url.trim().is_empty() {
                 providers.push(Arc::new(HttpPluginProvider::new(
@@ -301,6 +303,8 @@ impl SearchEngine {
             crate::providers::web_engines::build_providers(&client, &cfg.providers.web_engines);
         // Even with every index disabled, explicit social providers can read public pages.
         crate::providers::social::register(&mut providers, &cfg, &cache)?;
+        #[cfg(feature = "web-engines")]
+        crate::providers::domain_search::register(&mut providers, &cfg);
         Ok(Self::from_parts(cfg, cache, providers, None, None, None))
     }
 
@@ -370,6 +374,9 @@ impl SearchEngine {
                     "wikipedia" => "Multilingual encyclopedic reference & entities",
                     "openalex" => "Scientific & medical papers (aggregates arXiv, PubMed, Crossref, journals)",
                     "github" => "Open-source repositories, SDKs, code frameworks",
+                    "people" => "Experimental, explicit only. Public profile links from HTML indexes. Supply one domain in allow_domains. Identity is unverified.",
+                    "discussions" => "Experimental, explicit only. Find indexed forum threads on one domain in allow_domains.",
+                    "pages" => "Experimental, explicit only. Find indexed pages on a single site specified in allow_domains.",
                     "social_local" => "Explicit only: offline FTS5 search over social pages previously discovered in this profile",
                     "youtube" => "Explicit only: permitted @channel or video pages, optional indexed keyword search",
                     "tiktok" => "Explicit only: public @handle, video URL or best-effort keyword search",
@@ -495,8 +502,9 @@ impl SearchEngine {
             Some(cap) => format!("{full_key}:t{}", cap.as_millis()),
             None => full_key.clone(),
         };
-        let cache_enabled =
-            self.cfg.search.cache_ttl_secs > 0 && !crate::router::requests_social(&req.providers);
+        let cache_enabled = self.cfg.search.cache_ttl_secs > 0
+            && !crate::router::requests_social(&req.providers)
+            && !crate::router::requests_scoped(&req.providers);
         let mut cached = if cache_enabled {
             self.cache.get_kv(&full_key).await
         } else {
@@ -843,7 +851,9 @@ impl SearchEngine {
             req.require_dated,
             req.max_results,
         );
-        if let Some(dir) = &self.record_dir {
+        if let Some(dir) = &self.record_dir
+            && !crate::router::requests_scoped(&req.providers)
+        {
             crate::replay::FusionRecord {
                 queries: queries.clone(),
                 category: req.category,
@@ -866,6 +876,45 @@ impl SearchEngine {
         let mut agent_hints = build_agent_hints(req, &queries, &results, &stats);
         if results.iter().any(|h| h.social.is_some()) {
             agent_hints.push(pirgano_core::SOCIAL_CITATION_HINT.to_owned());
+        }
+        if crate::router::requests_scoped(&req.providers) {
+            if results.iter().any(|h| {
+                h.sources.iter().any(|s| {
+                    matches!(
+                        s.split_once(':'),
+                        Some(("people" | "pages" | "discussions", _))
+                    )
+                })
+            }) {
+                agent_hints.push(pirgano_core::DOMAIN_CITATION_HINT.into());
+            }
+            if results.is_empty()
+                && stats
+                    .iter()
+                    .all(|s| matches!(s.provider.as_str(), "people" | "pages" | "discussions"))
+            {
+                agent_hints.clear();
+                agent_hints.push(
+                    stats
+                        .iter()
+                        .find_map(|s| s.error.clone())
+                        .unwrap_or_else(|| {
+                            "No matching indexed URLs. Check the domain, terms and engine coverage."
+                                .into()
+                        }),
+                );
+            } else if results
+                .iter()
+                .any(|h| h.sources.iter().any(|s| s.starts_with("people:")))
+            {
+                agent_hints.push("Public profile links from search indexes. Identity, recency and interest are unverified.".into());
+                if stats
+                    .iter()
+                    .any(|s| s.provider == "people" && s.served_by.iter().any(|e| e == "recent"))
+                {
+                    agent_hints.push("Profile reused from this process's last five minutes of search results. The source identifies the original index.".into());
+                }
+            }
         }
         if places
             && results
@@ -900,6 +949,7 @@ impl SearchEngine {
         if self.cfg.search.cache_ttl_secs > 0
             && !resp.results.is_empty()
             && !crate::router::requests_social(&req.providers)
+            && !crate::router::requests_scoped(&req.providers)
             && let Ok(json) = serde_json::to_string(&resp)
         {
             // An answer missing late providers is kept briefly only, so a repeat soon
@@ -1082,6 +1132,11 @@ impl SearchEngine {
 
         #[cfg(feature = "web-engines")]
         let exclusions = req.exclude_providers.clone();
+        #[cfg(feature = "web-engines")]
+        let scope = crate::providers::domain_search::Scope {
+            allow: req.allow_domains.clone(),
+            deny: req.deny_domains.clone(),
+        };
         tokio::spawn(async move {
             let mut futs = FuturesUnordered::new();
 
@@ -1091,6 +1146,8 @@ impl SearchEngine {
                     Arc::new(crate::providers::ProviderGroup {
                         #[cfg(feature = "web-engines")]
                         social: crate::providers::social::Batch::new(&selected, &exclusions),
+                        #[cfg(feature = "web-engines")]
+                        scope: scope.clone(),
                     })
                 })
                 .collect();
@@ -1102,12 +1159,14 @@ impl SearchEngine {
                     let town = town.clone();
                     // Preserve OURRS native search operators ("...", +word, -word, title:, host:)
                     // for OURRS providers, while stripping them to clean text for OSM/MediaWiki/etc.
-                    let effective_query =
-                        if matches!(provider.name(), "ourrs" | "ourrs_conversations") {
-                            q_str.clone()
-                        } else {
-                            strip_search_operators(q_str)
-                        };
+                    let effective_query = if matches!(
+                        provider.name(),
+                        "ourrs" | "ourrs_conversations" | "people" | "pages" | "discussions"
+                    ) {
+                        q_str.clone()
+                    } else {
+                        strip_search_operators(q_str)
+                    };
                     let mut pq = ProviderQuery {
                         query: effective_query,
                         lang: lang_owned.clone(),
@@ -1162,7 +1221,7 @@ impl SearchEngine {
                         } else if matches!(name, "instagram" | "tiktok" | "youtube" | "reddit") {
                             // Include a cold robots.txt check and spacing before the first page.
                             timeout_ms.max(5_000)
-                        } else if name == "web_engines" {
+                        } else if matches!(name, "web_engines" | "people" | "pages" | "discussions") {
                             // Rotate mode may wait for a pacing slot before its request.
                             timeout_ms + web_engines_wait_ms
                         } else {
@@ -1216,10 +1275,12 @@ impl SearchEngine {
                                 // Policy is path-specific. A forbidden search page must not
                                 // open the breaker for permitted profiles or video URLs.
                                 let denied = matches!(e, PirganoError::RobotsDisallowed(_));
-                                if denied || record_provider_error(&breaker, name, &msg) == ErrorClass::Skip {
-                                    let status = if denied { "robots_disallowed" } else { "paced" };
+                                let invalid = matches!(e,PirganoError::Config(_)) && matches!(name,"people"|"pages"|"discussions");
+                                let partial = matches!(e, PirganoError::IncompleteSearch(_));
+                                if denied || invalid || partial || record_provider_error(&breaker, name, &msg) == ErrorClass::Skip {
+                                    let status = if denied { "robots_disallowed" } else if invalid { "error" } else if partial { "partial" } else { "paced" };
                                     metrics::counter!("pirgano_provider_requests_total", "provider" => name, "status" => status).increment(1);
-                                    let detail = matches!(name, "web_engines" | "instagram" | "tiktok" | "youtube" | "reddit").then_some(msg);
+                                    let detail = matches!(name, "web_engines" | "people" | "pages" | "discussions" | "instagram" | "tiktok" | "youtube" | "reddit").then_some(msg);
                                     return RawBatch {
                                         provider: name.to_string(),
                                         raw_hits: Vec::new(),
@@ -1496,13 +1557,14 @@ enum ErrorClass {
 }
 
 /// Classifies a provider error and records it on the breaker. `paced:` messages are skips. A
-/// `rate_limited` reply trips a single provider at once, but not `web_engines`: there it is one
-/// engine's 429 inside an aggregated message, that engine is already in cooldown and the others
-/// still work, so it counts as one ordinary failure.
+/// `rate_limited` reply trips a single provider at once. Aggregates share the individual
+/// engines' cooldowns, so one member's 429 counts as an ordinary aggregate failure.
 fn record_provider_error(breaker: &CircuitBreaker, name: &str, msg: &str) -> ErrorClass {
     let class = if msg.contains("paced:") {
         ErrorClass::Skip
-    } else if msg.contains("rate_limited") && name != "web_engines" {
+    } else if msg.contains("rate_limited")
+        && !matches!(name, "web_engines" | "people" | "pages" | "discussions")
+    {
         ErrorClass::TripNow
     } else {
         ErrorClass::Failure
@@ -1581,6 +1643,13 @@ fn build_agent_hints(
         ));
     }
 
+    hints.extend(
+        stats
+            .iter()
+            .filter(|s| s.status == "partial")
+            .filter_map(|s| s.error.clone()),
+    );
+
     if queries.iter().any(|q| has_mixed_latin_and_cjk(q)) {
         hints.push(
             "Query mixes Latin and CJK scripts (e.g. English name + Japanese kanji); pass entity name and locality in the same script for much higher recall."
@@ -1595,7 +1664,11 @@ fn build_agent_hints(
 
     if results.is_empty() && stats.iter().any(|s| s.status == "robots_disallowed") {
         hints.push("This path is excluded by robots.txt. Do not retry the disallowed path.".into());
-    } else if results.is_empty() && !stats.iter().any(|s| s.status == "ok") {
+    } else if results.is_empty()
+        && !stats
+            .iter()
+            .any(|s| matches!(s.status.as_str(), "ok" | "partial"))
+    {
         hints.push("No provider completed. Check enabled sources, connectivity and time budget before retrying. This is not evidence of absence.".into());
     } else if results.is_empty() {
         hints.push(
@@ -1982,7 +2055,18 @@ pub fn fuse_rrf_with_town(
                     // already passed this filter.
                     let domain = extract_domain(entry.key());
                     if !domain_matches_filter(&domain, allow_domains, deny_domains) {
-                        continue;
+                        // extract_domain strips www. Scoped searches may specify that exact host.
+                        if !(provider.starts_with("discussions:")
+                            || provider.starts_with("pages:")
+                            || provider.starts_with("people:"))
+                            || !url::Url::parse(entry.key()).ok().is_some_and(|url| {
+                                url.host_str().is_some_and(|host| {
+                                    domain_matches_filter(host, allow_domains, deny_domains)
+                                })
+                            })
+                        {
+                            continue;
+                        }
                     }
                     let canonical_url = entry.key().clone();
                     entry.insert(SearchHit {
@@ -4665,14 +4749,16 @@ mod tests {
     }
 
     #[test]
-    fn one_engine_429_inside_web_engines_is_a_failure_not_an_instant_trip() {
+    fn one_engine_429_does_not_instantly_trip_an_aggregate() {
         let breaker = CircuitBreaker::new(5, 30);
         let msg = "provider 'web_engines' failed: all engines failed: bing: skipped by pacing; rightdao: rate_limited HTTP 429; duckduckgo: skipped by pacing";
-        assert_eq!(
-            record_provider_error(&breaker, "web_engines", msg),
-            ErrorClass::Failure
-        );
-        assert!(breaker.allow("web_engines"));
+        for aggregate in ["web_engines", "people", "pages", "discussions"] {
+            assert_eq!(
+                record_provider_error(&breaker, aggregate, msg),
+                ErrorClass::Failure
+            );
+            assert!(breaker.allow(aggregate));
+        }
         // A single provider's own 429 still opens its breaker at once.
         let own = "provider 'bing' failed: rate_limited HTTP 429";
         assert_eq!(
@@ -4809,6 +4895,41 @@ mod tests {
             .filter(|s| s.provider == provider)
             .map(|s| s.status.as_str())
             .collect()
+    }
+
+    #[tokio::test]
+    async fn partial_index_coverage_does_not_open_the_aggregate_breaker() {
+        struct Partial;
+        #[async_trait::async_trait]
+        impl SearchProvider for Partial {
+            fn name(&self) -> &'static str {
+                "people"
+            }
+            async fn search(&self, _: &ProviderQuery) -> Result<Vec<RawHit>> {
+                Err(PirganoError::IncompleteSearch(
+                    "bing (blocked HTTP 202)".into(),
+                ))
+            }
+        }
+        let mut cfg = PirganoConfig::default();
+        cfg.search.circuit_breaker_failures = 1;
+        let engine = fake_engine(cfg, vec![Arc::new(Partial)]);
+        let mut req = cache_key_req();
+        req.category = pirgano_core::SearchCategory::General;
+        req.providers = vec!["people".into()];
+        req.allow_domains = vec!["example.org".into()];
+        for term in ["planning", "journals"] {
+            req.queries = vec![term.into()];
+            let response = engine.search(&req).await;
+            assert_eq!(status_of(&response, "people"), ["partial"]);
+            assert!(response.results.is_empty());
+            assert!(
+                response
+                    .agent_hints
+                    .iter()
+                    .any(|h| h.contains("bing (blocked HTTP 202)"))
+            );
+        }
     }
 
     #[test]

@@ -41,6 +41,15 @@ pub struct SearchArgs {
     /// Only these sources, e.g. social (all four sites), youtube, tiktok, instagram, reddit, or social_local (offline).
     #[serde(default)]
     pub providers: Vec<String>,
+    /// Experimental providers people (profile links), pages and discussions require exactly one domain such as example.org and enabled web engines.
+    #[serde(default)]
+    allow_domains: Vec<String>,
+    /// Ignore links on these hosts and their subdomains.
+    #[serde(default)]
+    deny_domains: Vec<String>,
+    /// Skip named providers or individual indexes such as bing.
+    #[serde(default)]
+    exclude_providers: Vec<String>,
     /// Number of results (default 8, max 20).
     #[serde(default)]
     pub max_results: Option<usize>,
@@ -166,7 +175,10 @@ fn snippet(s: &str) -> String {
 
 fn to_hit(h: SearchHit) -> Hit {
     Hit {
-        sources: if h.social.is_some() {
+        sources: if h.social.is_some()
+            || h.sources.iter().any(|s| {
+                s.starts_with("people:") || s.starts_with("pages:") || s.starts_with("discussions:")
+            }) {
             h.sources
         } else {
             Vec::new()
@@ -243,6 +255,30 @@ fn compact_warnings(
         warnings.push(pirgano_core::SOCIAL_CITATION_HINT.to_owned());
     }
     if resp
+        .provider_stats
+        .iter()
+        .any(|s| matches!(s.provider.as_str(), "pages" | "people" | "discussions"))
+    {
+        if resp.results.is_empty()
+            && resp
+                .provider_stats
+                .iter()
+                .all(|s| matches!(s.provider.as_str(), "pages" | "people" | "discussions"))
+        {
+            return resp.agent_hints.clone();
+        }
+        warnings.extend(
+            resp.agent_hints
+                .iter()
+                .filter(|s| {
+                    s.as_str() == pirgano_core::DOMAIN_CITATION_HINT
+                        || s.starts_with("Public profile links")
+                        || s.starts_with("Profile reused")
+                })
+                .cloned(),
+        );
+    }
+    if resp
         .agent_hints
         .iter()
         .any(|hint| hint == pirgano_providers::UNCONFIRMED_LOCALITY)
@@ -250,6 +286,11 @@ fn compact_warnings(
         warnings.push(pirgano_providers::UNCONFIRMED_LOCALITY.into());
     }
     for stat in &resp.provider_stats {
+        if stat.status == "partial"
+            && let Some(message) = &stat.error
+        {
+            warnings.push(message.clone());
+        }
         if stat.status == "robots_disallowed" {
             warnings.push(format!(
                 "{} disallows this path in robots.txt. Do not retry it.",
@@ -293,7 +334,12 @@ fn compact_warnings(
             degraded.join(", ")
         ));
     }
-    if resp.results.is_empty() && !resp.provider_stats.iter().any(|s| s.status == "ok") {
+    if resp.results.is_empty()
+        && !resp
+            .provider_stats
+            .iter()
+            .any(|s| matches!(s.status.as_str(), "ok" | "partial"))
+    {
         if !resp
             .provider_stats
             .iter()
@@ -439,6 +485,9 @@ impl PirganoMcpLite {
         let mut req = serde_json::json!({
             "queries": [a.query],
             "providers": a.providers,
+            "allow_domains": a.allow_domains,
+            "deny_domains": a.deny_domains,
+            "exclude_providers": a.exclude_providers,
             "category": category,
             "place_type": a.place_type, "batch":a.batch,
             "locality": a.locality,

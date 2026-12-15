@@ -10,6 +10,9 @@ fn explicit_only_including_all() {
         "reddit",
         "tiktok",
         "social_local",
+        "people",
+        "pages",
+        "discussions",
         "wikipedia",
         "custom",
     ];
@@ -36,6 +39,12 @@ fn explicit_only_including_all() {
         route(SearchCategory::Auto, &["social_local".into()], &[]),
         ["social_local"]
     );
+    for provider in ["people", "pages", "discussions"] {
+        assert_eq!(
+            route(SearchCategory::Auto, &[provider.into()], &[]),
+            [provider]
+        );
+    }
     for category in [
         SearchCategory::Auto,
         SearchCategory::General,
@@ -211,7 +220,16 @@ fn web_profile_works_with_no_indexes() {
     assert!(!engine.social_local_only(&local, &[]));
     assert_eq!(
         engine.available_providers(),
-        ["youtube", "tiktok", "instagram", "reddit", "social_local"]
+        [
+            "youtube",
+            "tiktok",
+            "instagram",
+            "reddit",
+            "social_local",
+            "people",
+            "pages",
+            "discussions"
+        ]
     );
 }
 

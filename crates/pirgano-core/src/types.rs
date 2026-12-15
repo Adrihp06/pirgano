@@ -281,7 +281,7 @@ pub struct SearchRequest {
     #[serde(default)]
     pub deny_domains: Vec<String>,
     /// Explicitly select provider names (e.g. ["osm", "wikipedia"], ["github", "hackernews"], ["openalex"]).
-    /// Overrides automatic router when non-empty.
+    /// Overrides automatic router when non-empty. Experimental providers people, pages and discussions require one allow_domains entry and enabled web engines.
     #[serde(default)]
     pub providers: Vec<String>,
     /// Explicitly exclude provider names (e.g. ["openalex", "rss"] for local place enrichment).
@@ -884,6 +884,8 @@ fn xml_escape(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
+
+pub const DOMAIN_CITATION_HINT: &str = "Cite the original URL and credit the author when available. Search index snippets may be outdated.";
 
 pub const SOCIAL_CITATION_HINT: &str = "Cite the original post URL, platform and author when available. Identify unverified index snippets as such.";
 

@@ -28,6 +28,10 @@ pub enum PirganoError {
     #[error("provider '{provider}' failed: {message}")]
     Provider { provider: String, message: String },
 
+    /// At least one index responded without matches, others were unavailable.
+    #[error("Incomplete search. No matching links from available indexes. {0}")]
+    IncompleteSearch(String),
+
     #[error("cache error: {0}")]
     Cache(String),
 

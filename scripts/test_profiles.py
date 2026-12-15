@@ -82,6 +82,36 @@ class Profiles(unittest.TestCase):
         self.assertNotEqual(*paths)
         self.assertFalse((self.root / "global").exists())
 
+    def test_experimental_discovery_is_labelled_in_cli_and_mcp(self):
+        help_text = self.cli("web", "search", "--help").stdout
+        tools = self.start("web").rpc("tools/list", {})["tools"]
+        search = next(t for t in tools if t["name"] == "web_search")
+        domain_help = search["inputSchema"]["properties"]["allow_domains"]["description"]
+        for text in (help_text, domain_help):
+            for word in ("experimental", "people", "pages", "discussions"):
+                self.assertIn(word, text.lower())
+
+    def test_single_domain_search_rejects_invalid_scope(self):
+        web = self.start("web")
+        for mode, domains in [("people", []), ("discussions", []), ("pages", ["a.example", "b.example"]),
+                              ("people", ["example.org OR site:elsewhere.example"])]:
+            response = json.loads(web.call("web_search", {
+                "query": "gardening", "providers": [mode], "allow_domains": domains,
+            }))
+            self.assertEqual(response["results"], [])
+            self.assertIn("allow_domains", " ".join(response["warnings"]))
+
+    def test_domain_and_engine_exclusions_apply_before_network(self):
+        web = self.start("web")
+        for extra, message in [({"deny_domains": ["example.org"]}, "allow_domains"),
+                               ({"exclude_providers": ["web_engines"]}, "excluded providers")]:
+            response = json.loads(web.call("web_search", {
+                "query": "gardening", "providers": ["people"],
+                "allow_domains": ["blog.example.org"], **extra,
+            }))
+            self.assertEqual(response["results"], [])
+            self.assertIn(message, " ".join(response["warnings"]))
+
     def test_custom(self):
         conf = self.root / "custom.toml"
         conf.write_text('[profile]\nmodules = ["map", "scrape"]\n')

@@ -10,6 +10,13 @@ pub(crate) fn requests_social(providers: &[String]) -> bool {
     })
 }
 
+pub(crate) fn requests_scoped(providers: &[String]) -> bool {
+    providers.iter().any(|p| {
+        p.eq_ignore_ascii_case("people")
+            || p.eq_ignore_ascii_case("pages")
+            || p.eq_ignore_ascii_case("discussions")
+    })
+}
 const NEWS_HINTS: &[&str] = &[
     "news",
     "today",
@@ -929,6 +936,9 @@ pub fn route_providers(
         wanted.push("official_docs");
     }
     const BUILTIN_PROVIDERS: &[&str] = &[
+        "people",
+        "pages",
+        "discussions",
         "official_docs",
         "ourrs",
         "ourrs_conversations",
@@ -995,11 +1005,18 @@ pub fn route_providers(
             out.push(p.to_string());
         }
     }
-    // Social searches are explicit, even for "all". Never broadcast unrelated queries.
+    // Social and domain searches are explicit, even for "all". Never broadcast unrelated queries.
     out.retain(|p| {
         !matches!(
             p.as_str(),
-            "youtube" | "tiktok" | "instagram" | "reddit" | "social_local"
+            "youtube"
+                | "tiktok"
+                | "instagram"
+                | "reddit"
+                | "social_local"
+                | "people"
+                | "pages"
+                | "discussions"
         )
     });
     out
@@ -1008,6 +1025,28 @@ pub fn route_providers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn experimental_discovery_requires_explicit_selection_even_for_all() {
+        let names = ["people", "pages", "discussions"];
+        for category in [
+            SearchCategory::Auto,
+            SearchCategory::General,
+            SearchCategory::All,
+        ] {
+            assert!(route(category, "travel", &names, &[]).is_empty());
+        }
+        let selected = route_providers(
+            &["travel".into()],
+            SearchCategory::All,
+            Freshness::Any,
+            &["People".into(), "pages".into()],
+            &["pages".into()],
+            &names,
+            &[],
+        );
+        assert_eq!(selected, ["people"]);
+    }
 
     #[test]
     fn multilingual_routing_uses_words_and_named_products() {

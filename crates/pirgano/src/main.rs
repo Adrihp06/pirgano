@@ -86,6 +86,7 @@ enum Command {
         allow_domain: Vec<String>,
         #[arg(long)]
         deny_domain: Vec<String>,
+        /// Experimental providers people, pages and discussions require one --allow-domain. Use --profile web to enable web engines.
         /// Only query these sources (repeatable). Use social for all four sites, youtube/tiktok/instagram/reddit for one, or social_local for offline search.
         #[arg(long)]
         provider: Vec<String>,

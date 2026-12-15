@@ -15,7 +15,7 @@
 //! engine does not count as a provider failure.
 
 use super::{ALL_ENGINES, Engine, WebEngineProvider, dedupe};
-use crate::providers::{ProviderAnswer, ProviderQuery, RawHit, SearchProvider};
+use crate::providers::{ProviderAnswer, ProviderGroup, ProviderQuery, RawHit, SearchProvider};
 use async_trait::async_trait;
 use pirgano_core::config::{SEARCH_CATEGORIES, WebEnginesConfig};
 use pirgano_core::{Freshness, PirganoError, Result, SearchCategory};
@@ -318,11 +318,24 @@ impl<M: Member> WebEnginesRotator<M> {
             .iter()
             .map(|&i| self.members[i].is_cooling())
             .collect();
+        let first = (0..span)
+            .map(|i| (start + i) % span)
+            .chain(span..n)
+            .find(|&k| !cooling[k]);
+        let fallback =
+            fanout == 1 && max_attempts > 1 && cooling.iter().filter(|&&c| !c).count() > 1;
         let attempt = |k: usize| {
             let member = &self.members[eligible[k]];
             async move {
-                let hits = member.try_search(q).await.map_err(reason_text)?;
-                check_scope(hits, accept)
+                let deadline = if accept.is_some() { q.deadline } else { None };
+                let hits = super::scoped_request(
+                    deadline,
+                    fallback && Some(k) == first,
+                    member.try_search(q),
+                )
+                .await
+                .map_err(reason_text)?;
+                check_scope(hits, accept, q.limit)
             }
         };
         let mut reasons =
@@ -380,10 +393,10 @@ impl<M: Member> WebEnginesRotator<M> {
                 waited_ms = started.elapsed().as_millis() as u64,
                 "web engines: pacing slot after wait"
             );
-            match self.members[eligible[k]]
-                .request(q)
+            let deadline = if accept.is_some() { q.deadline } else { None };
+            match super::scoped_request(deadline, false, self.members[eligible[k]].request(q))
                 .await
-                .and_then(|hits| check_scope(hits, accept))
+                .and_then(|hits| check_scope(hits, accept, q.limit))
             {
                 Ok(hits) => {
                     let hits = dedupe(hits);
@@ -457,6 +470,17 @@ impl<M: Member + 'static> SearchProvider for WebEnginesRotator<M> {
         to_answer(q, self.search_with_report(q).await)
     }
 
+    async fn search_grouped(
+        &self,
+        q: &ProviderQuery,
+        group: &ProviderGroup,
+    ) -> Result<ProviderAnswer> {
+        to_answer(
+            q,
+            self.rotate_scoped(q, group.social.exclusions(), None).await,
+        )
+    }
+
     async fn search_filtered(
         &self,
         q: &ProviderQuery,
@@ -473,14 +497,20 @@ impl<M: Member + 'static> SearchProvider for WebEnginesRotator<M> {
             ));
         }
         let result = self.rotate_scoped(q, excluded, Some(accept)).await;
-        // An empty response consumes an attempt, but isn't a transport failure.
+        // A genuine empty response consumes an attempt. Preserve the reasons
+        // for missing coverage without treating the whole pool as broken.
         if let Err(reasons) = &result
             && reasons.iter().any(|(_, why)| why == NO_MATCH)
-            && reasons
-                .iter()
-                .all(|(_, why)| why == NO_MATCH || is_skip_reason(why))
         {
-            return Ok(ProviderAnswer::default());
+            let unavailable = reasons
+                .iter()
+                .filter(|(_, why)| why != NO_MATCH)
+                .map(|(name, why)| format!("{name} ({why})"))
+                .collect::<Vec<_>>();
+            if unavailable.is_empty() {
+                return Ok(ProviderAnswer::default());
+            }
+            return Err(PirganoError::IncompleteSearch(unavailable.join(", ")));
         }
         to_answer(q, result)
     }
@@ -489,14 +519,17 @@ impl<M: Member + 'static> SearchProvider for WebEnginesRotator<M> {
 const NO_MATCH: &str = "no matching indexed links";
 
 fn check_scope(
-    hits: Vec<RawHit>,
+    mut hits: Vec<RawHit>,
     accept: Option<&(dyn for<'hit> Fn(&'hit RawHit) -> bool + Sync)>,
+    limit: usize,
 ) -> std::result::Result<Vec<RawHit>, String> {
-    if let Some(matches) = accept
-        && !hits.iter().any(matches)
-    {
-        return Err(NO_MATCH.into());
+    if let Some(matches) = accept {
+        hits.retain(matches);
+        if hits.is_empty() {
+            return Err(NO_MATCH.into());
+        }
     }
+    hits.truncate(limit.max(1));
     Ok(hits)
 }
 
@@ -987,6 +1020,7 @@ mod tests {
         interval: Duration,
         next_free: std::sync::Mutex<Instant>,
         cooling: bool,
+        stall: bool,
         fail_with: Option<&'static str>,
         requests: AtomicUsize,
     }
@@ -1001,6 +1035,7 @@ mod tests {
                     Instant::now() + Duration::from_millis(busy_for_ms),
                 ),
                 cooling: false,
+                stall: false,
                 fail_with: None,
                 requests: AtomicUsize::new(0),
             }
@@ -1041,6 +1076,7 @@ mod tests {
                     return Err(format!("{}, 600s left", super::super::COOLDOWN_SKIP_PREFIX));
                 }
                 match self.take_slot() {
+                    Ok(()) if self.stall => std::future::pending().await,
                     Ok(()) => self.answer(),
                     Err(_) => Err(super::super::PACED_SKIP_MSG.to_string()),
                 }
@@ -1401,8 +1437,8 @@ mod tests {
         assert_eq!(answer.served_by, ["rightdao"]);
         assert_eq!(r.members[0].requests.load(Ordering::Relaxed), 1);
         assert_eq!(r.members[1].requests.load(Ordering::Relaxed), 0);
-        assert!(check_scope(vec![], Some(&|_| true)).is_err());
-        assert!(check_scope(vec![], None).is_ok());
+        assert!(check_scope(vec![], Some(&|_| true), 1).is_err());
+        assert!(check_scope(vec![], None, 1).is_ok());
     }
     #[tokio::test]
     async fn scoped_misses_consume_budget_without_tripping_breaker() {
@@ -1442,6 +1478,93 @@ mod tests {
             .await
             .err()
             .unwrap();
+        assert!(matches!(err, PirganoError::IncompleteSearch(_)));
         assert!(err.to_string().contains("HTTP 500"));
+    }
+    #[test]
+    fn filter_before_truncation_and_fusion() {
+        let hits = vec![
+            hit("https://unrelated.example/"),
+            hit("https://wanted.example/1"),
+            hit("https://wanted.example/2"),
+        ];
+        let filtered =
+            check_scope(hits, Some(&|h| h.url.starts_with("https://wanted.")), 1).unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].url, "https://wanted.example/1");
+    }
+
+    #[tokio::test]
+    async fn stalled_scoped_engine_leaves_time_for_another_index() {
+        let mut members = travel_fakes([0, 0, 0]);
+        members[0].stall = true;
+        let r = fake_rotator(members, 0);
+        let mut q = pq(SearchCategory::General);
+        q.deadline = Some(Instant::now() + Duration::from_millis(450));
+        let answer = r.search_filtered(&q, &[], &|_| true).await.unwrap();
+        assert_eq!(answer.served_by, ["bing"]);
+        assert_eq!(r.members[2].requests.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn expired_scope_does_not_send_requests() {
+        let r = fake_rotator(travel_fakes([0, 0, 0]), 0);
+        let mut q = pq(SearchCategory::General);
+        q.deadline = Some(Instant::now());
+        assert!(r.search_filtered(&q, &[], &|_| true).await.is_err());
+        assert!(
+            r.members
+                .iter()
+                .all(|member| member.requests.load(Ordering::Relaxed) == 0)
+        );
+    }
+    #[tokio::test]
+    async fn partial_empty_search_explains_which_index_was_cooling() {
+        let mut members = travel_fakes([0, 0, 0]);
+        members[0].cooling = true;
+        let r = fake_rotator(members, 0);
+        let err = r
+            .search_filtered(&pq(SearchCategory::General), &[], &|_| false)
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Incomplete search") && msg.contains("duckduckgo (cooldown active)"),
+            "{msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn regular_web_search_honours_excluded_indexes_too() {
+        let r = fake_rotator(travel_fakes([0, 0, 0]), 0);
+        let group = ProviderGroup {
+            social: crate::providers::social::Batch::new(&[], &["DuckDuckGo".into()]),
+            ..Default::default()
+        };
+        let result = r
+            .search_grouped(&pq(SearchCategory::General), &group)
+            .await
+            .unwrap();
+        assert_eq!(result.served_by, ["bing"]);
+        assert_eq!(r.members[0].requests.load(Ordering::Relaxed), 0);
+    }
+    #[tokio::test]
+    async fn scoped_blocks_are_partial_only_if_an_index_answered() {
+        for all_blocked in [false, true] {
+            let mut members = travel_fakes([0, 0, 0]);
+            for member in members.iter_mut().take(if all_blocked { 3 } else { 1 }) {
+                member.fail_with = Some("blocked HTTP 202");
+            }
+            let r = fake_rotator(members, 0);
+            let error = r
+                .search_filtered(&pq(SearchCategory::General), &[], &|_| false)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("blocked HTTP 202"));
+            assert_eq!(
+                matches!(error, PirganoError::IncompleteSearch(_)),
+                !all_blocked
+            );
+        }
     }
 }

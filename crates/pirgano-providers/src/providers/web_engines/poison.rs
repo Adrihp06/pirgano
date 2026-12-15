@@ -40,12 +40,23 @@ pub(crate) fn looks_poisoned(query: &str, hits: &[RawHit]) -> bool {
     if hits.len() < MIN_HITS {
         return false;
     }
+    let scoped = query.split_whitespace().any(site_operator);
     let terms = query_terms(query);
     if terms.is_empty() {
         return false;
     }
     let related = |h: &RawHit| {
-        let text = fold(&format!("{} {} {}", h.title, h.url, h.snippet));
+        // An index can obey the host constraint while ignoring the topic.
+        // Preserve the path as evidence for slugs and exact handles.
+        let link = if scoped {
+            h.url
+                .split_once("://")
+                .and_then(|(_, s)| s.split_once('/'))
+                .map_or("", |(_, path)| path)
+        } else {
+            &h.url
+        };
+        let text = fold(&format!("{} {} {}", h.title, link, h.snippet));
         let matched: Vec<&String> = terms.iter().filter(|t| text.contains(t.as_str())).collect();
         matched.iter().any(|t| t.chars().count() >= LONG_TERM_CHARS)
             || matched.len() * 2 >= terms.len()
@@ -53,10 +64,21 @@ pub(crate) fn looks_poisoned(query: &str, hits: &[RawHit]) -> bool {
     !hits.iter().take(TOP).any(related)
 }
 
+fn site_operator(token: &str) -> bool {
+    token
+        .trim_start_matches(['(', '+', '-', '"'])
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("site:"))
+}
+
 /// Distinctive Latin-script terms of the query, accent-folded and cut to their stem.
 fn query_terms(query: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for raw in query.split(|c: char| !c.is_alphanumeric()) {
+    for raw in query
+        .split_whitespace()
+        .filter(|token| !site_operator(token))
+        .flat_map(|token| token.split(|c: char| !c.is_alphanumeric()))
+    {
         if raw.chars().count() < 3 || !raw.chars().all(is_latin) {
             continue;
         }
@@ -184,5 +206,24 @@ mod tests {
         ]);
         assert!(!looks_poisoned("京都 寺院 無料", &junk));
         assert!(!looks_poisoned("Kyoto temples", &junk[..2]));
+    }
+    #[test]
+    fn host_and_site_operator_are_not_topic_evidence() {
+        let page = hits(&[
+            ("About this website", "https://travel.example.org/users/1"),
+            ("Welcome", "https://travel.example.org/users/2"),
+            ("FAQs", "https://travel.example.org/users/3"),
+        ]);
+        assert!(looks_poisoned(
+            "site:travel.example.org/users/ travel planning",
+            &page
+        ));
+        assert!(looks_poisoned(
+            "Kyoto (SITE:travel.example.org OR site:other.org)",
+            &page
+        ));
+        assert!(!looks_poisoned("京都 site:travel.example.org", &page));
+        assert!(!looks_poisoned("site:travel.example.org users", &page));
+        assert_eq!(query_terms("website: rust"), ["websi", "rust"]);
     }
 }

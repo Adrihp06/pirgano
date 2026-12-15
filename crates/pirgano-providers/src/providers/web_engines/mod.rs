@@ -14,7 +14,7 @@ pub mod transport;
 
 pub use rotate::{RotateStep, Rotation, WebEnginesRotator, probe_rotation};
 
-use crate::providers::{ProviderQuery, RawHit, SearchProvider};
+use crate::providers::{ProviderAnswer, ProviderQuery, RawHit, SearchProvider};
 use async_trait::async_trait;
 use governor::clock::DefaultClock;
 use governor::state::{InMemoryState, NotKeyed};
@@ -374,10 +374,10 @@ impl WebEngineProvider {
     async fn request(&self, q: &ProviderQuery) -> std::result::Result<Vec<RawHit>, String> {
         let (status, body) = fetch(&self.client, self.engine, &q.query, &q.lang).await?;
         match interpret(self.engine, status, &body, &q.query) {
-            Ok(mut hits) => {
+            Ok(hits) => {
                 self.poison_streak.store(0, Ordering::Relaxed);
                 self.block_streak.store(0, Ordering::Relaxed);
-                hits.truncate(q.limit.max(1));
+                // Filtered searches need the complete parsed page before applying the limit.
                 Ok(hits)
             }
             Err(msg) => {
@@ -397,6 +397,29 @@ impl WebEngineProvider {
 pub(crate) const PACED_SKIP_MSG: &str = "paced: skipped non-blocking to preserve latency";
 /// Prefix of a cooldown skip (no request made).
 pub(crate) const COOLDOWN_SKIP_PREFIX: &str = "paced: cooldown active";
+
+/// Keep time for fusion when a parallel engine stalls. In sequential mode,
+/// reserve part of the first attempt for a second eligible index.
+async fn scoped_request<T>(
+    deadline: Option<Instant>,
+    reserve_fallback: bool,
+    request: impl Future<Output = std::result::Result<T, String>>,
+) -> std::result::Result<T, String> {
+    let Some(end) = deadline else {
+        return request.await;
+    };
+    let remaining = end.saturating_duration_since(Instant::now());
+    let mut budget = remaining.saturating_sub((remaining / 8).min(Duration::from_millis(50)));
+    if reserve_fallback {
+        budget -= (budget / 3).min(Duration::from_millis(800));
+    }
+    if budget.is_zero() {
+        return Err("engine deadline reached".into());
+    }
+    tokio::time::timeout(budget, request)
+        .await
+        .map_err(|_| "engine request timed out".to_string())?
+}
 
 impl rotate::Member for WebEngineProvider {
     fn engine_name(&self) -> &'static str {
@@ -433,12 +456,41 @@ impl SearchProvider for WebEngineProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
-        self.search_paced(q)
+        let mut hits = self
+            .search_paced(q)
             .await
             .map_err(|message| PirganoError::Provider {
                 provider: self.engine.name().into(),
                 message,
-            })
+            })?;
+        hits.truncate(q.limit.max(1));
+        Ok(hits)
+    }
+
+    async fn search_filtered(
+        &self,
+        q: &ProviderQuery,
+        excluded: &[String],
+        accept: &(dyn for<'hit> Fn(&'hit RawHit) -> bool + Sync),
+    ) -> Result<ProviderAnswer> {
+        if excluded
+            .iter()
+            .any(|e| e == self.name() || e == "web_engines")
+        {
+            return Ok(ProviderAnswer::default());
+        }
+        let mut hits = scoped_request(q.deadline, false, self.search_paced(q))
+            .await
+            .map_err(|message| PirganoError::Provider {
+                provider: self.name().into(),
+                message,
+            })?;
+        hits.retain(accept);
+        hits.truncate(q.limit.max(1));
+        Ok(ProviderAnswer {
+            hits,
+            ..Default::default()
+        })
     }
 }
 

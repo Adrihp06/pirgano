@@ -397,6 +397,15 @@ struct Query {
     /// Restrict sources, e.g. social (all four sites), youtube, tiktok, instagram, reddit, or social_local (offline).
     #[serde(default)]
     providers: Vec<String>,
+    /// Experimental providers people (profile links), pages and discussions require exactly one domain such as example.org and enabled web engines.
+    #[serde(default)]
+    allow_domains: Vec<String>,
+    /// Ignore links on these hosts and their subdomains.
+    #[serde(default)]
+    deny_domains: Vec<String>,
+    /// Skip named providers or individual indexes such as bing.
+    #[serde(default)]
+    exclude_providers: Vec<String>,
     #[serde(default)]
     category: pirgano_core::SearchCategory,
     lang: Option<String>,
@@ -438,7 +447,8 @@ impl Server {
             return Err(ErrorData::invalid_params("empty query", None));
         }
         let req: SearchRequest = serde_json::from_value(serde_json::json!({
-            "queries":[q.query],"providers":q.providers,"category":q.category,"lang":crate::mcp_lite::language(q.lang)?,
+            "queries":[q.query],"providers":q.providers,"allow_domains":q.allow_domains,
+            "deny_domains":q.deny_domains,"exclude_providers":q.exclude_providers,"category":q.category,"lang":crate::mcp_lite::language(q.lang)?,
             "max_results":crate::mcp_lite::result_limit(q.max_results)?,"time_budget_ms":q.time_budget_ms
         }))
         .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;

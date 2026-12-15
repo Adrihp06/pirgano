@@ -36,6 +36,9 @@ class AgentContract(unittest.TestCase):
         mcp, tools = self.start("mcp")
         self.assertEqual(set(tools), {"web_search", "web_fetch", "pirgano_config"})
         self.assertEqual(tools["web_search"]["required"], ["query"])
+        self.assertIn("Experimental", tools["web_search"]["properties"]["allow_domains"]["description"])
+        for field in ("allow_domains", "deny_domains", "exclude_providers"):
+            self.assertIn(field, tools["web_search"]["properties"])
         self.assertEqual(tools["web_fetch"]["required"], ["url"])
         self.assertFalse(tools["web_search"]["additionalProperties"])
         for args in [{"query": ""}, {"queries": ["Roma"]}, {"query": "Roma", "lat": 41},
@@ -51,6 +54,7 @@ class AgentContract(unittest.TestCase):
         mcp, tools = self.start("mcp", "--full")
         self.assertEqual(set(tools), {"web_search", "web_fetch", "web_scrape", "web_map",
                                       "web_research", "web_images", "web_capabilities"})
+        self.assertIn("Experimental", tools["web_search"]["properties"]["providers"]["description"])
         for tool, field in [("web_search", "queries"), ("web_research", "queries"),
                             ("web_fetch", "urls")]:
             self.assertIn(field, tools[tool]["required"])

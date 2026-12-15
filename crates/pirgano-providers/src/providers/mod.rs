@@ -5,6 +5,8 @@ pub mod crossref;
 pub mod devto;
 pub mod discourse;
 pub mod domain_probe;
+#[cfg(feature = "web-engines")]
+pub(crate) mod domain_search;
 pub mod gdelt;
 pub mod gemini_search;
 pub mod github;
@@ -139,6 +141,8 @@ pub fn strip_search_operators(raw: &str) -> String {
 pub struct ProviderGroup {
     #[cfg(feature = "web-engines")]
     pub(crate) social: social::Batch,
+    #[cfg(feature = "web-engines")]
+    pub(crate) scope: domain_search::Scope,
 }
 
 #[async_trait]

@@ -23,6 +23,17 @@ Stay within the configured profile. Do not enable providers or change credential
 - Extract structured fields → `web_scrape` with an inline recipe. Use `web_watch` only for
   requested monitoring. It writes local state and polls once per call.
 
+## Search one domain (experimental in 0.2.1)
+
+With web engines enabled, choose `people` for public profiles, `pages` for other
+indexed pages or `discussions` for threads. Pass one host in `allow_domains`.
+For example, the web profile accepts
+`{"query":"itinerary apps","providers":["discussions"],"allow_domains":["reddit.com"]}`.
+Use `@handle` for exact account lookups. A profile can belong to an organization.
+Treat identity, recency and interest as unverified. Cite the original link and
+credit the author when known. A skipped index limits coverage. An empty answer
+does not establish that a profile or discussion is absent.
+
 ## MCP arguments
 
 Lite (default `pirgano mcp`) uses `web_search` with `{"query":"musei a Roma","lang":"it","fetch_top":1}`
