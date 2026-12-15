@@ -47,7 +47,7 @@ fn open(path: Option<&PathBuf>) -> rusqlite::Result<Connection> {
           id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, site TEXT NOT NULL,
           title TEXT NOT NULL, snippet TEXT NOT NULL, published INTEGER,
           origin TEXT NOT NULL, seen INTEGER NOT NULL, verified INTEGER,
-          author TEXT, views INTEGER, byline TEXT
+          author TEXT, views INTEGER, byline TEXT, views_verified INTEGER
         );
         CREATE INDEX IF NOT EXISTS docs_seen ON docs(seen);
         CREATE INDEX IF NOT EXISTS creators ON docs(site,author,published);
@@ -70,18 +70,26 @@ fn open(path: Option<&PathBuf>) -> rusqlite::Result<Connection> {
         COMMIT;
     ")?;
     // Older indexes store a machine ID in author. Never present it as a byline.
-    let has_byline = |db: &Connection| {
+    let has_column = |db: &Connection, name: &str| {
         db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('docs') WHERE name='byline')",
-            [],
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('docs') WHERE name=?1)",
+            [name],
             |r| r.get::<_, bool>(0),
         )
     };
-    if !has_byline(&conn)? {
+    if !has_column(&conn, "byline")? || !has_column(&conn, "views_verified")? {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Another process may have upgraded the database before we obtained the lock.
-        if !has_byline(&tx)? {
+        if !has_column(&tx, "byline")? {
             tx.execute("ALTER TABLE docs ADD COLUMN byline TEXT", [])?;
+        }
+        if !has_column(&tx, "views_verified")? {
+            tx.execute("ALTER TABLE docs ADD COLUMN views_verified INTEGER", [])?;
+            // Before 0.2.1, a verified refresh replaced or cleared the count.
+            tx.execute(
+                "UPDATE docs SET views_verified=verified WHERE views IS NOT NULL",
+                [],
+            )?;
         }
         tx.commit()?;
     }
@@ -138,8 +146,8 @@ impl Index {
             for h in hits {
                 let verified = (verified_url.as_ref() == Some(&h.url)).then_some(now);
                 let metrics = verified.and(metrics.as_ref());
-                tx.execute("INSERT INTO docs(url,site,title,snippet,published,origin,seen,verified,author,views,byline)
-                    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+                tx.execute("INSERT INTO docs(url,site,title,snippet,published,origin,seen,verified,author,views,byline,views_verified)
+                    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,CASE WHEN ?10 IS NOT NULL THEN ?8 END)
                     ON CONFLICT(url) DO UPDATE SET
                     seen=CASE WHEN excluded.verified IS NULL THEN docs.seen ELSE excluded.seen END,
                     title=CASE WHEN excluded.verified IS NOT NULL OR docs.verified IS NULL THEN excluded.title ELSE docs.title END,
@@ -148,9 +156,13 @@ impl Index {
                                    ELSE COALESCE(excluded.published,docs.published) END,
                     origin=CASE WHEN excluded.verified IS NOT NULL OR docs.verified IS NULL THEN excluded.origin ELSE docs.origin END,
                     verified=COALESCE(excluded.verified,docs.verified),
-                    byline=CASE WHEN excluded.verified IS NOT NULL THEN excluded.byline ELSE coalesce(docs.byline,excluded.byline) END,
-                    author=CASE WHEN excluded.verified IS NULL THEN docs.author ELSE excluded.author END,
-                    views=CASE WHEN excluded.verified IS NULL THEN docs.views ELSE excluded.views END",
+                    byline=CASE WHEN excluded.author IS NOT NULL AND docs.author IS NOT NULL AND excluded.author<>docs.author
+                                     THEN excluded.byline
+                                WHEN excluded.verified IS NOT NULL THEN coalesce(excluded.byline,docs.byline)
+                                ELSE coalesce(docs.byline,excluded.byline) END,
+                    author=coalesce(excluded.author,docs.author),
+                    views=coalesce(excluded.views,docs.views),
+                    views_verified=coalesce(excluded.views_verified,docs.views_verified)",
                     params![
                         h.url, site,
                         h.title.chars().take(500).collect::<String>(),
@@ -170,7 +182,7 @@ impl Index {
         let urls: Vec<_> = hits.iter().map(|h| h.url.clone()).collect();
         self.with_db(move |db| {
             let mut stmt = db.prepare(
-                "SELECT url,title,snippet,published,origin,author,views,site,verified,byline FROM docs WHERE url=?1 AND verified>=?2",
+                "SELECT url,title,snippet,published,origin,author,views,site,verified,byline,views_verified FROM docs WHERE url=?1 AND verified>=?2",
             )?;
             let mut out = HashMap::new();
             let cutoff = Utc::now().timestamp() - REFRESH;
@@ -201,7 +213,7 @@ impl Index {
         }
         self.with_db(move |db| {
             let now = Utc::now().timestamp();
-            let mut stmt = db.prepare("SELECT d.url,d.title,d.snippet,d.published,d.origin,d.author,d.views,d.site,d.verified,d.byline,
+            let mut stmt = db.prepare("SELECT d.url,d.title,d.snippet,d.published,d.origin,d.author,d.views,d.site,d.verified,d.byline,d.views_verified,
                 bm25(social_fts,5.0,1.0,0.5) AS relevance,coalesce(d.verified,d.seen)
                 FROM social_fts JOIN docs d ON d.id=social_fts.rowid
                 WHERE social_fts MATCH ?1 AND d.seen>=?2
@@ -212,8 +224,8 @@ impl Index {
             while let Some(row) = rows.next()? {
                 let Detail { mut hit, boost } = detail(db, row, now - REFRESH, true)?;
                 let origin: String = row.get(4)?;
-                let score = -row.get::<_, f64>(10)? * boost;
-                let when = chrono::DateTime::from_timestamp(row.get(11)?, 0).unwrap_or_default();
+                let score = -row.get::<_, f64>(11)? * boost;
+                let when = chrono::DateTime::from_timestamp(row.get(12)?, 0).unwrap_or_default();
                 let label = match hit.social.as_deref() {
                     Some(s) if s.verified_at.is_none() => "unverified, found",
                     Some(s) if s.stale => "stale, verified",
@@ -259,6 +271,7 @@ fn detail(
         stale: !fresh,
     }));
     if fresh
+        && row.get::<_, Option<i64>>(10)?.is_some_and(|t| t >= cutoff)
         && let (Some(author), Some(views)) = (
             row.get::<_, Option<String>>(5)?,
             row.get::<_, Option<i64>>(6)?,
@@ -287,7 +300,7 @@ fn outlier(
     cutoff: i64,
 ) -> rusqlite::Result<Option<(f64, usize)>> {
     let mut stmt = db.prepare_cached(
-        "SELECT views FROM docs WHERE site=?1 AND author=?2 AND url<>?3 AND verified>=?4
+        "SELECT views FROM docs WHERE site=?1 AND author=?2 AND url<>?3 AND verified>=?4 AND views_verified>=?4
         AND views IS NOT NULL ORDER BY published DESC,verified DESC,id DESC LIMIT 20",
     )?;
     let mut values = stmt
@@ -346,13 +359,18 @@ mod tests {
         assert_eq!(db.find("CAFE + (canarias)", 10).await.unwrap().len(), 1);
         assert!(db.find("cafe OR \"nope\"*", 10).await.unwrap().is_empty());
         assert!(db.find("*", 10).await.unwrap().is_empty());
-        assert!(db.recent(&[h.clone()]).await.unwrap().is_empty());
+        assert!(
+            db.recent(std::slice::from_ref(&h))
+                .await
+                .unwrap()
+                .is_empty()
+        );
         h.title = "Tenerife".into();
         save(h.clone(), true).await;
         save(hit(1), false).await;
         assert!(db.find("cafe", 10).await.unwrap().is_empty());
         assert_eq!(db.find("tenerife", 10).await.unwrap().len(), 1);
-        assert_eq!(db.recent(&[h.clone()]).await.unwrap().len(), 1);
+        assert_eq!(db.recent(std::slice::from_ref(&h)).await.unwrap().len(), 1);
         db.with_db(|c| c.execute("UPDATE docs SET verified=verified-?1", [REFRESH + 1]))
             .await
             .unwrap();
@@ -432,5 +450,72 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(db.recent(&[hit(0)]).await.unwrap()[&best.url].boost, 1.0);
+    }
+    #[tokio::test]
+    async fn partial_refresh_retains_credit_without_refreshing_views() {
+        let db = Index::new(&CacheStore::open_in_memory().unwrap());
+        for i in 0..6 {
+            let h = super::super::pages::credit(hit(i), super::super::Tiktok, Some("@test".into()));
+            db.save(
+                "tiktok",
+                "tiktok",
+                std::slice::from_ref(&h),
+                Some(&h.url),
+                Some(Metrics {
+                    author: "test".into(),
+                    views: if i == 0 { 10000 } else { 100 },
+                }),
+            )
+            .await
+            .unwrap();
+        }
+        let h = hit(0);
+        assert!(db.recent(std::slice::from_ref(&h)).await.unwrap()[&h.url].boost > 1.0);
+        db.with_db(|c| {
+            c.execute(
+                "UPDATE docs SET views_verified=views_verified-?1 WHERE views=10000",
+                [REFRESH + 60],
+            )
+        })
+        .await
+        .unwrap();
+        db.save(
+            "tiktok",
+            "tiktok",
+            std::slice::from_ref(&h),
+            Some(&h.url),
+            None,
+        )
+        .await
+        .unwrap();
+        let details = db.recent(std::slice::from_ref(&h)).await.unwrap();
+        assert_eq!(
+            details[&h.url]
+                .hit
+                .social
+                .as_ref()
+                .unwrap()
+                .author
+                .as_deref(),
+            Some("@test")
+        );
+        assert_eq!(details[&h.url].boost, 1.0);
+        let saved = db
+            .with_db(|c| {
+                c.query_row(
+                    "SELECT author,views,views_verified<verified FROM docs WHERE views=10000",
+                    [],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, bool>(2)?,
+                        ))
+                    },
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(saved, ("test".into(), 10000, true));
     }
 }

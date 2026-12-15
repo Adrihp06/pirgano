@@ -305,6 +305,8 @@ also has `social.site`, `social.origin`, `social.access` (`direct`, `indexed` or
 `local`), `social.verified_at` and `social.stale`. A null verification time means
 the individual page has not been verified. Indexed snippets are marked stale
 as a precaution. `provider_stats[].served_by` summarizes the whole lookup.
+Posts and comments read from a listing keep their own links. Until Pírgano
+checks each link directly, the local index treats it as unverified.
 
 ### Attribution
 
@@ -348,7 +350,9 @@ The SQLite FTS5 index matches all search terms, ignoring case and accents.
 BM25 gives titles extra weight. When public TikTok or YouTube pages provide
 exact view counts, Pírgano compares a video with 5–20 other videos by that
 creator on the same platform. All counts must have been checked in the last
-six hours. The ratio to median views appears in the snippet
+six hours. If a refresh omits the byline or view count, the index keeps the
+previous values. Only a new count resets the six-hour clock.
+The ratio to median views appears in the snippet
 when the median is positive. It can boost local relevance by up to 40% and
 adjust the order of discovered links before rank fusion. This measures the
 sample collected locally. It cannot establish a platform-wide trend.

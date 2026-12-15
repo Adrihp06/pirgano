@@ -474,17 +474,13 @@ impl<M: Member + 'static> SearchProvider for WebEnginesRotator<M> {
         }
         let result = self.rotate_scoped(q, excluded, Some(accept)).await;
         // An empty response consumes an attempt, but isn't a transport failure.
-        if let Err(reasons) = &result {
-            let served_by: Vec<_> = reasons
+        if let Err(reasons) = &result
+            && reasons.iter().any(|(_, why)| why == NO_MATCH)
+            && reasons
                 .iter()
-                .filter_map(|(name, why)| (why == NO_MATCH).then_some(*name))
-                .collect();
-            if !served_by.is_empty() {
-                return Ok(ProviderAnswer {
-                    served_by,
-                    ..Default::default()
-                });
-            }
+                .all(|(_, why)| why == NO_MATCH || is_skip_reason(why))
+        {
+            return Ok(ProviderAnswer::default());
         }
         to_answer(q, result)
     }
@@ -1420,7 +1416,7 @@ mod tests {
             .await
             .unwrap();
         assert!(answer.hits.is_empty());
-        assert_eq!(answer.served_by, ["duckduckgo", "bing"]);
+        assert!(answer.served_by.is_empty());
         assert_eq!(r.members[2].requests.load(Ordering::Relaxed), 0);
     }
     #[tokio::test]
@@ -1435,5 +1431,17 @@ mod tests {
         assert_eq!(answer.served_by, ["bing"]);
         assert_eq!(r.members[0].requests.load(Ordering::Relaxed), 1);
         assert_eq!(r.members[2].requests.load(Ordering::Relaxed), 0);
+    }
+    #[tokio::test]
+    async fn empty_response_does_not_mask_failed_engine() {
+        let mut members = travel_fakes([0, 0, 0]);
+        members[1].fail_with = Some("HTTP 500");
+        let r = fake_rotator(members, 0);
+        let err = r
+            .search_filtered(&pq(SearchCategory::General), &[], &|_| false)
+            .await
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("HTTP 500"));
     }
 }

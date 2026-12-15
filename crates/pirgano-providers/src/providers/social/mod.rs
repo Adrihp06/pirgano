@@ -270,6 +270,10 @@ impl Social {
             turn.failed(status.as_u16(), retry)?;
             return Err(self.error(format!("robots.txt unavailable (HTTP {status})")));
         }
+        if !robots && status.is_success() && (status.as_u16() != 200 || retry.is_some()) {
+            turn.failed(status.as_u16(), retry)?;
+            return Err(self.error(format!("public page unavailable (HTTP {status})")));
+        }
         if !status.is_success() {
             if status.is_server_error()
                 || status.is_redirection()
@@ -351,7 +355,7 @@ impl Social {
         let mut turn = self.gate.enter(self.site).await?;
         self.check_robots(&mut turn, url).await?;
         let key = format!(
-            "social:page:v6:{}:{:x}",
+            "social:page:v7:{}:{:x}",
             self.gate.token,
             Sha256::digest(url.as_str())
         );
@@ -365,7 +369,25 @@ impl Social {
         let html = String::from_utf8_lossy(&body);
         let (mut hits, stats) = pages::extract(self.site, url, &html, 100);
         if hits.is_empty() {
-            turn.failed(0, None)?;
+            // A 200 listing with no readable posts is not a site-wide block.
+            // Keep normal spacing and any previous failure streak. Explicit
+            // server backoff and challenges still take priority.
+            let lower = html.to_ascii_lowercase();
+            let listing = matches!(url.path(), "/search" | "/search/" | "/results")
+                || url.path().starts_with("/popular/")
+                || (self.site == Reddit && !url.path().contains("/comments/"));
+            if !listing
+                || [
+                    "captcha",
+                    "challenge-platform",
+                    "consent.youtube.com/s",
+                    "login_required",
+                ]
+                .iter()
+                .any(|marker| lower.contains(marker))
+            {
+                turn.failed(0, None)?;
+            }
             return Err(self.error(
                 "no readable public results in HTML (empty, restricted or JavaScript-only page)",
             ));

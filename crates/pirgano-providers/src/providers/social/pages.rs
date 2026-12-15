@@ -64,7 +64,15 @@ fn instagram(url: &Url, doc: &Html) -> Option<RawHit> {
         }
         if url.path().starts_with("/p/") || url.path().starts_with("/reel/") {
             // Shortcodes are case sensitive. A canonical URL can include the author.
-            if Instagram.target(identity.as_str())?.path() != url.path() {
+            let canonical = Instagram.target(identity.as_str())?;
+            let shortcode = |u: &Url| {
+                u.path()
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .map(str::to_owned)
+            };
+            if shortcode(&canonical) != shortcode(url) {
                 return None;
             }
         } else if !identity
@@ -99,13 +107,17 @@ fn youtube_watch(url: &Url, html: &str, doc: &Html) -> Option<(RawHit, Option<Me
         return None;
     }
     let og = meta(doc, "meta[property='og:url']");
-    for raw in canonical(doc).into_iter().chain(og.as_deref()) {
+    let canonical_url = canonical(doc);
+    let item_id = meta(doc, "meta[itemprop='videoId']");
+    if canonical_url.is_none() && og.is_none() && item_id.is_none() && details.is_null() {
+        return None;
+    }
+    for raw in canonical_url.into_iter().chain(og.as_deref()) {
         let canonical = Youtube.target(url.join(raw).ok()?.as_str())?;
         if !canonical.query_pairs().any(|(k, v)| k == "v" && v == id) {
             return None;
         }
     }
-    let item_id = meta(doc, "meta[itemprop='videoId']");
     if item_id.as_deref().is_some_and(|v| v != id)
         || (!details.is_null() && details["videoId"].as_str() != Some(id.as_ref()))
     {
@@ -335,7 +347,13 @@ fn reddit(url: &Url, doc: &Html, limit: usize) -> Vec<RawHit> {
             {
                 return None;
             }
-            let date = node.attr("created-timestamp").and_then(|v| v.parse().ok());
+            let date = node.attr("created-timestamp").and_then(|v| {
+                v.parse().ok().or_else(|| match v.len() {
+                    10 => chrono::DateTime::from_timestamp(v.parse().ok()?, 0),
+                    13 => chrono::DateTime::from_timestamp_millis(v.parse().ok()?),
+                    _ => None,
+                })
+            });
             let author = node
                 .attr("author")
                 .filter(|s| handle(s))

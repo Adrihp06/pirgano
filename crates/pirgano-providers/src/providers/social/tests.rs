@@ -350,7 +350,7 @@ async fn two_clients_share_policy_and_one_page_then_reuse_on_restart() {
         std::process::id(),
         Utc::now().timestamp_nanos_opt().unwrap()
     ));
-    let (url,requests)=fixture(vec![http_ok("User-agent: *\nAllow: /"),http_ok(r#"<meta property="og:title" content="Title"><meta property="og:description" content="Description">"#)]).await;
+    let (url,requests)=fixture(vec![http_ok("User-agent: *\nAllow: /"),http_ok(r#"<meta itemprop="videoId" content="0123456789A"><meta property="og:title" content="Title"><meta property="og:description" content="Description">"#)]).await;
     {
         let a = test_provider(CacheStore::open(&dir).unwrap());
         let b = test_provider(CacheStore::open(&dir).unwrap());
@@ -524,7 +524,7 @@ fn youtube_counts_belong_to_the_requested_video() {
     let url = Youtube
         .target("https://www.youtube.com/shorts/0123456789A")
         .unwrap();
-    let page = r#"<meta itemprop="datePublished" content="2005-04-23T20:31:52-07:00"><meta property="og:title" content="Zoo"><meta property="og:description" content="Test">"#;
+    let page = r#"<meta itemprop="videoId" content="0123456789A"><meta itemprop="datePublished" content="2005-04-23T20:31:52-07:00"><meta property="og:title" content="Zoo"><meta property="og:description" content="Test">"#;
     let hit = pages::parse(Youtube, &url, page, 1).remove(0);
     assert_eq!(
         hit.published_at.unwrap().to_rfc3339(),
@@ -800,4 +800,50 @@ async fn attribution_survives_refresh_and_offline_search_without_using_the_index
             .as_deref(),
         Some("Example & Co")
     );
+}
+
+#[tokio::test]
+async fn empty_listing_does_not_prevent_a_permitted_video_read() {
+    let (url, requests)=fixture(vec![
+        http_ok("User-agent: *\nAllow: /"),
+        http_ok("<html><div id='app'></div></html>"),
+        http_ok(r#"<meta itemprop="videoId" content="0123456789A"><meta property="og:title" content="Orbit"><meta property="og:description" content="Space">"#)
+    ]).await;
+    let social = test_provider(CacheStore::open_in_memory().unwrap());
+    assert!(
+        read_direct(&social, &url.join("/results?search_query=orbit").unwrap())
+            .await
+            .is_err()
+    );
+    let hit = read_direct(&social, &url).await.unwrap();
+    assert_eq!(hit[0].title, "Orbit");
+    assert_eq!(requests.await.unwrap().len(), 3);
+}
+
+#[test]
+fn youtube_requires_positive_identity_and_instagram_accepts_same_shortcode() {
+    let url = Youtube.target("https://youtu.be/0123456789A").unwrap();
+    let generic = r#"<meta property="og:title" content="Consent"><meta property="og:description" content="Choose cookies">"#;
+    assert!(pages::parse(Youtube, &url, generic, 1).is_empty());
+    let url = Instagram.target("https://instagram.com/p/ABC/").unwrap();
+    let page = r#"<meta property="og:title" content="Orbit"><meta property="og:description" content="Space"><link rel="canonical" href="/reel/ABC/">"#;
+    assert_eq!(pages::parse(Instagram, &url, page, 1).len(), 1);
+    assert!(pages::parse(Instagram, &url, &page.replace("ABC", "abc"), 1).is_empty());
+}
+
+#[test]
+fn reddit_accepts_epoch_timestamps_in_seconds_or_milliseconds() {
+    let url = Reddit.target("r/rust").unwrap();
+    for date in ["1700000000", "1700000000000", "2023-11-14T22:13:20Z"] {
+        let html = format!(
+            r#"<shreddit-post permalink="/r/rust/comments/abc/name/" created-timestamp="{date}" post-title="Rust"></shreddit-post>"#
+        );
+        assert_eq!(
+            pages::parse(Reddit, &url, &html, 1)[0]
+                .published_at
+                .unwrap()
+                .timestamp(),
+            1700000000
+        );
+    }
 }
