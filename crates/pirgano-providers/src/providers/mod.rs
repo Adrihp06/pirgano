@@ -156,6 +156,17 @@ pub trait SearchProvider: Send + Sync {
         self.search_report(q).await
     }
 
+    /// A pool can spend its remaining attempts when an index has no usable links.
+    #[cfg(feature = "web-engines")]
+    async fn search_filtered(
+        &self,
+        q: &ProviderQuery,
+        _excluded: &[String],
+        _accept: &(dyn for<'hit> Fn(&'hit RawHit) -> bool + Sync),
+    ) -> Result<ProviderAnswer> {
+        self.search_report(q).await
+    }
+
     /// Like [`search`](Self::search), also reporting which underlying engines served the call.
     async fn search_report(&self, q: &ProviderQuery) -> Result<ProviderAnswer> {
         Ok(ProviderAnswer {

@@ -1,6 +1,4 @@
-use super::{
-    ProviderAnswer, ProviderQuery, RawHit, SearchCategory, Site, Social, Turn, restore_index,
-};
+use super::{ProviderAnswer, ProviderQuery, RawHit, SearchCategory, Site, Social, restore_index};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -29,13 +27,10 @@ impl Batch {
     }
 
     fn permits(&self, engine: &str) -> bool {
-        // A rotating pool cannot promise to skip a particular member.
-        !self.excluded.iter().any(|e| {
-            e == "web_engines"
-                || e == engine
-                || (engine == "web_engines"
-                    && matches!(e.as_str(), "bing" | "duckduckgo" | "rightdao" | "seznam"))
-        })
+        !self
+            .excluded
+            .iter()
+            .any(|e| e == "web_engines" || e == engine)
     }
 
     fn query(&self, terms: &str) -> String {
@@ -60,6 +55,7 @@ impl Social {
         q: &ProviderQuery,
         query: String,
         batch: &Batch,
+        shared: bool,
     ) -> Vec<(&'static str, ProviderAnswer)> {
         let mut indexed = q.clone();
         indexed.query = query;
@@ -71,11 +67,12 @@ impl Social {
                 return None;
             }
             let key = format!(
-                "social:discovery:v2:{:x}",
+                "social:discovery:v3:{:x}",
                 Sha256::digest(format!(
                     "{:?}",
                     (
                         &self.index_scope,
+                        &batch.excluded,
                         name,
                         &indexed.query,
                         &indexed.lang,
@@ -89,12 +86,39 @@ impl Social {
             {
                 return Some((name, answer));
             }
-            let mut answer = engine.search_report(&indexed).await.ok()?;
-            if answer.hits.is_empty() {
-                return None;
-            }
+            let usable = |hit: &RawHit| {
+                [
+                    super::Youtube,
+                    super::Tiktok,
+                    super::Instagram,
+                    super::Reddit,
+                ]
+                .into_iter()
+                .any(|site| {
+                    let requested = if shared {
+                        batch.sites.contains(&site.name())
+                    } else {
+                        site == self.site
+                    };
+                    requested && site.indexed_url(&hit.url, &q.query).is_some()
+                })
+            };
+            let mut answer = engine
+                .search_filtered(&indexed, &batch.excluded, &usable)
+                .await
+                .ok()?;
             if answer.ranked_lists.is_empty() {
-                answer.ranked_lists.push((name, answer.hits.clone()));
+                answer
+                    .ranked_lists
+                    .push((name, std::mem::take(&mut answer.hits)));
+            }
+            // Cache only usable content, including in all mode. Avoid storing unrelated pages.
+            answer.ranked_lists.retain_mut(|(origin, list)| {
+                list.retain(&usable);
+                batch.permits(origin) && !list.is_empty()
+            });
+            if answer.ranked_lists.is_empty() {
+                return None;
             }
             if let Ok(data) = serde_json::to_string(&answer.ranked_lists) {
                 self.gate.cache.put_kv(&key, &data, 120).await;
@@ -127,7 +151,7 @@ impl Social {
         if batch.sites.len() > 1 && !q.query.starts_with("r/") {
             let shared = batch
                 .result
-                .get_or_init(|| self.lookup(q, batch.query(&q.query), batch))
+                .get_or_init(|| self.lookup(q, batch.query(&q.query), batch, true))
                 .await;
             let filtered = self.collect_matches(shared, q);
             if !filtered.hits.is_empty() {
@@ -149,16 +173,11 @@ impl Social {
             Site::Reddit => format!("{} reddit site:reddit.com/r", q.query),
             Site::Tiktok => format!("{} tiktok video site:tiktok.com", q.query),
         };
-        self.collect_matches(&self.lookup(q, query, batch).await, q)
+        self.collect_matches(&self.lookup(q, query, batch, false).await, q)
     }
 
     /// Keep discovery usable even if a platform blocks the optional metadata read.
-    pub(super) async fn enrich(
-        &self,
-        answer: &mut ProviderAnswer,
-        turn: &mut Turn<'_>,
-        q: &ProviderQuery,
-    ) {
+    pub(super) async fn enrich(&self, answer: &mut ProviderAnswer, q: &ProviderQuery) {
         for (origin, hits) in &answer.ranked_lists {
             if let Err(e) = self
                 .index
@@ -180,7 +199,7 @@ impl Social {
             && let Ok(url) = Url::parse(&hit.url)
             && let Ok(Ok(page)) = tokio::time::timeout(
                 (left - Duration::from_millis(100)).min(Duration::from_secs(2)),
-                self.direct(turn, &url, 1),
+                self.direct(&url, 1, q.deadline),
             )
             .await
             && let Some(fresh) = page.into_iter().find(|v| v.url == hit.url)

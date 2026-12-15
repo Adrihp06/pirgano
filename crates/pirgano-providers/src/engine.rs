@@ -864,6 +864,9 @@ impl SearchEngine {
         }
 
         let mut agent_hints = build_agent_hints(req, &queries, &results, &stats);
+        if results.iter().any(|h| h.social.is_some()) {
+            agent_hints.push(pirgano_core::SOCIAL_CITATION_HINT.to_owned());
+        }
         if places
             && results
                 .first()

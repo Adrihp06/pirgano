@@ -61,24 +61,33 @@ fn hit(item: &Value) -> Option<RawHit> {
         .filter(|s| !s.trim().is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
-    Some(RawHit::simple(
-        format!("https://www.youtube.com/watch?v={id}"),
-        title,
-        summary,
-        None,
+    let author = item.get("videoRenderer").map(|v| text(&v["ownerText"]));
+    Some(super::pages::credit(
+        RawHit::simple(
+            format!("https://www.youtube.com/watch?v={id}"),
+            title,
+            summary,
+            None,
+        ),
+        super::Youtube,
+        author,
     ))
 }
 
-// Only primary search results or the selected channel tab, never sidebar recommendations.
-pub(super) fn parse(html: &str, limit: usize) -> Vec<RawHit> {
-    let Some(data) = html.match_indices("ytInitialData").find_map(|(pos, key)| {
+pub(super) fn assigned_json(html: &str, name: &str) -> Option<Value> {
+    html.match_indices(name).find_map(|(pos, key)| {
         let s = &html[pos + key.len()..];
         let json = s.trim_start().strip_prefix('=')?.trim_start();
         serde_json::Deserializer::from_str(json)
             .into_iter::<Value>()
             .next()?
             .ok()
-    }) else {
+    })
+}
+
+// Only primary search results or the selected channel tab, never sidebar recommendations.
+pub(super) fn parse(html: &str, limit: usize) -> Vec<RawHit> {
+    let Some(data) = assigned_json(html, "ytInitialData") else {
         return Vec::new();
     };
     let contents = &data["contents"];

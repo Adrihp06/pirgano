@@ -83,6 +83,10 @@ fn instagram_public_metadata_needs_matching_page() {
     let html = r#"<link rel="canonical" href="https://www.instagram.com/nasa/"><meta property="og:title" content="NASA (&#64;nasa)"><meta property="og:description" content="Public &amp; open">"#;
     let hits = pages::parse(Instagram, &Instagram.target("@nasa").unwrap(), html, 5);
     assert_eq!(hits[0].title, "NASA (@nasa)");
+    assert_eq!(
+        hits[0].social.as_ref().unwrap().author.as_deref(),
+        Some("@nasa")
+    );
     assert_eq!(hits[0].snippet, "Public & open");
     assert!(pages::parse(Instagram, &Instagram.target("@other").unwrap(), html, 5).is_empty());
 }
@@ -97,8 +101,12 @@ fn tiktok_ignores_shell_and_wrong_account_and_reads_public_metrics() {
     let url = Tiktok
         .target("https://www.tiktok.com/@nasa/video/1234?foo=1")
         .unwrap();
-    assert_eq!(pages::video_metrics(Tiktok, &url, html).unwrap().views, 901);
-    assert!(pages::video_metrics(Tiktok, &url, &html.replace("1234", "1235")).is_none());
+    assert_eq!(pages::extract(Tiktok, &url, html, 1).1.unwrap().views, 901);
+    assert!(
+        pages::extract(Tiktok, &url, &html.replace("1234", "1235"), 1)
+            .1
+            .is_none()
+    );
     let hits = pages::parse(Tiktok, &url, html, 1);
     assert_eq!(hits[0].snippet, "901 views");
     assert_eq!(hits[0].published_at.unwrap().timestamp(), 1700000000);
@@ -319,8 +327,7 @@ fn test_provider(cache: CacheStore) -> Social {
     }
 }
 async fn read_direct(s: &Social, url: &Url) -> Result<Vec<RawHit>> {
-    let mut turn = s.gate.enter(s.site).await?;
-    s.direct(&mut turn, url, 5).await
+    s.direct(url, 5, None).await
 }
 
 #[tokio::test]
@@ -523,9 +530,19 @@ fn youtube_counts_belong_to_the_requested_video() {
         hit.published_at.unwrap().to_rfc3339(),
         "2005-04-24T03:31:52+00:00"
     );
-    let stats = pages::video_metrics(Youtube, &url, html).unwrap();
+    let stats = pages::extract(Youtube, &url, &format!("{page}{html}"), 1)
+        .1
+        .unwrap();
     assert_eq!((stats.author.as_str(), stats.views), ("UC_test", 2600));
-    assert!(pages::video_metrics(Youtube, &url, &html.replace("6789A", "6789B")).is_none());
+    assert!(
+        pages::parse(
+            Youtube,
+            &url,
+            &format!("{page}{html}").replace("6789A", "6789B"),
+            1
+        )
+        .is_empty()
+    );
 }
 
 #[test]
@@ -544,4 +561,243 @@ fn social_queries_bypass_the_whole_search_cache() {
         ]));
     }
     assert!(!crate::router::requests_social(&["web_engines".into()]));
+}
+
+#[test]
+fn shared_links_stay_on_fixed_hosts_and_collapse_before_the_limit() {
+    let canonical = "https://www.youtube.com/watch?v=0123456789A";
+    let variants = [
+        "https://youtu.be/0123456789A?t=7",
+        "https://m.youtube.com/watch?v=0123456789A&list=ignored",
+        "https://youtube.com/live/0123456789A",
+        "https://www.youtube.com/embed/0123456789A",
+        "https://www.youtube.com/shorts/0123456789A",
+    ];
+    for raw in variants {
+        assert_eq!(Youtube.target(raw).unwrap().as_str(), canonical);
+    }
+    for raw in [
+        "https://youtu.be.evil.example/0123456789A",
+        "https://user@youtu.be/0123456789A",
+        "https://youtu.be:9000/0123456789A",
+        "https://youtu.be/watch?v=0123456789A",
+        "https://youtu.be/0123456789A/redirect",
+        "https://youtube.com/watch?v=0123456789A&v=0123456789B",
+    ] {
+        assert!(Youtube.target(raw).is_none(), "{raw}");
+    }
+    let source = test_provider(CacheStore::open_in_memory().unwrap());
+    let q = ProviderQuery {
+        query: "NASA".into(),
+        lang: "en".into(),
+        lang_explicit: false,
+        freshness: Freshness::Any,
+        category: SearchCategory::General,
+        near: None,
+        limit: 2,
+        deadline: None,
+    };
+    let answer = ProviderAnswer {
+        hits: variants
+            .into_iter()
+            .chain(["https://youtu.be/0123456789B"])
+            .map(|url| RawHit::simple(url.into(), "Space".into(), String::new(), None))
+            .collect(),
+        ..Default::default()
+    };
+    let filtered = source.filter_index(answer, "bing", &q);
+    assert_eq!(filtered.hits.len(), 2);
+    assert!(filtered.hits[1].url.ends_with("6789B"));
+    assert_eq!(filtered.ranked_lists[0].1.len(), 2);
+}
+
+#[test]
+fn player_data_can_supply_missing_youtube_metadata_but_must_agree() {
+    let url = Youtube.target("https://youtu.be/0123456789A").unwrap();
+    let html = r#"<script>var ytInitialPlayerResponse = {"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"0123456789A","channelId":"UC_test","title":"Orbit","shortDescription":"Space","viewCount":"2600"}};</script>"#;
+    let (hits, stats) = pages::extract(Youtube, &url, html, 1);
+    assert_eq!(hits[0].title, "Orbit");
+    assert_eq!(hits[0].snippet, "Space");
+    assert_eq!(stats.unwrap().views, 2600);
+    for other in [
+        html.replace("OK", "LOGIN_REQUIRED"),
+        html.replace("6789A", "6789B"),
+        format!(r#"<link rel="canonical" href="https://youtube.com/watch?v=0123456789B">{html}"#),
+        format!(r#"<meta itemprop="videoId" content="0123456789B">{html}"#),
+    ] {
+        let (hits, stats) = pages::extract(Youtube, &url, &other, 1);
+        assert!(hits.is_empty() && stats.is_none());
+    }
+}
+
+#[test]
+fn instagram_checks_case_sensitive_shortcodes_and_conflicting_links() {
+    let url = Instagram
+        .target("https://instagram.com/reel/Abc_5/")
+        .unwrap();
+    let html = r#"<meta property="og:url" content="https://instagram.com/nasa/reel/Abc_5/"><meta property="og:title" content="Space"><meta property="og:description" content="Caption"><meta property="article:published_time" content="2025-01-03T00:00:00Z">"#;
+    assert!(
+        pages::parse(Instagram, &url, html, 1)[0]
+            .published_at
+            .is_some()
+    );
+    for other in [
+        html.replace("Abc", "abc"),
+        html.replace("instagram.com", "instagram.com.evil.example"),
+        format!(r#"<link rel="canonical" href="/accounts/login/">{html}"#),
+    ] {
+        assert!(pages::parse(Instagram, &url, &other, 1).is_empty());
+    }
+}
+
+#[test]
+fn reddit_keeps_only_the_requested_community_and_each_comments_own_text() {
+    let html = r#"<shreddit-post permalink="/r/other/comments/abc/name/" post-title="Other"></shreddit-post>
+      <shreddit-post permalink="/r/rust/comments/abc/name/?share=1" post-title="Rust"></shreddit-post>
+      <shreddit-comment author="parent" permalink="/r/rust/comments/abc/name/foo/">
+        <shreddit-comment author="child" permalink="/r/rust/comments/abc/name/bar/"><div slot="comment"><p>One</p><p>Two</p></div></shreddit-comment>
+      </shreddit-comment>"#;
+    let hits = pages::parse(Reddit, &Reddit.target("r/rust").unwrap(), html, 5);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(
+        hits[0].url,
+        "https://www.reddit.com/r/rust/comments/abc/name/"
+    );
+    let thread = Reddit
+        .target("https://old.reddit.com/r/rust/comments/abc/name")
+        .unwrap();
+    let results = pages::parse(Reddit, &thread, html, 5);
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[1].title, "Comment by u/child");
+    assert_eq!(
+        results[1].social.as_ref().unwrap().author.as_deref(),
+        Some("u/child")
+    );
+    assert_eq!(results[1].snippet, "One Two");
+}
+
+#[test]
+fn tiktok_numeric_strings_and_invalid_counts() {
+    let url = Tiktok
+        .target("https://m.tiktok.com/@NASA/video/1234")
+        .unwrap();
+    let html = r#"<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">{"__DEFAULT_SCOPE__":{"webapp.video-detail":{"itemInfo":{"itemStruct":{"author":{"uniqueId":"nasa"},"id":"1234","desc":"Orbit","stats":{"playCount":"901","diggCount":"33","shareCount":"-1"}}}}}}</script>"#;
+    let (hits, stats) = pages::extract(Tiktok, &url, html, 1);
+    assert_eq!(hits[0].url, url.as_str());
+    assert_eq!(hits[0].snippet, "901 views · 33 likes");
+    assert_eq!(
+        hits[0].social.as_ref().unwrap().author.as_deref(),
+        Some("@nasa")
+    );
+    assert_eq!(stats.unwrap().views, 901);
+    assert!(
+        pages::extract(Tiktok, &url, &html.replace("901", "1.2M"), 1)
+            .1
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn slow_index_does_not_lock_platform_or_hide_usable_links() {
+    struct SlowIndex {
+        started: tokio::sync::Notify,
+        resume: tokio::sync::Notify,
+    }
+    #[async_trait]
+    impl SearchProvider for SlowIndex {
+        fn name(&self) -> &'static str {
+            "bing"
+        }
+        async fn search(&self, _: &ProviderQuery) -> Result<Vec<RawHit>> {
+            self.started.notify_one();
+            self.resume.notified().await;
+            Ok(vec![RawHit::simple(
+                "https://youtu.be/0123456789A".into(),
+                "Example".into(),
+                "Indexed text".into(),
+                None,
+            )])
+        }
+    }
+    let mut social = test_provider(CacheStore::open_in_memory().unwrap());
+    social
+        .gate
+        .cache
+        .put_kv(
+            "social:robots:pirgano:https://www.youtube.com/robots.txt",
+            "User-agent: *\nDisallow: /",
+            3600,
+        )
+        .await;
+    let index = Arc::new(SlowIndex {
+        started: Default::default(),
+        resume: Default::default(),
+    });
+    social.indexes.push(index.clone());
+    let q = ProviderQuery {
+        query: "example".into(),
+        lang: "en".into(),
+        lang_explicit: false,
+        freshness: Freshness::Any,
+        category: SearchCategory::General,
+        near: None,
+        limit: 10,
+        deadline: Some(std::time::Instant::now() + std::time::Duration::from_secs(2)),
+    };
+    let concurrent = async {
+        tokio::time::timeout(std::time::Duration::from_secs(1), index.started.notified())
+            .await
+            .unwrap();
+        let _turn = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            social.gate.enter(Youtube),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        index.resume.notify_one();
+    };
+    let (answer, _) = tokio::join!(social.search_report(&q), concurrent);
+    let result = answer.unwrap();
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(
+        result.hits[0].url,
+        "https://www.youtube.com/watch?v=0123456789A"
+    );
+    assert!(result.hits[0].social.as_ref().unwrap().stale);
+}
+
+#[tokio::test]
+async fn attribution_survives_refresh_and_offline_search_without_using_the_index_as_author() {
+    let source = test_provider(CacheStore::open_in_memory().unwrap());
+    let url = Youtube.target("https://youtu.be/0123456789A").unwrap();
+    let html = r#"<script>var ytInitialPlayerResponse={"videoDetails":{"videoId":"0123456789A","author":"Example & Co","title":"Orbit","shortDescription":"Space","channelId":"UC_private_id","viewCount":"2600"}};</script>"#;
+    let (hits, metrics) = pages::extract(Youtube, &url, html, 1);
+    let meta = hits[0].social.as_ref().unwrap();
+    assert_eq!(meta.author.as_deref(), Some("Example & Co"));
+    source
+        .index
+        .save("youtube", "youtube", &hits, Some(url.as_str()), metrics)
+        .await
+        .unwrap();
+    let snippet = RawHit::simple(url.to_string(), "Result".into(), "Snippet".into(), None);
+    source
+        .index
+        .save("youtube", "bing", &[snippet], None, None)
+        .await
+        .unwrap();
+    let result = source.index.find("orbit", 1).await.unwrap().remove(0);
+    assert_eq!(result.url, url.as_str());
+    assert_eq!(result.social.unwrap().credit(), "Example & Co · YouTube");
+    let details = source.index.recent(&hits).await.unwrap();
+    assert_eq!(
+        details[url.as_str()]
+            .hit
+            .social
+            .as_ref()
+            .unwrap()
+            .author
+            .as_deref(),
+        Some("Example & Co")
+    );
 }

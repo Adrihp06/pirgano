@@ -278,10 +278,15 @@ and access restrictions still apply.
 
 | Provider | Direct HTML where permitted | Observed restrictions in December 2026 |
 |---|---|---|
-| `youtube` | `@channel`, watch or Shorts URL | robots.txt excluded the keyword path. Channels may require consent. |
+| `youtube` | `@channel`, watch, Shorts, live, embed or `youtu.be` URL | robots.txt excluded the keyword path. Channels may require consent. |
 | `tiktok` | `@handle`, full video URL, public counts and descriptions | robots.txt excluded the keyword path. |
 | `instagram` | Profile, post, reel or topic metadata | Site excluded direct reads. |
-| `reddit` | Posts and comments present in community or thread HTML | Site excluded direct reads. |
+| `reddit` | Posts in a community, posts and comments in a thread, including `old.reddit.com` links | Site excluded direct reads. |
+
+Pírgano converts supported share links to the platform's standard HTTPS URL
+before checking robots.txt. It drops tracking parameters and merges duplicate
+links within each index. A video ID or Instagram shortcode that conflicts
+with the page metadata invalidates the result.
 
 The built-in `--profile web` opts into sending keywords and subreddit names to
 HTML search engines when a direct read is unavailable, including a robots.txt
@@ -289,12 +294,31 @@ denial. With a custom profile or normal config, set `social_fallback = true`
 under `[providers.web_engines]` to opt in. The engines must also be enabled.
 Exact handles and post URLs never fall back to another source.
 
+In rotation mode, an empty reply or a list without a usable post or video
+lets the next eligible index try within the same request budget. Excluding
+one index with `--exclude-provider bing` leaves the other indexes available.
+Use `--exclude-provider web_engines` to skip indexed discovery altogether.
+
 Pírgano filters indexed links to videos, posts or threads on the requested site.
 In JSON and MCP, `sources` identifies the discovery providers. Each social result
 also has `social.site`, `social.origin`, `social.access` (`direct`, `indexed` or
 `local`), `social.verified_at` and `social.stale`. A null verification time means
 the individual page has not been verified. Indexed snippets are marked stale
 as a precaution. `provider_stats[].served_by` summarizes the whole lookup.
+
+### Attribution
+
+When quoting or summarizing a result, link to its original `url` and credit
+the platform (`social.site`) and public account (`social.author`, when supplied).
+Include `published_at` if known. The publication date is separate from the
+time Pírgano checked the page. A search engine can supply a snippet without
+identifying the author. In that case, leave the author out and describe the
+snippet as unverified. Pírgano and the discovery engine are retrieval tools.
+
+The CLI, Markdown and XML citations include available attribution. JSON and
+MCP keep the fields separate so agents can format their own citations. Local
+search preserves the original link and available byline. Pírgano's software
+license covers its code. Source content retains its own terms.
 
 For direct access only, select the [social profile](examples/profiles/social.toml).
 Select at least one social provider. For MCP `web_search`, pass
@@ -330,7 +354,7 @@ adjust the order of discovered links before rank fusion. This measures the
 sample collected locally. It cannot establish a platform-wide trend.
 
 The profile cache contains `social.sqlite3` with URLs, titles, snippets, dates,
-sources and available creator IDs and view counts. It keeps up to 20,000 entries.
+sources, public bylines and available creator IDs and view counts. It keeps up to 20,000 entries.
 Verified results expire 30 days after the last direct check. Unverified results
 expire seven days after discovery. A repeated index hit does not extend either
 deadline. Expired results are pruned on the next write.
@@ -339,7 +363,8 @@ and its `-wal` and `-shm` files if present. Short-lived request caches are separ
 
 ### Request pacing and cache
 
-- Each platform has one active social lookup at a time. Direct requests start
+- Each platform has one active direct lookup at a time. Searches of external
+  indexes release the platform lock. Direct requests start
   at least one second apart, including the robots.txt request. Other sites can run in parallel.
 - Clients under the same cache root coordinate through a per-site file lock.
   A waiting client checks the cache again after the first client finishes.

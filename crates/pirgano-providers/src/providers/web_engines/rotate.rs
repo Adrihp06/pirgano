@@ -277,10 +277,32 @@ impl<M: Member> WebEnginesRotator<M> {
         &self,
         q: &ProviderQuery,
     ) -> std::result::Result<Rotation, Vec<(&'static str, String)>> {
+        self.rotate_scoped(q, &[], None).await
+    }
+
+    async fn rotate_scoped(
+        &self,
+        q: &ProviderQuery,
+        excluded: &[String],
+        accept: Option<&(dyn for<'hit> Fn(&'hit RawHit) -> bool + Sync)>,
+    ) -> std::result::Result<Rotation, Vec<(&'static str, String)>> {
         let Some(pool) = self.pools.iter().find(|p| p.category == q.category) else {
             return Err(Vec::new());
         };
-        let n = pool.members.len();
+        let filtered;
+        let (eligible, names) = if excluded.is_empty() {
+            (pool.members.as_slice(), pool.names.as_slice())
+        } else {
+            filtered = pool
+                .members
+                .iter()
+                .copied()
+                .zip(pool.names.iter().copied())
+                .filter(|(_, name)| !excluded.iter().any(|e| e == name))
+                .unzip::<_, _, Vec<_>, Vec<_>>();
+            (filtered.0.as_slice(), filtered.1.as_slice())
+        };
+        let n = eligible.len();
         if n == 0 {
             return Err(Vec::new());
         }
@@ -292,29 +314,22 @@ impl<M: Member> WebEnginesRotator<M> {
         } else {
             0
         };
-        let cooling: Vec<bool> = pool
-            .members
+        let cooling: Vec<bool> = eligible
             .iter()
             .map(|&i| self.members[i].is_cooling())
             .collect();
         let attempt = |k: usize| {
-            let member = &self.members[pool.members[k]];
-            async move { member.try_search(q).await.map_err(reason_text) }
+            let member = &self.members[eligible[k]];
+            async move {
+                let hits = member.try_search(q).await.map_err(reason_text)?;
+                check_scope(hits, accept)
+            }
         };
-        let mut reasons = match run_rotation(
-            &pool.names,
-            start,
-            span,
-            &cooling,
-            fanout,
-            max_attempts,
-            attempt,
-        )
-        .await
-        {
-            Ok(rotation) => return Ok(rotation),
-            Err(reasons) => reasons,
-        };
+        let mut reasons =
+            match run_rotation(names, start, span, &cooling, fanout, max_attempts, attempt).await {
+                Ok(rotation) => return Ok(rotation),
+                Err(reasons) => reasons,
+            };
 
         // Nothing answered. Wait for a paced engine only if the attempt budget is not spent.
         let real_attempts = reasons
@@ -324,59 +339,74 @@ impl<M: Member> WebEnginesRotator<M> {
         if real_attempts >= max_attempts {
             return Err(reasons);
         }
-        let paced: Vec<usize> = (0..n)
+        let mut paced: Vec<usize> = (0..n)
             .filter(|&k| {
                 reasons
                     .iter()
-                    .any(|(name, why)| *name == pool.names[k] && why == PACING_SKIP)
-                    && !self.members[pool.members[k]].is_cooling()
+                    .any(|(name, why)| *name == names[k] && why == PACING_SKIP)
+                    && !self.members[eligible[k]].is_cooling()
             })
             .collect();
         if paced.is_empty() {
             return Err(reasons);
         }
-        let budget = self.wait_budget(q.deadline);
-        if budget.is_zero() {
-            reasons.push(("pacing", format!("{WAIT_EXHAUSTED} 0ms")));
-            return Err(reasons);
-        }
-        let started = Instant::now();
-        let waited = tokio::time::timeout(budget, async {
-            let _turn = pool.wait_turn.lock().await;
-            let ready = paced
-                .iter()
-                .map(|&k| Box::pin(self.members[pool.members[k]].until_ready()));
-            let ((), idx, _) = futures::future::select_all(ready).await;
-            paced[idx]
-        })
-        .await;
-        let Ok(k) = waited else {
-            reasons.push((
-                "pacing",
-                format!("{WAIT_EXHAUSTED} {}ms", budget.as_millis()),
-            ));
-            return Err(reasons);
-        };
-        debug!(
-            engine = pool.names[k],
-            waited_ms = started.elapsed().as_millis() as u64,
-            "web engines: pacing slot after wait"
-        );
-        match self.members[pool.members[k]].request(q).await {
-            Ok(hits) => {
-                let hits = dedupe(hits);
-                Ok(Rotation {
-                    served: vec![pool.names[k]],
-                    lists: vec![(pool.names[k], hits.clone())],
-                    hits,
-                    reasons,
-                })
+        let mut remaining = self.wait_budget(q.deadline);
+        for _ in real_attempts..max_attempts {
+            let budget = remaining.min(self.wait_budget(q.deadline));
+            if budget.is_zero() {
+                reasons.push(("pacing", format!("{WAIT_EXHAUSTED} 0ms")));
+                return Err(reasons);
             }
-            Err(msg) => {
-                reasons.push((pool.names[k], msg));
-                Err(reasons)
+            let started = Instant::now();
+            let waited = tokio::time::timeout(budget, async {
+                let _turn = pool.wait_turn.lock().await;
+                let ready = paced
+                    .iter()
+                    .map(|&k| Box::pin(self.members[eligible[k]].until_ready()));
+                let ((), idx, _) = futures::future::select_all(ready).await;
+                paced[idx]
+            })
+            .await;
+            let Ok(k) = waited else {
+                reasons.push((
+                    "pacing",
+                    format!("{WAIT_EXHAUSTED} {}ms", budget.as_millis()),
+                ));
+                return Err(reasons);
+            };
+            remaining = remaining.saturating_sub(started.elapsed());
+            debug!(
+                engine = names[k],
+                waited_ms = started.elapsed().as_millis() as u64,
+                "web engines: pacing slot after wait"
+            );
+            match self.members[eligible[k]]
+                .request(q)
+                .await
+                .and_then(|hits| check_scope(hits, accept))
+            {
+                Ok(hits) => {
+                    let hits = dedupe(hits);
+                    return Ok(Rotation {
+                        served: vec![names[k]],
+                        lists: vec![(names[k], hits.clone())],
+                        hits,
+                        reasons,
+                    });
+                }
+                Err(msg) => {
+                    reasons.push((names[k], msg));
+                    if accept.is_none() {
+                        break;
+                    }
+                    paced.retain(|&i| i != k && !self.members[eligible[i]].is_cooling());
+                    if paced.is_empty() {
+                        break;
+                    }
+                }
             }
         }
+        Err(reasons)
     }
 }
 
@@ -424,25 +454,78 @@ impl<M: Member + 'static> SearchProvider for WebEnginesRotator<M> {
     }
 
     async fn search_report(&self, q: &ProviderQuery) -> Result<ProviderAnswer> {
-        match self.search_with_report(q).await {
-            Ok(mut rotation) => {
-                debug!(served_by = ?rotation.served, failed = rotation.reasons.len(), "web engines answered");
-                let limit = q.limit.max(1);
-                rotation.hits.truncate(limit);
-                for (_, list) in &mut rotation.lists {
-                    list.truncate(limit);
-                }
-                Ok(ProviderAnswer {
-                    hits: rotation.hits,
-                    served_by: rotation.served,
-                    ranked_lists: rotation.lists,
-                })
-            }
-            Err(reasons) => Err(PirganoError::Provider {
-                provider: "web_engines".into(),
-                message: format_reasons(&reasons),
-            }),
+        to_answer(q, self.search_with_report(q).await)
+    }
+
+    async fn search_filtered(
+        &self,
+        q: &ProviderQuery,
+        excluded: &[String],
+        accept: &(dyn for<'hit> Fn(&'hit RawHit) -> bool + Sync),
+    ) -> Result<ProviderAnswer> {
+        if self
+            .pool_names(q.category)
+            .iter()
+            .all(|n| excluded.iter().any(|e| e == n))
+        {
+            return Err(PirganoError::Config(
+                "No eligible HTML engine in this pool".into(),
+            ));
         }
+        let result = self.rotate_scoped(q, excluded, Some(accept)).await;
+        // An empty response consumes an attempt, but isn't a transport failure.
+        if let Err(reasons) = &result {
+            let served_by: Vec<_> = reasons
+                .iter()
+                .filter_map(|(name, why)| (why == NO_MATCH).then_some(*name))
+                .collect();
+            if !served_by.is_empty() {
+                return Ok(ProviderAnswer {
+                    served_by,
+                    ..Default::default()
+                });
+            }
+        }
+        to_answer(q, result)
+    }
+}
+
+const NO_MATCH: &str = "no matching indexed links";
+
+fn check_scope(
+    hits: Vec<RawHit>,
+    accept: Option<&(dyn for<'hit> Fn(&'hit RawHit) -> bool + Sync)>,
+) -> std::result::Result<Vec<RawHit>, String> {
+    if let Some(matches) = accept
+        && !hits.iter().any(matches)
+    {
+        return Err(NO_MATCH.into());
+    }
+    Ok(hits)
+}
+
+fn to_answer(
+    q: &ProviderQuery,
+    result: std::result::Result<Rotation, Vec<(&'static str, String)>>,
+) -> Result<ProviderAnswer> {
+    match result {
+        Ok(mut rotation) => {
+            debug!(served_by = ?rotation.served, failed = rotation.reasons.len(), "web engines answered");
+            let limit = q.limit.max(1);
+            rotation.hits.truncate(limit);
+            for (_, list) in &mut rotation.lists {
+                list.truncate(limit);
+            }
+            Ok(ProviderAnswer {
+                hits: rotation.hits,
+                served_by: rotation.served,
+                ranked_lists: rotation.lists,
+            })
+        }
+        Err(reasons) => Err(PirganoError::Provider {
+            provider: "web_engines".into(),
+            message: format_reasons(&reasons),
+        }),
     }
 }
 
@@ -1310,5 +1393,47 @@ mod tests {
         let near = Instant::now() + Duration::from_millis(2_000);
         assert!(r.wait_budget(Some(near)) <= Duration::from_millis(500));
         assert_eq!(r.wait_budget(Some(Instant::now())), Duration::ZERO);
+    }
+    #[tokio::test]
+    async fn scoped_rotation_skips_unusable_results_and_excluded_members() {
+        let r = fake_rotator(travel_fakes([0, 0, 0]), 0);
+        let q = pq(SearchCategory::General);
+        let answer = r
+            .search_filtered(&q, &["bing".into()], &|hit| hit.url.contains("rightdao"))
+            .await
+            .unwrap();
+        assert_eq!(answer.served_by, ["rightdao"]);
+        assert_eq!(r.members[0].requests.load(Ordering::Relaxed), 1);
+        assert_eq!(r.members[1].requests.load(Ordering::Relaxed), 0);
+        assert!(check_scope(vec![], Some(&|_| true)).is_err());
+        assert!(check_scope(vec![], None).is_ok());
+    }
+    #[tokio::test]
+    async fn scoped_misses_consume_budget_without_tripping_breaker() {
+        let cfg = WebEnginesConfig {
+            max_attempts: 2,
+            ..Default::default()
+        };
+        let r = WebEnginesRotator::new(travel_fakes([0, 0, 0]), &cfg);
+        let answer = r
+            .search_filtered(&pq(SearchCategory::General), &[], &|_| false)
+            .await
+            .unwrap();
+        assert!(answer.hits.is_empty());
+        assert_eq!(answer.served_by, ["duckduckgo", "bing"]);
+        assert_eq!(r.members[2].requests.load(Ordering::Relaxed), 0);
+    }
+    #[tokio::test]
+    async fn scoped_wait_continues_after_an_unusable_first_answer() {
+        let r = fake_rotator(travel_fakes([20, 40, 60]), 600);
+        let answer = r
+            .search_filtered(&pq(SearchCategory::General), &[], &|hit| {
+                hit.url.contains("bing")
+            })
+            .await
+            .unwrap();
+        assert_eq!(answer.served_by, ["bing"]);
+        assert_eq!(r.members[0].requests.load(Ordering::Relaxed), 1);
+        assert_eq!(r.members[2].requests.load(Ordering::Relaxed), 0);
     }
 }

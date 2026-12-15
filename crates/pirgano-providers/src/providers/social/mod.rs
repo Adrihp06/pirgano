@@ -46,9 +46,32 @@ impl Site {
             && url.username().is_empty()
             && url.password().is_none()
             && url.port().is_none()
-            && url
-                .host_str()
-                .is_some_and(|h| h.strip_prefix("www.").unwrap_or(h) == domain)
+            && url.host_str().is_some_and(|h| {
+                h.strip_prefix("www.").unwrap_or(h) == domain
+                    || matches!(
+                        (self, h),
+                        (Youtube, "m.youtube.com" | "youtu.be")
+                            | (Reddit, "old.reddit.com")
+                            | (Tiktok, "m.tiktok.com")
+                    )
+            })
+    }
+
+    fn indexed_url(self, raw: &str, terms: &str) -> Option<Url> {
+        if !raw.starts_with("https://") {
+            return None;
+        }
+        let url = self.target(raw)?;
+        if self == Reddit
+            && terms.starts_with("r/")
+            && !url
+                .path()
+                .to_ascii_lowercase()
+                .starts_with(&format!("/{}/", terms.to_ascii_lowercase()))
+        {
+            return None;
+        }
+        Some(url)
     }
 
     fn target(self, query: &str) -> Option<Url> {
@@ -60,6 +83,16 @@ impl Site {
                 return None;
             }
             let parts: Vec<_> = input.path().trim_matches('/').split('/').collect();
+            // Parse known aliases locally. Never connect to a supplied host or follow a redirect.
+            if input.host_str() == Some("youtu.be") {
+                let [id] = parts.as_slice() else { return None };
+                if id.len() != 11 || !content_id(id) {
+                    return None;
+                }
+                url.set_path("/watch");
+                url.query_pairs_mut().append_pair("v", id);
+                return Some(url);
+            }
             match (self, parts.as_slice()) {
                 (Tiktok, [who, "video", id])
                     if who.strip_prefix('@').is_some_and(handle)
@@ -76,19 +109,23 @@ impl Site {
                 {
                     url.set_path(&format!("/{kind}/{id}/"))
                 }
-                (Youtube, ["shorts", id]) if id.len() == 11 && content_id(id) => {
+                (Youtube, ["shorts" | "live" | "embed", id])
+                    if id.len() == 11 && content_id(id) =>
+                {
                     url.set_path("/watch");
                     url.query_pairs_mut().append_pair("v", id);
                 }
                 (Youtube, ["watch"]) => {
-                    let (_, id) = input
-                        .query_pairs()
-                        .find(|(k, v)| k == "v" && v.len() == 11 && content_id(v))?;
+                    let mut ids = input.query_pairs().filter(|(k, _)| k == "v");
+                    let (_, id) = ids.next()?;
+                    if ids.next().is_some() || id.len() != 11 || !content_id(&id) {
+                        return None;
+                    }
                     url.set_path("/watch");
                     url.query_pairs_mut().append_pair("v", &id);
                 }
                 (Reddit, ["r", sub, "comments", id, ..]) if handle(sub) && handle(id) => {
-                    url.set_path(input.path())
+                    url.set_path(&format!("{}/", input.path().trim_end_matches('/')))
                 }
                 _ => return None,
             }
@@ -304,10 +341,17 @@ impl Social {
         Ok(())
     }
 
-    async fn direct(&self, turn: &mut Turn<'_>, url: &Url, limit: usize) -> Result<Vec<RawHit>> {
-        self.check_robots(turn, url).await?;
+    async fn direct(
+        &self,
+        url: &Url,
+        limit: usize,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Vec<RawHit>> {
+        // Hold the platform lock for its own requests and cache publication only.
+        let mut turn = self.gate.enter(self.site).await?;
+        self.check_robots(&mut turn, url).await?;
         let key = format!(
-            "social:page:v4:{}:{:x}",
+            "social:page:v6:{}:{:x}",
             self.gate.token,
             Sha256::digest(url.as_str())
         );
@@ -317,9 +361,9 @@ impl Social {
             hits.truncate(limit);
             return Ok(hits);
         }
-        let body = self.download(turn, url, false).await?;
+        let body = self.download(&mut turn, url, false).await?;
         let html = String::from_utf8_lossy(&body);
-        let mut hits = pages::parse(self.site, url, &html, 100);
+        let (mut hits, stats) = pages::extract(self.site, url, &html, 100);
         if hits.is_empty() {
             turn.failed(0, None)?;
             return Err(self.error(
@@ -329,29 +373,40 @@ impl Social {
         turn.success()?;
         let verified_at = Utc::now();
         for hit in &mut hits {
-            hit.social = Some(Box::new(pirgano_core::SocialSource {
-                site: self.name().into(),
-                origin: self.name().into(),
-                access: pirgano_core::SocialAccess::Direct,
-                verified_at: (hit.url == url.as_str()).then_some(verified_at),
-                stale: false,
-            }));
+            if let Some(source) = hit.social.as_mut() {
+                source.verified_at = (hit.url == url.as_str()).then_some(verified_at);
+            }
         }
-        let stats = pages::video_metrics(self.site, url, &html);
         if self.site == Youtube
             && let Some(metrics) = &stats
         {
             hits[0].snippet = format!("{} views · {}", metrics.views, hits[0].snippet);
         }
-        if let Err(e) = self
-            .index
-            .save(self.name(), self.name(), &hits, Some(url.as_str()), stats)
-            .await
-        {
-            tracing::warn!(%e,"could not save social metadata");
-        }
-        if let Ok(data) = serde_json::to_string(&hits) {
-            self.gate.cache.put_kv(&key, &data, 300).await;
+        // A slow cache or index must not discard an already parsed result.
+        // Leave the caller time to merge and return it, even on a cold database.
+        let publish = async {
+            let save = self
+                .index
+                .save(self.name(), self.name(), &hits, Some(url.as_str()), stats);
+            let cache = async {
+                if let Ok(data) = serde_json::to_string(&hits) {
+                    self.gate.cache.put_kv(&key, &data, 300).await;
+                }
+            };
+            let (result, ()) = tokio::join!(save, cache);
+            if let Err(e) = result {
+                tracing::warn!(%e,"could not save social metadata");
+            }
+        };
+        let remaining = deadline.map_or(std::time::Duration::from_secs(2), |end| {
+            end.saturating_duration_since(std::time::Instant::now())
+                .saturating_sub(std::time::Duration::from_millis(100))
+        });
+        if tokio::time::timeout(remaining, publish).await.is_err() {
+            tracing::warn!(
+                site = self.name(),
+                "social cache publication exceeded the request budget"
+            );
         }
         hits.truncate(limit);
         Ok(hits)
@@ -391,8 +446,7 @@ impl Social {
             .site
             .target(&q.query)
             .ok_or_else(|| self.error("unsupported social URL or handle"))?;
-        let mut turn = self.gate.enter(self.site).await?;
-        let err = match self.direct(&mut turn, &url, q.limit).await {
+        let err = match self.direct(&url, q.limit, q.deadline).await {
             Ok(hits) => {
                 return Ok(ProviderAnswer {
                     hits,
@@ -408,7 +462,15 @@ impl Social {
         }
         let mut answer = self.discover(q, batch).await;
         if !answer.hits.is_empty() {
-            self.enrich(&mut answer, &mut turn, q).await;
+            // Optional SQLite work and page verification must never cost us
+            // the index results if the remaining deadline is short.
+            let budget = q.deadline.map_or(std::time::Duration::from_secs(3), |d| {
+                d.saturating_duration_since(std::time::Instant::now())
+                    .saturating_sub(std::time::Duration::from_millis(50))
+            });
+            if !budget.is_zero() {
+                let _ = tokio::time::timeout(budget, self.enrich(&mut answer, q)).await;
+            }
             return Ok(answer);
         }
         Err(err)
@@ -447,25 +509,18 @@ impl Social {
         for (engine, mut list) in lists {
             // Use the same post-only URL validation as direct lookup. This also
             // canonicalizes Shorts and drops tracking parameters before fusion.
+            let mut seen = std::collections::HashSet::new();
             list.retain_mut(|hit| {
-                if !hit.url.starts_with("https://") {
-                    return false;
-                }
-                let Some(url) = self.site.target(&hit.url) else {
+                let Some(url) = self.site.indexed_url(&hit.url, &q.query) else {
                     return false;
                 };
-                if self.site == Reddit
-                    && q.query.starts_with("r/")
-                    && !url
-                        .path()
-                        .to_ascii_lowercase()
-                        .starts_with(&format!("/{}/", q.query.to_ascii_lowercase()))
-                {
+                if !seen.insert(url.clone()) {
                     return false;
                 }
                 hit.url = url.to_string();
                 hit.social = Some(Box::new(pirgano_core::SocialSource {
                     site: self.name().into(),
+                    author: None,
                     origin: engine.into(),
                     access: pirgano_core::SocialAccess::Indexed,
                     verified_at: None,

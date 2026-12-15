@@ -68,6 +68,9 @@ pub fn print_search_cli(resp: pirgano_core::SearchResponse, json: bool) {
     );
     for (i, hit) in resp.results.iter().enumerate() {
         println!("{}. **{}**", i + 1, hit.title);
+        if let Some(source) = &hit.social {
+            println!("   {}", source.credit());
+        }
         println!("   URL: {}", hit.url);
         println!(
             "   Sources: [{}] | Score: {:.4} | EntityMatch: {:.2}{}",

@@ -239,6 +239,9 @@ fn compact_warnings(
     failed: usize,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
+    if resp.results.iter().any(|h| h.social.is_some()) {
+        warnings.push(pirgano_core::SOCIAL_CITATION_HINT.to_owned());
+    }
     if resp
         .agent_hints
         .iter()
@@ -621,5 +624,34 @@ mod tests {
         .unwrap();
         assert!(json.contains("\"published_at\":\"2026-12-01T00:00:00+00:00\""));
         assert!(!json.contains("warnings"));
+    }
+    #[test]
+    fn social_credit_survives_compact_output_and_citation_formats() {
+        let url = "https://www.youtube.com/watch?v=0123456789A";
+        let hit:SearchHit=serde_json::from_value(serde_json::json!({
+            "url":url,"canonical_url":url,"domain":"youtube.com","title":"Orbit","snippet":"Space",
+            "sources":["youtube:bing"],"score":1.0,
+            "social":{"site":"youtube","origin":"youtube","access":"direct","author":"Example & Co","stale":false}
+        })).unwrap();
+        let mut resp = empty_response("ok");
+        resp.results.push(hit);
+        let md = pirgano_core::format_search_hits(
+            &resp.results,
+            pirgano_core::OutputFormat::CompactMarkdown,
+        )
+        .unwrap();
+        assert!(md.contains(url) && md.contains("Example & Co · YouTube"));
+        let xml = pirgano_core::format_search_hits(
+            &resp.results,
+            pirgano_core::OutputFormat::XmlCitations,
+        )
+        .unwrap();
+        assert!(xml.contains(url) && xml.contains(r#"author="Example &amp; Co""#));
+        let out: serde_json::Value =
+            serde_json::from_str(&compact_search(resp, 0, 0).unwrap()).unwrap();
+        assert_eq!(out["results"][0]["url"], url);
+        assert_eq!(out["results"][0]["social"]["author"], "Example & Co");
+        assert_eq!(out["results"][0]["sources"][0], "youtube:bing");
+        assert_eq!(out["warnings"][0], pirgano_core::SOCIAL_CITATION_HINT);
     }
 }

@@ -353,7 +353,11 @@ pub enum SocialAccess {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SocialSource {
+    /// Platform of publication. Cite the result URL on this platform.
     pub site: String,
+    /// Public byline or account supplied by the page, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
     /// Where the displayed metadata came from. Discovery engines remain in sources.
     pub origin: String,
     pub access: SocialAccess,
@@ -881,6 +885,32 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+pub const SOCIAL_CITATION_HINT: &str = "Cite the original post URL, platform and author when available. Identify unverified index snippets as such.";
+
+impl SocialSource {
+    pub fn credit(&self) -> String {
+        let platform = match self.site.as_str() {
+            "youtube" => "YouTube",
+            "tiktok" => "TikTok",
+            "reddit" => "Reddit",
+            "instagram" => "Instagram",
+            other => other,
+        };
+        match &self.author {
+            Some(author) => format!("{author} · {platform}"),
+            None => platform.to_owned(),
+        }
+    }
+}
+
+fn markdown_label(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+        .replace(['\n', '\r'], " ")
+}
+
 /// Deterministically formats search hits into compact Markdown or XML citations.
 pub fn format_search_hits(hits: &[SearchHit], fmt: OutputFormat) -> Option<String> {
     match fmt {
@@ -892,13 +922,20 @@ pub fn format_search_hits(hits: &[SearchHit], fmt: OutputFormat) -> Option<Strin
                     .published_at
                     .map(|d| d.format("%Y-%m-%d").to_string())
                     .unwrap_or_else(|| "undated".to_string());
-                let srcs = h.sources.join(",");
+                let srcs = match &h.social {
+                    Some(source) => format!(
+                        "{} · via {}",
+                        markdown_label(&source.credit()),
+                        h.sources.join(",")
+                    ),
+                    None => h.sources.join(","),
+                };
                 let snip: String = h.snippet.chars().take(240).collect();
                 out.push_str(&format!(
                     "{}. [{}]({}) ({} · {} · match={:.2})\n   {}\n",
                     i + 1,
-                    h.title,
-                    h.url,
+                    markdown_label(&h.title),
+                    h.url.replace('(', "%28").replace(')', "%29"),
                     date,
                     srcs,
                     h.entity_match,
@@ -914,8 +951,15 @@ pub fn format_search_hits(hits: &[SearchHit], fmt: OutputFormat) -> Option<Strin
                     .published_at
                     .map(|d| d.format("%Y-%m-%d").to_string())
                     .unwrap_or_default();
+                let mut attribution = String::new();
+                if let Some(source) = &h.social {
+                    attribution = format!(" site=\"{}\"", xml_escape(&source.site));
+                    if let Some(author) = &source.author {
+                        attribution.push_str(&format!(" author=\"{}\"", xml_escape(author)));
+                    }
+                }
                 out.push_str(&format!(
-                    "  <source id=\"{}\" url=\"{}\" title=\"{}\" date=\"{}\" providers=\"{}\">{}</source>\n",
+                    "  <source id=\"{}\" url=\"{}\" title=\"{}\" date=\"{}\" providers=\"{}\"{attribution}>{}</source>\n",
                     i + 1,
                     xml_escape(&h.url),
                     xml_escape(&h.title),

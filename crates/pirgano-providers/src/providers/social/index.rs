@@ -31,19 +31,23 @@ pub(super) struct Index {
 pub(super) struct Local(pub Arc<Index>);
 
 fn open(path: Option<&PathBuf>) -> rusqlite::Result<Connection> {
-    let conn = match path {
+    let mut conn = match path {
         Some(p) => Connection::open(p)?,
         None => Connection::open_in_memory()?,
     };
     // Keep contention bounded inside the provider deadline.
     conn.busy_timeout(std::time::Duration::from_secs(1))?;
+    // Like CacheStore, this is a rebuildable cache. One transaction avoids a
+    // separate disk sync per table, index and trigger on first use.
     conn.execute_batch("
         PRAGMA journal_mode=WAL;
+        PRAGMA synchronous=NORMAL;
+        BEGIN;
         CREATE TABLE IF NOT EXISTS docs(
           id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, site TEXT NOT NULL,
           title TEXT NOT NULL, snippet TEXT NOT NULL, published INTEGER,
           origin TEXT NOT NULL, seen INTEGER NOT NULL, verified INTEGER,
-          author TEXT, views INTEGER
+          author TEXT, views INTEGER, byline TEXT
         );
         CREATE INDEX IF NOT EXISTS docs_seen ON docs(seen);
         CREATE INDEX IF NOT EXISTS creators ON docs(site,author,published);
@@ -63,7 +67,24 @@ fn open(path: Option<&PathBuf>) -> rusqlite::Result<Connection> {
           VALUES('delete',old.id,old.title,old.snippet,old.url);
           INSERT INTO social_fts(rowid,title,snippet,url) VALUES(new.id,new.title,new.snippet,new.url);
         END;
+        COMMIT;
     ")?;
+    // Older indexes store a machine ID in author. Never present it as a byline.
+    let has_byline = |db: &Connection| {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('docs') WHERE name='byline')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+    };
+    if !has_byline(&conn)? {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Another process may have upgraded the database before we obtained the lock.
+        if !has_byline(&tx)? {
+            tx.execute("ALTER TABLE docs ADD COLUMN byline TEXT", [])?;
+        }
+        tx.commit()?;
+    }
     Ok(conn)
 }
 
@@ -117,8 +138,8 @@ impl Index {
             for h in hits {
                 let verified = (verified_url.as_ref() == Some(&h.url)).then_some(now);
                 let metrics = verified.and(metrics.as_ref());
-                tx.execute("INSERT INTO docs(url,site,title,snippet,published,origin,seen,verified,author,views)
-                    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+                tx.execute("INSERT INTO docs(url,site,title,snippet,published,origin,seen,verified,author,views,byline)
+                    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
                     ON CONFLICT(url) DO UPDATE SET
                     seen=CASE WHEN excluded.verified IS NULL THEN docs.seen ELSE excluded.seen END,
                     title=CASE WHEN excluded.verified IS NOT NULL OR docs.verified IS NULL THEN excluded.title ELSE docs.title END,
@@ -127,6 +148,7 @@ impl Index {
                                    ELSE COALESCE(excluded.published,docs.published) END,
                     origin=CASE WHEN excluded.verified IS NOT NULL OR docs.verified IS NULL THEN excluded.origin ELSE docs.origin END,
                     verified=COALESCE(excluded.verified,docs.verified),
+                    byline=CASE WHEN excluded.verified IS NOT NULL THEN excluded.byline ELSE coalesce(docs.byline,excluded.byline) END,
                     author=CASE WHEN excluded.verified IS NULL THEN docs.author ELSE excluded.author END,
                     views=CASE WHEN excluded.verified IS NULL THEN docs.views ELSE excluded.views END",
                     params![
@@ -134,7 +156,7 @@ impl Index {
                         h.title.chars().take(500).collect::<String>(),
                         h.snippet.chars().take(1600).collect::<String>(),
                         h.published_at.map(|d| d.timestamp()), origin, now, verified,
-                        metrics.map(|m| &m.author), metrics.map(|m| m.views)
+                        metrics.map(|m| &m.author), metrics.map(|m| m.views), h.social.as_ref().and_then(|s|s.author.as_deref())
                     ],
                 )?;
             }
@@ -148,7 +170,7 @@ impl Index {
         let urls: Vec<_> = hits.iter().map(|h| h.url.clone()).collect();
         self.with_db(move |db| {
             let mut stmt = db.prepare(
-                "SELECT url,title,snippet,published,origin,author,views,site,verified FROM docs WHERE url=?1 AND verified>=?2",
+                "SELECT url,title,snippet,published,origin,author,views,site,verified,byline FROM docs WHERE url=?1 AND verified>=?2",
             )?;
             let mut out = HashMap::new();
             let cutoff = Utc::now().timestamp() - REFRESH;
@@ -179,7 +201,7 @@ impl Index {
         }
         self.with_db(move |db| {
             let now = Utc::now().timestamp();
-            let mut stmt = db.prepare("SELECT d.url,d.title,d.snippet,d.published,d.origin,d.author,d.views,d.site,d.verified,
+            let mut stmt = db.prepare("SELECT d.url,d.title,d.snippet,d.published,d.origin,d.author,d.views,d.site,d.verified,d.byline,
                 bm25(social_fts,5.0,1.0,0.5) AS relevance,coalesce(d.verified,d.seen)
                 FROM social_fts JOIN docs d ON d.id=social_fts.rowid
                 WHERE social_fts MATCH ?1 AND d.seen>=?2
@@ -190,8 +212,8 @@ impl Index {
             while let Some(row) = rows.next()? {
                 let Detail { mut hit, boost } = detail(db, row, now - REFRESH, true)?;
                 let origin: String = row.get(4)?;
-                let score = -row.get::<_, f64>(9)? * boost;
-                let when = chrono::DateTime::from_timestamp(row.get(10)?, 0).unwrap_or_default();
+                let score = -row.get::<_, f64>(10)? * boost;
+                let when = chrono::DateTime::from_timestamp(row.get(11)?, 0).unwrap_or_default();
                 let label = match hit.social.as_deref() {
                     Some(s) if s.verified_at.is_none() => "unverified, found",
                     Some(s) if s.stale => "stale, verified",
@@ -226,6 +248,7 @@ fn detail(
     let fresh = verified.is_some_and(|t| t >= cutoff);
     hit.social = Some(Box::new(pirgano_core::SocialSource {
         site: row.get(7)?,
+        author: row.get(9)?,
         origin: row.get(4)?,
         access: if local {
             pirgano_core::SocialAccess::Local
