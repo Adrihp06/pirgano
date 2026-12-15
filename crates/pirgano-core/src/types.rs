@@ -344,6 +344,24 @@ fn default_max_results() -> usize {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SocialAccess {
+    Direct,
+    Indexed,
+    Local,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SocialSource {
+    pub site: String,
+    /// Where the displayed metadata came from. Discovery engines remain in sources.
+    pub origin: String,
+    pub access: SocialAccess,
+    pub verified_at: Option<DateTime<Utc>>,
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SearchHit {
     pub url: String,
     pub canonical_url: String,
@@ -362,6 +380,8 @@ pub struct SearchHit {
     /// coordinates, distance_km) when provided by OSM, Wikidata, or OURRS Places.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<PlaceMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub social: Option<Box<SocialSource>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -971,6 +991,7 @@ mod output_format_tests {
             published_at: None,
             score: 0.9,
             entity_match: 0.85,
+            social: None,
             place: None,
         }];
         let md = format_search_hits(&hits, OutputFormat::CompactMarkdown).unwrap();

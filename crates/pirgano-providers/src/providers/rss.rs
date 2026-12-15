@@ -143,6 +143,7 @@ impl SearchProvider for RssProvider {
                 title: e.title,
                 snippet: e.summary.chars().take(400).collect(),
                 published_at: e.published_at,
+                social: None,
                 place: None,
             })
             .collect())

@@ -9,6 +9,7 @@ use crate::extract::{
 use crate::robots::{RobotsCache, RobotsRules};
 use crate::ssrf::SsrfGuard;
 use adaptive::Pacer;
+pub use adaptive::retry_after_duration;
 use chrono::Utc;
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252, X_USER_DEFINED};
 use futures::stream::{self, StreamExt};

@@ -1,5 +1,15 @@
 use pirgano_core::{Freshness, SearchCategory};
 
+/// Social providers maintain shorter per-source caches and an on-demand index.
+pub(crate) fn requests_social(providers: &[String]) -> bool {
+    providers.iter().any(|p| {
+        matches!(
+            p.to_ascii_lowercase().as_str(),
+            "social" | "social_local" | "youtube" | "tiktok" | "instagram" | "reddit"
+        )
+    })
+}
+
 const NEWS_HINTS: &[&str] = &[
     "news",
     "today",
@@ -680,11 +690,27 @@ pub fn route_providers(
         exclude.iter().map(|s| s.to_ascii_lowercase()).collect();
 
     if !explicit.is_empty() {
-        return explicit
-            .iter()
-            .map(|s| s.to_ascii_lowercase())
-            .filter(|s| available.contains(&s.as_str()) && !excluded.contains(s))
-            .collect();
+        let mut selected = Vec::new();
+        for requested in explicit {
+            let name = requested.to_ascii_lowercase();
+            if excluded.contains(&name) {
+                continue;
+            }
+            let candidates: &[&str] = if name == "social" {
+                &["youtube", "tiktok", "instagram", "reddit"]
+            } else {
+                &[name.as_str()]
+            };
+            for &site in candidates {
+                if available.contains(&site)
+                    && !excluded.contains(site)
+                    && !selected.iter().any(|s| s == site)
+                {
+                    selected.push(site.to_owned());
+                }
+            }
+        }
+        return selected;
     }
 
     let folded = crate::engine::fold_basic(&queries.join(" ")).replace('ß', "ss");
@@ -969,6 +995,13 @@ pub fn route_providers(
             out.push(p.to_string());
         }
     }
+    // Social searches are explicit, even for "all". Never broadcast unrelated queries.
+    out.retain(|p| {
+        !matches!(
+            p.as_str(),
+            "youtube" | "tiktok" | "instagram" | "reddit" | "social_local"
+        )
+    });
     out
 }
 

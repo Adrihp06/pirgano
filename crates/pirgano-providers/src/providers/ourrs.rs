@@ -780,6 +780,7 @@ fn parse_ourrs_hits(body: &Value, near: Option<GeoNear>) -> Vec<RawHit> {
             title: title.chars().take(200).collect(),
             snippet: snippet_parts.join(" | ").chars().take(500).collect(),
             published_at,
+            social: None,
             place: (!place_meta.is_empty()).then_some(place_meta),
         });
     }

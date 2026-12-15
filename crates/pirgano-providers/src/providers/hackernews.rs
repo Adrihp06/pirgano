@@ -177,6 +177,7 @@ impl HackerNewsProvider {
                     title,
                     snippet: snippet.chars().take(400).collect(),
                     published_at,
+                    social: None,
                     place: None,
                 })
             })

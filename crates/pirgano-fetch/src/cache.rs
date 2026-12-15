@@ -16,6 +16,8 @@ pub struct CachedPageEntry {
 
 #[derive(Clone)]
 pub struct CacheStore {
+    directory: Option<std::path::PathBuf>,
+    pacing_directory: Option<std::path::PathBuf>,
     page_l1: Cache<String, CachedPageEntry>,
     kv_l1: Cache<String, (String, i64)>,
     db: Arc<Mutex<Connection>>,
@@ -49,6 +51,8 @@ impl CacheStore {
         .map_err(|e| PirganoError::Cache(format!("init schema: {e}")))?;
 
         Ok(Self {
+            directory: Some(cache_dir.to_owned()),
+            pacing_directory: None,
             page_l1: Cache::builder()
                 .max_capacity(512)
                 .time_to_live(Duration::from_secs(1_800))
@@ -82,6 +86,8 @@ impl CacheStore {
         .map_err(|e| PirganoError::Cache(format!("init in-memory schema: {e}")))?;
 
         Ok(Self {
+            directory: None,
+            pacing_directory: None,
             page_l1: Cache::builder()
                 .max_capacity(256)
                 .time_to_live(Duration::from_secs(600))
@@ -92,6 +98,22 @@ impl CacheStore {
                 .build(),
             db: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    /// Profiles can coordinate request pacing without sharing cached content.
+    pub fn with_pacing_directory(mut self, root: std::path::PathBuf) -> Self {
+        self.pacing_directory = Some(root);
+        self
+    }
+
+    pub fn pacing_directory(&self) -> Option<&Path> {
+        self.pacing_directory
+            .as_deref()
+            .or_else(|| self.directory())
+    }
+
+    pub fn directory(&self) -> Option<&Path> {
+        self.directory.as_deref()
     }
 
     /// Returns cached page entry even if expired (so callers can use ETag/If-Modified-Since).
@@ -207,11 +229,13 @@ impl CacheStore {
         let k = key.to_string();
         let v = value.to_string();
         let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(conn) = db.lock() {
-                let _ = conn.execute(
+            if let Ok(conn) = db.lock()
+                && let Err(error) = conn.execute(
                     "INSERT OR REPLACE INTO kv_cache (key, value, expires_at) VALUES (?1, ?2, ?3)",
                     params![k, v, expires_at],
-                );
+                )
+            {
+                tracing::warn!(%error, "Could not persist cache entry");
             }
         })
         .await;

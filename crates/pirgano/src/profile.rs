@@ -138,6 +138,9 @@ impl Profile {
             );
         }
         let mut cfg: PirganoConfig = toml::Value::Table(table).try_into()?;
+        if name == "web" && file.is_none() {
+            cfg.providers.web_engines.social_fallback = true;
+        }
         cfg.general.keyless = true;
         cfg.general.cache_dir = Some(cfg.resolved_cache_dir().join("profiles").join(name));
         cfg.providers.web_engines.enabled = modules.contains(&Module::Web);
@@ -208,7 +211,20 @@ impl Profile {
 
     pub fn search(&self, cache: CacheStore) -> Result<SearchEngine> {
         #[cfg(feature = "web-engines")]
-        return Ok(SearchEngine::web_only(self.cfg.clone(), cache)?);
+        {
+            // Profile::load puts each profile under <cache>/profiles/<name>.
+            // Only per-site locks and cooldown timers belong in the common root.
+            let shared_root = cache
+                .directory()
+                .and_then(Path::parent)
+                .and_then(Path::parent)
+                .map(Path::to_owned);
+            let cache = match shared_root {
+                Some(root) => cache.with_pacing_directory(root),
+                None => cache,
+            };
+            Ok(SearchEngine::web_only(self.cfg.clone(), cache)?)
+        }
         #[cfg(not(feature = "web-engines"))]
         {
             let _ = cache;
@@ -378,6 +394,9 @@ struct Server {
 #[serde(deny_unknown_fields)]
 struct Query {
     query: String,
+    /// Restrict sources, e.g. social (all four sites), youtube, tiktok, instagram, reddit, or social_local (offline).
+    #[serde(default)]
+    providers: Vec<String>,
     #[serde(default)]
     category: pirgano_core::SearchCategory,
     lang: Option<String>,
@@ -419,7 +438,7 @@ impl Server {
             return Err(ErrorData::invalid_params("empty query", None));
         }
         let req: SearchRequest = serde_json::from_value(serde_json::json!({
-            "queries":[q.query],"category":q.category,"lang":crate::mcp_lite::language(q.lang)?,
+            "queries":[q.query],"providers":q.providers,"category":q.category,"lang":crate::mcp_lite::language(q.lang)?,
             "max_results":crate::mcp_lite::result_limit(q.max_results)?,"time_budget_ms":q.time_budget_ms
         }))
         .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;

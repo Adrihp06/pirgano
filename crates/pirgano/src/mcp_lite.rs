@@ -38,6 +38,9 @@ pub struct SearchArgs {
     #[serde(default)]
     #[schemars(with = "Option<pirgano_core::SearchCategory>")]
     pub category: Option<String>,
+    /// Only these sources, e.g. social (all four sites), youtube, tiktok, instagram, reddit, or social_local (offline).
+    #[serde(default)]
+    pub providers: Vec<String>,
     /// Number of results (default 8, max 20).
     #[serde(default)]
     pub max_results: Option<usize>,
@@ -79,6 +82,10 @@ pub struct SearchOut {
 
 #[derive(Debug, Serialize)]
 pub struct Hit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub social: Option<Box<pirgano_core::SocialSource>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
     pub title: String,
     pub url: String,
     pub snippet: String,
@@ -159,6 +166,12 @@ fn snippet(s: &str) -> String {
 
 fn to_hit(h: SearchHit) -> Hit {
     Hit {
+        sources: if h.social.is_some() {
+            h.sources
+        } else {
+            Vec::new()
+        },
+        social: h.social,
         title: h.title,
         url: h.url,
         snippet: snippet(&h.snippet),
@@ -233,6 +246,31 @@ fn compact_warnings(
     {
         warnings.push(pirgano_providers::UNCONFIRMED_LOCALITY.into());
     }
+    for stat in &resp.provider_stats {
+        if stat.status == "robots_disallowed" {
+            warnings.push(format!(
+                "{} disallows this path in robots.txt. Do not retry it.",
+                stat.provider
+            ));
+        }
+        let indexed = resp
+            .results
+            .iter()
+            .filter_map(|h| h.social.as_ref())
+            .filter(|source| {
+                source.site == stat.provider
+                    && matches!(source.access, pirgano_core::SocialAccess::Indexed)
+            })
+            .map(|s| s.origin.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        if !indexed.is_empty() {
+            warnings.push(format!(
+                "{} has unverified snippets from {}.",
+                stat.provider,
+                indexed.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
     let mut degraded: Vec<&str> = resp
         .provider_stats
         .iter()
@@ -253,7 +291,14 @@ fn compact_warnings(
         ));
     }
     if resp.results.is_empty() && !resp.provider_stats.iter().any(|s| s.status == "ok") {
-        warnings.push("No provider completed. Check connectivity or retry with more time.".into());
+        if !resp
+            .provider_stats
+            .iter()
+            .any(|s| s.status == "robots_disallowed")
+        {
+            warnings
+                .push("No provider completed. Check connectivity or retry with more time.".into());
+        }
         return warnings;
     }
     if resp.results.is_empty() {
@@ -390,6 +435,7 @@ impl PirganoMcpLite {
             .to_ascii_lowercase();
         let mut req = serde_json::json!({
             "queries": [a.query],
+            "providers": a.providers,
             "category": category,
             "place_type": a.place_type, "batch":a.batch,
             "locality": a.locality,

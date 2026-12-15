@@ -179,6 +179,7 @@ fn map_jps_items(items: Vec<JpsItem>, near: Option<GeoNear>) -> Vec<RawHit> {
             title: title.to_string(),
             snippet: details.join(" | "),
             published_at: None,
+            social: None,
             place,
         });
     }

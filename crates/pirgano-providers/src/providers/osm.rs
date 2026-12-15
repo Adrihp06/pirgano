@@ -567,6 +567,7 @@ impl OsmNominatimProvider {
                 title: title.clone(),
                 snippet: snippet.clone(),
                 published_at: None,
+                social: None,
                 place: Some(place_meta.clone()),
             });
             if let Some(wiki_hit) = maybe_wikipedia_hit(&tags, &title, &snippet, Some(place_meta)) {
@@ -672,6 +673,7 @@ fn photon_feature_to_hits(
         title: title.clone(),
         snippet: snippet.clone(),
         published_at: None,
+        social: None,
         place: Some(place_meta.clone()),
     }];
 
@@ -735,6 +737,7 @@ fn maybe_wikipedia_hit(
         title: wtitle.to_string(),
         snippet: format!("OSM-verified Wikipedia link for {title} | {snippet}"),
         published_at: None,
+        social: None,
         place,
     })
 }
@@ -1312,6 +1315,7 @@ fn parse_osm_bbox_elements(
             title: name.to_string(),
             snippet: snippet.clone(),
             published_at: None,
+            social: None,
             place: Some(place_meta.clone()),
         }];
         if let Some(wh) = maybe_wikipedia_hit(&el.tags, name, &snippet, Some(place_meta)) {

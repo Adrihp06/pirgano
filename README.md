@@ -15,22 +15,22 @@ its own process with a separate cache. Search queries go to the selected provide
 [Build from source](#quick-start) · [Connect an agent](docs/INTEGRATIONS.md) ·
 [Choose a profile](docs/PROFILES.md) · [Extract documents](docs/DOCUMENTS.md)
 
-## Install Pírgano 0.1.0
+## Install Pírgano 0.2.0
 
 With [uv](https://docs.astral.sh/uv/), install the matching executable directly from GitHub.
 
 ```sh
-uv tool install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.1.0 pirgano-search==0.1.0
+uv tool install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.2.0 pirgano-search==0.2.0
 ```
 
 If the command is missing from your PATH, run `uv tool update-shell` and reopen the terminal.
 For pip, use an active virtual environment.
 
 ```sh
-python -m pip install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.1.0 pirgano-search==0.1.0
+python -m pip install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.2.0 pirgano-search==0.2.0
 ```
 
-You can also [download a standalone executable](https://github.com/Adrihp06/pirgano/releases/tag/0.1.0)
+You can also [download a standalone executable](https://github.com/Adrihp06/pirgano/releases/tag/0.2.0)
 for Linux (glibc 2.28+, x64 or ARM64), macOS (Intel or Apple Silicon) or Windows x64.
 Extract the archive and place the executable on your PATH. See the [verification guide](docs/RELEASE.md#verifying-a-download)
 for SHA-256 checksums. This version is distributed through GitHub Releases.
@@ -253,6 +253,107 @@ pirgano serve --bind 127.0.0.1:8080
 #   GET  /metrics             (Prometheus)
 #   GET  /health
 ```
+
+## Search social sites
+
+Select `--provider social` for all four sites or name individual providers. Automatic routing
+and `--category all` never select these four providers. They use public HTML, with
+no platform API key, browser, Monid account or daily Pírgano allowance. Build with
+the `web-engines` Cargo feature to include them.
+
+```sh
+pirgano --profile web search "NASA" --provider social --json
+pirgano --profile web search "NASA" --provider social_local --json
+pirgano search "@nasa" --provider tiktok --json
+pirgano search "https://www.youtube.com/watch?v=jNQXAC9IVRw" --provider youtube --json
+pirgano --profile web search "NASA" --provider tiktok --provider instagram --json
+pirgano --profile web search "rust programming" --provider reddit --json
+```
+
+Every direct lookup checks the site's robots.txt rules for the path and query.
+A `robots_disallowed` status means Pírgano skipped that page. It does not mean
+the IP is banned or the requested content is absent. A missing policy (404 or 410)
+permits access. Other policy fetch failures stop the direct read. Website terms
+and access restrictions still apply.
+
+| Provider | Direct HTML where permitted | Observed restrictions in December 2026 |
+|---|---|---|
+| `youtube` | `@channel`, watch or Shorts URL | robots.txt excluded the keyword path. Channels may require consent. |
+| `tiktok` | `@handle`, full video URL, public counts and descriptions | robots.txt excluded the keyword path. |
+| `instagram` | Profile, post, reel or topic metadata | Site excluded direct reads. |
+| `reddit` | Posts and comments present in community or thread HTML | Site excluded direct reads. |
+
+The built-in `--profile web` opts into sending keywords and subreddit names to
+HTML search engines when a direct read is unavailable, including a robots.txt
+denial. With a custom profile or normal config, set `social_fallback = true`
+under `[providers.web_engines]` to opt in. The engines must also be enabled.
+Exact handles and post URLs never fall back to another source.
+
+Pírgano filters indexed links to videos, posts or threads on the requested site.
+In JSON and MCP, `sources` identifies the discovery providers. Each social result
+also has `social.site`, `social.origin`, `social.access` (`direct`, `indexed` or
+`local`), `social.verified_at` and `social.stale`. A null verification time means
+the individual page has not been verified. Indexed snippets are marked stale
+as a precaution. `provider_stats[].served_by` summarizes the whole lookup.
+
+For direct access only, select the [social profile](examples/profiles/social.toml).
+Select at least one social provider. For MCP `web_search`, pass
+`{"query":"@nasa","providers":["tiktok"]}`. Full MCP and HTTP `POST /v1/search`
+use `queries` as an array instead of `query`.
+
+```sh
+pirgano --profile social --config examples/profiles/social.toml search "@nasa" --provider tiktok --json
+pirgano --profile social --config examples/profiles/social.toml mcp
+```
+
+### Discovery and local search
+
+With web engines enabled, multiple sites share one keyword query with site filters.
+A site with no matching links can try a more specific query. Pírgano validates
+content URLs, removes tracking parameters and merges duplicate results. For each
+site it can read one new or stale result page per query when time and robots.txt
+allow. Verified details are reused for six hours during discovery. Refresh is
+on demand and uses no background process.
+
+Use `social_local` alone to search previous results without network access.
+Keep the same profile and cache directory. An empty index returns no results.
+With this provider alone, `fetch_top` is ignored. The full `research` command
+also treats URLs as local search terms, uses the fast local reranker and skips
+external answer synthesis. Combining providers can make network requests.
+The SQLite FTS5 index matches all search terms, ignoring case and accents.
+BM25 gives titles extra weight. When public TikTok or YouTube pages provide
+exact view counts, Pírgano compares a video with 5–20 other videos by that
+creator on the same platform. All counts must have been checked in the last
+six hours. The ratio to median views appears in the snippet
+when the median is positive. It can boost local relevance by up to 40% and
+adjust the order of discovered links before rank fusion. This measures the
+sample collected locally. It cannot establish a platform-wide trend.
+
+The profile cache contains `social.sqlite3` with URLs, titles, snippets, dates,
+sources and available creator IDs and view counts. It keeps up to 20,000 entries.
+Verified results expire 30 days after the last direct check. Unverified results
+expire seven days after discovery. A repeated index hit does not extend either
+deadline. Expired results are pruned on the next write.
+To clear this index, close clients using that profile and remove `social.sqlite3`
+and its `-wal` and `-shm` files if present. Short-lived request caches are separate.
+
+### Request pacing and cache
+
+- Each platform has one active social lookup at a time. Direct requests start
+  at least one second apart, including the robots.txt request. Other sites can run in parallel.
+- Clients under the same cache root coordinate through a per-site file lock.
+  A waiting client checks the cache again after the first client finishes.
+  Profiles share only social locks and cooldown timers. Their results and robots
+  policies stay in separate cache directories. The in-memory fallback cannot
+  coordinate across processes or retain state after exit.
+- Pírgano reuses robots.txt for one hour, successful direct results for five minutes
+  and indexed matches for two minutes. These provider caches work even when the
+  general search cache is off. Social queries skip the whole-search cache. Empty or blocked pages are never cached as successful reads.
+- HTTP 403 and 429 start a 30-second pause. Temporary server or connection failures
+  start at two seconds. Consecutive failures double the pause up to 15 minutes.
+  A longer `Retry-After` takes precedence, capped at seven days. The next successful page resets the streak.
+  Cooldowns persist beside the on-disk cache. A `paced` status indicates a skipped
+  or deferred request. There is no automatic retry loop.
 
 ## Add-on: web engines (opt-in)
 

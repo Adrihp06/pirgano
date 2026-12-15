@@ -72,6 +72,7 @@ impl SearchProvider for MdnProvider {
                 title: d.title,
                 snippet: d.summary.chars().take(400).collect(),
                 published_at: None,
+                social: None,
                 place: None,
             })
             .collect())

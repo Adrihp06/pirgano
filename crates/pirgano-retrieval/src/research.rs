@@ -72,7 +72,12 @@ impl ResearchEngine {
         let start = Instant::now();
         let mut resp = self.search.search(req).await;
         let cap = req.fetch_top.min(5);
-        if cap == 0 || resp.results.is_empty() {
+        if cap == 0
+            || resp.results.is_empty()
+            || self
+                .search
+                .social_local_only(&req.providers, &req.exclude_providers)
+        {
             return resp;
         }
 
@@ -223,7 +228,18 @@ impl ResearchEngine {
         let max_pages = req.max_pages.clamp(1, 15);
         let speculative_cap = (max_pages + 3).min(18);
 
-        let parsed_input = split_urls_and_queries(&req.queries);
+        let local_only = self
+            .search
+            .social_local_only(&req.providers, &req.exclude_providers);
+        let parsed_input = if local_only {
+            // Search terms and URLs both stay in SQLite, including URL-only queries.
+            ParsedResearchInput {
+                search_queries: req.queries.clone(),
+                ..Default::default()
+            }
+        } else {
+            split_urls_and_queries(&req.queries)
+        };
         let mut provider_stats: Vec<ProviderStat> = Vec::new();
         let mut scheduled_urls: HashSet<String> = HashSet::new();
         let mut provider_fetch_counts: std::collections::HashMap<String, usize> =
@@ -249,6 +265,7 @@ impl ResearchEngine {
                     published_at: None,
                     score: 1.0,
                     entity_match: 1.0,
+                    social: None,
                     place: None,
                 };
                 fetch_futs.push(fetch_hit(fetcher, dummy_hit));
@@ -305,6 +322,10 @@ impl ResearchEngine {
                                 let pname = batch.provider.clone();
                                 provider_stats.push(batch.stat);
                                 for hit in batch.hits {
+                                    if pname == "social_local" {
+                                        fallback_hits.push(hit);
+                                        continue;
+                                    }
                                     let lower_url = hit.canonical_url.to_ascii_lowercase();
                                     let looks_heavy_archive = lower_url.ends_with(".zip")
                                         || lower_url.ends_with(".tar.gz");
@@ -500,6 +521,7 @@ impl ResearchEngine {
         }
 
         let effective_mode = match req.rerank {
+            _ if local_only => RerankMode::Fast,
             RerankMode::Auto => self.cfg.retrieval.default_rerank,
             other => other,
         };
@@ -525,7 +547,7 @@ impl ResearchEngine {
 
         // Optional synthesis (OFF by default — AI-first!)
         let synth_start = Instant::now();
-        let answer = if req.include_answer && !outcome.chunks.is_empty() {
+        let answer = if !local_only && req.include_answer && !outcome.chunks.is_empty() {
             if let Some(synth) = &self.synthesizer {
                 match synth.synthesize(&queries, &outcome.chunks).await {
                     Ok(ans) => Some(ans),

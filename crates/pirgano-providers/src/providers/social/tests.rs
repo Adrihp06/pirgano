@@ -1,0 +1,547 @@
+use super::*;
+use crate::router::route_providers;
+use pirgano_core::Freshness;
+
+#[test]
+fn explicit_only_including_all() {
+    let names = [
+        "youtube",
+        "instagram",
+        "reddit",
+        "tiktok",
+        "social_local",
+        "wikipedia",
+        "custom",
+    ];
+    let route = |cat, providers: &[String], exclude: &[String]| {
+        route_providers(
+            &["rust".into()],
+            cat,
+            Freshness::Any,
+            providers,
+            exclude,
+            &names,
+            &[],
+        )
+    };
+    assert_eq!(
+        route(
+            SearchCategory::Auto,
+            &["social".into(), "tiktok".into()],
+            &["REDDIT".into()]
+        ),
+        ["youtube", "tiktok", "instagram"]
+    );
+    assert_eq!(
+        route(SearchCategory::Auto, &["social_local".into()], &[]),
+        ["social_local"]
+    );
+    for category in [
+        SearchCategory::Auto,
+        SearchCategory::General,
+        SearchCategory::All,
+    ] {
+        assert_eq!(route(category, &[], &[]), ["wikipedia", "custom"]);
+    }
+    assert_eq!(
+        route(
+            SearchCategory::Auto,
+            &["YouTube".into(), "reddit".into()],
+            &["REDDIT".into()]
+        ),
+        ["youtube"]
+    );
+}
+
+#[test]
+fn fixed_origins_and_safe_params() {
+    for s in [Youtube, Reddit, Instagram, Tiktok] {
+        for q in [
+            "https://127.0.0.1/",
+            "https://www.youtube.com.evil/watch?v=abc",
+            "http://www.tiktok.com/@a/video/1",
+            "https://www.instagram.com:8000/p/a",
+            "https://abc@www.instagram.com/p/a",
+        ] {
+            assert!(s.target(q).is_none());
+        }
+    }
+    let url = Youtube.target("a + b&sp=123").unwrap();
+    assert_eq!(url.query_pairs().count(), 1);
+    assert_eq!(url.query_pairs().next().unwrap().1, "a + b&sp=123");
+    assert!(Instagram.target("@../bad").is_none());
+    assert!(Tiktok.target("@..").is_none());
+    assert_eq!(
+        Instagram.target("senderismo Tenerife").unwrap().path(),
+        "/popular/senderismo-tenerife/"
+    );
+    assert_eq!(Reddit.target("r/rust").unwrap().path(), "/r/rust/");
+}
+
+#[test]
+fn instagram_public_metadata_needs_matching_page() {
+    let html = r#"<link rel="canonical" href="https://www.instagram.com/nasa/"><meta property="og:title" content="NASA (&#64;nasa)"><meta property="og:description" content="Public &amp; open">"#;
+    let hits = pages::parse(Instagram, &Instagram.target("@nasa").unwrap(), html, 5);
+    assert_eq!(hits[0].title, "NASA (@nasa)");
+    assert_eq!(hits[0].snippet, "Public & open");
+    assert!(pages::parse(Instagram, &Instagram.target("@other").unwrap(), html, 5).is_empty());
+}
+
+#[test]
+fn tiktok_ignores_shell_and_wrong_account_and_reads_public_metrics() {
+    let html = r#"<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">{"__DEFAULT_SCOPE__":{"webapp.user-detail":{"userInfo":{"user":{"uniqueId":"nasa","nickname":"NASA","signature":"Space"},"stats":{"videoCount":8}}},"webapp.video-detail":{"itemInfo":{"itemStruct":{"author":{"uniqueId":"nasa"},"id":"1234","desc":"Earth","createTime":"1700000000","stats":{"playCount":901}}}}}}</script>"#;
+    let profile = pages::parse(Tiktok, &Tiktok.target("@nasa").unwrap(), html, 1);
+    assert!(profile[0].snippet.contains("8 videos"));
+    assert!(!profile[0].snippet.contains("followers"));
+    assert!(pages::parse(Tiktok, &Tiktok.target("@other").unwrap(), html, 1).is_empty());
+    let url = Tiktok
+        .target("https://www.tiktok.com/@nasa/video/1234?foo=1")
+        .unwrap();
+    assert_eq!(pages::video_metrics(Tiktok, &url, html).unwrap().views, 901);
+    assert!(pages::video_metrics(Tiktok, &url, &html.replace("1234", "1235")).is_none());
+    let hits = pages::parse(Tiktok, &url, html, 1);
+    assert_eq!(hits[0].snippet, "901 views");
+    assert_eq!(hits[0].published_at.unwrap().timestamp(), 1700000000);
+    for s in [Tiktok, Youtube, Instagram, Reddit] {
+        assert!(pages::parse(s, &s.target("rust").unwrap(), "<title>Login</title>", 10).is_empty());
+    }
+}
+
+#[test]
+fn subreddit_and_thread_filter_unrelated_links() {
+    let html = r#"<shreddit-post permalink="/r/rust/comments/abc/name/" post-title="Rust"></shreddit-post><a data-testid="post-title" href="https://evil.example/comments/title">Spam</a><shreddit-comment author="user" permalink="/r/rust/comments/abc/name/123/"><p slot="comment">Hi</p></shreddit-comment>"#;
+    let hits = pages::parse(Reddit, &Reddit.target("r/rust").unwrap(), html, 5);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "Rust");
+    let thread = Reddit.target(&hits[0].url).unwrap();
+    let comments = pages::parse(Reddit, &thread, html, 5);
+    assert_eq!(comments[1].snippet, "Hi");
+    assert_eq!(pages::parse(Reddit, &thread, html, 1).len(), 1);
+}
+
+#[test]
+fn fallback_filters_every_ranked_list_and_keeps_provenance() {
+    let source = Social {
+        site: Reddit,
+        client: Client::new(),
+        index_scope: String::new(),
+        index: index::Index::new(&CacheStore::open_in_memory().unwrap()),
+        gate: Gate::new(CacheStore::open_in_memory().unwrap(), "pirgano/0.1"),
+        indexes: Vec::new(),
+    };
+    let q = ProviderQuery {
+        query: "r/rust".into(),
+        lang: "en".into(),
+        lang_explicit: false,
+        freshness: Freshness::Any,
+        category: SearchCategory::General,
+        near: None,
+        limit: 10,
+        deadline: None,
+    };
+    let raw = |u: &str| RawHit::simple(u.into(), "post".into(), String::new(), None);
+    let valid = "https://www.reddit.com/r/rust/comments/123/abc/";
+    let answer = ProviderAnswer {
+        hits: vec![raw("https://reddit.com.evil/r/rust/comments/123/")],
+        served_by: vec!["bing", "duckduckgo"],
+        ranked_lists: vec![
+            (
+                "bing",
+                vec![
+                    raw("https://www.reddit.com/r/rusty/comments/abc/"),
+                    raw("https://reddit.com.evil/r/rust/comments/123/"),
+                ],
+            ),
+            (
+                "duckduckgo",
+                vec![raw("https://reddit.com/r/rust/"), raw(valid)],
+            ),
+        ],
+    };
+    let filtered = source.filter_index(answer, "web_engines", &q);
+    assert_eq!(filtered.served_by, ["duckduckgo"]);
+    assert_eq!(filtered.hits.len(), 1);
+    assert_eq!(filtered.ranked_lists.len(), 1);
+    assert_eq!(filtered.ranked_lists[0].1[0].url, valid);
+}
+
+#[test]
+fn selected_channel_grid_only() {
+    let item = serde_json::json!({"richItemRenderer":{"content":{"lockupViewModel":{"contentId":"0jjHnvAa_9-","contentType":"LOCKUP_CONTENT_TYPE_VIDEO","metadata":{"lockupMetadataViewModel":{"title":{"content":"Space"}}}}}}});
+    let data = serde_json::json!({"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"selected":true,"content":{"richGridRenderer":{"contents":[item]}}}}]}}});
+    let html = format!("var ytInitialData = {data};");
+    let hits = pages::parse(Youtube, &Youtube.target("@NASA").unwrap(), &html, 5);
+    assert_eq!(hits[0].title, "Space");
+}
+
+#[test]
+fn web_profile_works_with_no_indexes() {
+    let mut cfg = pirgano_core::PirganoConfig::default();
+    let web = &mut cfg.providers.web_engines;
+    web.enabled = true;
+    web.duckduckgo.enabled = false;
+    web.bing.enabled = false;
+    web.mwmbl.enabled = false;
+    web.seznam.enabled = false;
+    web.rightdao.enabled = false;
+    let engine = crate::SearchEngine::web_only(
+        Arc::new(cfg),
+        pirgano_fetch::CacheStore::open_in_memory().unwrap(),
+    )
+    .unwrap();
+    let local = vec![
+        "social_local".to_owned(),
+        "unknown".to_owned(),
+        "youtube".to_owned(),
+    ];
+    assert!(engine.social_local_only(&local, &["youtube".into()]));
+    assert!(engine.social_local_only(&local[..2], &[]));
+    assert!(!engine.social_local_only(&local, &[]));
+    assert_eq!(
+        engine.available_providers(),
+        ["youtube", "tiktok", "instagram", "reddit", "social_local"]
+    );
+}
+
+#[test]
+fn indexed_search_only_keeps_content_urls() {
+    let query = ProviderQuery {
+        query: "rust".into(),
+        lang: "en".into(),
+        lang_explicit: false,
+        freshness: Freshness::Any,
+        category: SearchCategory::General,
+        near: None,
+        limit: 10,
+        deadline: None,
+    };
+    for (site, valid, normalized, invalid) in [
+        (
+            Youtube,
+            "/shorts/0jjHnvAa_9-?si=123",
+            "/watch?v=0jjHnvAa_9-",
+            vec![
+                "/watch?v=bad",
+                "/results?search_query=x",
+                "/playlist?list=foo",
+                "/@NASA",
+            ],
+        ),
+        (
+            Tiktok,
+            "/@nasa/video/1234?track=1",
+            "/@nasa/video/1234",
+            vec!["/@nasa", "/tag/rust", "/@user/video/foo"],
+        ),
+        (
+            Instagram,
+            "/nasa/reel/ABC123/?utm_source=test",
+            "/reel/ABC123/",
+            vec!["/nasa/", "/popular/rust/", "/explore/", "/p/"],
+        ),
+    ] {
+        let social = Social {
+            site,
+            client: Client::new(),
+            index_scope: String::new(),
+            index: index::Index::new(&CacheStore::open_in_memory().unwrap()),
+            gate: Gate::new(CacheStore::open_in_memory().unwrap(), "pirgano/0.1"),
+            indexes: vec![],
+        };
+        let base = format!("https://www.{}.com", site.name());
+        let answer = ProviderAnswer {
+            hits: invalid
+                .into_iter()
+                .chain([valid])
+                .map(|path| {
+                    RawHit::simple(
+                        format!("{base}{path}"),
+                        "title".into(),
+                        "snippet".into(),
+                        None,
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let filtered = social.filter_index(answer, "bing", &query);
+        assert_eq!(filtered.hits.len(), 1);
+        assert_eq!(filtered.hits[0].url, format!("{base}{normalized}"));
+    }
+}
+
+// Use a local fixture server only at the internal transport boundary. Production
+// targets are always rebuilt from the four fixed HTTPS origins.
+async fn fixture(responses: Vec<String>) -> (Url, tokio::task::JoinHandle<Vec<String>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = Url::parse(&format!(
+        "http://{}/watch?v=0123456789A",
+        listener.local_addr().unwrap()
+    ))
+    .unwrap();
+    let task = tokio::spawn(async move {
+        let mut lines = vec![];
+        for response in responses {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 4096];
+            let n = stream.read(&mut buf).await.unwrap();
+            lines.push(
+                String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .to_string(),
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+        }
+        lines
+    });
+    (url, task)
+}
+
+fn http_ok(body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn test_provider(cache: CacheStore) -> Social {
+    Social {
+        site: Youtube,
+        client: Client::builder().no_proxy().build().unwrap(),
+        gate: Gate::new(cache.clone(), "pirgano/0.1"),
+        indexes: vec![],
+        index_scope: String::new(),
+        index: index::Index::new(&cache),
+    }
+}
+async fn read_direct(s: &Social, url: &Url) -> Result<Vec<RawHit>> {
+    let mut turn = s.gate.enter(s.site).await?;
+    s.direct(&mut turn, url, 5).await
+}
+
+#[tokio::test]
+async fn disallowed_query_does_not_request_content() {
+    let (url, requests) = fixture(vec![http_ok("User-agent: *\nDisallow: /watch?\n")]).await;
+    let s = test_provider(CacheStore::open_in_memory().unwrap());
+    for _ in 0..2 {
+        assert!(matches!(
+            read_direct(&s, &url).await,
+            Err(PirganoError::RobotsDisallowed(_))
+        ));
+    }
+    assert_eq!(requests.await.unwrap(), ["GET /robots.txt HTTP/1.1"]);
+}
+
+#[tokio::test]
+async fn two_clients_share_policy_and_one_page_then_reuse_on_restart() {
+    let dir = std::env::temp_dir().join(format!(
+        "pirgano-social-test-{}-{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    let (url,requests)=fixture(vec![http_ok("User-agent: *\nAllow: /"),http_ok(r#"<meta property="og:title" content="Title"><meta property="og:description" content="Description">"#)]).await;
+    {
+        let a = test_provider(CacheStore::open(&dir).unwrap());
+        let b = test_provider(CacheStore::open(&dir).unwrap());
+        let (first, second) = tokio::join!(read_direct(&a, &url), read_direct(&b, &url));
+        assert_eq!(first.unwrap()[0].title, "Title");
+        assert_eq!(second.unwrap()[0].title, "Title");
+    }
+    assert_eq!(
+        requests.await.unwrap(),
+        [
+            "GET /robots.txt HTTP/1.1",
+            "GET /watch?v=0123456789A HTTP/1.1"
+        ]
+    );
+    let restarted = test_provider(CacheStore::open(&dir).unwrap());
+    assert_eq!(
+        restarted.index.find("title", 5).await.unwrap()[0].url,
+        url.as_str()
+    );
+    assert_eq!(
+        read_direct(&restarted, &url).await.unwrap()[0].title,
+        "Title"
+    );
+    drop(restarted);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn retry_after_on_robots_survives_restart_and_leaves_other_sites_free() {
+    let dir = std::env::temp_dir().join(format!(
+        "pirgano-retry-test-{}-{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    let (url,requests)=fixture(vec!["HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7200\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".into()]).await;
+    {
+        let a = test_provider(CacheStore::open(&dir).unwrap());
+        assert!(
+            read_direct(&a, &url)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("429")
+        );
+    }
+    assert_eq!(requests.await.unwrap(), ["GET /robots.txt HTTP/1.1"]);
+    let b = test_provider(CacheStore::open(&dir).unwrap());
+    let msg = read_direct(&b, &url).await.unwrap_err().to_string();
+    assert!(
+        msg.contains("paced: cooldown") && (msg.contains("7200") || msg.contains("7199")),
+        "{msg}"
+    );
+    let other = Gate::new(b.gate.cache.clone(), "pirgano");
+    other.enter(Tiktok).await.unwrap().before().await.unwrap();
+    drop((other, b));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn robots_unavailable_does_not_grant_permission_or_cache_an_error() {
+    let (url, requests) = fixture(vec![
+        "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".into(),
+    ])
+    .await;
+    let s = test_provider(CacheStore::open_in_memory().unwrap());
+    assert!(
+        read_direct(&s, &url)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("503")
+    );
+    let key = format!("social:robots:pirgano:{}", url.join("/robots.txt").unwrap());
+    assert!(s.gate.cache.get_kv(&key).await.is_none());
+    assert!(
+        read_direct(&s, &url)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("paced:")
+    );
+    assert_eq!(requests.await.unwrap(), ["GET /robots.txt HTTP/1.1"]);
+}
+
+#[tokio::test]
+async fn denied_direct_query_can_share_opted_in_index_hits_only() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Index(AtomicUsize);
+    #[async_trait]
+    impl SearchProvider for Index {
+        fn name(&self) -> &'static str {
+            "bing"
+        }
+        async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            if q.query.contains("site:tiktok.com") {
+                assert!(q.query.contains("site:youtube.com/watch OR"));
+            }
+            Ok(vec![
+                RawHit::simple(
+                    "https://www.tiktok.com/@nasa/video/1234".into(),
+                    "NASA".into(),
+                    "Space".into(),
+                    None,
+                ),
+                RawHit::simple(
+                    "https://www.youtube.com/watch?v=0123456789A".into(),
+                    "Example".into(),
+                    "Indexed text".into(),
+                    None,
+                ),
+            ])
+        }
+    }
+    let mut social = test_provider(CacheStore::open_in_memory().unwrap());
+    social
+        .gate
+        .cache
+        .put_kv(
+            "social:robots:pirgano:https://www.youtube.com/robots.txt",
+            "User-agent: *\nDisallow: /",
+            3600,
+        )
+        .await;
+    let index = Arc::new(Index(AtomicUsize::new(0)));
+    social.indexes.push(index.clone());
+    let mut q = ProviderQuery {
+        query: "example".into(),
+        lang: "en".into(),
+        lang_explicit: false,
+        freshness: Freshness::Any,
+        category: SearchCategory::General,
+        near: None,
+        limit: 10,
+        deadline: None,
+    };
+    for _ in 0..2 {
+        let answer = social.search_report(&q).await.unwrap();
+        assert_eq!(answer.hits.len(), 1);
+        assert_eq!(answer.served_by, ["bing"]);
+        let meta = answer.hits[0].social.as_ref().unwrap();
+        assert!(matches!(meta.access, pirgano_core::SocialAccess::Indexed));
+        assert_eq!(meta.origin, "bing");
+        assert!(meta.stale && meta.verified_at.is_none());
+        assert_eq!(answer.ranked_lists[0].0, "bing");
+    }
+    let saved = social.index.find("example", 2).await.unwrap();
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].snippet.contains("Local · bing"));
+    let mut tiktok = test_provider(social.gate.cache.clone());
+    tiktok.site = Tiktok;
+    tiktok.indexes.push(index.clone());
+    let group = Batch::new(&["youtube".into(), "tiktok".into()], &[]);
+    let (a, b) = tokio::join!(social.discover(&q, &group), tiktok.discover(&q, &group));
+    assert_eq!(a.hits[0].title, "Example");
+    assert_eq!(b.hits[0].title, "NASA");
+    assert_eq!(a.hits.len() + b.hits.len(), 2);
+    let disabled = Batch::new(&["youtube".into()], &["BING".into()]);
+    assert!(social.discover(&q, &disabled).await.hits.is_empty());
+    q.query = "@example".into();
+    assert!(matches!(
+        social.search_report(&q).await,
+        Err(PirganoError::RobotsDisallowed(_))
+    ));
+    assert_eq!(index.0.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn youtube_counts_belong_to_the_requested_video() {
+    let html = r#"<script>var ytInitialPlayerResponse = {"videoDetails":{"videoId":"0123456789A","channelId":"UC_test","viewCount":"2600"}};</script>"#;
+    let url = Youtube
+        .target("https://www.youtube.com/shorts/0123456789A")
+        .unwrap();
+    let page = r#"<meta itemprop="datePublished" content="2005-04-23T20:31:52-07:00"><meta property="og:title" content="Zoo"><meta property="og:description" content="Test">"#;
+    let hit = pages::parse(Youtube, &url, page, 1).remove(0);
+    assert_eq!(
+        hit.published_at.unwrap().to_rfc3339(),
+        "2005-04-24T03:31:52+00:00"
+    );
+    let stats = pages::video_metrics(Youtube, &url, html).unwrap();
+    assert_eq!((stats.author.as_str(), stats.views), ("UC_test", 2600));
+    assert!(pages::video_metrics(Youtube, &url, &html.replace("6789A", "6789B")).is_none());
+}
+
+#[test]
+fn social_queries_bypass_the_whole_search_cache() {
+    for name in [
+        "social",
+        "social_local",
+        "YouTube",
+        "Instagram",
+        "TIKTOK",
+        "reddit",
+    ] {
+        assert!(crate::router::requests_social(&[
+            "plain".into(),
+            name.into()
+        ]));
+    }
+    assert!(!crate::router::requests_social(&["web_engines".into()]));
+}

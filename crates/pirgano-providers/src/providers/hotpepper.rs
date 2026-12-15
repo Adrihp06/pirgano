@@ -213,6 +213,7 @@ fn map_hotpepper_shops(shops: Vec<HpShop>, near: Option<GeoNear>) -> Vec<RawHit>
             title: s.name.trim().to_string(),
             snippet: details.join(" | "),
             published_at: None,
+            social: None,
             place: Some(meta),
         });
     }

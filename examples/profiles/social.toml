@@ -1,0 +1,10 @@
+# Direct social HTML only. Select the target with --provider or MCP providers.
+[profile]
+modules = ["web"]
+
+[providers.web_engines]
+duckduckgo.enabled = false
+bing.enabled = false
+mwmbl.enabled = false
+seznam.enabled = false
+rightdao.enabled = false

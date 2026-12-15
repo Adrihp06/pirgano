@@ -294,6 +294,7 @@ mod tests {
             published_at: None,
             score: 1.0,
             entity_match: 0.80,
+            social: None,
             place: None,
         }
     }

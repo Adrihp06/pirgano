@@ -16,3 +16,10 @@ pirgano.toml
 **/__pycache__/
 watch.sqlite3
 watch.sqlite3-*
+social.sqlite3
+social.sqlite3-*
+social-*.lock
+social-youtube.json
+social-tiktok.json
+social-instagram.json
+social-reddit.json

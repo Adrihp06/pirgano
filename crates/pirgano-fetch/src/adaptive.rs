@@ -200,16 +200,21 @@ impl Pacer {
 
 /// `Retry-After` as delay-seconds or an HTTP date (IMF-fixdate).
 fn parse_retry_after(value: &str, now: DateTime<Utc>) -> Option<Duration> {
+    retry_after_duration(value, now).map(|d| d.min(MAX_RETRY_AFTER))
+}
+
+/// Parse an HTTP Retry-After value before applying client-specific wait limits.
+pub fn retry_after_duration(value: &str, now: DateTime<Utc>) -> Option<Duration> {
     let value = value.trim();
     if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
         let secs = value.parse().unwrap_or(u64::MAX);
-        return Some(Duration::from_secs(secs).min(MAX_RETRY_AFTER));
+        return Some(Duration::from_secs(secs));
     }
     let date = DateTime::parse_from_rfc2822(value).ok()?;
     let wait = (date.with_timezone(&Utc) - now)
         .to_std()
         .unwrap_or_default();
-    Some(wait.min(MAX_RETRY_AFTER))
+    Some(wait)
 }
 
 #[cfg(test)]

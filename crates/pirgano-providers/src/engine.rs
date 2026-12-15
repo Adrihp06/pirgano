@@ -261,6 +261,8 @@ impl SearchEngine {
             &client,
             &cfg.providers.web_engines,
         ));
+        #[cfg(feature = "web-engines")]
+        crate::providers::social::register(&mut providers, &cfg, &cache)?;
         for plugin in &cfg.providers.http_plugins {
             if plugin.enabled && !plugin.url.trim().is_empty() {
                 providers.push(Arc::new(HttpPluginProvider::new(
@@ -295,13 +297,10 @@ impl SearchEngine {
     #[cfg(feature = "web-engines")]
     pub fn web_only(cfg: Arc<PirganoConfig>, cache: CacheStore) -> Result<Self> {
         let client = Self::provider_client(&cfg)?;
-        let providers =
+        let mut providers =
             crate::providers::web_engines::build_providers(&client, &cfg.providers.web_engines);
-        if providers.is_empty() {
-            return Err(PirganoError::Config(
-                "no web engines enabled for this profile".into(),
-            ));
-        }
+        // Even with every index disabled, explicit social providers can read public pages.
+        crate::providers::social::register(&mut providers, &cfg, &cache)?;
         Ok(Self::from_parts(cfg, cache, providers, None, None, None))
     }
 
@@ -339,6 +338,26 @@ impl SearchEngine {
         self.providers.iter().map(|p| p.name()).collect()
     }
 
+    /// Unknown or explicitly excluded providers cannot opt a local search into network I/O.
+    pub fn social_local_only(&self, requested: &[String], excluded: &[String]) -> bool {
+        if !requested
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case("social_local"))
+        {
+            return false;
+        }
+        let selected = route_providers(
+            &[],
+            pirgano_core::SearchCategory::Auto,
+            pirgano_core::Freshness::Any,
+            requested,
+            excluded,
+            &self.available_providers(),
+            &[],
+        );
+        selected.iter().all(|p| p == "social_local")
+    }
+
     pub fn capabilities(&self) -> CapabilitiesResponse {
         let providers = self
             .providers
@@ -351,6 +370,11 @@ impl SearchEngine {
                     "wikipedia" => "Multilingual encyclopedic reference & entities",
                     "openalex" => "Scientific & medical papers (aggregates arXiv, PubMed, Crossref, journals)",
                     "github" => "Open-source repositories, SDKs, code frameworks",
+                    "social_local" => "Explicit only: offline FTS5 search over social pages previously discovered in this profile",
+                    "youtube" => "Explicit only: permitted @channel or video pages, optional indexed keyword search",
+                    "tiktok" => "Explicit only: public @handle, video URL or best-effort keyword search",
+                    "instagram" => "Explicit only: permitted pages or indexed posts/reels. Direct reads may be disallowed by robots.txt",
+                    "reddit" => "Explicit only: indexed threads or permitted public Reddit pages. Direct reads may be disallowed by robots.txt",
                     "hackernews" => "Live tech, AI, and engineering discussions",
                     "rss" => "Curated real-time press, science & security feeds (BBC, Guardian, El Pais, elDiario.es, RTVE, Euronews, France24, DW, Agencia SINC, Xataka, Ars Technica, Nature, Schneier, BleepingComputer, Krebs, CISA, MIT AI, HF Blog)",
                     "lobsters" => "Lobsters high-signal engineering & security aggregator (0 EUR, zero key): hottest/newest/tag JSON feeds",
@@ -471,7 +495,8 @@ impl SearchEngine {
             Some(cap) => format!("{full_key}:t{}", cap.as_millis()),
             None => full_key.clone(),
         };
-        let cache_enabled = self.cfg.search.cache_ttl_secs > 0;
+        let cache_enabled =
+            self.cfg.search.cache_ttl_secs > 0 && !crate::router::requests_social(&req.providers);
         let mut cached = if cache_enabled {
             self.cache.get_kv(&full_key).await
         } else {
@@ -869,17 +894,19 @@ impl SearchEngine {
             source_trust: SourceTrust::UntrustedWeb,
         };
 
-        if self.cfg.search.cache_ttl_secs > 0 && !resp.results.is_empty() {
-            if let Ok(json) = serde_json::to_string(&resp) {
-                // An answer missing late providers is kept briefly only, so a repeat soon
-                // after is instant but the full answer comes back within a minute.
-                let ttl = if late.is_empty() {
-                    self.cfg.search.cache_ttl_secs
-                } else {
-                    self.cfg.search.cache_ttl_secs.min(LATE_CACHE_TTL_SECS)
-                };
-                self.cache.put_kv(&cache_key, &json, ttl).await;
-            }
+        if self.cfg.search.cache_ttl_secs > 0
+            && !resp.results.is_empty()
+            && !crate::router::requests_social(&req.providers)
+            && let Ok(json) = serde_json::to_string(&resp)
+        {
+            // An answer missing late providers is kept briefly only, so a repeat soon
+            // after is instant but the full answer comes back within a minute.
+            let ttl = if late.is_empty() {
+                self.cfg.search.cache_ttl_secs
+            } else {
+                self.cfg.search.cache_ttl_secs.min(LATE_CACHE_TTL_SECS)
+            };
+            self.cache.put_kv(&cache_key, &json, ttl).await;
         }
 
         metrics::histogram!("pirgano_search_latency_ms").record(resp.latency_ms as f64);
@@ -979,6 +1006,9 @@ impl SearchEngine {
     /// Starts the town lookup for a Places search with `near` (runs concurrently with the
     /// providers); resolves to `None` at once for other searches or when the lookup is off.
     fn start_town_lookup(&self, req: &SearchRequest, lang: &str) -> TownLookup {
+        if self.social_local_only(&req.providers, &req.exclude_providers) {
+            return futures::future::ready(None).boxed().shared();
+        }
         let is_places = matches!(req.category, pirgano_core::SearchCategory::Places);
         if is_places && let Some(town) = caller_town(req.locality.as_deref()) {
             return futures::future::ready(Some(Arc::new(town)))
@@ -1047,11 +1077,23 @@ impl SearchEngine {
             .flat_map(|p| std::iter::repeat_n(p.name().to_string(), queries.len()))
             .collect();
 
+        #[cfg(feature = "web-engines")]
+        let exclusions = req.exclude_providers.clone();
         tokio::spawn(async move {
             let mut futs = FuturesUnordered::new();
 
+            let groups: Vec<_> = queries_owned
+                .iter()
+                .map(|_| {
+                    Arc::new(crate::providers::ProviderGroup {
+                        #[cfg(feature = "web-engines")]
+                        social: crate::providers::social::Batch::new(&selected, &exclusions),
+                    })
+                })
+                .collect();
             for provider in to_run {
-                for q_str in &queries_owned {
+                for (q_str, group) in queries_owned.iter().zip(&groups) {
+                    let group = group.clone();
                     let provider = provider.clone();
                     let breaker = breaker.clone();
                     let town = town.clone();
@@ -1114,6 +1156,9 @@ impl SearchEngine {
                             timeout_ms.max(3_500)
                         } else if matches!(name, "wikipedia" | "wikidata" | "osm") {
                             timeout_ms.max(3_200)
+                        } else if matches!(name, "instagram" | "tiktok" | "youtube" | "reddit") {
+                            // Include a cold robots.txt check and spacing before the first page.
+                            timeout_ms.max(5_000)
                         } else if name == "web_engines" {
                             // Rotate mode may wait for a pacing slot before its request.
                             timeout_ms + web_engines_wait_ms
@@ -1129,7 +1174,7 @@ impl SearchEngine {
                         });
                         let res = tokio::time::timeout(
                             Duration::from_millis(effective_timeout_ms),
-                            provider.search_report(&pq),
+                            provider.search_grouped(&pq, &group),
                         )
                         .await;
                         let elapsed = t0.elapsed().as_millis() as u64;
@@ -1165,16 +1210,19 @@ impl SearchEngine {
                             }
                             Ok(Err(e)) => {
                                 let msg = e.to_string();
-                                if record_provider_error(&breaker, name, &msg) == ErrorClass::Skip {
-                                    metrics::counter!("pirgano_provider_requests_total", "provider" => name, "status" => "paced").increment(1);
-                                    // Aggregated skips (web_engines) say which engines were busy.
-                                    let detail = (name == "web_engines").then_some(msg);
+                                // Policy is path-specific. A forbidden search page must not
+                                // open the breaker for permitted profiles or video URLs.
+                                let denied = matches!(e, PirganoError::RobotsDisallowed(_));
+                                if denied || record_provider_error(&breaker, name, &msg) == ErrorClass::Skip {
+                                    let status = if denied { "robots_disallowed" } else { "paced" };
+                                    metrics::counter!("pirgano_provider_requests_total", "provider" => name, "status" => status).increment(1);
+                                    let detail = matches!(name, "web_engines" | "instagram" | "tiktok" | "youtube" | "reddit").then_some(msg);
                                     return RawBatch {
                                         provider: name.to_string(),
                                         raw_hits: Vec::new(),
                                         stat: ProviderStat {
                                             provider: name.to_string(),
-                                            status: "paced".to_string(),
+                                            status: status.to_string(),
                                             hits: 0,
                                             latency_ms: elapsed,
                                             error: detail,
@@ -1542,7 +1590,9 @@ fn build_agent_hints(
         .map(|r| r.entity_match)
         .fold(0.0_f32, f32::max);
 
-    if results.is_empty() && !stats.iter().any(|s| s.status == "ok") {
+    if results.is_empty() && stats.iter().any(|s| s.status == "robots_disallowed") {
+        hints.push("This path is excluded by robots.txt. Do not retry the disallowed path.".into());
+    } else if results.is_empty() && !stats.iter().any(|s| s.status == "ok") {
         hints.push("No provider completed. Check enabled sources, connectivity and time budget before retrying. This is not evidence of absence.".into());
     } else if results.is_empty() {
         hints.push(
@@ -1730,7 +1780,7 @@ fn normalize_queries(raw: &[String]) -> Vec<String> {
 /// add-on shape (mode, fanout, attempts, enabled members and the resolved per-category pools; the
 /// rotator hides its members behind one `web_engines` name) and each enabled HTTP plugin's
 /// endpoint and categories.
-fn provider_fingerprint(provider_names: &[&str], cfg: &PirganoConfig) -> String {
+pub(crate) fn provider_fingerprint(provider_names: &[&str], cfg: &PirganoConfig) -> String {
     let mut names: Vec<&str> = provider_names.to_vec();
     names.sort_unstable();
     names.dedup();
@@ -1891,13 +1941,27 @@ pub fn fuse_rrf_with_town(
                     // query (e.g. native-script Wikidata label over Latin "— Wikimedia Commons"),
                     // eliminating arrival-order race conditions between providers. Identical
                     // titles rank the same, so they are not scored.
-                    if hit.title != existing.title
+                    // Preserve verified metadata when the same URL occurs in several lists.
+                    let prefer_social = hit.social.as_ref().is_some_and(|incoming| {
+                        existing
+                            .social
+                            .as_ref()
+                            .is_none_or(|old| incoming.verified_at > old.verified_at)
+                    });
+                    if prefer_social {
+                        existing.social.clone_from(&hit.social);
+                        existing.title.clone_from(&hit.title);
+                        existing.snippet.clone_from(&hit.snippet);
+                        existing.published_at = hit.published_at.or(existing.published_at);
+                    }
+                    if existing.social.is_none()
+                        && hit.title != existing.title
                         && title_merge_quality(&hit.title, &profile)
                             > title_merge_quality(&existing.title, &profile)
                     {
                         existing.title.clone_from(&hit.title);
                     }
-                    if existing.snippet.len() < hit.snippet.len() {
+                    if existing.social.is_none() && existing.snippet.len() < hit.snippet.len() {
                         existing.snippet.clone_from(&hit.snippet);
                     }
                     if existing.published_at.is_none() {
@@ -1928,6 +1992,7 @@ pub fn fuse_rrf_with_town(
                         published_at: hit.published_at,
                         score: rrf_delta,
                         entity_match: 0.0,
+                        social: hit.social.clone(),
                         place: hit.place.clone(),
                     });
                 }
@@ -1956,6 +2021,11 @@ pub fn fuse_rrf_with_town(
         )
     })
     .filter(|t| !t.is_empty());
+    let local_only = batches
+        .as_ref()
+        .iter()
+        .filter(|(_, hits)| !hits.is_empty())
+        .all(|(name, _)| name == "social_local");
     for hit in &mut out {
         let (em, penalty) = compute_entity_match(hit, &profile, near, is_places);
         let contact = hit
@@ -1979,6 +2049,10 @@ pub fn fuse_rrf_with_town(
             (em, penalty)
         };
         hit.entity_match = em;
+        // The FTS index orders matches by BM25 and observed creator-relative views.
+        if local_only {
+            continue;
+        }
         if let Some(terms) = &general {
             let body = fold_basic(&format!("{} {}", hit.snippet, hit.url));
             hit.score = terms.score(&fold_basic(&hit.title), &body, hit.score, k);
@@ -3848,6 +3922,7 @@ mod tests {
                         title: "Parque Baena".into(),
                         snippet: "short".into(),
                         published_at: None,
+                        social: None,
                         place: None,
                     },
                     RawHit {
@@ -3855,6 +3930,7 @@ mod tests {
                         title: "Unrelated".into(),
                         snippet: "b".into(),
                         published_at: None,
+                        social: None,
                         place: None,
                     },
                 ],
@@ -3866,6 +3942,7 @@ mod tests {
                     title: "Parque Baena".into(),
                     snippet: "longer informative snippet".into(),
                     published_at: None,
+                    social: None,
                     place: None,
                 }],
             ),
@@ -3903,6 +3980,7 @@ mod tests {
                     title: "Áurea Casa Palacio Sagasta".into(),
                     snippet: "Cádiz".into(),
                     published_at: None,
+                    social: None,
                     place: Some(pirgano_core::PlaceMetadata {
                         distance_km: Some(0.2),
                         ..Default::default()
@@ -3913,6 +3991,7 @@ mod tests {
                     title: "Casa Palacio Arámburu Cádiz".into(),
                     snippet: "Histórica casa palacio en Cádiz".into(),
                     published_at: None,
+                    social: None,
                     place: None,
                 },
             ],
@@ -3968,6 +4047,7 @@ mod tests {
             published_at: None,
             score: 0.01,
             entity_match: 0.0,
+            social: None,
             place: None,
         }];
         let hints = build_agent_hints(&req, &req.queries, &weak_hits, &[]);
@@ -4071,6 +4151,7 @@ mod tests {
                 published_at: Some(now - chrono::Duration::days(500)),
                 score: 0.030,
                 entity_match: 0.9,
+                social: None,
                 place: None,
             },
             SearchHit {
@@ -4083,6 +4164,7 @@ mod tests {
                 published_at: Some(now - chrono::Duration::days(2)),
                 score: 0.018,
                 entity_match: 0.9,
+                social: None,
                 place: None,
             },
         ];
@@ -4104,6 +4186,7 @@ mod tests {
             published_at: if dated { Some(now) } else { None },
             score: 0.5,
             entity_match: em,
+            social: None,
             place: None,
         };
         let mut hits = vec![
@@ -4252,6 +4335,7 @@ mod tests {
             title: "鹿児島ホルモン 屋久島店".into(),
             snippet: "鹿児島県屋久島町にある焼肉レストラン".into(),
             published_at: None,
+            social: None,
             place: Some(pirgano_core::PlaceMetadata {
                 lat: Some(30.426862),
                 lon: Some(130.570841),
@@ -4315,6 +4399,7 @@ mod tests {
                     title: "Quintilio".into(),
                     snippet: "restaurant in Alghero".into(),
                     published_at: None,
+                    social: None,
                     place: Some(pirgano_core::PlaceMetadata {
                         distance_km: Some(0.01),
                         ..Default::default()
@@ -4349,6 +4434,7 @@ mod tests {
                         title: "Igreja de Nossa Senhora da Conceição, matriz de Vila Viçosa".into(),
                         snippet: "Igreja em Vila Viçosa".into(),
                         published_at: None,
+                        social: None,
                         place: Some(pirgano_core::PlaceMetadata { distance_km: Some(0.13), ..Default::default() }),
                     },
                     RawHit {
@@ -4356,6 +4442,7 @@ mod tests {
                         title: "Pelourinho de Vila Viçosa".into(),
                         snippet: "Pelourinho em Vila Viçosa".into(),
                         published_at: None,
+                        social: None,
                         place: Some(pirgano_core::PlaceMetadata { distance_km: Some(0.01), ..Default::default() }),
                     },
                 ],

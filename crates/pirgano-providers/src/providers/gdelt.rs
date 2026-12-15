@@ -122,6 +122,7 @@ impl SearchProvider for GdeltProvider {
                         title: a.title.clone(),
                         snippet: format!("{} ({})", a.title, a.domain),
                         published_at,
+                        social: None,
                         place: None,
                     }
                 })

@@ -29,6 +29,8 @@ pub mod osv;
 pub mod ourrs;
 pub mod packages;
 pub mod rss;
+#[cfg(feature = "web-engines")]
+pub(crate) mod social;
 pub mod stackexchange;
 #[cfg(feature = "web-engines")]
 pub mod web_engines;
@@ -90,6 +92,8 @@ pub struct RawHit {
     pub snippet: String,
     pub published_at: Option<DateTime<Utc>>,
     pub place: Option<PlaceMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub social: Option<Box<pirgano_core::SocialSource>>,
 }
 
 impl RawHit {
@@ -104,6 +108,7 @@ impl RawHit {
             title,
             snippet,
             published_at,
+            social: None,
             place: None,
         }
     }
@@ -129,12 +134,27 @@ pub fn strip_search_operators(raw: &str) -> String {
         .join(" ")
 }
 
+/// Request-scoped context for providers that can share one discovery query.
+#[derive(Default)]
+pub struct ProviderGroup {
+    #[cfg(feature = "web-engines")]
+    pub(crate) social: social::Batch,
+}
+
 #[async_trait]
 pub trait SearchProvider: Send + Sync {
     fn name(&self) -> &'static str;
     /// Optional queue outside the interactive provider budget. No network I/O.
     async fn pace_places_batch(&self, _town_wait: std::time::Duration) {}
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>>;
+
+    async fn search_grouped(
+        &self,
+        q: &ProviderQuery,
+        _group: &ProviderGroup,
+    ) -> Result<ProviderAnswer> {
+        self.search_report(q).await
+    }
 
     /// Like [`search`](Self::search), also reporting which underlying engines served the call.
     async fn search_report(&self, q: &ProviderQuery) -> Result<ProviderAnswer> {

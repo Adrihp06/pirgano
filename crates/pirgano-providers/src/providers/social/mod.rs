@@ -1,0 +1,489 @@
+//! Explicit-only social search. Direct requests go to a fixed public HTML origin.
+//! An enabled web add-on can provide indexed links when the site sends a JS shell.
+mod discover;
+mod index;
+use super::ProviderGroup;
+pub(crate) use discover::Batch;
+mod gate;
+mod pages;
+mod youtube;
+
+use super::{ProviderAnswer, ProviderQuery, RawHit, SearchProvider};
+use async_trait::async_trait;
+use chrono::Utc;
+use gate::{Gate, Turn};
+use pirgano_core::{PirganoError, Result, SearchCategory};
+use pirgano_fetch::{CacheStore, fetcher::retry_after_duration, robots::RobotsRules};
+use reqwest::Client;
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+use url::Url;
+
+const MAX_BYTES: usize = 6 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Site {
+    Youtube,
+    Tiktok,
+    Instagram,
+    Reddit,
+}
+use Site::*;
+
+impl Site {
+    fn name(self) -> &'static str {
+        match self {
+            Youtube => "youtube",
+            Tiktok => "tiktok",
+            Instagram => "instagram",
+            Reddit => "reddit",
+        }
+    }
+
+    fn accepts(self, url: &Url) -> bool {
+        let domain = format!("{}.com", self.name());
+        url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none()
+            && url
+                .host_str()
+                .is_some_and(|h| h.strip_prefix("www.").unwrap_or(h) == domain)
+    }
+
+    fn target(self, query: &str) -> Option<Url> {
+        let query = query.trim();
+        let mut url = Url::parse(&format!("https://www.{}.com/", self.name())).ok()?;
+        if query.contains("://") {
+            let input = Url::parse(query).ok()?;
+            if !self.accepts(&input) {
+                return None;
+            }
+            let parts: Vec<_> = input.path().trim_matches('/').split('/').collect();
+            match (self, parts.as_slice()) {
+                (Tiktok, [who, "video", id])
+                    if who.strip_prefix('@').is_some_and(handle)
+                        && !id.is_empty()
+                        && id.bytes().all(|b| b.is_ascii_digit()) =>
+                {
+                    url.set_path(&format!("/{who}/video/{id}"))
+                }
+                (Instagram, [kind @ ("p" | "reel"), id]) if content_id(id) => {
+                    url.set_path(&format!("/{kind}/{id}/"))
+                }
+                (Instagram, [user, kind @ ("p" | "reel"), id])
+                    if handle(user) && content_id(id) =>
+                {
+                    url.set_path(&format!("/{kind}/{id}/"))
+                }
+                (Youtube, ["shorts", id]) if id.len() == 11 && content_id(id) => {
+                    url.set_path("/watch");
+                    url.query_pairs_mut().append_pair("v", id);
+                }
+                (Youtube, ["watch"]) => {
+                    let (_, id) = input
+                        .query_pairs()
+                        .find(|(k, v)| k == "v" && v.len() == 11 && content_id(v))?;
+                    url.set_path("/watch");
+                    url.query_pairs_mut().append_pair("v", &id);
+                }
+                (Reddit, ["r", sub, "comments", id, ..]) if handle(sub) && handle(id) => {
+                    url.set_path(input.path())
+                }
+                _ => return None,
+            }
+        } else if let Some(user) = query.strip_prefix('@').filter(|_| self != Reddit) {
+            if !handle(user) {
+                return None;
+            }
+            url.set_path(&match self {
+                Youtube => format!("/@{user}/videos"),
+                Tiktok => format!("/@{user}"),
+                Instagram => format!("/{user}/"),
+                Reddit => unreachable!(),
+            });
+        } else if self == Reddit && query.starts_with("r/") {
+            let sub = &query[2..];
+            if !handle(sub) {
+                return None;
+            }
+            url.set_path(&format!("/r/{sub}/"));
+        } else if self == Instagram {
+            let slug = query
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("-")
+                .to_lowercase();
+            if slug.is_empty() {
+                return None;
+            }
+            url.set_path(&format!("/popular/{slug}/"));
+        } else {
+            let (path, key) = match self {
+                Youtube => ("/results", "search_query"),
+                Reddit => ("/search/", "q"),
+                _ => ("/search", "q"),
+            };
+            url.set_path(path);
+            url.query_pairs_mut().append_pair(key, query);
+        }
+        Some(url)
+    }
+}
+
+fn content_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 100
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+fn handle(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 100
+        && value != "."
+        && value != ".."
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+}
+
+struct Social {
+    site: Site,
+    client: Client,
+    gate: Gate,
+    index_scope: String,
+    index: Arc<index::Index>,
+    indexes: Vec<Arc<dyn SearchProvider>>,
+}
+
+pub(crate) fn register(
+    providers: &mut Vec<Arc<dyn SearchProvider>>,
+    cfg: &pirgano_core::PirganoConfig,
+    cache: &CacheStore,
+) -> Result<()> {
+    // Share existing pacing, cooldowns and engine selection; no second web engine pool.
+    let indexes: Vec<_> = providers
+        .iter()
+        .filter(|p| {
+            cfg.providers.web_engines.social_fallback
+                && matches!(
+                    p.name(),
+                    "web_engines" | "duckduckgo" | "bing" | "rightdao" | "seznam"
+                )
+        })
+        .cloned()
+        .collect();
+    let user_agent = &cfg.general.user_agent;
+    let index_scope = crate::engine::provider_fingerprint(&[], cfg);
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .user_agent(user_agent)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| PirganoError::Http(e.to_string()))?;
+    let index = index::Index::new(cache);
+    for site in [Youtube, Tiktok, Instagram, Reddit] {
+        providers.push(Arc::new(Social {
+            site,
+            client: client.clone(),
+            gate: Gate::new(cache.clone(), user_agent),
+            index_scope: index_scope.clone(),
+            index: index.clone(),
+            indexes: indexes.clone(),
+        }));
+    }
+    providers.push(Arc::new(index::Local(index)));
+    Ok(())
+}
+
+impl Social {
+    fn error(&self, message: impl Into<String>) -> PirganoError {
+        PirganoError::Provider {
+            provider: self.site.name().into(),
+            message: message.into(),
+        }
+    }
+
+    async fn download(&self, turn: &mut Turn<'_>, url: &Url, robots: bool) -> Result<Vec<u8>> {
+        turn.before().await?;
+        let mut response = match self
+            .client
+            .get(url.clone())
+            .header("Accept", if robots { "text/plain" } else { "text/html" })
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                turn.failed(0, None)?;
+                return Err(self.error(e.without_url().to_string()));
+            }
+        };
+        let status = response.status();
+        let retry = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| retry_after_duration(v, Utc::now()));
+        // An accepted job, challenge or partial policy is not proof of permission.
+        if robots && status.is_success() && !matches!(status.as_u16(), 200 | 204) {
+            turn.failed(status.as_u16(), retry)?;
+            return Err(self.error(format!("robots.txt unavailable (HTTP {status})")));
+        }
+        if !status.is_success() {
+            if status.is_server_error()
+                || status.is_redirection()
+                || matches!(status.as_u16(), 403 | 408 | 429)
+                || retry.is_some()
+            {
+                turn.failed(status.as_u16(), retry)?;
+            } else if robots && matches!(status.as_u16(), 404 | 410) {
+                return Ok(Vec::new());
+            }
+            return Err(self.error(format!(
+                "{}HTTP {status}{}",
+                if status.as_u16() == 429 {
+                    "paced: rate_limited "
+                } else {
+                    ""
+                },
+                if status.is_redirection() {
+                    " (redirect, possibly login or consent required)"
+                } else {
+                    ""
+                }
+            )));
+        }
+        let mut body = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    if body.len() + chunk.len() > MAX_BYTES {
+                        return Err(PirganoError::TooLarge {
+                            max_bytes: MAX_BYTES,
+                        });
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                Ok(None) => return Ok(body),
+                Err(e) => {
+                    turn.failed(0, None)?;
+                    return Err(self.error(e.without_url().to_string()));
+                }
+            }
+        }
+    }
+
+    async fn check_robots(&self, turn: &mut Turn<'_>, url: &Url) -> Result<()> {
+        let robots = url
+            .join("/robots.txt")
+            .map_err(|e| self.error(e.to_string()))?;
+        let key = format!("social:robots:{}:{}", self.gate.token, robots);
+        let text = match self.gate.cache.get_kv(&key).await {
+            Some(s) => s,
+            None => {
+                let bytes = self.download(turn, &robots, true).await?;
+                let text = String::from_utf8_lossy(&bytes)
+                    .trim_start_matches('\u{feff}')
+                    .to_owned();
+                if text.trim_start().starts_with('<') {
+                    turn.failed(0, None)?;
+                    return Err(self.error("robots.txt returned HTML"));
+                }
+                self.gate.cache.put_kv(&key, &text, 3600).await;
+                text
+            }
+        };
+        let rules = RobotsRules::parse(&text, &self.gate.token);
+        if !rules.is_allowed(&url[url::Position::BeforePath..]) {
+            return Err(PirganoError::RobotsDisallowed(self.name().into()));
+        }
+        Ok(())
+    }
+
+    async fn direct(&self, turn: &mut Turn<'_>, url: &Url, limit: usize) -> Result<Vec<RawHit>> {
+        self.check_robots(turn, url).await?;
+        let key = format!(
+            "social:page:v4:{}:{:x}",
+            self.gate.token,
+            Sha256::digest(url.as_str())
+        );
+        if let Some(data) = self.gate.cache.get_kv(&key).await
+            && let Ok(mut hits) = serde_json::from_str::<Vec<RawHit>>(&data)
+        {
+            hits.truncate(limit);
+            return Ok(hits);
+        }
+        let body = self.download(turn, url, false).await?;
+        let html = String::from_utf8_lossy(&body);
+        let mut hits = pages::parse(self.site, url, &html, 100);
+        if hits.is_empty() {
+            turn.failed(0, None)?;
+            return Err(self.error(
+                "no readable public results in HTML (empty, restricted or JavaScript-only page)",
+            ));
+        }
+        turn.success()?;
+        let verified_at = Utc::now();
+        for hit in &mut hits {
+            hit.social = Some(Box::new(pirgano_core::SocialSource {
+                site: self.name().into(),
+                origin: self.name().into(),
+                access: pirgano_core::SocialAccess::Direct,
+                verified_at: (hit.url == url.as_str()).then_some(verified_at),
+                stale: false,
+            }));
+        }
+        let stats = pages::video_metrics(self.site, url, &html);
+        if self.site == Youtube
+            && let Some(metrics) = &stats
+        {
+            hits[0].snippet = format!("{} views · {}", metrics.views, hits[0].snippet);
+        }
+        if let Err(e) = self
+            .index
+            .save(self.name(), self.name(), &hits, Some(url.as_str()), stats)
+            .await
+        {
+            tracing::warn!(%e,"could not save social metadata");
+        }
+        if let Ok(data) = serde_json::to_string(&hits) {
+            self.gate.cache.put_kv(&key, &data, 300).await;
+        }
+        hits.truncate(limit);
+        Ok(hits)
+    }
+}
+
+#[async_trait]
+impl SearchProvider for Social {
+    fn name(&self) -> &'static str {
+        self.site.name()
+    }
+    async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
+        Ok(self.search_report(q).await?.hits)
+    }
+
+    async fn search_report(&self, q: &ProviderQuery) -> Result<ProviderAnswer> {
+        self.search_grouped(q, &ProviderGroup::default()).await
+    }
+
+    async fn search_grouped(
+        &self,
+        q: &ProviderQuery,
+        group: &ProviderGroup,
+    ) -> Result<ProviderAnswer> {
+        let deadline = q
+            .deadline
+            .unwrap_or_else(|| std::time::Instant::now() + std::time::Duration::from_secs(5));
+        tokio::time::timeout_at(deadline.into(), self.run(q, &group.social))
+            .await
+            .map_err(|_| self.error("paced: social request budget exhausted"))?
+    }
+}
+
+impl Social {
+    async fn run(&self, q: &ProviderQuery, batch: &Batch) -> Result<ProviderAnswer> {
+        let url = self
+            .site
+            .target(&q.query)
+            .ok_or_else(|| self.error("unsupported social URL or handle"))?;
+        let mut turn = self.gate.enter(self.site).await?;
+        let err = match self.direct(&mut turn, &url, q.limit).await {
+            Ok(hits) => {
+                return Ok(ProviderAnswer {
+                    hits,
+                    served_by: vec![self.name()],
+                    ..Default::default()
+                });
+            }
+            Err(err) => err,
+        };
+        // Exact lookups must not silently return a different account or post.
+        if self.indexes.is_empty() || q.query.starts_with('@') || q.query.contains("://") {
+            return Err(err);
+        }
+        let mut answer = self.discover(q, batch).await;
+        if !answer.hits.is_empty() {
+            self.enrich(&mut answer, &mut turn, q).await;
+            return Ok(answer);
+        }
+        Err(err)
+    }
+}
+
+// Persist provenance without leaking untrusted strings into static lifetimes.
+fn restore_index(data: &str, limit: usize) -> Option<ProviderAnswer> {
+    let lists = serde_json::from_str::<Vec<(String, Vec<RawHit>)>>(data).ok()?;
+    let mut answer = ProviderAnswer::default();
+    for (name, hits) in lists {
+        let source = ["duckduckgo", "bing", "rightdao", "seznam", "web_engines"]
+            .into_iter()
+            .find(|s| *s == name)?;
+        answer.served_by.push(source);
+        answer.hits.extend(hits.iter().cloned());
+        answer.ranked_lists.push((source, hits));
+    }
+    answer.hits.truncate(limit);
+    (!answer.hits.is_empty()).then_some(answer)
+}
+
+impl Social {
+    fn filter_index(
+        &self,
+        answer: ProviderAnswer,
+        source: &'static str,
+        q: &ProviderQuery,
+    ) -> ProviderAnswer {
+        let mut out = ProviderAnswer::default();
+        let lists = if answer.ranked_lists.is_empty() {
+            vec![(source, answer.hits)]
+        } else {
+            answer.ranked_lists
+        };
+        for (engine, mut list) in lists {
+            // Use the same post-only URL validation as direct lookup. This also
+            // canonicalizes Shorts and drops tracking parameters before fusion.
+            list.retain_mut(|hit| {
+                if !hit.url.starts_with("https://") {
+                    return false;
+                }
+                let Some(url) = self.site.target(&hit.url) else {
+                    return false;
+                };
+                if self.site == Reddit
+                    && q.query.starts_with("r/")
+                    && !url
+                        .path()
+                        .to_ascii_lowercase()
+                        .starts_with(&format!("/{}/", q.query.to_ascii_lowercase()))
+                {
+                    return false;
+                }
+                hit.url = url.to_string();
+                hit.social = Some(Box::new(pirgano_core::SocialSource {
+                    site: self.name().into(),
+                    origin: engine.into(),
+                    access: pirgano_core::SocialAccess::Indexed,
+                    verified_at: None,
+                    stale: true,
+                }));
+                true
+            });
+            list.truncate(q.limit);
+            if !list.is_empty() {
+                out.served_by.push(engine);
+                out.hits.extend(list.iter().cloned());
+                out.ranked_lists.push((engine, list));
+            }
+        }
+        out.hits.truncate(q.limit);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests;

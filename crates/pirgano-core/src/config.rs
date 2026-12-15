@@ -498,6 +498,8 @@ pub const SEARCH_CATEGORIES: [SearchCategory; 8] = [
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WebEnginesConfig {
+    /// Allow social keyword searches to fall back to these HTML indexes.
+    pub social_fallback: bool,
     /// Master switch for the scraped engines (default `false`). Env override:
     /// `PIRGANO_ENABLE_WEB_ENGINES=1`. Does not affect Mwmbl, which has an open API and is on by
     /// default as its own provider.
@@ -646,6 +648,7 @@ impl Default for WebEnginesConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            social_fallback: false,
             mode: WebEnginesMode::Rotate,
             fanout: 1,
             max_attempts: 3,

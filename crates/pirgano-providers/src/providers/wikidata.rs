@@ -664,6 +664,7 @@ fn push_entity_hits(
             title: title.to_string(),
             snippet,
             published_at: None,
+            social: None,
             place: meta_opt,
         });
     } else {
@@ -673,6 +674,7 @@ fn push_entity_hits(
                 title: title.to_string(),
                 snippet: snippet.clone(),
                 published_at: None,
+                social: None,
                 place: meta_opt.clone(),
             });
         }

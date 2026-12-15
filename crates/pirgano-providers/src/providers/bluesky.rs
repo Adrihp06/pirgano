@@ -603,6 +603,7 @@ fn map_bsky_posts(
             title,
             snippet,
             published_at,
+            social: None,
             place,
         };
         // If the link is already a full `/maps/place/...` URL, decode it immediately in 0ms.

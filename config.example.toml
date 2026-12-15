@@ -100,6 +100,7 @@ base_url = "https://api2.marginalia-search.com"
 # cargo feature (build without it: cargo build --release --no-default-features).
 # Automated access may breach these sites' terms and they can block your IP: keep volume low.
 [providers.web_engines]
+social_fallback = false         # send social keywords to enabled HTML engines when direct search is unavailable
 enabled = false                 # master switch; env override: PIRGANO_ENABLE_WEB_ENGINES=1
 mode = "rotate"                 # "rotate" (default): one pooled provider; "all": one provider per engine
 fanout = 1                      # rotate: engines asked per search where `fanouts` has no entry (0 = whole pool)

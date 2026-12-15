@@ -157,6 +157,7 @@ impl SearchProvider for StackExchangeProvider {
                     title: decode_html_entities(&i.title),
                     snippet: meta.join(" | "),
                     published_at,
+                    social: None,
                     place: None,
                 }
             })

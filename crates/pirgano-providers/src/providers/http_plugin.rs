@@ -152,6 +152,7 @@ impl SearchProvider for HttpPluginProvider {
                     title: h.title,
                     snippet: h.snippet,
                     published_at: h.published_at,
+                    social: None,
                     place: h.place,
                 })
                 .collect())

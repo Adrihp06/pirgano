@@ -86,6 +86,7 @@ enum Command {
         allow_domain: Vec<String>,
         #[arg(long)]
         deny_domain: Vec<String>,
+        /// Only query these sources (repeatable). Use social for all four sites, youtube/tiktok/instagram/reddit for one, or social_local for offline search.
         #[arg(long)]
         provider: Vec<String>,
         #[arg(long)]
@@ -368,7 +369,10 @@ fn init_tracing(json: bool, stderr_only: bool) {
 
 fn open_cache(cfg: &PirganoConfig) -> Result<CacheStore> {
     let cache_dir = cfg.resolved_cache_dir();
-    Ok(CacheStore::open(&cache_dir).or_else(|_| CacheStore::open_in_memory())?)
+    Ok(CacheStore::open(&cache_dir).or_else(|err| {
+        tracing::warn!(%err, "Using in-memory cache. Social cooldowns cannot persist across restarts.");
+        CacheStore::open_in_memory()
+    })?)
 }
 
 fn build_engine(cfg: Arc<PirganoConfig>) -> Result<ResearchEngine> {

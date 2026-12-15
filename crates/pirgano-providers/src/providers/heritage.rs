@@ -927,6 +927,7 @@ async fn query_commons_geo(client: &Client, near: GeoNear, limit: usize) -> Vec<
                     g.dist.round() as u32
                 ),
                 published_at: None,
+                social: None,
                 place: Some(PlaceMetadata {
                     lat: Some(g.lat),
                     lon: Some(g.lon),
@@ -1640,6 +1641,7 @@ fn parse_catalunya_medieval_html(html: &str, limit: usize) -> Vec<RawHit> {
             title,
             snippet,
             published_at: None,
+            social: None,
             place: (!images.is_empty()).then_some(PlaceMetadata {
                 images,
                 ..PlaceMetadata::default()

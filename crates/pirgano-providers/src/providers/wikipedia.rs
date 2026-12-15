@@ -520,6 +520,7 @@ impl WikipediaProvider {
                     dist_km, item.lat, item.lon
                 ),
                 published_at: None,
+                social: None,
                 place: Some(PlaceMetadata {
                     wikipedia: Some(wiki_url),
                     lat: Some(item.lat),
@@ -685,6 +686,7 @@ impl WikipediaProvider {
                     title: item.title,
                     snippet: clean_snippet,
                     published_at,
+                    social: None,
                     place: Some(PlaceMetadata {
                         wikipedia: Some(wiki_url),
                         ..Default::default()
