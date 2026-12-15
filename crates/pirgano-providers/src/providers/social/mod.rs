@@ -1,6 +1,10 @@
 //! Explicit-only social search. Direct requests go to a fixed platform origin.
 //! An enabled web add-on can provide indexed links when the site sends a JS shell.
 mod discover;
+#[cfg(feature = "social-extract")]
+mod source;
+#[cfg(feature = "social-extract")]
+pub use source::extract_source;
 mod index;
 use super::ProviderGroup;
 pub(crate) use discover::Batch;
@@ -205,6 +209,15 @@ struct Social {
     indexes: Vec<Arc<dyn SearchProvider>>,
 }
 
+fn public_client(user_agent: &str) -> Result<Client> {
+    Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .user_agent(user_agent)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| PirganoError::Http(e.to_string()))
+}
+
 pub(crate) fn register(
     providers: &mut Vec<Arc<dyn SearchProvider>>,
     cfg: &pirgano_core::PirganoConfig,
@@ -224,12 +237,7 @@ pub(crate) fn register(
         .collect();
     let user_agent = &cfg.general.user_agent;
     let index_scope = crate::engine::provider_fingerprint(&[], cfg);
-    let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(3))
-        .user_agent(user_agent)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| PirganoError::Http(e.to_string()))?;
+    let client = public_client(user_agent)?;
     let index = index::Index::new(cache);
     for site in [Youtube, Tiktok, Instagram, Reddit] {
         providers.push(Arc::new(Social {
@@ -262,6 +270,8 @@ impl Social {
                 "Accept",
                 if robots {
                     "text/plain"
+                } else if url.path() == "/api/timedtext" || !self.site.accepts(url) {
+                    "text/vtt, application/json, application/xml, text/plain, */*;q=0.1"
                 } else if feeds::is_feed(url) {
                     "application/atom+xml, application/xml"
                 } else {

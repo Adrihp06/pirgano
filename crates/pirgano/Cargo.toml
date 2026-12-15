@@ -11,6 +11,7 @@ name = "pirgano"
 path = "src/main.rs"
 
 [features]
+social-extract = ["web-engines", "pirgano-providers/social-extract"]
 default = ["web-engines", "impersonate", "scrape"]
 scrape = ["dep:pirgano-scrape", "dep:pirgano-doc"]
 # Secondary web engines add-on (still disabled at runtime until `[providers.web_engines] enabled = true`).

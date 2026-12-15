@@ -17,3 +17,6 @@ pub use providers::{ProviderQuery, RawHit, SearchProvider};
 /// Shared by the full and compact MCP responses.
 pub const UNCONFIRMED_LOCALITY: &str =
     "Top result lacks locality evidence. Verify the address before using hours or contact details.";
+
+#[cfg(feature = "social-extract")]
+pub use providers::social::extract_source;

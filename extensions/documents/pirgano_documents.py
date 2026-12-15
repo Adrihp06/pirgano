@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -I
 """Read local Office files, ZIP archives, feeds, sitemaps and scans as JSON.
 
-Optional Pirgano extension. Standard library only; OCR calls tesseract and poppler
+Optional Pirgano extension. Standard library only; OCR calls pirgano-ocr and Poppler
 when they are installed. Nothing here opens a network connection.
 """
 
@@ -675,7 +675,7 @@ def run_tool(argv: list[str], work: str, args) -> str:
             except (ValueError, OSError):
                 pass  # macOS refuses RLIMIT_AS
 
-    keep = ("PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "TESSDATA_PREFIX",
+    keep = ("PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PIRGANO_OCR_DET", "PIRGANO_OCR_REC",
             "FONTCONFIG_PATH", "FONTCONFIG_FILE")
     env = {k: os.environ[k] for k in keep if k in os.environ}
     env.update(HOME=work, TMPDIR=work, LC_ALL="C.UTF-8", OMP_THREAD_LIMIT="1")
@@ -701,13 +701,8 @@ def run_tool(argv: list[str], work: str, args) -> str:
         return out.read(args.max_chars * 4 + 65536).decode("utf-8", "replace")
 
 
-def recognise(tesseract: str, image: str, work: str, args) -> str:
-    # Tesseract treats an input it cannot identify as a LIST of files to open.
-    # Passing our own one-line list means the document is only ever decoded as an image.
-    listing = os.path.join(work, "images.txt")
-    with open(listing, "w", encoding="utf-8") as handle:
-        handle.write(image + "\n")
-    return run_tool([tesseract, listing, "stdout", "-l", args.lang], work, args).strip("\f\n ")
+def recognise(worker: str, image: str, work: str, args) -> str:
+    return run_tool([worker, "--text", image], work, args).strip()
 
 
 def command_ocr(args):
@@ -721,7 +716,7 @@ def command_ocr(args):
         if kind is None:
             raise Failure("unsupported_format", "OCR accepts PDF, PNG, JPEG, TIFF, GIF, "
                                                 "WebP, BMP or PNM")
-    tesseract = find_tool("tesseract")
+    worker = find_tool("pirgano-ocr")
     warnings, pages, truncated, used = [], [], False, 0
     with tempfile.TemporaryDirectory(prefix="pirgano-ocr-") as work:
         source = os.path.join(work, "input." + kind)
@@ -730,7 +725,7 @@ def command_ocr(args):
         if kind != "pdf":
             if kind in ("tif", "gif", "webp"):
                 warnings.append("only the first frame of a multi-frame image is read")
-            pages.append({"page": 1, "text": recognise(tesseract, source, work, args)})
+            pages.append({"page": 1, "text": recognise(worker, source, work, args)})
         else:
             pdfinfo, pdftoppm = find_tool("pdfinfo"), find_tool("pdftoppm")
             counts = re.findall(r"^Pages:\s+(\d+)", run_tool([pdfinfo, source], work, args), re.M)
@@ -747,7 +742,7 @@ def command_ocr(args):
                 base = os.path.join(work, "page")
                 run_tool([pdftoppm, "-f", str(number), "-l", str(number), "-r", str(args.dpi),
                           "-gray", "-png", "-singlefile", source, base], work, args)
-                text = recognise(tesseract, base + ".png", work, args)
+                text = recognise(worker, base + ".png", work, args)
                 used += len(text)
                 pages.append({"page": number, "text": text})
                 os.unlink(base + ".png")
@@ -769,19 +764,17 @@ def command_zip(args):
 
 def command_doctor(args):
     tools = {}
-    for name in ("tesseract", "pdfinfo", "pdftoppm"):
+    for name in ("pirgano-ocr", "pdfinfo", "pdftoppm"):
         try:
             tools[name] = find_tool(name)
         except MissingTool:
             tools[name] = None
-    languages = []
-    if tools["tesseract"]:
-        with tempfile.TemporaryDirectory(prefix="pirgano-doctor-") as work:
-            listed = run_tool([tools["tesseract"], "--list-langs"], work, args)
-        languages = [line for line in listed.splitlines()[1:] if line]
-    data = {"tools": tools, "languages": languages,
-            "ocr_images": bool(tools["tesseract"]),
-            "ocr_pdf": all(tools.values())}
+    ready = bool(tools["pirgano-ocr"]) and all(
+        os.path.isabs(os.environ.get(key, "")) and
+        all(os.path.isfile(os.path.join(os.environ[key], f)) for f in ("inference.yml", "inference.onnx"))
+        for key in ("PIRGANO_OCR_DET", "PIRGANO_OCR_REC"))
+    data = {"tools": tools, "ocr_images": ready,
+            "ocr_pdf": ready and all(tools.values())}
     return "doctor", data, [], False
 
 
@@ -859,7 +852,7 @@ def build_parser() -> Parser:
 
     ocr = commands.add_parser("ocr", parents=[common], help="text from a PDF or image")
     ocr.add_argument("file")
-    ocr.add_argument("--lang", default="eng")
+    ocr.add_argument("--lang", default="auto", help="language hint for metadata only. Recognition is multilingual")
     ocr.add_argument("--first-page", type=bounded(1, 1_000_000), default=1)
     ocr.add_argument("--max-pages", type=bounded(1, 500), default=10)
     ocr.add_argument("--dpi", type=bounded(72, 600), default=200)

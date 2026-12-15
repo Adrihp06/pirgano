@@ -5,7 +5,6 @@
 
 import base64
 import gzip
-import importlib.util
 import io
 import json
 import os
@@ -403,20 +402,20 @@ class PathAndCliTests(Base):
         self.fails("missing_tool", 3, "ocr", image, env=empty)
         self.assertEqual(self.cli("doctor", env=empty)["data"]["ocr_images"], False)
 
-    def fake_tesseract(self, script):
-        tool = self.write("bin/tesseract", "#!/bin/sh\n" + script)
+    def fake_ocr(self, script):
+        tool = self.write("bin/pirgano-ocr", "#!/bin/sh\n" + script)
         tool.chmod(0o755)
         return {"PATH": f"{tool.parent}:/usr/bin:/bin"}
 
-    def test_tool_receives_a_list_not_the_document(self):
-        env = self.fake_tesseract('cat "$1"; echo "$@"\n')
+    def test_tool_receives_a_private_copy(self):
+        env = self.fake_ocr('echo "$@"\n')
         image = self.write("-rf.png", b"\x89PNG\r\n\x1a\nxx")
         text = self.cli("ocr", "--", image.name, env=env)["data"]["pages"][0]["text"]
-        self.assertRegex(text, r"/pirgano-ocr-\w+/input\.png\n.*/images\.txt stdout -l eng$")
+        self.assertRegex(text, r"^--text /.*/pirgano-ocr-[^/]+/input\.png$")
 
     def test_timeout_kills_the_tool(self):
         marker = self.tmp / "pid"
-        env = self.fake_tesseract(f'echo $$ > {marker}\nexec sleep 30\n')
+        env = self.fake_ocr(f'echo $$ > {marker}\nexec sleep 30\n')
         image = self.write("a.png", b"\x89PNG\r\n\x1a\n")
         started = time.monotonic()
         self.fails("limit_exceeded", 4, "ocr", image, "--timeout", "1", env=env)
@@ -426,16 +425,16 @@ class PathAndCliTests(Base):
 
     def test_tool_memory_limit(self):
         image = self.write("a.png", b"\x89PNG\r\n\x1a\n")
-        env = self.fake_tesseract(f'exec {sys.executable} -c "bytearray(600 << 20)"\n')
+        env = self.fake_ocr(f'exec {sys.executable} -c "bytearray(600 << 20)"\n')
         message = self.fails("tool_failed", 5, "ocr", image, "--max-memory-mib", "300", env=env)
         self.assertIn("MemoryError", message)
         self.cli("ocr", image, "--max-memory-mib", "2000", env=env)
 
     def test_tool_failure_and_output_limit(self):
         image = self.write("a.png", b"\x89PNG\r\n\x1a\n")
-        env = self.fake_tesseract("echo broken >&2; exit 7\n")
+        env = self.fake_ocr("echo broken >&2; exit 7\n")
         self.assertIn("broken", self.fails("tool_failed", 5, "ocr", image, env=env))
-        env = self.fake_tesseract("yes | head -c 10000000\n")
+        env = self.fake_ocr("yes | head -c 10000000\n")
         result = self.cli("ocr", image, "--max-chars", "1000", env=env)
         self.assertLessEqual(len(result["data"]["pages"][0]["text"]), 1000)
         self.assertTrue(result["truncated"])
@@ -492,10 +491,11 @@ def scanned_pdf(pgms):
     return pdf(objects)
 
 
-HAVE_OCR = all(shutil.which(t) for t in ("tesseract", "pdftoppm", "pdfinfo"))
+HAVE_OCR = all(shutil.which(t) for t in ("pirgano-ocr", "pdftoppm", "pdfinfo")) and all(
+    os.getenv(key) for key in ("PIRGANO_OCR_DET", "PIRGANO_OCR_REC"))
 
 
-@unittest.skipUnless(HAVE_OCR, "tesseract and poppler-utils are not on PATH")
+@unittest.skipUnless(HAVE_OCR, "local OCR models, runner and Poppler required")
 class RealOcrTests(Base):
     def render(self, lines, *flags):
         source = self.write("src.pdf", text_pdf([lines]))
@@ -537,9 +537,6 @@ class RealOcrTests(Base):
         self.fails("usage", 2, "ocr", path, "--first-page", "4")
 
     def test_spanish(self):
-        languages = self.cli("doctor")["data"]["languages"]
-        if "spa" not in languages:
-            self.skipTest("spa language data is not installed")
         _, text = self.read(self.render(["El camión pequeño llegó mañana"], "-png"),
                             "--lang", "spa")
         self.assertIn("camión pequeño llegó mañana", text)
@@ -547,28 +544,11 @@ class RealOcrTests(Base):
     def test_file_list_is_not_followed(self):
         secret = self.render(["TOPSECRET WORDS"], "-png").rename(self.tmp / "secret.png")
         trap = self.write("trap.png", str(secret) + "\n")
-        # Control: tesseract on its own opens the files named in such an input.
-        control = subprocess.run(["tesseract", trap, "stdout"], capture_output=True, timeout=60)
-        self.assertIn(b"TOPSECRET", control.stdout)
-        # First layer: the CLI rejects content that is not an image.
         self.fails("unsupported_format", 1, "ocr", trap)
-        # Second layer: even past that check, the named file is never opened.
-        sys.dont_write_bytecode = True
-        spec = importlib.util.spec_from_file_location("pirgano_documents", SCRIPT)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        args = module.build_parser().parse_args(["ocr", str(trap)])
-        work = self.tmp / "work"
-        work.mkdir()
-        with self.assertRaises(module.ToolFailed) as raised:
-            module.recognise(module.find_tool("tesseract"), str(trap), str(work), args)
-        self.assertNotIn("TOPSECRET", str(raised.exception))
 
     def test_broken_inputs(self):
         self.fails("tool_failed", 5, "ocr", self.write("bad.pdf", "%PDF-1.4\nnothing"))
         self.fails("tool_failed", 5, "ocr", self.write("bad.png", b"\x89PNG\r\n\x1a\njunk"))
-        image = self.render(["x"], "-png")
-        self.fails("tool_failed", 5, "ocr", image, "--lang", "zzz")
 
 
 if __name__ == "__main__":

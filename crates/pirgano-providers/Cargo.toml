@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+social-extract = ["web-engines"]
 default = ["web-engines", "impersonate"]
 # Opt-in (config-gated) secondary web engines add-on: DuckDuckGo HTML, Bing, Mwmbl, Seznam, RightDAO.
 web-engines = ["dep:scraper", "dep:rusqlite", "quick-xml/serialize"]

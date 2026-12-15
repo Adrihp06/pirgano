@@ -19,7 +19,7 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       # cmake and libclang for BoringSSL (browser fingerprint for the web engines).
-      - run: sudo apt-get update && sudo apt-get install -y cmake libclang-dev tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa poppler-utils
+      - run: sudo apt-get update && sudo apt-get install -y cmake libclang-dev poppler-utils ffmpeg
       - run: cargo fmt --all --check
       - run: cargo test --workspace --locked
       - run: python3 scripts/bench_agents_test.py
@@ -38,6 +38,9 @@ jobs:
           python3 scripts/test_boe.py
           python3 scripts/bench_documents.py --bin "$PIRGANO_BIN" --engines pirgano --skip-cold --warm-rounds 1
           python3 -m unittest discover -s extensions/documents/tests
+          python3 -m unittest discover -s extensions/social/tests
+          cargo test --locked -p pirgano-providers --features social-extract social::source
+          cargo check --locked -p pirgano --features social-extract
           cargo check --locked -p pirgano-doc --no-default-features
       - name: Builds without the browser fingerprint
         run: cargo check -p pirgano --no-default-features --features web-engines

@@ -50,6 +50,16 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Optional social extension. Use extract --help for available modes.
+    #[cfg(feature = "social-extract")]
+    #[command(disable_help_flag = true)]
+    Extract {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
+    #[cfg(feature = "social-extract")]
+    #[command(hide = true)]
+    SocialSource,
     /// Extract structured rows and linked PDFs from a known URL without search
     #[cfg(feature = "scrape")]
     Scrape(scrape::Options),
@@ -412,6 +422,31 @@ async fn run(args: Args) -> Result<()> {
     if let Some(p) = &profile {
         p.check(&args.command)?;
     }
+    #[cfg(feature = "social-extract")]
+    if let Command::Extract { args: extra } = &args.command {
+        let exe = std::env::current_exe()?;
+        let script = std::env::var_os("PIRGANO_SOCIAL_EXTENSION")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                exe.with_file_name("extensions")
+                    .join("social/pirgano_social.py")
+            });
+        anyhow::ensure!(
+            script.is_absolute() && script.is_file(),
+            "Install extensions/social beside the binary or set PIRGANO_SOCIAL_EXTENSION to the absolute path of pirgano_social.py"
+        );
+        let mut cmd = std::process::Command::new("python3");
+        cmd.args(["-I", "-B"])
+            .arg(script)
+            .args(extra)
+            .env("PIRGANO_BIN", exe);
+        if let Some(path) = &args.config {
+            cmd.env("PIRGANO_CONFIG", path);
+        }
+        let status = cmd.status()?;
+        anyhow::ensure!(status.success(), "Social extension failed ({status})");
+        return Ok(());
+    }
     if let Command::Uninstall { agent, print } = &args.command {
         return install::uninstall(agent, *print);
     }
@@ -474,6 +509,30 @@ async fn run(args: Args) -> Result<()> {
     } else {
         Arc::new(PirganoConfig::load(args.config.as_deref())?)
     };
+    #[cfg(feature = "social-extract")]
+    if matches!(&args.command, Command::SocialSource) {
+        use std::io::Read;
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Input {
+            url: String,
+            track: Option<String>,
+        }
+        let input: Input = serde_json::from_reader(std::io::stdin().take(32768))?;
+        let cache = CacheStore::open(&cfg.resolved_cache_dir())?;
+        let (url, body) = pirgano_providers::extract_source(
+            &input.url,
+            input.track.as_deref(),
+            &cfg.general.user_agent,
+            cache,
+        )
+        .await?;
+        serde_json::to_writer(
+            std::io::stdout(),
+            &serde_json::json!({"url":url,"body":body}),
+        )?;
+        return Ok(());
+    }
     if let Some(p) = profile.as_ref() {
         match &args.command {
             Command::Config { .. } => return p.show(),
@@ -653,6 +712,8 @@ async fn run(args: Args) -> Result<()> {
     let engine = build_engine(cfg.clone())?;
 
     match args.command {
+        #[cfg(feature = "social-extract")]
+        Command::Extract { .. } | Command::SocialSource => unreachable!(),
         #[cfg(feature = "scrape")]
         Command::Scrape(_) | Command::Watch(_) => unreachable!(),
         Command::PlacesBatch => places_batch::run(&engine).await?,

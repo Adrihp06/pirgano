@@ -312,6 +312,11 @@ conclusions about identity, activity or interest.
 
 ## Search social sites
 
+For a complete description, public metrics, embedded comments or timed evidence,
+use the [optional social and media extension](extensions/social/README.md). It
+keeps search results compact. Its CLI, media tools and model adapters are
+outside the default build. The extension can also read a local copy offline.
+
 Select `--provider social` for all four sites or name individual providers. Automatic routing
 and `--category all` never select these four providers. They use public HTML and Atom feeds, with
 no platform API key, browser, Monid account or daily Pírgano allowance. Build with
