@@ -11,12 +11,24 @@ use std::collections::HashMap;
 /// Unified open academic & scientific provider (aggregates arXiv, PubMed, Crossref, journals).
 pub struct OpenAlexProvider {
     client: Client,
+    variants: bool,
     cfg: OpenAlexConfig,
+    budget: super::budget::RequestBudget,
 }
 
 impl OpenAlexProvider {
     pub fn new(client: Client, cfg: OpenAlexConfig) -> Self {
-        Self { client, cfg }
+        Self {
+            client,
+            cfg,
+            variants: false,
+            budget: super::budget::RequestBudget::new("openalex"),
+        }
+    }
+
+    pub(crate) fn with_variants(mut self, enabled: bool) -> Self {
+        self.variants = enabled;
+        self
     }
 }
 
@@ -64,7 +76,7 @@ impl SearchProvider for OpenAlexProvider {
         let limit = q.limit.clamp(1, 15);
         let cleaned = clean_query(&q.query);
         let mut hits = self.query_once(&cleaned, limit).await?;
-        if hits.len() < 3 {
+        if self.variants && hits.len() < 3 {
             let focused = extract_focused_terms(&q.query, 3).join(" ");
             if !focused.is_empty() && focused != cleaned {
                 if let Ok(extra) = self.query_once(&focused, limit).await {
@@ -100,24 +112,11 @@ impl OpenAlexProvider {
             params.push(("mailto", mailto_owned.as_str()));
         }
 
-        let resp = self
+        let req = self
             .client
             .get("https://api.openalex.org/works")
-            .query(&params)
-            .send()
-            .await
-            .map_err(|e| PirganoError::Provider {
-                provider: "openalex".into(),
-                message: e.to_string(),
-            })?;
-
-        if !resp.status().is_success() {
-            return Err(PirganoError::Provider {
-                provider: "openalex".into(),
-                message: format!("HTTP {}", resp.status()),
-            });
-        }
-
+            .query(&params);
+        let resp = self.budget.send(req, true).await?;
         let body: OpenAlexResp = resp.json().await.map_err(|e| PirganoError::Provider {
             provider: "openalex".into(),
             message: format!("decode json: {e}"),

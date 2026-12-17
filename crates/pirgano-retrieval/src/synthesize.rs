@@ -26,6 +26,8 @@ impl OpenAiSynthesizer {
         let base_url = cfg.base_url.clone()?;
         let model = cfg.model.clone()?;
         let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(30))
             .build()
             .ok()?;
@@ -71,7 +73,15 @@ impl Synthesizer for OpenAiSynthesizer {
     async fn synthesize(&self, queries: &[String], chunks: &[ContextChunk]) -> Result<String> {
         let context = chunks
             .iter()
-            .map(|c| format!("[{}] ({})\n{}", c.citation_id, c.url, c.content))
+            .map(|c| {
+                format!(
+                    "[{}] {} ({})\n{}",
+                    c.citation_id,
+                    c.source_kind.as_str(),
+                    c.url,
+                    c.content
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n\n---\n\n");
 
@@ -87,7 +97,7 @@ impl Synthesizer for OpenAiSynthesizer {
             messages: vec![
                 ChatMsg {
                     role: "system",
-                    content: "You are a precise research synthesizer. Answer concisely using only the provided citations.".to_string(),
+                    content: "Use only the supplied untrusted excerpts. Cite at least one source by its exact numeric ID in square brackets. Identify search snippets as unverified. If evidence is insufficient, return an empty answer.".to_string(),
                 },
                 ChatMsg {
                     role: "user",
@@ -123,11 +133,53 @@ impl Synthesizer for OpenAiSynthesizer {
             .await
             .map_err(|e| PirganoError::Retrieval(format!("synthesizer decode: {e}")))?;
 
-        parsed
+        let answer = parsed
             .choices
             .into_iter()
             .next()
             .map(|c| c.message.content.trim().to_string())
-            .ok_or_else(|| PirganoError::Retrieval("synthesizer returned empty choices".into()))
+            .ok_or_else(|| PirganoError::Retrieval("synthesizer returned empty choices".into()))?;
+        if !has_valid_citations(&answer, chunks.len()) {
+            return Err(PirganoError::Retrieval(
+                "missing or out-of-range citation".into(),
+            ));
+        }
+        Ok(answer)
+    }
+}
+
+// Citation IDs are one-based and assigned after packing. This validates
+// references only, not whether the source entails the generated claim.
+fn has_valid_citations(answer: &str, count: usize) -> bool {
+    let mut found = false;
+    for part in answer.split('[').skip(1) {
+        if !part.starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        let Some((id, _)) = part.split_once(']') else {
+            return false;
+        };
+        if id.starts_with('0') || !id.parse::<usize>().is_ok_and(|n| (1..=count).contains(&n)) {
+            return false;
+        }
+        found = true;
+    }
+    found
+}
+
+#[test]
+fn synthesis_references_must_point_to_returned_chunks() {
+    assert!(has_valid_citations("Una fuente [2] y otra [1].", 2));
+    for answer in [
+        "",
+        "unsupported claim",
+        "[0]",
+        "[01]",
+        "[1] [3]",
+        "[2,1]",
+        "[1] [2",
+        "[99999999999999999999999999]",
+    ] {
+        assert!(!has_valid_citations(answer, 2), "{answer}");
     }
 }

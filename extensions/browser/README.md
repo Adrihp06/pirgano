@@ -9,20 +9,18 @@ Pírgano starts it or enables it by default.
 - **Linux** with unprivileged user namespaces and `unshare` from util-linux. There is no fallback: if
   the network namespace cannot be created, the service refuses to start. Containers usually block this
   (Docker's default seccomp profile does).
-- Python 3.11 or later, Playwright, and a Chromium for it.
+- A local Chromium installation and a Rust toolchain for the build.
 
 ```sh
-python3 -m venv ~/.venvs/pirgano-browser
-~/.venvs/pirgano-browser/bin/pip install -r extensions/browser/requirements.txt
-~/.venvs/pirgano-browser/bin/playwright install chromium
+cargo build --locked --release --manifest-path extensions/browser/rust/Cargo.toml
 ```
 
 ## Run
 
 ```sh
-export PIRGANO_BROWSER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+export PIRGANO_BROWSER_TOKEN="$(openssl rand -hex 24)"
 export PIRGANO_BROWSER_ALLOW_ORIGINS="https://app.example.com,https://api.example.com"
-~/.venvs/pirgano-browser/bin/python extensions/browser/pirgano_browser.py
+extensions/browser/rust/target/release/pirgano-browser
 ```
 
 In the environment that runs Pírgano (same token):
@@ -40,7 +38,7 @@ Pírgano disables proxying and redirects for renderer calls. Protect the endpoin
 | `PIRGANO_BROWSER_TOKEN` | none, required | Secret in the URL path. 16+ characters of `A-Za-z0-9_-`. |
 | `PIRGANO_BROWSER_ALLOW_ORIGINS` | empty: refuse all | Comma-separated exact origins: `scheme://host[:port]`. No wildcards or paths. Non-ASCII names as punycode. |
 | `PIRGANO_BROWSER_PORT` | `8765` | Port on `127.0.0.1`. The bind address cannot be changed. |
-| `PIRGANO_BROWSER_CHROMIUM` | Playwright's Chromium | Path to another Chromium binary. |
+| `PIRGANO_BROWSER_CHROMIUM` | Local Chromium | Path to another Chromium binary. |
 
 List **every** origin the page needs, including script CDNs and API hosts. An origin in the list can be
 both a render target and a source of subresources. To find them, open the page in your own browser's
@@ -66,8 +64,8 @@ DNS rebinding can also change the answer between a check and the browser's own l
 gets no network at all:
 
 1. Chromium runs, with its own sandbox on, inside an empty network namespace
-   ([offline-chromium.sh](offline-chromium.sh)). It cannot reach the internet, the LAN or loopback.
-2. Playwright drives it over pipes. Each request the page makes is answered by the service or aborted.
+   ([launcher](rust/src/browser.rs)). It cannot reach the internet, the LAN or loopback.
+2. Rust drives it over Chrome DevTools Protocol pipes. Each request the page makes is answered by the service or aborted.
 3. The service checks the origin, resolves the name once, refuses it if **any** address is not public,
    and connects to that address. TLS still verifies the hostname. It ignores proxy variables and never
    follows redirects.
@@ -91,7 +89,7 @@ scripts and data to render anything, so those are fetched under the same rules.
 | Concurrent renders | 2, then `503` |
 | JS heap | 256 MiB (not total process memory) |
 
-They are constants at the top of [pirgano_browser.py](pirgano_browser.py). A failed render returns a non-2xx
+See the [renderer](rust/src/render.rs) and [server](rust/src/server.rs). A failed render returns a non-2xx
 status and Pírgano keeps its static result.
 
 ## Assumptions to keep in mind
@@ -120,11 +118,14 @@ status and Pírgano keeps its static result.
 
 ## Tests
 
-Local fixtures only, with real Chromium:
+Run the native suite from the repository root.
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 ~/.venvs/pirgano-browser/bin/python extensions/browser/test_browser.py
+cargo test --locked --manifest-path extensions/browser/rust/Cargo.toml
 ```
 
-They include a control showing that the hostile fixture does reach its canary from an unisolated
-Chromium, so the "zero connections" result of the isolated one is meaningful.
+For the real Chromium check, run
+`cargo test --locked --manifest-path extensions/browser/rust/Cargo.toml --test render -- --ignored`.
+This requires Linux user and network namespaces and a local Chromium executable.
+It verifies that the allowed script runs and a second origin receives no requests.
+The earlier Playwright implementation is under `tests/reference` for comparison.

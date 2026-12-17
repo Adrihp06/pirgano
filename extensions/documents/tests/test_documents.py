@@ -20,7 +20,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent.parent / "pirgano_documents.py"
+SCRIPT = Path(__file__).resolve().parent / "reference" / "pirgano_documents.py"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -60,7 +60,9 @@ class Base(unittest.TestCase):
         return self.write(name, buffer.getvalue())
 
     def cli(self, *args, code=0, env=None):
-        done = subprocess.run([sys.executable, "-I", str(SCRIPT), *map(str, args)],
+        binary = os.environ.get("PIRGANO_DOCUMENTS_BIN")
+        command = [str(Path(binary).resolve())] if binary else [sys.executable, "-I", str(SCRIPT)]
+        done = subprocess.run([*command, *map(str, args)],
                               capture_output=True, timeout=120, env=env, cwd=self.tmp)
         self.assertEqual(done.stderr, b"")
         self.assertEqual(done.returncode, code, done.stdout[:2000])

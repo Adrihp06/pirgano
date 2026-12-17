@@ -9,6 +9,7 @@
 //! the `osm` provider's Nominatim fallback, waits for a slot only inside its time budget, and
 //! caches every answer by coordinates rounded to 3 decimals (~100 m).
 
+use crate::providers::budget::RequestBudget;
 use governor::clock::DefaultClock;
 use governor::state::{InMemoryState, NotKeyed};
 use governor::{Quota, RateLimiter};
@@ -95,6 +96,10 @@ const TOWN_KEYS: [&str; 4] = ["city", "town", "village", "municipality"];
 /// `None` for errors (open sea, no municipality) and unparsable bodies.
 pub fn parse_reverse(body: &str, lang: &str) -> Option<TownHint> {
     let resp: ReverseResp = serde_json::from_str(body).ok()?;
+    town_hint(resp, lang)
+}
+
+fn town_hint(resp: ReverseResp, lang: &str) -> Option<TownHint> {
     if resp.error.is_some() {
         return None;
     }
@@ -131,7 +136,7 @@ type Cached = Option<TownHint>;
 
 pub struct ReverseGeocoder {
     client: Client,
-    limiter: Arc<NominatimLimiter>,
+    api: Arc<RequestBudget>,
     cache: CacheStore,
     cfg: ReverseGeocodeConfig,
 }
@@ -143,9 +148,23 @@ impl ReverseGeocoder {
         cache: CacheStore,
         cfg: ReverseGeocodeConfig,
     ) -> Self {
+        Self::with_budget(
+            client,
+            Arc::new(RequestBudget::with_limiter("osm", limiter)),
+            cache,
+            cfg,
+        )
+    }
+
+    pub(crate) fn with_budget(
+        client: Client,
+        api: Arc<RequestBudget>,
+        cache: CacheStore,
+        cfg: ReverseGeocodeConfig,
+    ) -> Self {
         Self {
             client,
-            limiter,
+            api,
             cache,
             cfg,
         }
@@ -163,11 +182,7 @@ impl ReverseGeocoder {
             return cached;
         }
         let budget = Duration::from_millis(self.cfg.budget_ms);
-        let lookup = async {
-            self.limiter.until_ready().await;
-            self.request(near, lang).await
-        };
-        match tokio::time::timeout(budget, lookup).await {
+        match tokio::time::timeout(budget, self.request(near, lang)).await {
             Ok(Ok(hint)) => {
                 if let Ok(json) = serde_json::to_string(&hint) {
                     self.cache
@@ -192,26 +207,27 @@ impl ReverseGeocoder {
 
     /// One Nominatim request. `Ok(None)`: Nominatim answered but there is no town here.
     async fn request(&self, near: GeoNear, lang: &str) -> Result<Option<TownHint>, String> {
+        let request = self.client.get(REVERSE_URL).query(&[
+            ("lat", format!("{:.5}", near.lat)),
+            ("lon", format!("{:.5}", near.lon)),
+            ("format", "jsonv2".into()),
+            // City level: the municipality boundary, not the hamlet or street.
+            ("zoom", "10".into()),
+            ("addressdetails", "1".into()),
+            ("namedetails", "1".into()),
+        ]);
         let resp = self
-            .client
-            .get(REVERSE_URL)
-            .query(&[
-                ("lat", format!("{:.5}", near.lat)),
-                ("lon", format!("{:.5}", near.lon)),
-                ("format", "jsonv2".into()),
-                // City level: the municipality boundary, not the hamlet or street.
-                ("zoom", "10".into()),
-                ("addressdetails", "1".into()),
-                ("namedetails", "1".into()),
-            ])
-            .send()
+            .api
+            .send(request, true)
             .await
             .map_err(|e| e.to_string())?;
-        if !resp.status().is_success() {
-            return Err(format!("HTTP {}", resp.status()));
-        }
-        let body = resp.text().await.map_err(|e| e.to_string())?;
-        Ok(parse_reverse(&body, lang))
+        let body = self
+            .api
+            .body(resp, 512 * 1024)
+            .await
+            .map_err(|e| e.to_string())?;
+        let parsed = serde_json::from_slice(&body).map_err(|_| "invalid reverse response")?;
+        Ok(town_hint(parsed, lang))
     }
 }
 

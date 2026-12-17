@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "pirgano-documents"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Read local Office files, ZIP archives, feeds, sitemaps and scans as JSON"
+publish = false
+
+[[bin]]
+name = "pirgano-documents"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+encoding_rs = "0.8"
+flate2 = "1"
+libc = "0.2"
+quick-xml = "0.37"
+regex = "1"
+serde_json = { version = "1", features = ["preserve_order"] }

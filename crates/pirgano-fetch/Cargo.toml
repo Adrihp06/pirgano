@@ -18,6 +18,7 @@ hickory-resolver.workspace = true
 htmd.workspace = true
 metrics.workspace = true
 moka.workspace = true
+percent-encoding.workspace = true
 pdf-extract = { workspace = true, optional = true }
 quick-xml.workspace = true
 regex.workspace = true

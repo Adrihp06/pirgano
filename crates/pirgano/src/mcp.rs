@@ -89,7 +89,7 @@ impl PirganoMcp {
 
     #[tool(
         name = "web_map",
-        description = "Discover URLs on a domain via /llms.txt, /robots.txt, /sitemap.xml, and optionally Common Crawl CDX (`include_common_crawl: true`) without blind crawling. Set `query` to rank links by title and URL, with a Sphinx index fallback for documentation sites."
+        description = "Discover URLs via llms.txt, sitemaps, Sphinx and optional Common Crawl CDX. Set from_page=true to read only one directory page and list same-origin links. The query ranks link titles and paths locally."
     )]
     async fn web_map(
         &self,

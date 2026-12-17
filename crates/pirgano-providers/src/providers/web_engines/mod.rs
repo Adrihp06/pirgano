@@ -354,18 +354,53 @@ impl WebEngineProvider {
 }
 
 impl WebEngineProvider {
-    /// Cooldown and pacing checks (non-blocking), then the request. Skips start with `paced:` so
-    /// the engine reports them as `paced` and the circuit breaker ignores them.
-    async fn search_paced(&self, q: &ProviderQuery) -> std::result::Result<Vec<RawHit>, String> {
+    // Pooled engines handle waiting in the rotator. Mwmbl is the standalone
+    // index, so a busy slot there has no other pool member to fall back to.
+    async fn acquire(&self, deadline: Option<Instant>) -> std::result::Result<(), String> {
         if let Some(left) = self.cooldown_left() {
             return Err(format!(
                 "{COOLDOWN_SKIP_PREFIX}, {}s left",
                 left.as_secs() + 1
             ));
         }
-        if self.limiter.check().is_err() {
-            return Err(PACED_SKIP_MSG.to_string());
+        let now = Instant::now();
+        if deadline.is_some_and(|end| end <= now) {
+            return Err(PACED_SKIP_MSG.into());
         }
+        if self.limiter.check().is_ok() {
+            return Ok(());
+        }
+        if self.engine != Engine::Mwmbl {
+            return Err(PACED_SKIP_MSG.into());
+        }
+        let Some(end) = deadline else {
+            return Err(PACED_SKIP_MSG.into());
+        };
+        // Keep enough time to read the response. A competing call can take
+        // the next slot, so wait on the limiter itself, never a fixed sleep.
+        let reserve = Duration::from_millis(300);
+        let budget = end
+            .saturating_duration_since(now)
+            .saturating_sub(reserve)
+            .min(Duration::from_millis(900));
+        if budget.is_zero()
+            || tokio::time::timeout(budget, self.limiter.until_ready())
+                .await
+                .is_err()
+        {
+            return Err("paced: no Mwmbl slot before deadline".into());
+        }
+        if self.cooldown_left().is_some() {
+            return Err(COOLDOWN_SKIP_PREFIX.into());
+        }
+        if end.saturating_duration_since(Instant::now()) < reserve {
+            return Err(PACED_SKIP_MSG.into());
+        }
+        Ok(())
+    }
+
+    async fn search_paced(&self, q: &ProviderQuery) -> std::result::Result<Vec<RawHit>, String> {
+        self.acquire(q.deadline).await?;
         self.request(q).await
     }
 
@@ -589,6 +624,34 @@ pub async fn probe_engine(
 #[cfg(test)]
 mod cooldown_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_standalone_index_waits_for_an_available_slot() {
+        let index =
+            WebEngineProvider::new(Engine::Mwmbl, Client::new(), 40, Duration::from_secs(60));
+        let end = Some(Instant::now() + Duration::from_secs(2));
+        index.acquire(end).await.unwrap();
+        index.acquire(end).await.unwrap();
+        index.enter_cooldown();
+        assert!(index.acquire(end).await.unwrap_err().contains("cooldown"));
+        for engine in [Engine::Mwmbl, Engine::Bing] {
+            let provider =
+                WebEngineProvider::new(engine, Client::new(), 5000, Duration::from_secs(60));
+            assert!(provider.acquire(Some(Instant::now())).await.is_err());
+            provider.acquire(None).await.unwrap();
+            let short = if engine == Engine::Bing {
+                end
+            } else {
+                Some(Instant::now() + Duration::from_millis(50))
+            };
+            let expected = if engine == Engine::Mwmbl {
+                "paced: no Mwmbl slot before deadline"
+            } else {
+                PACED_SKIP_MSG
+            };
+            assert_eq!(provider.acquire(short).await.unwrap_err(), expected);
+        }
+    }
 
     #[test]
     fn cooldown_escalates_from_thirty_seconds_to_the_cap() {

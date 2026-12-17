@@ -4,7 +4,7 @@ mod discover;
 #[cfg(feature = "social-extract")]
 mod source;
 #[cfg(feature = "social-extract")]
-pub use source::extract_source;
+pub use source::{extract_source, stream_media, stream_public_file, stream_thumbnail};
 mod index;
 use super::ProviderGroup;
 pub(crate) use discover::Batch;
@@ -196,6 +196,8 @@ fn handle(value: &str) -> bool {
 }
 
 enum Download {
+    #[cfg(feature = "social-extract")]
+    NoCdnPolicy,
     Body(Vec<u8>),
     Redirect(Url),
 }
@@ -262,13 +264,27 @@ impl Social {
     }
 
     async fn download(&self, turn: &mut Turn<'_>, url: &Url, robots: bool) -> Result<Download> {
+        self.request(turn, url, robots, None).await
+    }
+
+    async fn request(
+        &self,
+        turn: &mut Turn<'_>,
+        url: &Url,
+        robots: bool,
+        stream: Option<&mut (dyn std::io::Write + Send)>,
+    ) -> Result<Download> {
         turn.before().await?;
-        let mut response = match self
-            .client
-            .get(url.clone())
+        let mut request = self.client.get(url.clone());
+        if stream.is_some() {
+            request = request.timeout(std::time::Duration::from_secs(90));
+        }
+        let mut response = match request
             .header(
                 "Accept",
-                if robots {
+                if stream.is_some() {
+                    "video/mp4"
+                } else if robots {
                     "text/plain"
                 } else if url.path() == "/api/timedtext" || !self.site.accepts(url) {
                     "text/vtt, application/json, application/xml, text/plain, */*;q=0.1"
@@ -314,6 +330,13 @@ impl Social {
         {
             return Ok(Download::Redirect(next));
         }
+        #[cfg(feature = "social-extract")]
+        if robots
+            && self.site == Tiktok
+            && source::cdn_policy_unavailable(url, status, response.headers())
+        {
+            return Ok(Download::NoCdnPolicy);
+        }
         if !status.is_success() {
             if status.is_server_error()
                 || status.is_redirection()
@@ -325,9 +348,14 @@ impl Social {
                 return Ok(Download::Body(Vec::new()));
             }
             return Err(self.error(format!(
-                "{}HTTP {status}{}",
+                "{}{}HTTP {status}{}",
                 if status.as_u16() == 429 {
                     "paced: rate_limited "
+                } else {
+                    ""
+                },
+                if robots {
+                    "robots.txt unavailable: "
                 } else {
                     ""
                 },
@@ -337,6 +365,11 @@ impl Social {
                     ""
                 }
             )));
+        }
+        #[cfg(feature = "social-extract")]
+        if let Some(writer) = stream {
+            source::copy_stream(&mut response, writer, turn, true).await?;
+            return Ok(Download::Body(Vec::new()));
         }
         let mut body = Vec::new();
         loop {
@@ -366,8 +399,12 @@ impl Social {
         let text = match self.gate.cache.get_kv(&key).await {
             Some(s) => s,
             None => {
-                let Download::Body(bytes) = self.download(turn, &robots, true).await? else {
-                    return Err(self.error("robots.txt redirect rejected"));
+                let bytes = match self.download(turn, &robots, true).await? {
+                    Download::Body(bytes) => bytes,
+                    Download::Redirect(_) => return Err(self.error("robots.txt redirect rejected")),
+                    // Never cache permission from a denied policy URL.
+                    #[cfg(feature = "social-extract")]
+                    Download::NoCdnPolicy => return Ok(()),
                 };
                 let text = String::from_utf8_lossy(&bytes)
                     .trim_start_matches('\u{feff}')
@@ -421,6 +458,8 @@ impl Social {
             }
             let body = match self.download(&mut turn, url, false).await? {
                 Download::Body(body) => body,
+                #[cfg(feature = "social-extract")]
+                Download::NoCdnPolicy => return Err(self.error("expected a public page")),
                 Download::Redirect(next) if !redirected => {
                     current = next;
                     redirected = true;

@@ -5,8 +5,8 @@
 //! of engines at once (one by default). Engines in cooldown or skipped by
 //! pacing do not count as an attempt, since no request was made. A failing engine (block, pacing
 //! skip, transport error) falls over to the next untried one, up to `max_attempts` real attempts.
-//! Searching stops once `fanout` engines have answered. The search succeeds as soon as one engine
-//! answered; each answering engine's list goes to fusion as its own source.
+//! Only a nonempty answer satisfies fanout. Empty pages consume an attempt,
+//! but do not claim attribution or suppress the next eligible engine.
 //!
 //! When nothing answered and the only obstacle was pacing (some engines paced, the rest cooling or
 //! failed within the attempt budget), the search waits for the first free slot of a paced engine,
@@ -327,7 +327,7 @@ impl<M: Member> WebEnginesRotator<M> {
         let attempt = |k: usize| {
             let member = &self.members[eligible[k]];
             async move {
-                let deadline = if accept.is_some() { q.deadline } else { None };
+                let deadline = q.deadline;
                 let hits = super::scoped_request(
                     deadline,
                     fallback && Some(k) == first,
@@ -393,7 +393,7 @@ impl<M: Member> WebEnginesRotator<M> {
                 waited_ms = started.elapsed().as_millis() as u64,
                 "web engines: pacing slot after wait"
             );
-            let deadline = if accept.is_some() { q.deadline } else { None };
+            let deadline = q.deadline;
             match super::scoped_request(deadline, false, self.members[eligible[k]].request(q))
                 .await
                 .and_then(|hits| check_scope(hits, accept, q.limit))
@@ -409,9 +409,6 @@ impl<M: Member> WebEnginesRotator<M> {
                 }
                 Err(msg) => {
                     reasons.push((names[k], msg));
-                    if accept.is_none() {
-                        break;
-                    }
                     paced.retain(|&i| i != k && !self.members[eligible[i]].is_cooling());
                     if paced.is_empty() {
                         break;
@@ -497,21 +494,6 @@ impl<M: Member + 'static> SearchProvider for WebEnginesRotator<M> {
             ));
         }
         let result = self.rotate_scoped(q, excluded, Some(accept)).await;
-        // A genuine empty response consumes an attempt. Preserve the reasons
-        // for missing coverage without treating the whole pool as broken.
-        if let Err(reasons) = &result
-            && reasons.iter().any(|(_, why)| why == NO_MATCH)
-        {
-            let unavailable = reasons
-                .iter()
-                .filter(|(_, why)| why != NO_MATCH)
-                .map(|(name, why)| format!("{name} ({why})"))
-                .collect::<Vec<_>>();
-            if unavailable.is_empty() {
-                return Ok(ProviderAnswer::default());
-            }
-            return Err(PirganoError::IncompleteSearch(unavailable.join(", ")));
-        }
         to_answer(q, result)
     }
 }
@@ -525,9 +507,9 @@ fn check_scope(
 ) -> std::result::Result<Vec<RawHit>, String> {
     if let Some(matches) = accept {
         hits.retain(matches);
-        if hits.is_empty() {
-            return Err(NO_MATCH.into());
-        }
+    }
+    if hits.is_empty() {
+        return Err(NO_MATCH.into());
     }
     hits.truncate(limit.max(1));
     Ok(hits)
@@ -537,6 +519,21 @@ fn to_answer(
     q: &ProviderQuery,
     result: std::result::Result<Rotation, Vec<(&'static str, String)>>,
 ) -> Result<ProviderAnswer> {
+    // A genuine empty response consumes an attempt. Preserve the reasons
+    // for missing coverage without treating the whole pool as broken.
+    if let Err(reasons) = &result
+        && reasons.iter().any(|(_, why)| why == NO_MATCH)
+    {
+        let unavailable = reasons
+            .iter()
+            .filter(|(_, why)| why != NO_MATCH)
+            .map(|(name, why)| format!("{name} ({why})"))
+            .collect::<Vec<_>>();
+        if unavailable.is_empty() {
+            return Ok(ProviderAnswer::default());
+        }
+        return Err(PirganoError::IncompleteSearch(unavailable.join(", ")));
+    }
     match result {
         Ok(mut rotation) => {
             debug!(served_by = ?rotation.served, failed = rotation.reasons.len(), "web engines answered");
@@ -1021,6 +1018,7 @@ mod tests {
         next_free: std::sync::Mutex<Instant>,
         cooling: bool,
         stall: bool,
+        empty: bool,
         fail_with: Option<&'static str>,
         requests: AtomicUsize,
     }
@@ -1036,6 +1034,7 @@ mod tests {
                 ),
                 cooling: false,
                 stall: false,
+                empty: false,
                 fail_with: None,
                 requests: AtomicUsize::new(0),
             }
@@ -1053,6 +1052,9 @@ mod tests {
 
         fn answer(&self) -> std::result::Result<Vec<RawHit>, String> {
             self.requests.fetch_add(1, Ordering::SeqCst);
+            if self.empty {
+                return Ok(Vec::new());
+            }
             match self.fail_with {
                 Some(msg) => Err(msg.to_string()),
                 None => Ok(vec![hit(&format!("https://{}.example/", self.name))]),
@@ -1438,8 +1440,37 @@ mod tests {
         assert_eq!(r.members[0].requests.load(Ordering::Relaxed), 1);
         assert_eq!(r.members[1].requests.load(Ordering::Relaxed), 0);
         assert!(check_scope(vec![], Some(&|_| true), 1).is_err());
-        assert!(check_scope(vec![], None, 1).is_ok());
+        assert_eq!(check_scope(vec![], None, 1).unwrap_err(), NO_MATCH);
     }
+    #[tokio::test]
+    async fn general_empty_page_uses_next_engine_without_false_attribution() {
+        for waits in [[0, 0, 0], [10, 25, 40]] {
+            let mut members = travel_fakes(waits);
+            members[0].empty = true;
+            let r = fake_rotator(members, 600);
+            let result = r.search_report(&pq(SearchCategory::General)).await.unwrap();
+            assert_eq!(result.served_by, ["bing"]);
+            assert_eq!(result.hits.len(), 1);
+            assert_eq!(r.members[2].requests.load(Ordering::Relaxed), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn general_no_matches_preserve_attempt_budget_and_error_state() {
+        let mut members = travel_fakes([0, 0, 0]);
+        for m in &mut members {
+            m.empty = true;
+        }
+        let cfg = WebEnginesConfig {
+            max_attempts: 2,
+            ..Default::default()
+        };
+        let r = WebEnginesRotator::new(members, &cfg);
+        let result = r.search_report(&pq(SearchCategory::General)).await.unwrap();
+        assert!(result.served_by.is_empty() && result.hits.is_empty());
+        assert_eq!(r.members[2].requests.load(Ordering::Relaxed), 0);
+    }
+
     #[tokio::test]
     async fn scoped_misses_consume_budget_without_tripping_breaker() {
         let cfg = WebEnginesConfig {

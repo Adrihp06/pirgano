@@ -1,0 +1,50 @@
+{
+  "regular": {
+    "latin": ["1","7","0","42","95","A","B","I","L","a","i","Á","€","+","-","_","!","?","/","%","$"],
+    "japanese": ["¥","☆","駅","水","東","西","上","下","山","円","百","一","二","三","口","日","入口","出口","東京駅","京都大通り"],
+    "phrases": ["Línea 5 · Centro","13,80 €","Horario 9-17","AV-21","150 km"],
+    "scenes": [
+      "smptebars",
+      "drawbox=x=125:y=80:w=540:h=300:c=0xF9AA43:t=fill,drawbox=x=270:y=136:w=249:h=220:c=0xF6FCFD:t=fill",
+      "drawbox=x=259:y=0:w=12:h=450:c=white:t=fill",
+      "drawbox=x=355:y=30:w=7:h=370:c=0xADF259:t=fill",
+      "drawgrid=width=160:height=90:thickness=3:color=0xB46676",
+      "smptehdbars",
+      "drawbox=x=5:y=95:w=790:h=2:c=white:t=fill",
+      "drawbox=x=288:y=0:w=512:h=450:c=black:t=fill",
+      "color=c=black",
+      "geq=lum='if(gte(X,Y*1.5),120,230)':cb=128:cr=128",
+      "geq=lum='if(between(hypot(X-400,Y-225),130,157),199,40)':cb=128:cr=128",
+      "drawbox=x=175:y=90:w=280:h=200:c=0x101010:t=fill",
+      "geq=lum='if(lte(hypot(X-200,Y-165),110),167,41)':cb=128:cr=128",
+      "drawbox=x=670:y=0:w=130:h=100:c=yellow:t=fill"
+    ]
+  },
+  "challenge": {
+    "latin": ["0","1","3","6","8","9","12","81","€","£","+","?","/","-",".","i","I","a","z","X","Q","M","ñ","é","Ü","Á","$","©","&"],
+    "japanese": ["¥","山","円","本","店","駅","北","谷","茶","一","二","土","日","月","川","森","口","中","京","町","生","全","小","車","駅前","乗換口"],
+    "phrases": ["8,90 €","Av. Nuevo 4","Hôtel de ville","Città di Roma","Zürich HB"],
+    "scenes": [
+      "drawbox=x=45:y=0:w=22:h=352:c=0x856821:t=fill",
+      "drawbox=x=90:y=0:w=44:h=352:c=0x856821:t=fill",
+      "drawbox=x=135:y=0:w=66:h=352:c=0x856821:t=fill",
+      "drawbox=x=0:y=0:w=123:h=47:c=0x112211:t=fill",
+      "drawbox=x=0:y=0:w=246:h=94:c=0x112211:t=fill",
+      "drawbox=x=0:y=0:w=369:h=141:c=0x112211:t=fill",
+      "geq=lum='if(gte(X,Y*1),68,170)':cb=128:cr=128",
+      "geq=lum='if(gte(X,Y*2),68,170)':cb=128:cr=128",
+      "geq=lum='if(gte(X,Y*3),68,170)':cb=128:cr=128",
+      "drawbox=x=151:y=32:w=311:h=241:c=0x905060:t=fill,drawbox=x=219:y=91:w=157:h=108:c=0x990021:t=fill",
+      "smptebars",
+      "drawgrid=width=22:height=49:thickness=2:color=0xCABADF",
+      "drawgrid=width=44:height=98:thickness=4:color=0xCABADF",
+      "drawgrid=width=66:height=147:thickness=6:color=0xCABADF",
+      "drawbox=x=0:y=0:w=312:h=352:c=0xEEC641:t=fill",
+      "drawbox=x=99:y=68:w=421:h=4:c=0xFFFAEE:t=fill",
+      "drawbox=x=99:y=136:w=421:h=8:c=0xFFFAEE:t=fill",
+      "drawbox=x=99:y=204:w=421:h=12:c=0xFFFAEE:t=fill",
+      "smptehdbars",
+      "drawbox=x=0:y=0:w=208:h=352:c=0x991821:t=fill,drawbox=x=208:y=0:w=208:h=352:c=white:t=fill"
+    ]
+  }
+}

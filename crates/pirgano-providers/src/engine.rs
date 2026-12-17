@@ -106,40 +106,59 @@ impl SearchEngine {
                 cfg.providers.marginalia.clone(),
             )));
         }
+        // Fixed API endpoints. Do not follow redirects with queries or keys.
+        let direct = Client::builder()
+            .user_agent(&cfg.general.user_agent)
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_millis(
+                cfg.search.provider_timeout_ms.max(4_000),
+            ))
+            .build()
+            .map_err(|e| PirganoError::Http(format!("catalogue client: {e}")))?;
         let mut wikidata_provider: Option<Arc<WikidataProvider>> = None;
         if cfg.providers.wikidata.enabled {
-            let wd = Arc::new(WikidataProvider::new(client.clone()));
+            let wd = Arc::new(
+                WikidataProvider::new(direct.clone()).with_variants(cfg.search.query_variants),
+            );
             wikidata_provider = Some(wd.clone());
             providers.push(wd);
         }
         if cfg.providers.wikipedia.enabled {
-            providers.push(Arc::new(WikipediaProvider::new(client.clone())));
+            providers.push(Arc::new(
+                WikipediaProvider::new(direct.clone()).with_variants(cfg.search.query_variants),
+            ));
         }
         if cfg.providers.wikivoyage.enabled {
-            providers.push(Arc::new(WikivoyageProvider::new(client.clone())));
+            providers.push(Arc::new(
+                WikivoyageProvider::new(direct.clone()).with_variants(cfg.search.query_variants),
+            ));
         }
         if cfg.providers.wikinews.enabled {
-            providers.push(Arc::new(WikinewsProvider::new(client.clone())));
+            providers.push(Arc::new(WikinewsProvider::new(direct.clone())));
         }
-        // One Nominatim limit (1 req/s) for the osm fallback and the reverse geocoder.
-        let nominatim_limiter = new_nominatim_limiter();
+        // Forward and reverse geocoding share both the rate limit and Retry-After.
+        let nominatim = Arc::new(crate::providers::budget::RequestBudget::with_limiter(
+            "osm",
+            new_nominatim_limiter(),
+        ));
         if cfg.providers.osm.enabled {
-            providers.push(Arc::new(OsmNominatimProvider::with_nominatim_limiter(
-                client.clone(),
-                nominatim_limiter.clone(),
+            providers.push(Arc::new(OsmNominatimProvider::with_nominatim_budget(
+                direct.clone(),
+                nominatim.clone(),
             )));
         }
         let geocoder = cfg.providers.reverse_geocode.enabled.then(|| {
-            Arc::new(ReverseGeocoder::new(
-                client.clone(),
-                nominatim_limiter.clone(),
+            Arc::new(ReverseGeocoder::with_budget(
+                direct.clone(),
+                nominatim,
                 cache.clone(),
                 cfg.providers.reverse_geocode.clone(),
             ))
         });
         if cfg.providers.stackexchange.enabled {
             providers.push(Arc::new(StackExchangeProvider::new(
-                client.clone(),
+                direct.clone(),
                 cfg.providers.stackexchange.clone(),
             )));
         }
@@ -148,23 +167,39 @@ impl SearchEngine {
                 pirgano_fetch::Fetcher::new(cfg.clone(), cache.clone())?,
             )));
         }
-        if cfg.providers.mdn.enabled {
-            providers.push(Arc::new(MdnProvider::new(client.clone())));
-        }
-        if cfg.providers.github.enabled {
-            providers.push(Arc::new(GitHubProvider::new(client.clone())));
-        }
-        if cfg.providers.gdelt.enabled {
-            providers.push(Arc::new(GdeltProvider::new(client.clone())));
-        }
-        if cfg.providers.openalex.enabled {
-            providers.push(Arc::new(OpenAlexProvider::new(
-                client.clone(),
-                cfg.providers.openalex.clone(),
+        if cfg.providers.releases.enabled {
+            providers.push(Arc::new(crate::providers::releases::Releases::new(
+                direct.clone(),
+                cache.clone(),
             )));
         }
+        if cfg.providers.medlineplus.enabled {
+            providers.push(Arc::new(crate::providers::medlineplus::MedlinePlus::new(
+                direct.clone(),
+                cache.clone(),
+            )));
+        }
+        if cfg.providers.mdn.enabled {
+            providers.push(Arc::new(MdnProvider::new(direct.clone())));
+        }
+        if cfg.providers.github.enabled {
+            providers.push(Arc::new(
+                GitHubProvider::new(direct.clone()).with_variants(cfg.search.query_variants),
+            ));
+        }
+        if cfg.providers.gdelt.enabled {
+            providers.push(Arc::new(GdeltProvider::new(direct.clone())));
+        }
+        if cfg.providers.openalex.enabled {
+            providers.push(Arc::new(
+                OpenAlexProvider::new(direct.clone(), cfg.providers.openalex.clone())
+                    .with_variants(cfg.search.query_variants),
+            ));
+        }
         if cfg.providers.hackernews.enabled {
-            providers.push(Arc::new(HackerNewsProvider::new(client.clone())));
+            providers.push(Arc::new(
+                HackerNewsProvider::new(direct.clone()).with_variants(cfg.search.query_variants),
+            ));
         }
         if cfg.providers.rss.enabled {
             providers.push(Arc::new(RssProvider::new(
@@ -404,6 +439,8 @@ impl SearchEngine {
                     "wikidata" => "CC0 structured entity graph: verified official websites (P856), coordinates (P625), and multilingual Wikipedia sitelinks for municipalities, museums, monuments, and organizations",
                     "stackexchange" => "Stack Exchange Q&A across Stack Overflow, Travel, Outdoors, Expatriates, Cooking, and SuperUser (300/day free keyless with auto-pacing, 10k/day with free StackApps key)",
                     "official_docs" => "Local keyword search over official software documentation indexes",
+                    "releases" => "Release lines, LTS and support dates from the endoflife.date catalogue",
+                    "medlineplus" => "Opt-in MedlinePlus.gov health topics from the National Library of Medicine (English and Spanish)",
                     "mdn" => "Official MDN Web Docs reference for JavaScript, TypeScript, Web APIs, HTTP, CSS, HTML, WASM",
                     "lemmy" => "Open-source federated Reddit alternative (ActivityPub / Lemmy v3 API, 0 EUR, zero key): community posts & discussions",
                     "discourse" => "Generic public Discourse forums (/search.json, 0 EUR, zero key): OSM community, Rust, Python + configurable extra_hosts",
@@ -458,7 +495,7 @@ impl SearchEngine {
                 "   - `web_fetch`: Clean Markdown/Text/PDF extraction for known URLs. Use `follow_place_links: true` on official business/venue websites to auto-crawl up to 3 internal hours/visit/access/about subpages and return `opening_hours_hints[]` + clean `images[]`. Use `query: \"...\"` on long docs to rerank chunks instead of blind truncation. Wikipedia URLs auto-use the fast Wikipedia Action API.\n",
                 "   - `web_research`: Multi-source research with speculative fetch, BM25F/model2vec reranking, and exact `max_tokens` packing.\n",
                 "   - `web_map`: Discover URLs on a domain via `/llms.txt`, `/robots.txt`, `/sitemap.xml`, or Common Crawl CDX.\n",
-                "   - `web_images`: Open-licensed CC/PD images (Openverse, Wikimedia Commons, NASA) with `commercial_ok` & attribution.\n",
+                "   - `web_images`: Images from Openverse, Wikimedia Commons and NASA with license and credit metadata. Verify the source before reuse.\n",
                 "2) GOLDEN RULES FOR `category: \"places\"` (local POIs, venues, monuments):\n",
                 "   - ALWAYS pass `category: \"places\"` + `near: {lat, lon, radius_km}` (e.g. 5.0) when coordinates are known; omit `lang` so script + coordinate auto-detection picks the local Wikipedia/Wikidata/registry edition.\n",
                 "   - NATIVE-LANGUAGE RULE: Write the place name and locality in the local language of the country/region where it is located (e.g. French in France `\"Église Saint-Sulpice Paris\"`, Italian in Italy, German in Germany/Austria, Portuguese in Portugal, Japanese in Japan, Catalan/Galician/Basque/Spanish in Spain). Local Wikipedia editions (`fr.wikipedia`, `de.wikipedia`, `it.wikipedia`, `pt.wikipedia`, `ca.wikipedia`, `ja.wikipedia`) have far more entries than translated names.\n",
@@ -481,13 +518,19 @@ impl SearchEngine {
             .clone()
             .unwrap_or_else(|| resolve_effective_lang(&text_lang, req.category, req.near));
 
-        if queries.is_empty() {
+        let valid_scope =
+            pirgano_core::url_norm::valid_domain_filters(&req.allow_domains, &req.deny_domains);
+        if queries.is_empty() || !valid_scope {
             return SearchResponse {
                 queries,
                 detected_lang: lang,
                 results: Vec::new(),
                 provider_stats: Vec::new(),
-                agent_hints: vec!["Provide at least one non-empty query in `queries`.".into()],
+                agent_hints: vec![if !valid_scope {
+                    "Use bare host names in allow_domains and deny_domains. Omit schemes, ports, paths and wildcards.".into()
+                } else {
+                    "Provide at least one non-empty query in `queries`.".into()
+                }],
                 fetched_pages: Vec::new(),
                 formatted: None,
                 latency_ms: 0,
@@ -842,10 +885,11 @@ impl SearchEngine {
         if places {
             crate::place_rank::rank(&mut results, req.place_type.as_deref());
         }
+        let ranked_at = chrono::Utc::now();
         finish_ranking(
             &mut results,
             req.category,
-            req.freshness,
+            (req.freshness, ranked_at),
             req.max_per_domain,
             req.min_entity_match,
             req.require_dated,
@@ -855,6 +899,7 @@ impl SearchEngine {
             && !crate::router::requests_scoped(&req.providers)
         {
             crate::replay::FusionRecord {
+                ranked_at: Some(ranked_at),
                 queries: queries.clone(),
                 category: req.category,
                 near: req.near,
@@ -868,6 +913,7 @@ impl SearchEngine {
                 min_entity_match: req.min_entity_match,
                 require_dated: req.require_dated,
                 town_names: town_names.clone(),
+                observations: stats.iter().map(crate::replay::Observation::from).collect(),
                 batches: all_batches,
             }
             .save_to(dir);
@@ -925,8 +971,14 @@ impl SearchEngine {
         }
         if req.verbosity == pirgano_core::OutputVerbosity::Minimal {
             for hit in &mut results {
-                if hit.snippet.chars().count() > 180 {
-                    hit.snippet = format!("{}…", hit.snippet.chars().take(180).collect::<String>());
+                if hit.snippet.char_indices().nth(180).is_some() {
+                    let query = if hit.social.is_none() && hit.place.is_none() && queries.len() == 1
+                    {
+                        &queries[0]
+                    } else {
+                        ""
+                    };
+                    hit.snippet = crate::excerpt(&hit.snippet, query, 180);
                 }
             }
             stats.clear();
@@ -978,6 +1030,10 @@ impl SearchEngine {
             .lang
             .clone()
             .unwrap_or_else(|| resolve_effective_lang(&text_lang, req.category, req.near));
+        if !pirgano_core::url_norm::valid_domain_filters(&req.allow_domains, &req.deny_domains) {
+            let (_, rx) = mpsc::channel(1);
+            return (rx, lang, queries);
+        }
         let town_lookup = self.start_town_lookup(req, &lang);
         let cap = time_budget(req).map(|d| Instant::now() + d);
         let (mut raw_rx, _) = self.spawn_federated(&queries, req, &lang, town_lookup.clone(), cap);
@@ -1007,12 +1063,18 @@ impl SearchEngine {
                 max_results.saturating_mul(3).max(30)
             };
             loop {
-                let next = match cap {
-                    Some(at) => tokio::time::timeout_at(at.into(), raw_rx.recv())
-                        .await
-                        .ok()
-                        .flatten(),
-                    None => raw_rx.recv().await,
+                let next = tokio::select! {
+                    biased;
+                    _ = tx.closed() => break,
+                    batch = async {
+                        match cap {
+                            Some(at) => tokio::time::timeout_at(at.into(), raw_rx.recv())
+                                .await
+                                .ok()
+                                .flatten(),
+                            None => raw_rx.recv().await,
+                        }
+                    } => batch,
                 };
                 let Some(raw_batch) = next else { break };
                 // Never hold a streamed batch back for the town: use it once it is known.
@@ -1040,16 +1102,20 @@ impl SearchEngine {
                 if matches!(category_for_stream, pirgano_core::SearchCategory::Places) {
                     crate::place_rank::rank(&mut hits, place_type.as_deref());
                 }
-                apply_freshness_ranking(&mut hits, freshness_for_stream);
+                apply_freshness_ranking(&mut hits, freshness_for_stream, chrono::Utc::now());
                 apply_output_filters(&mut hits, max_per_domain, min_entity_match, require_dated);
                 hits.truncate(max_results);
-                let _ = tx
+                if tx
                     .send(StreamedBatch {
                         provider: raw_batch.provider,
                         hits,
                         stat: raw_batch.stat,
                     })
-                    .await;
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
             }
         });
 
@@ -1124,10 +1190,23 @@ impl SearchEngine {
             .iter()
             .filter_map(|pname| providers.iter().find(|p| p.name() == pname).cloned())
             .collect();
+        // Scope each member of a multi-query request before spawning work. A health
+        // term in one query must never forward unrelated queries to the NLM.
+        let explicit = !req.providers.is_empty();
+        let accepts = move |name: &str, query: &str| match name {
+            "medlineplus" => explicit || crate::providers::medlineplus::relevant(query),
+            "releases" => crate::providers::releases::relevant(query),
+            _ => true,
+        };
         // One entry per provider task (provider x query), for the budgeted collector.
         let spawned: Vec<String> = to_run
             .iter()
-            .flat_map(|p| std::iter::repeat_n(p.name().to_string(), queries.len()))
+            .flat_map(|p| {
+                queries
+                    .iter()
+                    .filter(|q| accepts(p.name(), q))
+                    .map(|_| p.name().to_string())
+            })
             .collect();
 
         #[cfg(feature = "web-engines")]
@@ -1153,16 +1232,39 @@ impl SearchEngine {
                 .collect();
             for provider in to_run {
                 for (q_str, group) in queries_owned.iter().zip(&groups) {
+                    if !accepts(provider.name(), q_str) {
+                        continue;
+                    }
                     let group = group.clone();
                     let provider = provider.clone();
                     let breaker = breaker.clone();
                     let town = town.clone();
-                    // Preserve OURRS native search operators ("...", +word, -word, title:, host:)
-                    // for OURRS providers, while stripping them to clean text for OSM/MediaWiki/etc.
-                    let effective_query = if matches!(
+                    // Article queries need the original syntax to distinguish literal
+                    // expressions from questions that can be reduced to a subject.
+                    let effective_query = if provider.name() == "mwmbl"
+                        && matches!(
+                            category,
+                            pirgano_core::SearchCategory::General
+                                | pirgano_core::SearchCategory::Auto
+                                | pirgano_core::SearchCategory::Tech
+                        ) {
+                        // Decide whether the input is literal before stripping syntax.
+                        strip_search_operators(&crate::query_focus::index_query(q_str, &lang_owned))
+                    } else if matches!(
                         provider.name(),
-                        "ourrs" | "ourrs_conversations" | "people" | "pages" | "discussions"
-                    ) {
+                        "ourrs"
+                            | "ourrs_conversations"
+                            | "people"
+                            | "pages"
+                            | "discussions"
+                            // Local manual lookup distinguishes --options from
+                            // excluded terms before selecting the fixed index.
+                            | "official_docs"
+                            | "releases"
+                    ) || (matches!(provider.name(), "wikipedia" | "wikidata")
+                        && category != pirgano_core::SearchCategory::Places
+                        && near.is_none())
+                    {
                         q_str.clone()
                     } else {
                         strip_search_operators(q_str)
@@ -1196,7 +1298,7 @@ impl SearchEngine {
                             kind.refine(&mut pq.query, &pq.lang);
                         }
                         let t0 = Instant::now();
-                        if !breaker.allow(name) {
+                        let Some(attempt) = breaker.try_acquire(name) else {
                             return RawBatch {
                                 provider: name.to_string(),
                                 raw_hits: Vec::new(),
@@ -1210,7 +1312,7 @@ impl SearchEngine {
                                 },
                                 lists: Vec::new(),
                             };
-                        }
+                        };
 
                         let effective_timeout_ms = if name == "gemini_search" {
                             timeout_ms.max(6_000)
@@ -1243,7 +1345,7 @@ impl SearchEngine {
 
                         match res {
                             Ok(Ok(answer)) => {
-                                breaker.record_success(name);
+                                attempt.success();
                                 metrics::counter!("pirgano_provider_requests_total", "provider" => name, "status" => "ok").increment(1);
                                 let hits = answer.hits;
                                 let count = hits.len();
@@ -1277,10 +1379,10 @@ impl SearchEngine {
                                 let denied = matches!(e, PirganoError::RobotsDisallowed(_));
                                 let invalid = matches!(e,PirganoError::Config(_)) && matches!(name,"people"|"pages"|"discussions");
                                 let partial = matches!(e, PirganoError::IncompleteSearch(_));
-                                if denied || invalid || partial || record_provider_error(&breaker, name, &msg) == ErrorClass::Skip {
+                                if denied || invalid || partial || record_provider_error(&attempt, &msg) == ErrorClass::Skip {
                                     let status = if denied { "robots_disallowed" } else if invalid { "error" } else if partial { "partial" } else { "paced" };
                                     metrics::counter!("pirgano_provider_requests_total", "provider" => name, "status" => status).increment(1);
-                                    let detail = matches!(name, "web_engines" | "people" | "pages" | "discussions" | "instagram" | "tiktok" | "youtube" | "reddit").then_some(msg);
+                                    let detail = matches!(name, "wikipedia" | "wikidata" | "mwmbl" | "web_engines" | "people" | "pages" | "discussions" | "instagram" | "tiktok" | "youtube" | "reddit").then_some(msg);
                                     return RawBatch {
                                         provider: name.to_string(),
                                         raw_hits: Vec::new(),
@@ -1312,7 +1414,7 @@ impl SearchEngine {
                                 }
                             }
                             Err(_) => {
-                                breaker.record_failure(name);
+                                attempt.failure(false);
                                 metrics::counter!("pirgano_provider_requests_total", "provider" => name, "status" => "timeout").increment(1);
                                 RawBatch {
                                     provider: name.to_string(),
@@ -1333,7 +1435,13 @@ impl SearchEngine {
                 }
             }
 
-            while let Some(batch) = futs.next().await {
+            loop {
+                let batch = tokio::select! {
+                    biased;
+                    _ = tx.closed() => break,
+                    batch = futs.next() => batch,
+                };
+                let Some(batch) = batch else { break };
                 if tx.send(batch).await.is_err() {
                     break;
                 }
@@ -1559,7 +1667,8 @@ enum ErrorClass {
 /// Classifies a provider error and records it on the breaker. `paced:` messages are skips. A
 /// `rate_limited` reply trips a single provider at once. Aggregates share the individual
 /// engines' cooldowns, so one member's 429 counts as an ordinary aggregate failure.
-fn record_provider_error(breaker: &CircuitBreaker, name: &str, msg: &str) -> ErrorClass {
+fn record_provider_error(attempt: &crate::circuit::Attempt<'_>, msg: &str) -> ErrorClass {
+    let name = attempt.name;
     let class = if msg.contains("paced:") {
         ErrorClass::Skip
     } else if msg.contains("rate_limited")
@@ -1571,8 +1680,8 @@ fn record_provider_error(breaker: &CircuitBreaker, name: &str, msg: &str) -> Err
     };
     match class {
         ErrorClass::Skip => {}
-        ErrorClass::TripNow => breaker.trip_immediately(name),
-        ErrorClass::Failure => breaker.record_failure(name),
+        ErrorClass::TripNow => attempt.failure(true),
+        ErrorClass::Failure => attempt.failure(false),
     }
     class
 }
@@ -1862,6 +1971,7 @@ pub(crate) fn provider_fingerprint(provider_names: &[&str], cfg: &PirganoConfig)
     names.dedup();
     let mut hasher = Sha256::new();
     hasher.update(names.join(",").as_bytes());
+    hasher.update([u8::from(cfg.search.query_variants)]);
     let we = &cfg.providers.web_engines;
     if we.enabled {
         let members: Vec<&str> = ["duckduckgo", "bing", "mwmbl", "seznam", "rightdao"]
@@ -2054,19 +2164,16 @@ pub fn fuse_rrf_with_town(
                     // The domain follows from the canonical URL, so a merged duplicate has
                     // already passed this filter.
                     let domain = extract_domain(entry.key());
-                    if !domain_matches_filter(&domain, allow_domains, deny_domains) {
-                        // extract_domain strips www. Scoped searches may specify that exact host.
-                        if !(provider.starts_with("discussions:")
-                            || provider.starts_with("pages:")
-                            || provider.starts_with("people:"))
-                            || !url::Url::parse(entry.key()).ok().is_some_and(|url| {
-                                url.host_str().is_some_and(|host| {
-                                    domain_matches_filter(host, allow_domains, deny_domains)
-                                })
+                    // Display domains omit www, but an exact www deny rule applies
+                    // to the actual host, even for an ordinary general search.
+                    if (!allow_domains.is_empty() || !deny_domains.is_empty())
+                        && !url::Url::parse(entry.key()).ok().is_some_and(|url| {
+                            url.host_str().is_some_and(|host| {
+                                domain_matches_filter(host, allow_domains, deny_domains)
                             })
-                        {
-                            continue;
-                        }
+                        })
+                    {
+                        continue;
                     }
                     let canonical_url = entry.key().clone();
                     entry.insert(SearchHit {
@@ -2108,6 +2215,16 @@ pub fn fuse_rrf_with_town(
         )
     })
     .filter(|t| !t.is_empty());
+    // MDN already scopes these results to web technologies. For a two-concept
+    // comparison keep the same focus at fusion time as in the actual request.
+    // Other publishers still need to demonstrate the requested language.
+    let mdn_pair = general
+        .as_ref()
+        .filter(|_| out.iter().any(|hit| hit.sources.iter().any(|s| s == "mdn")))
+        .and_then(|_| queries.first())
+        .and_then(|query| crate::providers::mdn::comparison(query))
+        .map(|pair| crate::general_rank::GeneralTerms::new(&pair, fold_basic))
+        .filter(|terms| !terms.is_empty());
     let local_only = batches
         .as_ref()
         .iter()
@@ -2141,12 +2258,16 @@ pub fn fuse_rrf_with_town(
             continue;
         }
         if let Some(terms) = &general {
+            let terms = mdn_pair
+                .as_ref()
+                .filter(|_| hit.sources.iter().any(|s| s == "mdn"))
+                .unwrap_or(terms);
             let body = fold_basic(&format!("{} {}", hit.snippet, hit.url));
             hit.score = terms.score(&fold_basic(&hit.title), &body, hit.score, k);
             if hit
                 .sources
                 .iter()
-                .any(|s| matches!(s.as_str(), "official_docs" | "mdn"))
+                .any(|s| matches!(s.as_str(), "official_docs" | "mdn" | "releases"))
             {
                 hit.score *= 1.20;
             }
@@ -2192,13 +2313,13 @@ pub fn fuse_rrf_with_town(
 fn finish_ranking(
     results: &mut Vec<SearchHit>,
     category: pirgano_core::SearchCategory,
-    freshness: pirgano_core::Freshness,
+    (freshness, ranked_at): (pirgano_core::Freshness, chrono::DateTime<chrono::Utc>),
     max_per_domain: Option<usize>,
     min_entity_match: Option<f32>,
     require_dated: bool,
     max_results: usize,
 ) {
-    apply_freshness_ranking(results, freshness);
+    apply_freshness_ranking(results, freshness, ranked_at);
     apply_output_filters(results, max_per_domain, min_entity_match, require_dated);
     if matches!(category, pirgano_core::SearchCategory::Places) && max_per_domain.is_none() {
         diversify_places(results);
@@ -2231,7 +2352,10 @@ pub(crate) fn rank_batches(
     finish_ranking(
         &mut results,
         rec.category,
-        rec.freshness,
+        (
+            rec.freshness,
+            rec.ranked_at.unwrap_or_else(chrono::Utc::now),
+        ),
         rec.max_per_domain,
         rec.min_entity_match,
         rec.require_dated,
@@ -2240,7 +2364,11 @@ pub(crate) fn rank_batches(
     results
 }
 
-fn apply_freshness_ranking(results: &mut [SearchHit], freshness: pirgano_core::Freshness) {
+fn apply_freshness_ranking(
+    results: &mut [SearchHit],
+    freshness: pirgano_core::Freshness,
+    now: chrono::DateTime<chrono::Utc>,
+) {
     let max_age_days = match freshness {
         pirgano_core::Freshness::Any => return,
         pirgano_core::Freshness::Day => 2.0,
@@ -2248,7 +2376,6 @@ fn apply_freshness_ranking(results: &mut [SearchHit], freshness: pirgano_core::F
         pirgano_core::Freshness::Month => 35.0,
     };
 
-    let now = chrono::Utc::now();
     for hit in results.iter_mut() {
         if let Some(dt) = hit.published_at {
             let age_days = (now - dt).num_hours().max(0) as f64 / 24.0;
@@ -2390,18 +2517,7 @@ pub(crate) fn fold_basic(s: &str) -> String {
     if s.is_ascii() {
         return s.to_ascii_lowercase();
     }
-    s.chars()
-        .map(|c| match c.to_lowercase().next().unwrap_or(c) {
-            'á' | 'à' | 'ä' | 'â' | 'ã' => 'a',
-            'é' | 'è' | 'ë' | 'ê' => 'e',
-            'í' | 'ì' | 'ï' | 'î' => 'i',
-            'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o',
-            'ú' | 'ù' | 'ü' | 'û' => 'u',
-            'ñ' => 'n',
-            'ç' => 'c',
-            other => other,
-        })
-        .collect()
+    s.chars().map(pirgano_core::tokens::fold_letter).collect()
 }
 
 struct QueryProfile {
@@ -3743,6 +3859,10 @@ mod tests {
         };
         let base_cfg = PirganoConfig::default();
         let base = ["wikipedia", "osm", "wikivoyage"];
+        assert!(!base_cfg.search.query_variants);
+        let mut expanded = base_cfg.clone();
+        expanded.search.query_variants = true;
+        assert_ne!(key(&base, &base_cfg), key(&base, &expanded));
 
         // Same provider set (any order) and config: same key.
         assert_eq!(
@@ -3787,6 +3907,30 @@ mod tests {
 
     fn web_hit(url: &str, title: &str, snippet: &str) -> RawHit {
         RawHit::simple(url.into(), title.into(), snippet.into(), None)
+    }
+
+    #[test]
+    fn comparisons_on_mdn_keep_both_sides_above_the_language_overview() {
+        let hits = vec![
+            web_hit(
+                "https://developer.mozilla.org/docs/modules",
+                "CSS modules",
+                "",
+            ),
+            web_hit("https://developer.mozilla.org/docs/padding", "Padding", ""),
+            web_hit("https://developer.mozilla.org/docs/margin", "Margin", ""),
+        ];
+        let results = fuse_rrf(
+            vec![("mdn".to_string(), hits)],
+            &["CSS compare margin and padding".into()],
+            pirgano_core::SearchCategory::Tech,
+            None,
+            &[],
+            &[],
+            3,
+        );
+        assert_eq!(results[0].title, "Padding");
+        assert_eq!(results[1].title, "Margin");
     }
 
     #[test]
@@ -3927,7 +4071,13 @@ mod tests {
                     'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o',
                     'ú' | 'ù' | 'ü' | 'û' => 'u',
                     'ñ' => 'n',
-                    'ç' => 'c',
+                    'ç' | 'ć' | 'č' => 'c',
+                    'ø' => 'o',
+                    'ł' => 'l',
+                    'đ' => 'd',
+                    'å' => 'a',
+                    'ź' | 'ż' | 'ž' => 'z',
+                    'š' | 'ś' => 's',
                     other => other,
                 })
                 .collect()
@@ -3942,6 +4092,10 @@ mod tests {
         ] {
             assert_eq!(fold_basic(s), reference(s));
         }
+        assert_eq!(
+            fold_basic("Tromsø Łódź Đà Nẵng Åre"),
+            "tromso lodz da nẵng are"
+        );
         assert_eq!(kana_to_romaji(&ascii), "");
     }
 
@@ -4255,7 +4409,7 @@ mod tests {
                 place: None,
             },
         ];
-        apply_freshness_ranking(&mut hits, pirgano_core::Freshness::Week);
+        apply_freshness_ranking(&mut hits, pirgano_core::Freshness::Week, now);
         assert_eq!(hits[0].domain, "schneier.com");
         assert!(hits[0].score > hits[1].score * 4.0);
     }
@@ -4723,7 +4877,7 @@ mod tests {
                     "web_engines"
                 };
                 assert_eq!(
-                    record_provider_error(&breaker, name, msg),
+                    record_provider_error(&breaker.try_acquire(name).unwrap(), msg),
                     ErrorClass::Skip,
                     "{msg}"
                 );
@@ -4739,12 +4893,12 @@ mod tests {
         let msg = "provider 'web_engines' failed: all engines failed: duckduckgo: request failed: connection reset";
         for _ in 0..4 {
             assert_eq!(
-                record_provider_error(&breaker, "web_engines", msg),
+                record_provider_error(&breaker.try_acquire("web_engines").unwrap(), msg),
                 ErrorClass::Failure
             );
             assert!(breaker.allow("web_engines"));
         }
-        record_provider_error(&breaker, "web_engines", msg);
+        record_provider_error(&breaker.try_acquire("web_engines").unwrap(), msg);
         assert!(!breaker.allow("web_engines"));
     }
 
@@ -4754,7 +4908,7 @@ mod tests {
         let msg = "provider 'web_engines' failed: all engines failed: bing: skipped by pacing; rightdao: rate_limited HTTP 429; duckduckgo: skipped by pacing";
         for aggregate in ["web_engines", "people", "pages", "discussions"] {
             assert_eq!(
-                record_provider_error(&breaker, aggregate, msg),
+                record_provider_error(&breaker.try_acquire(aggregate).unwrap(), msg),
                 ErrorClass::Failure
             );
             assert!(breaker.allow(aggregate));
@@ -4762,7 +4916,7 @@ mod tests {
         // A single provider's own 429 still opens its breaker at once.
         let own = "provider 'bing' failed: rate_limited HTTP 429";
         assert_eq!(
-            record_provider_error(&breaker, "bing", own),
+            record_provider_error(&breaker.try_acquire("bing").unwrap(), own),
             ErrorClass::TripNow
         );
         assert!(!breaker.allow("bing"));
@@ -4898,6 +5052,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn manual_lookups_preserve_flags_and_make_one_provider_call_per_query() {
+        let docs = FakeProvider::new("official_docs", 0);
+        let engine = fake_engine(PirganoConfig::default(), vec![docs.clone()]);
+        let mut req = cache_key_req();
+        req.category = pirgano_core::SearchCategory::Tech;
+        req.providers = vec!["official_docs".into()];
+        let queries = [
+            "curl --connect-timeout",
+            "Docker default port -proxy",
+            "Standardport von Docker",
+            "Git config --list",
+        ];
+        for query in queries {
+            req.queries = vec![query.into()];
+            let response = engine.search(&req).await;
+            assert_eq!(status_of(&response, "official_docs"), ["ok"], "{query}");
+        }
+        assert_eq!(docs.seen.lock().unwrap().as_slice(), queries);
+    }
+
+    #[tokio::test]
     async fn partial_index_coverage_does_not_open_the_aggregate_breaker() {
         struct Partial;
         #[async_trait::async_trait]
@@ -5030,6 +5205,8 @@ mod tests {
             .unwrap()
             .path();
         let rec = crate::replay::FusionRecord::load(&file).unwrap();
+        assert_eq!(rec.observations.len(), 2);
+        assert!(rec.observations.iter().all(|stat| stat.status == "ok"));
         let replayed = rec.rank(&engine.cfg.search.fusion_for(rec.category));
         std::fs::remove_dir_all(&dir).ok();
         let urls = |hits: &[SearchHit]| hits.iter().map(|h| h.url.clone()).collect::<Vec<_>>();

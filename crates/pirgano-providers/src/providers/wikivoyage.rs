@@ -21,11 +21,22 @@ const PATH_SET: &AsciiSet = &CONTROLS
 /// Open multilingual travel guide index (Wikivoyage — Wikimedia API, zero API keys).
 pub struct WikivoyageProvider {
     client: Client,
+    variants: bool,
+    budget: super::budget::RequestBudget,
 }
 
 impl WikivoyageProvider {
     pub fn new(client: Client) -> Self {
-        Self { client }
+        Self {
+            client,
+            variants: false,
+            budget: super::budget::RequestBudget::new("wikivoyage"),
+        }
+    }
+
+    pub(crate) fn with_variants(mut self, enabled: bool) -> Self {
+        self.variants = enabled;
+        self
     }
 }
 
@@ -93,12 +104,21 @@ impl SearchProvider for WikivoyageProvider {
         let mut hits = Vec::new();
         let mut seen = std::collections::HashSet::new();
 
-        for variant in search_variants.into_iter().take(2) {
-            if let Ok(batch) = self.query_once(&url, lang, &variant, limit).await {
-                for h in batch {
-                    if seen.insert(h.url.clone()) {
-                        hits.push(h);
-                    }
+        if search_variants.is_empty() {
+            search_variants.push(cleaned.clone());
+        }
+        for variant in search_variants
+            .into_iter()
+            .take(1 + usize::from(self.variants))
+        {
+            let batch = match self.query_once(&url, lang, &variant, limit).await {
+                Ok(batch) => batch,
+                Err(err) if hits.is_empty() => return Err(err),
+                Err(_) => break,
+            };
+            for h in batch {
+                if seen.insert(h.url.clone()) {
+                    hits.push(h);
                 }
             }
             if hits.len() >= limit {
@@ -159,31 +179,15 @@ impl WikivoyageProvider {
         limit: usize,
     ) -> Result<Vec<RawHit>> {
         let limit_s = limit.to_string();
-        let resp = self
-            .client
-            .get(url)
-            .query(&[
-                ("action", "query"),
-                ("list", "search"),
-                ("format", "json"),
-                ("utf8", "1"),
-                ("srsearch", query),
-                ("srlimit", limit_s.as_str()),
-            ])
-            .send()
-            .await
-            .map_err(|e| PirganoError::Provider {
-                provider: "wikivoyage".into(),
-                message: e.to_string(),
-            })?;
-
-        if !resp.status().is_success() {
-            return Err(PirganoError::Provider {
-                provider: "wikivoyage".into(),
-                message: format!("HTTP {}", resp.status()),
-            });
-        }
-
+        let request = self.client.get(url).query(&[
+            ("action", "query"),
+            ("list", "search"),
+            ("format", "json"),
+            ("utf8", "1"),
+            ("srsearch", query),
+            ("srlimit", limit_s.as_str()),
+        ]);
+        let resp = self.budget.send(request, true).await?;
         let body: WikiResp = resp.json().await.map_err(|e| PirganoError::Provider {
             provider: "wikivoyage".into(),
             message: format!("decode json: {e}"),

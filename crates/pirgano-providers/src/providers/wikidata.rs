@@ -1,16 +1,14 @@
+mod facts;
+use super::budget::RequestBudget;
 use crate::providers::{ProviderQuery, RawHit, SearchProvider, until_deadline};
 use async_trait::async_trait;
-use governor::clock::DefaultClock;
-use governor::state::{InMemoryState, NotKeyed};
-use governor::{Quota, RateLimiter};
+use facts::Metric;
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use pirgano_core::{GeoNear, PirganoError, PlaceMetadata, Result, SearchCategory};
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::num::NonZeroU32;
-use std::sync::Arc;
 use std::time::Duration;
 
 const PATH_SET: &AsciiSet = &CONTROLS
@@ -44,26 +42,36 @@ const MULTI_WORD_COUNTRIES: &[(&str, &str)] = &[
 /// and exact Wikipedia sitelinks for municipalities, museums, monuments, companies, and projects.
 pub struct WikidataProvider {
     client: Client,
-    limiter: Arc<RateLimiter<NotKeyed, InMemoryState, DefaultClock>>,
+    #[cfg(test)]
+    pub(super) test_endpoint: Option<String>,
+    variants: bool,
+    api: RequestBudget,
+    sparql: RequestBudget,
 }
 
 impl WikidataProvider {
-    /// Waits up to 650 ms for a `www.wikidata.org` request slot.
-    async fn slot(&self) -> bool {
-        tokio::time::timeout(Duration::from_millis(650), self.limiter.until_ready())
-            .await
-            .is_ok()
-    }
-
     pub fn new(client: Client) -> Self {
-        // Polite pacing (~1.6 req/s, burst 2) so 50-place batch runs never trigger Wikimedia HTTP 429.
-        let quota = Quota::with_period(Duration::from_millis(600))
-            .expect("valid period")
-            .allow_burst(NonZeroU32::new(2).unwrap());
         Self {
             client,
-            limiter: Arc::new(RateLimiter::direct(quota)),
+            #[cfg(test)]
+            test_endpoint: None,
+            variants: false,
+            api: RequestBudget::new("wikidata"),
+            sparql: RequestBudget::new("wikidata"),
         }
+    }
+
+    pub(crate) fn with_variants(mut self, enabled: bool) -> Self {
+        self.variants = enabled;
+        self
+    }
+
+    fn endpoint(&self) -> &str {
+        #[cfg(test)]
+        if let Some(api) = &self.test_endpoint {
+            return api;
+        }
+        "https://www.wikidata.org/w/api.php"
     }
 }
 
@@ -80,12 +88,242 @@ struct WbSearchItem {
     label: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default, rename = "match")]
+    matched: Option<WbMatch>,
+}
+
+#[derive(Deserialize)]
+struct WbMatch {
+    #[serde(default)]
+    text: String,
+}
+
+// For attribution we already have the label and short description from
+// wbsearchentities. Do not fetch claims or attach them to a Wikipedia URL.
+// Drop prefix-only matches, empty descriptions and disambiguation entries.
+fn attribution_hits(subject: &str, items: Vec<WbSearchItem>, limit: usize) -> Vec<RawHit> {
+    let subject = crate::engine::fold_basic(subject);
+    let mut seen = HashSet::new();
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let digits = item.id.strip_prefix('Q')?;
+            if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            let title = item.label?.trim().to_owned();
+            let description = item.description?.trim().to_owned();
+            if title.is_empty()
+                || title == item.id
+                || description.is_empty()
+                || is_noisy_wikidata_desc(&description.to_lowercase(), SearchCategory::General)
+                || (crate::engine::fold_basic(&title) != subject
+                    && !item.matched.is_some_and(|alias| {
+                        crate::engine::fold_basic(alias.text.trim()) == subject
+                    }))
+                || !seen.insert(item.id.clone())
+            {
+                return None;
+            }
+            Some(RawHit::simple(
+                format!("https://www.wikidata.org/wiki/{}", item.id),
+                title,
+                description,
+                None,
+            ))
+        })
+        .take(limit.min(4))
+        .collect()
 }
 
 #[derive(Deserialize)]
 struct WbEntitiesResp {
     #[serde(default)]
     entities: HashMap<String, Value>,
+}
+
+/// Wikidata searches labels rather than full text. Preserve the subject of
+/// unambiguous attribute questions, including country names and multi-word names.
+pub(super) fn fact_subject(query: &str) -> Option<String> {
+    attribute_lookup(query).map(|(name, _)| name)
+}
+
+fn attribute_lookup(query: &str) -> Option<(String, Option<Metric>)> {
+    let words: Vec<_> = query
+        .trim_matches(['¿', '?', ' '])
+        .split_whitespace()
+        .collect();
+    if words.len() > 16
+        || words.iter().any(|w| {
+            !w.chars()
+                .all(|c| c.is_alphabetic() || matches!(c, '-' | '’' | '\''))
+        })
+    {
+        return None;
+    }
+    let folded: Vec<_> = words.iter().map(|w| crate::engine::fold_basic(w)).collect();
+    // Keep compound properties intact, then look for the actual subject.
+    let prefix = folded.iter().map(String::as_str).collect::<Vec<_>>();
+    let compound = matches!(
+        prefix.as_slice(),
+        [
+            "punto" | "temperatura",
+            "de",
+            "fusion" | "ebullicion" | "congelacion",
+            ..
+        ]
+    );
+    let split = folded
+        .iter()
+        .enumerate()
+        .skip(if compound { 3 } else { 0 })
+        .find(|(_, w)| {
+            matches!(
+                w.as_str(),
+                "of" | "in" | "de" | "del" | "en" | "da" | "do" | "di" | "du" | "della" | "von"
+            )
+        })?
+        .0;
+    let attrs = if compound {
+        &folded[2..split]
+    } else {
+        &folded[..split]
+    };
+    let mut matched = false;
+    for word in attrs {
+        match word.as_str() {
+            "capital" | "population" | "poblacion" | "currency" | "moneda" | "language"
+            | "idioma" | "height" | "altura" | "elevation" | "altitud" | "area" | "superficie"
+            | "author" | "autor" | "arquitecto" | "architect" | "fundador" | "founder"
+            | "presidente" | "president" | "symbol" | "simbolo" | "number" | "numero"
+            | "birthplace" | "origin" | "origen" | "length" | "longitud" | "width" | "anchura"
+            | "depth" | "profundidad" | "mass" | "masa" | "peso" | "weight" | "birthday"
+            | "melting" | "boiling" | "freezing" | "ebullicion" | "fusion" | "congelacion"
+            | "inhabitants" | "habitantes" | "populacao" | "popolazione" | "einwohnerzahl"
+            | "hauptstadt" | "capitale" | "altitude" | "hauteur" | "hohe" | "altezza"
+            | "altitudine" | "longueur" | "lange" | "lunghezza" => matched = true,
+            "what" | "who" | "is" | "the" | "used" | "official" | "atomic" | "chemical" | "and"
+            | "cual" | "quien" | "es" | "la" | "el" | "oficial" | "atomico" | "quimico" | "y"
+            | "point" | "temperature" | "how" | "many" | "cuantos" | "qual" | "e" | "a"
+            | "quelle" | "est" | "le" | "was" | "ist" | "die" | "der" => {}
+            _ => return None,
+        }
+    }
+    let mut start = split + 1;
+    // A capitalized article can be part of the name (El Salvador, La Paz).
+    if words
+        .get(start)
+        .is_some_and(|s| matches!(*s, "el" | "la" | "the"))
+        && words.len() > start + 1
+    {
+        start += 1;
+    }
+    let qualifier = match &prefix[start..] {
+        [.., "sobre", "el", "nivel", "del", "mar"] => 5,
+        [.., "above", "sea", "level"] => 3,
+        [
+            ..,
+            "en" | "in",
+            "metros" | "metres" | "meters" | "kilometros" | "kilometres" | "kilometers" | "grados"
+            | "degrees" | "celsius" | "feet" | "kilograms" | "miles" | "kms" | "km" | "kg",
+        ] => 2,
+        _ => 0,
+    };
+    let end = words.len() - qualifier;
+    let name = &words[start..end];
+    if !matched
+        || name.is_empty()
+        || name.len() > 6
+        || folded[start..end].iter().any(|s| {
+            matches!(
+                s.as_str(),
+                "and"
+                    | "or"
+                    | "vs"
+                    | "y"
+                    | "o"
+                    | "sin"
+                    | "without"
+                    | "en"
+                    | "in"
+                    | "no"
+                    | "not"
+                    | "except"
+                    | "excepto"
+                    | "versus"
+                    | "between"
+                    | "entre"
+            )
+        })
+    {
+        return None;
+    }
+    Some((name.join(" "), Metric::from_attrs(attrs, qualifier)))
+}
+
+#[cfg(test)]
+mod subject_tests {
+    use super::*;
+    #[test]
+    fn title_lookups_require_an_exact_label_or_alias_and_a_description() {
+        let body: WbSearchResp = serde_json::from_str(r#"{"search":[
+            {"id":"Q22","label":"A Song for Snow","description":"wrong prefix"},
+            {"id":"Q23","label":"A Song","description":"Wikimedia disambiguation page"},
+            {"id":"Q24","label":"A Song"},
+            {"id":"Q25","label":"A Song","description":"opera by Ada"},
+            {"id":"Q25","label":"A Song","description":"duplicate"},
+            {"id":"Q26","label":"Una canción","match":{"text":"A song"},"description":"novel by Pat"},
+            {"id":"Q27/x","label":"A Song","description":"malformed"}
+        ]}"#).unwrap();
+        let hits = attribution_hits("a song", body.search, 8);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, "https://www.wikidata.org/wiki/Q25");
+        assert_eq!(hits[0].snippet, "opera by Ada");
+        assert_eq!(hits[1].title, "Una canción");
+        assert_eq!(hits[1].snippet, "novel by Pat");
+        assert!(hits.iter().all(|h| h.place.is_none()));
+    }
+
+    #[test]
+    fn subjects_keep_names_and_reject_constraints() {
+        assert_eq!(
+            fact_subject("¿Cuál es la población de Costa Rica?").as_deref(),
+            Some("Costa Rica")
+        );
+        assert_eq!(
+            fact_subject("official language of New Zealand").as_deref(),
+            Some("New Zealand")
+        );
+        assert_eq!(fact_subject("altitud de Perú").as_deref(), Some("Perú"));
+        for (raw, expected) in [
+            ("punto de fusión del cobre en grados", "cobre"),
+            ("población de El Salvador", "El Salvador"),
+            ("population of La Paz", "La Paz"),
+            ("Quelle est la capitale du Canada?", "Canada"),
+            ("Qual è la popolazione del Canada?", "Canada"),
+            ("Was ist die Hauptstadt von Kanada?", "Kanada"),
+            ("Qual é a população do Canadá?", "Canadá"),
+            ("boiling point of water in degrees", "water"),
+            ("height of Mont Blanc in metres", "Mont Blanc"),
+            (
+                "altitud de Monte Verde sobre el nivel del mar",
+                "Monte Verde",
+            ),
+            ("población de", ""),
+        ] {
+            assert_eq!(fact_subject(raw).unwrap_or_default(), expected, "{raw}");
+        }
+        for query in [
+            "population of London in 1980",
+            "historia de Berlín",
+            "capital de Perú y Bolivia",
+            "autor de \"historia\"",
+            "country of origin",
+            "ciudad de México",
+        ] {
+            assert_eq!(fact_subject(query), None, "{query}");
+        }
+    }
 }
 
 #[async_trait]
@@ -95,13 +333,30 @@ impl SearchProvider for WikidataProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
-        let cleaned =
-            strip_trailing_country(&crate::query_utils::normalize_place_abbreviations(&q.query));
+        let lang = normalize_lang(&q.lang);
+        let lookup = if q.near.is_none()
+            && matches!(q.category, SearchCategory::Auto | SearchCategory::General)
+        {
+            if let Some(subject) = crate::query_focus::attribution_subject(&q.query, &lang) {
+                let items = self.wb_search(subject, &lang, 5).await?;
+                return Ok(attribution_hits(subject, items, q.limit));
+            }
+            attribute_lookup(&q.query)
+        } else {
+            None
+        };
+        let cleaned = if q.category == SearchCategory::Places || q.near.is_some() {
+            strip_trailing_country(&crate::query_utils::normalize_place_abbreviations(&q.query))
+        } else {
+            lookup
+                .as_ref()
+                .map(|(name, _)| name.clone())
+                .unwrap_or_else(|| q.query.trim().to_owned())
+        };
         if cleaned.is_empty() {
             return Ok(Vec::new());
         }
 
-        let lang = normalize_lang(&q.lang);
         let geo_fut = async {
             if let Some(near) = q.near {
                 self.query_geo_sparql(near, &cleaned, &lang, q.category)
@@ -112,19 +367,13 @@ impl SearchProvider for WikidataProvider {
         };
 
         let text_fut = async {
-            // Polite bounded pacing (~600ms interval): wait briefly for a slot instead of
-            // silently dropping text search on back-to-back batch queries, while still avoiding
-            // HTTP 429 bursts. Only the text search waits: the Geo-SPARQL query (another
-            // service) runs meanwhile.
-            // Every `www.wikidata.org` request takes its own slot: one slot per search let a
-            // 0.8 searches/s bench send ~2.4 requests/s and drew HTTP 429 on 1 search in 5.
-            if !self.slot().await {
-                return Ok(Vec::new());
-            }
             let mut items = self.wb_search(&cleaned, &lang, 5).await?;
             // With `near` the Geo-SPARQL query already covers the surroundings: skip the
             // CirrusSearch retry (one more sequential request) there.
-            if items.is_empty() && q.near.is_none() && self.slot().await {
+            if items.is_empty()
+                && q.near.is_none()
+                && (self.variants || q.category == SearchCategory::Places)
+            {
                 let cirrus_q = build_cirrus_fallback_query(&cleaned);
                 items = self.wb_cirrus_search(&cirrus_q, 5).await;
             }
@@ -152,11 +401,9 @@ impl SearchProvider for WikidataProvider {
 
             let ids: Vec<String> = filtered.iter().map(|i| i.id.clone()).collect();
             // No slot: keep the search hits, without the entity details.
-            let entities = if self.slot().await {
-                self.wb_get_entities(&ids, &lang).await.unwrap_or_default()
-            } else {
-                HashMap::new()
-            };
+            let entities = until_deadline(q.deadline, self.wb_get_entities(&ids, &lang))
+                .await
+                .unwrap_or_default();
 
             let mut hits = Vec::new();
             for item in filtered {
@@ -186,6 +433,26 @@ impl SearchProvider for WikidataProvider {
                 } else {
                     Some(wiki_urls.remove(0))
                 };
+                if let Some((name, metric)) = lookup.as_ref() {
+                    let claim = entity
+                        .filter(|_| {
+                            crate::engine::fold_basic(&title) == crate::engine::fold_basic(name)
+                        })
+                        .and_then(|e| metric.and_then(|m| m.evidence(e, &lang)));
+                    // Never attach a Wikidata assertion or description to a Wikipedia URL.
+                    let (url, snippet) = match (claim, wiki_url) {
+                        (Some(value), _) => {
+                            (format!("https://www.wikidata.org/wiki/{}", item.id), value)
+                        }
+                        (None, Some(article)) => (article, String::new()),
+                        (None, None) => (
+                            format!("https://www.wikidata.org/wiki/{}", item.id),
+                            item.description.unwrap_or_default(),
+                        ),
+                    };
+                    hits.push(RawHit::simple(url, title, snippet, None));
+                    continue;
+                }
                 let mut extra_urls = entity.map(extract_heritage_urls).unwrap_or_default();
                 extra_urls.extend(wiki_urls);
                 let images = entity.and_then(extract_p18_image).into_iter().collect();
@@ -246,34 +513,17 @@ impl SearchProvider for WikidataProvider {
 impl WikidataProvider {
     async fn wb_search(&self, query: &str, lang: &str, limit: usize) -> Result<Vec<WbSearchItem>> {
         let fut = async {
-            let resp = self
-                .client
-                .get("https://www.wikidata.org/w/api.php")
-                .query(&[
-                    ("action", "wbsearchentities"),
-                    ("search", query),
-                    ("language", lang),
-                    ("uselang", lang),
-                    ("format", "json"),
-                    ("limit", &limit.to_string()),
-                ])
-                .send()
-                .await
-                .map_err(|e| PirganoError::Provider {
-                    provider: "wikidata".into(),
-                    message: e.to_string(),
-                })?;
-
-            if !resp.status().is_success() {
-                return Err(PirganoError::Provider {
-                    provider: "wikidata".into(),
-                    message: format!("HTTP {}", resp.status()),
-                });
-            }
-            let body: WbSearchResp = resp.json().await.map_err(|e| PirganoError::Provider {
-                provider: "wikidata".into(),
-                message: format!("decode: {e}"),
-            })?;
+            let request = self.client.get(self.endpoint()).query(&[
+                ("action", "wbsearchentities"),
+                ("search", query),
+                ("language", lang),
+                ("uselang", lang),
+                ("format", "json"),
+                ("limit", &limit.to_string()),
+            ]);
+            let resp = self.api.send(request, true).await?;
+            let bytes = self.api.body(resp, 512 * 1024).await?;
+            let body: WbSearchResp = self.api.action_json(&bytes)?;
             Ok(body.search)
         };
 
@@ -306,24 +556,17 @@ impl WikidataProvider {
         }
 
         let fut = async {
-            let resp = self
-                .client
-                .get("https://www.wikidata.org/w/api.php")
-                .query(&[
-                    ("action", "query"),
-                    ("list", "search"),
-                    ("srsearch", query),
-                    ("srnamespace", "0"),
-                    ("srlimit", &limit.to_string()),
-                    ("format", "json"),
-                ])
-                .send()
-                .await
-                .ok()?;
-            if !resp.status().is_success() {
-                return None;
-            }
-            let body: CirrusResp = resp.json().await.ok()?;
+            let request = self.client.get(self.endpoint()).query(&[
+                ("action", "query"),
+                ("list", "search"),
+                ("srsearch", query),
+                ("srnamespace", "0"),
+                ("srlimit", &limit.to_string()),
+                ("format", "json"),
+            ]);
+            let resp = self.api.send(request, false).await.ok()?;
+            let bytes = self.api.body(resp, 512 * 1024).await.ok()?;
+            let body: CirrusResp = self.api.action_json(&bytes).ok()?;
             Some(
                 body.query
                     .map(|q| q.search)
@@ -333,6 +576,7 @@ impl WikidataProvider {
                     .map(|i| WbSearchItem {
                         id: i.title,
                         label: None,
+                        matched: None,
                         description: (!i.snippet.trim().is_empty()).then(|| i.snippet),
                     })
                     .collect::<Vec<_>>(),
@@ -348,29 +592,20 @@ impl WikidataProvider {
 
     async fn wb_get_entities(&self, ids: &[String], lang: &str) -> Option<HashMap<String, Value>> {
         let joined = ids.join("|");
-        let langs = if lang == "en" {
-            "en|es|ca|gl|eu|pt|it|de|fr|ja".to_string()
-        } else {
-            format!("{lang}|en|es|ca|gl|eu|pt|it|de|fr|ja")
-        };
+        let langs = build_label_lang_list(lang).replace(',', "|");
+        let sites = sitelink_sites(lang, None).join("|") + "|commonswiki";
         let fut = async {
-            let resp = self
-                .client
-                .get("https://www.wikidata.org/w/api.php")
-                .query(&[
-                    ("action", "wbgetentities"),
-                    ("ids", joined.as_str()),
-                    ("props", "claims|sitelinks|labels|descriptions"),
-                    ("languages", langs.as_str()),
-                    ("format", "json"),
-                ])
-                .send()
-                .await
-                .ok()?;
-            if !resp.status().is_success() {
-                return None;
-            }
-            let body: WbEntitiesResp = resp.json().await.ok()?;
+            let request = self.client.get(self.endpoint()).query(&[
+                ("action", "wbgetentities"),
+                ("ids", joined.as_str()),
+                ("props", "claims|sitelinks|labels|descriptions"),
+                ("sitefilter", sites.as_str()),
+                ("languages", langs.as_str()),
+                ("format", "json"),
+            ]);
+            let resp = self.api.send(request, false).await.ok()?;
+            let bytes = self.api.body(resp, 8 * 1024 * 1024).await.ok()?;
+            let body: WbEntitiesResp = self.api.action_json(&bytes).ok()?;
             Some(body.entities)
         };
         tokio::time::timeout(Duration::from_millis(1_300), fut)
@@ -463,8 +698,8 @@ impl WikidataProvider {
     /// Spatial lookup via Wikidata Query Service (`SERVICE wikibase:around`, CC0, zero API key).
     /// Finds entities physically within <= 450 m of `(lat, lon)` regardless of name spelling or script,
     /// returning official website (`P856`), local/English Wikipedia sitelinks, and exact distance.
-    /// Retries once politely (300 ms) on transient HTTP 429/500/502/503. Always non-fatal so
-    /// Blazegraph slowness never breaks or trips the circuit breaker.
+    /// One attempt under the separate Query Service budget. A cooldown
+    /// leaves entity lookup available and never triggers an immediate retry.
     async fn query_geo_sparql(
         &self,
         near: GeoNear,
@@ -559,36 +794,15 @@ impl WikidataProvider {
         );
 
         let fut = async {
-            for attempt in 0..2u8 {
-                let resp = match self
-                    .client
-                    .get("https://query.wikidata.org/sparql")
-                    .header("Accept", "application/sparql-results+json")
-                    .query(&[("query", sparql.as_str())])
-                    .send()
-                    .await
-                {
-                    Ok(r) => r,
-                    Err(_) => {
-                        if attempt == 0 {
-                            tokio::time::sleep(Duration::from_millis(300)).await;
-                            continue;
-                        }
-                        return None;
-                    }
-                };
-                let status = resp.status().as_u16();
-                if matches!(status, 429 | 500 | 502 | 503) && attempt == 0 {
-                    tokio::time::sleep(Duration::from_millis(300)).await;
-                    continue;
-                }
-                if !resp.status().is_success() {
-                    return None;
-                }
-                let val: Value = resp.json().await.ok()?;
-                return Some(parse_geo_sparql_response(&val, near, query, category));
-            }
-            None
+            let request = self
+                .client
+                .get("https://query.wikidata.org/sparql")
+                .header("Accept", "application/sparql-results+json")
+                .query(&[("query", sparql.as_str())]);
+            let resp = self.sparql.send(request, false).await.ok()?;
+            let bytes = self.sparql.body(resp, 2 * 1024 * 1024).await.ok()?;
+            let val: Value = serde_json::from_slice(&bytes).ok()?;
+            Some(parse_geo_sparql_response(&val, near, query, category))
         };
 
         tokio::time::timeout(Duration::from_millis(3_200), fut)
@@ -1374,6 +1588,32 @@ fn extract_sitelink_urls(entity: &Value, lang: &str) -> Vec<String> {
     extract_sitelink_urls_for_near(entity, lang, None)
 }
 
+fn sitelink_sites(lang: &str, near: Option<GeoNear>) -> Vec<String> {
+    let mut sites = vec![format!("{lang}wiki")];
+    let local = near.and_then(|n| {
+        if is_catalonia_area(n) {
+            Some("cawiki")
+        } else if is_galicia_area(n) {
+            Some("glwiki")
+        } else if is_basque_area(n) {
+            Some("euwiki")
+        } else if is_south_tyrol_area(n) {
+            Some("dewiki")
+        } else {
+            None
+        }
+    });
+    for site in local.into_iter().chain([
+        "enwiki", "eswiki", "ptwiki", "itwiki", "dewiki", "cawiki", "glwiki", "euwiki", "astwiki",
+        "frwiki", "jawiki",
+    ]) {
+        if !sites.iter().any(|k| k == site) {
+            sites.push(site.to_owned())
+        }
+    }
+    sites
+}
+
 fn extract_sitelink_urls_for_near(
     entity: &Value,
     lang: &str,
@@ -1382,26 +1622,7 @@ fn extract_sitelink_urls_for_near(
     let Some(sitelinks) = entity.get("sitelinks").and_then(Value::as_object) else {
         return Vec::new();
     };
-    let mut preferred = vec![format!("{lang}wiki")];
-    if let Some(n) = near {
-        if is_catalonia_area(n) && !preferred.iter().any(|k| k == "cawiki") {
-            preferred.push("cawiki".to_string());
-        } else if is_galicia_area(n) && !preferred.iter().any(|k| k == "glwiki") {
-            preferred.push("glwiki".to_string());
-        } else if is_basque_area(n) && !preferred.iter().any(|k| k == "euwiki") {
-            preferred.push("euwiki".to_string());
-        } else if is_south_tyrol_area(n) && !preferred.iter().any(|k| k == "dewiki") {
-            preferred.push("dewiki".to_string());
-        }
-    }
-    for extra in [
-        "enwiki", "eswiki", "ptwiki", "itwiki", "dewiki", "cawiki", "glwiki", "euwiki", "astwiki",
-        "frwiki", "jawiki",
-    ] {
-        if !preferred.iter().any(|k| k == extra) {
-            preferred.push(extra.to_string());
-        }
-    }
+    let preferred = sitelink_sites(lang, near);
     let mut out = Vec::new();
     for key in &preferred {
         if let Some(title) = sitelinks

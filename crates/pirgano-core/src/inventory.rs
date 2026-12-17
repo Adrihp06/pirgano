@@ -192,6 +192,16 @@ pub fn providers(cfg: &PirganoConfig) -> Vec<ProviderStatus> {
             p.official_docs.enabled,
         ),
         simple("mdn", "MDN web docs (JavaScript, CSS, HTTP)", p.mdn.enabled),
+        simple(
+            "releases",
+            "Software release lines and support dates from endoflife.date",
+            p.releases.enabled,
+        ),
+        simple(
+            "medlineplus",
+            "MedlinePlus.gov health topics (English and Spanish)",
+            p.medlineplus.enabled,
+        ),
         simple("devto", "DEV.to developer articles", p.devto.enabled),
         simple(
             "hackernews",

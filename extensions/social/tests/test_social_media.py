@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import wave
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "reference"))
 from social_media import analyse_media, choose, quality
 
 

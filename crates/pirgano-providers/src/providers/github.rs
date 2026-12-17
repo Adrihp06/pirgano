@@ -9,11 +9,20 @@ use serde::Deserialize;
 /// Official GitHub Public Repository Search API (keyless, fast, great for latest AI/agent/dev tooling).
 pub struct GitHubProvider {
     client: Client,
+    variants: bool,
 }
 
 impl GitHubProvider {
     pub fn new(client: Client) -> Self {
-        Self { client }
+        Self {
+            client,
+            variants: false,
+        }
+    }
+
+    pub(crate) fn with_variants(mut self, enabled: bool) -> Self {
+        self.variants = enabled;
+        self
     }
 }
 
@@ -45,8 +54,21 @@ impl SearchProvider for GitHubProvider {
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
         let limit = q.limit.clamp(1, 10);
+        // Repository search ANDs all terms against project metadata. A
+        // configuration question is about the project itself. Look it up by
+        // name once and discard packages and examples with similar names.
+        if let Some(setting) = crate::query_focus::project_setting(&q.query) {
+            let mut hits = self.query_once(setting.project, 10).await?;
+            hits.retain(|h| {
+                h.title
+                    .split_once('/')
+                    .is_some_and(|(_, name)| name.eq_ignore_ascii_case(setting.project))
+            });
+            hits.truncate(limit);
+            return Ok(hits);
+        }
         // GitHub Search applies strict AND across all words: try top 3 focused terms first,
-        // and automatically relax to top 2 highest-specificity tokens (e.g. "rmcp", "ModernBERT Model2Vec")
+        // and optionally relax to top 2 highest-specificity tokens (e.g. "rmcp", "ModernBERT Model2Vec")
         // if too few results match.
         let focused3 = extract_focused_terms(&q.query, 3).join(" ");
         let focused2 = extract_focused_terms(&q.query, 2).join(" ");
@@ -57,23 +79,13 @@ impl SearchProvider for GitHubProvider {
         };
 
         let mut hits = self.query_once(&first_q, limit).await?;
-        if hits.len() < 2 && !focused2.is_empty() && focused2 != first_q {
+        if self.variants && hits.len() < 2 && !focused2.is_empty() && focused2 != first_q {
             if let Ok(extra) = self.query_once(&focused2, limit).await {
                 let mut seen: std::collections::HashSet<String> =
                     hits.iter().map(|h| h.url.clone()).collect();
                 for h in extra {
                     if seen.insert(h.url.clone()) {
                         hits.push(h);
-                    }
-                }
-            }
-        }
-        // Final single-token fallback for exact crate/model names (e.g. "rmcp", "Model2Vec")
-        if hits.is_empty() {
-            if let Some(anchor) = extract_focused_terms(&q.query, 1).into_iter().next() {
-                if anchor.len() >= 4 {
-                    if let Ok(extra) = self.query_once(&anchor, limit).await {
-                        hits.extend(extra);
                     }
                 }
             }

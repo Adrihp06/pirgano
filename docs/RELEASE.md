@@ -1,14 +1,26 @@
 # Releasing pirgano
 
-Releases are built and published by `.github/workflows/release.yml`. Nothing is published until
-every platform has passed its smoke test and every artifact has a checksum.
+Releases are built by `.github/workflows/release.yml`. The GitHub-only
+distribution uses numeric tags such as `0.2.3`. Tags prefixed with `v`
+also trigger PyPI and npm publication and require the registry setup below.
 
-## Cutting a release
+## GitHub-only releases
+
+Run CI and manually dispatch the release workflow on the candidate commit.
+Select `social_bundle` for separate experimental archives. Check that the
+five platform jobs and the verification job pass. Download the `dist-*`
+artifacts into `wheels/` and run the same verifier as the workflow.
+Package each verified directory under `bins/` as `pirgano-<os>-<cpu>.tar.gz`.
+Keep the optional social archives separate. Check their hashes and include
+all archives and wheels in the release's `SHA256SUMS`. Publish a GitHub
+Release using the numeric tag on the tested commit.
+
+## Cutting a release with registry uploads
 
 1. Set `version` in `Cargo.toml` (`[workspace.package]`), refresh `Cargo.lock` with `cargo check` and commit both. Run the release workflow manually first to check all platforms without publishing. The npm launcher's
    `version` and `optionalDependencies` are rewritten from `Cargo.toml` at publish time, so they
    do not need a manual edit.
-2. Push a tag that matches the version, e.g. `git tag v0.1.0 && git push origin v0.1.0`.
+2. Push a tag matching the version, for example `git tag v0.2.3 && git push origin v0.2.3`.
    The workflow refuses to build if the tag and `Cargo.toml` disagree.
 3. Watch the `release` run. `workflow_dispatch` builds and smoke-tests the same artifacts but
    never publishes, so you can dry-run a change.
@@ -24,8 +36,26 @@ maturin, then:
   a real install;
 - writes a `SHA256SUMS` covering the wheel and the raw binary.
 
-The publish job re-verifies every artifact against those checksums and checks that each wheel
-filename carries the released version before it uploads anything to PyPI, npm or GitHub.
+The publish job re-verifies every artifact against those checksums, matches the wheel filename
+and embedded platform tag, checks the executable architecture and compares its bytes with
+the wheel script. The default wheel must reject `extract --help`.
+
+The Linux jobs also evaluate the installed release executables in a loopback-only
+network namespace. The 54 base and 71 social checks use the same pinned reference
+as CI. Separate `checks-<platform>` artifacts retain the snapshots. To enforce
+optional size budgets in bytes for both Linux architectures, set repository
+variables `PIRGANO_RELEASE_MAX_BYTES` and/or `PIRGANO_SOCIAL_MAX_BYTES`.
+Unset variables leave size informational. Use the paired
+[offline benchmark](../crates/pirgano-eval/README.md#measure-performance-alongside-output-quality)
+on a quiet host for timing budgets.
+
+The [experimental social extension](../extensions/social/README.md) has a separate build.
+Select **social_bundle** in a manual release run to build the optional binary on all five
+platforms. Each job tests the unpacked executable with a synthetic TikTok post and stores
+an `experimental-social-<os>-<cpu>` workflow artifact with the archive and checksum.
+The staging wheel stays on the runner. Tag builds and public registries only receive the
+default build. For a local archive, build with `--features social-extract` and run
+`bash scripts/package_social.sh`. Set `PIRGANO_PACKAGE_DIR` to change the output directory.
 
 ## Published artifacts
 

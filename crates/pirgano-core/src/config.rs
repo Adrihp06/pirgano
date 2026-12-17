@@ -29,7 +29,12 @@ impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
             keyless: false,
-            user_agent: "pirgano/0.1".to_string(),
+            user_agent: concat!(
+                "pirgano/",
+                env!("CARGO_PKG_VERSION"),
+                " (+https://github.com/Adrihp06/pirgano)"
+            )
+            .to_owned(),
             cache_dir: None,
         }
     }
@@ -43,6 +48,8 @@ pub struct FetchConfig {
     pub max_redirects: usize,
     pub max_concurrency: usize,
     pub respect_robots: bool,
+    /// Extra attempts for transient scrape/watch failures (0 by default, capped at 2).
+    pub scrape_retries: u8,
     pub per_domain_rps: u32,
     /// Maximum accumulated requests per host. Defaults to one second of quota.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -63,6 +70,7 @@ impl Default for FetchConfig {
             max_redirects: 5,
             max_concurrency: 8,
             respect_robots: true,
+            scrape_retries: 0,
             per_domain_rps: 2,
             per_domain_burst: None,
             cache_ttl_secs: 3_600,
@@ -76,6 +84,9 @@ impl Default for FetchConfig {
 #[serde(default)]
 pub struct SearchConfig {
     pub provider_timeout_ms: u64,
+    /// Allow a second, reformulated text search after a sparse answer.
+    /// Independent of structured place enrichment and the HTML engine pool.
+    pub query_variants: bool,
     pub cache_ttl_secs: u64,
     pub circuit_breaker_failures: u32,
     pub circuit_breaker_cooldown_secs: u64,
@@ -94,14 +105,12 @@ pub struct SearchConfig {
     pub budget_categories: Vec<String>,
     /// Per category: the providers whose answers are enough to finish early (after `grace_ms`).
     /// Default `places = ["web_engines", "wikidata", "ourrs", "osm"]` (the providers whose pages
-    /// callers keep most) and `general = ["ourrs", "wikipedia", "web_engines"]`. Only the
-    /// providers running for a search count, so a search without web engines exits early on
-    /// the others.
+    /// callers keep most). General waits for active web indexes, Wikipedia and any routed
+    /// catalogues. Only providers running for the current search count.
     pub early_exit: std::collections::HashMap<String, Vec<String>>,
     /// Per category: when the budget runs out while one of these providers is still running,
     /// wait for it up to `extend_ms_by_category` more, and finish as soon as it answers.
-    /// Default `general = ["ourrs"]`: the source of most useful general results, and the
-    /// slowest (p50 0.8-1.3 s, p90 1.5-1.7 s, bench 2026-12-11).
+    /// General queries include the active native index and relevant reference sources.
     pub extend_for: std::collections::HashMap<String, Vec<String>>,
     /// Per category: the longest extension in ms (default `general = 500`). 0 or absent: none.
     pub extend_ms_by_category: std::collections::HashMap<String, u64>,
@@ -117,6 +126,7 @@ impl Default for SearchConfig {
     fn default() -> Self {
         Self {
             provider_timeout_ms: 2_800,
+            query_variants: false,
             cache_ttl_secs: 0,
             circuit_breaker_failures: 5,
             circuit_breaker_cooldown_secs: 30,
@@ -130,7 +140,12 @@ impl Default for SearchConfig {
             rescue_ms: 800,
             budget_categories: vec!["places".to_string(), "general".to_string()],
             extend_for: std::collections::HashMap::from([
-                ("general".to_string(), vec!["ourrs".to_string()]),
+                (
+                    "general".to_string(),
+                    ["ourrs", "mwmbl", "official_docs", "releases"]
+                        .map(String::from)
+                        .to_vec(),
+                ),
                 ("places".into(), vec!["web_engines".into()]),
             ]),
             extend_ms_by_category: std::collections::HashMap::from([
@@ -146,9 +161,17 @@ impl Default for SearchConfig {
                 ),
                 (
                     "general".to_string(),
-                    ["ourrs", "wikipedia", "web_engines"]
-                        .map(String::from)
-                        .to_vec(),
+                    [
+                        "ourrs",
+                        "wikipedia",
+                        "web_engines",
+                        "mwmbl",
+                        "official_docs",
+                        "releases",
+                        "medlineplus",
+                    ]
+                    .map(String::from)
+                    .to_vec(),
                 ),
             ]),
             rrf_k_by_category: std::collections::HashMap::new(),
@@ -294,6 +317,10 @@ pub struct ProvidersConfig {
     pub stackexchange: StackExchangeConfig,
     pub mdn: SimpleProviderConfig,
     pub official_docs: SimpleProviderConfig,
+    /// Software release and support data. Sends only a known product slug.
+    pub releases: SimpleProviderConfig,
+    /// Opt in to passing English/Spanish health searches to NLM.
+    pub medlineplus: OptInProviderConfig,
     pub github: SimpleProviderConfig,
     pub gdelt: SimpleProviderConfig,
     pub openalex: OpenAlexConfig,
@@ -1094,7 +1121,9 @@ impl Default for RssProviderConfig {
 #[serde(default)]
 pub struct RetrievalConfig {
     pub default_rerank: RerankMode,
+    /// Absolute local model2vec directory. Empty disables the model.
     pub static_embed_model: String,
+    /// Absolute local cross-encoder directory. Empty disables the model.
     pub neural_rerank_model: String,
     pub chunk_target_tokens: usize,
     pub chunk_overlap_tokens: usize,
@@ -1106,8 +1135,8 @@ impl Default for RetrievalConfig {
     fn default() -> Self {
         Self {
             default_rerank: RerankMode::Fast,
-            static_embed_model: "minishlab/potion-multilingual-128M".to_string(),
-            neural_rerank_model: "Horizon-Labs/multilingual-reranker-small".to_string(),
+            static_embed_model: String::new(),
+            neural_rerank_model: String::new(),
             chunk_target_tokens: 280,
             chunk_overlap_tokens: 40,
             mmr_lambda: 0.72,

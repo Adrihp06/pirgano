@@ -55,38 +55,50 @@ const WORDS: &[(&str, &str, &str)] = &[
     (
         "en",
         "the what how where when why which with best near things to is are does church chapel abbey \
-         scotland england wales edinburgh london cheap open hours weather",
-        "of and for in on old town",
+         scotland england wales edinburgh london cheap open hours weather current newest latest \
+         above below between within during before after without should would could using \
+         from into through days weeks years time size length distance launch default",
+        "of and for in on old town by at use first new find get run code flow",
     ),
     (
         "es",
-        "dónde donde cómo cuál cuáles qué cuándo mejor mejores cerca hoy también donde quien cuando porque desde hasta entre sin más hay hacer buscar descargar instalar precio noticias últimas horario hoy españa calle playa iglesia \
-         barato baratos comer tiempo quiero hacer",
-        "de la el los las del en y es un una para con por como que ver",
+        "dónde donde cómo cuál cuáles qué cuándo mejor mejores cerca hoy también quien cuando \
+         porque desde hasta entre sin más hay hacer buscar descargar instalar precio noticias \
+         últimas horario españa calle playa iglesia barato baratos comer tiempo quiero última \
+         último ultimas últimos ultima ultimo quienes antes despues después mientras según segun aún \
+         tambien insertar guardar activar máximo mínimo maximo minimo fecha flujo artículo \
+         articulo datos ejemplo ancho largo estable funciona explica necesito cuales cual \
+         configurar obtener aprender mediante acerca español guia guía cargar cabeceras \
+         predeterminado predeterminada defecto",
+        "de la el los las del en y es un una para con por como que ver al si se su sus este esta \
+         pero tiene mas son unir usar resultado frente agua puede actual publicado \
+         publicada cada durante vida",
     ),
     (
         "it",
         "dove cosa quando perché qual quale migliore migliori vicino oggi italia chiesa parrocchia \
          piazza spiaggia mangiare vedere gli della delle dello nella sono è configurare economico \
-         voglio fare domani quante quanti quanto posso trovare orari prezzo ricerca notizie ultime",
+         voglio fare domani quante quanti quanto posso trovare orari prezzo ricerca notizie ultime \
+         ultimo ultima predefinito predefinita",
         "di il la le un una per con che come da del nel a e",
     ),
     (
         "fr",
         "où comment pourquoi quand quel quelle quels meilleur meilleurs près aujourd église avec \
-         plage manger voir est une pas cher combien dans par trouver installer télécharger prix horaires actualités",
+         plage manger voir est une pas cher combien dans par trouver installer télécharger prix horaires actualités \
+         résultats récupérer défaut",
         "de la le les un en et du au aux pour sur que à des",
     ),
     (
         "de",
         "wie wo warum wann welche welcher beste besten nähe heute und der das ist nicht mit für \
          kirche straße strand günstig deutschland essen gehen ich finden preise öffnungszeiten nachrichten kann man",
-        "die in ein eine zu von im am bei den auf",
+        "die in ein eine zu von im am bei den auf zum zur aus",
     ),
     (
         "pt",
         "onde quando porque melhor melhores perto hoje portugal igreja praia não uma você comer \
-         fazer barato rua é foi são tem quais preços horários notícias encontrar",
+         fazer barato rua é foi são tem quais preços horários notícias encontrar instalar configurar padrão padrao",
         "de da do das dos o os a em um para com por como que ver",
     ),
     (
@@ -189,6 +201,42 @@ fn detect_script(text: &str, lower: &str) -> Option<&'static str> {
     })
 }
 
+// A work or organization can have an English name even in a question
+// written in another language. Give the grammatical opening of a short
+// question priority over the words in its title. Avoid names, metric
+// acronyms and initialisms such as CHI, WER and WHO.
+fn question_language(text: &str) -> Option<&'static str> {
+    let text = text.trim();
+    if text.len() > 320 || text.contains(['\n', '\r']) {
+        return None;
+    }
+    let mut words = text.trim_start_matches('¿').split_whitespace();
+    let first = words.next()?;
+    let second = words.next()?;
+    if words.next().is_none()
+        || !second.starts_with(char::is_lowercase)
+        || first.chars().all(char::is_uppercase)
+    {
+        return None;
+    }
+    match first.to_lowercase().as_str() {
+        "quién" | "quien" | "quiénes" | "quienes" => Some("es"),
+        "wer" | "wem" | "wen" | "wessen" | "woher" | "wohin" => Some("de"),
+        "quem" => Some("pt"),
+        "qui" if !matches!(second, "si" | "è" | "non" | "sono" | "ci") => Some("fr"),
+        "chi"
+            if !matches!(
+                second,
+                "square" | "squared" | "distribution" | "test" | "symbol"
+            ) =>
+        {
+            Some("it")
+        }
+        "who" | "whom" | "whose" | "who's" | "who’s" => Some("en"),
+        _ => None,
+    }
+}
+
 fn detect_latin_cues(lower: &str) -> Option<&'static str> {
     let mut scores: Vec<(&'static str, u32)> = Vec::new();
     let mut add = |lang: &'static str, points: u32| match scores.iter_mut().find(|s| s.0 == lang) {
@@ -201,8 +249,11 @@ fn detect_latin_cues(lower: &str) -> Option<&'static str> {
         .split(|c: char| !(c.is_alphabetic() || c == '¿' || c == '¡'))
         .filter(|w| !w.is_empty())
         .take(500);
+    let mut standard_compound = false;
+    let mut german_preposition = false;
     for word in words {
         let word_trimmed = word.trim_matches(['¿', '¡']);
+        german_preposition |= matches!(word_trimmed, "von" | "für" | "bei");
         let mut listed = false;
         for &(lang, strong, weak) in WORDS {
             if strong.split_whitespace().any(|w| w == word_trimmed) {
@@ -215,6 +266,20 @@ fn detect_latin_cues(lower: &str) -> Option<&'static str> {
         }
         // A listed word already counts; its accents must not count twice.
         if !listed {
+            // German compounds only count as a weak hint alongside a
+            // second signal, e.g. "Standardverzeichnis von ...".
+            standard_compound |= word_trimmed
+                .strip_prefix("standard")
+                .is_some_and(|tail| tail.chars().count() >= 3);
+            // Written searches frequently omit accents. Do not rely on an
+            // n-gram guess from the neighbouring product or proper name.
+            if word_trimmed.chars().count() > 5
+                && ["ción", "ciones", "cion", "amiento", "amientos", "idad"]
+                    .iter()
+                    .any(|suffix| word_trimmed.ends_with(suffix))
+            {
+                add("es", 2);
+            }
             for c in word.chars() {
                 for &(lang, points) in letter_cues(c) {
                     add(lang, points);
@@ -225,6 +290,9 @@ fn detect_latin_cues(lower: &str) -> Option<&'static str> {
         }
     }
 
+    if standard_compound && german_preposition {
+        add("de", 1);
+    }
     scores.sort_by_key(|s| std::cmp::Reverse(s.1));
     let &(lang, best) = scores.first()?;
     let runner_up = scores.get(1).map_or(0, |s| s.1);
@@ -253,7 +321,7 @@ pub fn detect_language(text: &str) -> String {
     {
         return "ca".to_string();
     }
-    if let Some(lang) = detect_latin_cues(&lower) {
+    if let Some(lang) = question_language(text).or_else(|| detect_latin_cues(&lower)) {
         return lang.to_string();
     }
 
@@ -313,6 +381,30 @@ mod tests {
     }
 
     #[test]
+    fn grammatical_opening_precedes_an_embedded_title() {
+        for title in [
+            "Wen Jiabao at the UN",
+            "Chi Chi Rodríguez",
+            "WER model evaluation",
+        ] {
+            assert!(super::question_language(title).is_none());
+        }
+        check(&[
+            ("¿Quién inventó el World Wide Web?", "es"),
+            ("Wer gründete die Academy of Arts and Sciences?", "de"),
+            ("Chi dirige The Wall Street Journal?", "it"),
+            ("Qui a réalisé The Shape of Water ?", "fr"),
+            ("Quem desenhou a Sydney Opera House?", "pt"),
+            ("Who directed La vita è bella?", "en"),
+            ("WHO guía de alimentación", "es"),
+            ("chi square test of independence", "en"),
+            ("The Who tour dates", "en"),
+            ("WER de la transcripción", "es"),
+            ("Qui si mangia bene in Italia", "it"),
+        ]);
+    }
+
+    #[test]
     fn short_latin_queries() {
         check(&[
             ("dove mangiare a Roma", "it"),
@@ -329,6 +421,25 @@ mod tests {
     }
 
     #[test]
+    fn technical_defaults_distinguish_language_from_product_names() {
+        check(&[
+            ("PostgreSQL default port", "en"),
+            ("OpenSSL default timeout", "en"),
+            ("MariaDB default port", "en"),
+            ("GitLab default user", "en"),
+            ("curl default protocol", "en"),
+            ("Standardverzeichnis von Git", "de"),
+            ("Standardport von Redis", "de"),
+            ("standardized testing in schools", "en"),
+            ("PostgreSQL puerto predeterminado", "es"),
+            ("directorio por defecto de Git", "es"),
+            ("utente predefinito di GitLab", "it"),
+            ("port par défaut de nginx", "fr"),
+            ("porta padrão do nginx", "pt"),
+        ]);
+    }
+
+    #[test]
     fn mixed_technical_terms() {
         check(&[
             ("come configurare docker compose", "it"),
@@ -338,6 +449,21 @@ mod tests {
             ("rust tokio spawn_blocking", "en"),
             ("what does Δ mean", "en"),
             ("how to use λ in python", "en"),
+        ]);
+    }
+
+    #[test]
+    fn bilingual_short_queries_and_anchors() {
+        check(&[
+            ("ultima actualizacion de Fedora", "es"),
+            ("guia de instalacion en macOS", "es"),
+            ("¿Como se cambia el tamaño de pantalla?", "es"),
+            ("última versión estable de PowerShell", "es"),
+            ("distance from Mexico to Peru", "en"),
+            ("newest Chrome release", "en"),
+            ("how to use curl without a proxy", "en"),
+            ("installazione di PostgreSQL", "it"),
+            ("como instalar em casa", "pt"),
         ]);
     }
 

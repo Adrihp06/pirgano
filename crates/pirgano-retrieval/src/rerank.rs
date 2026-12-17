@@ -2,7 +2,9 @@ use crate::chunker::CandidateChunk;
 use crate::lexical::{score_bm25f, simhash_similarity, simhash64};
 use crate::semantic::{try_neural_cross_encoder, try_static_embed, vector_cosine};
 use pirgano_core::config::RetrievalConfig;
-use pirgano_core::{ContextChunk, Freshness, RerankMode};
+use pirgano_core::tokens::{estimate_tokens, truncate_to_tokens};
+use pirgano_core::{ContextChunk, Freshness, RerankMode, ResearchSource};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 pub struct RerankOutcome {
@@ -45,7 +47,7 @@ pub fn rerank_and_pack(
         mode,
         RerankMode::Balanced | RerankMode::Precision | RerankMode::Auto
     );
-    if want_static {
+    if want_static && cfg!(feature = "static-embed") && !cfg.static_embed_model.is_empty() {
         let passages: Vec<String> = candidates
             .iter()
             .map(|c| c.contextual_content.clone())
@@ -59,7 +61,11 @@ pub fn rerank_and_pack(
     }
 
     // Stage C: Neural INT8 Cross-Encoder on top-20 candidates
-    let want_neural = matches!(mode, RerankMode::Precision);
+    let want_neural = matches!(mode, RerankMode::Precision | RerankMode::Auto)
+        && cfg!(feature = "neural")
+        && !cfg.neural_rerank_model.is_empty();
+    let mut neural_used = false;
+    let mut neural_matches = vec![false; candidates.len()];
     if want_neural {
         let mut top_idx: Vec<usize> = (0..candidates.len()).collect();
         top_idx.sort_by(|&a, &b| {
@@ -80,15 +86,34 @@ pub fn rerank_and_pack(
             for (&idx, &ns) in top_idx.iter().zip(neural_scores.iter()) {
                 // Blend cross-encoder logit probability (80%) with Stage A/B prior (20%)
                 final_scores[idx] = 0.80 * ns + 0.20 * final_scores[idx];
+                neural_matches[idx] = ns >= 0.5;
             }
-            rerank_used = "precision (bm25f+neural-int8+mmr)".to_string();
+            neural_used = true;
+            rerank_used = "precision (bm25f+neural+mmr)".to_string();
         }
+    }
+
+    if (mode == RerankMode::Precision && !neural_used)
+        || (mode == RerankMode::Balanced && semantic_sims.is_none())
+    {
+        let reason = match mode {
+            RerankMode::Precision if !cfg!(feature = "neural") => "neural feature disabled",
+            RerankMode::Precision if cfg.neural_rerank_model.is_empty() => {
+                "cross-encoder not configured"
+            }
+            RerankMode::Precision => "local cross-encoder or runtime unavailable",
+            _ if !cfg!(feature = "static-embed") => "static-embed feature disabled",
+            _ if cfg.static_embed_model.is_empty() => "embeddings not configured",
+            _ => "no usable local embeddings",
+        };
+        rerank_used.push_str(&format!(" [fallback: {reason}]"));
     }
 
     // Precompute SimHashes for fast lexical diversity fallback
     let simhashes: Vec<u64> = candidates.iter().map(|c| simhash64(&c.body)).collect();
 
     // Relevance floor: drop off-topic chunks with zero lexical match AND weak semantic similarity
+    let unfocused = queries.iter().all(|q| q.trim().is_empty());
     let mut remaining: Vec<usize> = (0..candidates.len())
         .filter(|&idx| {
             let lex_ok = bm25_scores[idx] > 0.05;
@@ -96,11 +121,11 @@ pub fn rerank_and_pack(
                 .as_ref()
                 .map(|s| s[idx] >= 0.30)
                 .unwrap_or(false);
-            lex_ok || sem_ok
+            unfocused || lex_ok || sem_ok || neural_matches[idx]
         })
         .collect();
     if remaining.is_empty() {
-        remaining = (0..candidates.len()).collect();
+        rerank_used.push_str(" [no relevant chunks]");
     }
 
     // MMR Selection + Domain Cap + Exact `max_tokens` Budget Packing
@@ -169,19 +194,52 @@ pub fn rerank_and_pack(
     let chunks: Vec<ContextChunk> = selected_indices
         .into_iter()
         .enumerate()
-        .map(|(i, idx)| {
+        .filter_map(|(i, idx)| {
             let c = &candidates[idx];
-            ContextChunk {
+            // Even the first candidate must fit. When the breadcrumb alone
+            // would consume the budget, return source text instead of metadata.
+            let truncated = c.token_count > max_tokens;
+            let content = if truncated {
+                let mut cut = truncate_to_tokens(&c.contextual_content, max_tokens);
+                let breadcrumb = c.contextual_content.strip_suffix(&c.body).unwrap_or("");
+                if cut.trim().len() <= breadcrumb.trim().len() {
+                    cut = truncate_to_tokens(&c.body, max_tokens);
+                    if cut.is_empty() && max_tokens >= 2 {
+                        cut = c
+                            .body
+                            .split_whitespace()
+                            .next()?
+                            .chars()
+                            .take(max_tokens.saturating_mul(4))
+                            .collect();
+                    }
+                }
+                cut
+            } else {
+                c.contextual_content.clone()
+            };
+            if content.is_empty() {
+                return None;
+            }
+            Some(ContextChunk {
                 citation_id: i + 1,
                 url: c.url.clone(),
+                source_kind: if c.is_snippet_fallback {
+                    ResearchSource::SearchSnippet
+                } else {
+                    ResearchSource::Page
+                },
+                content_sha256: format!("{:x}", Sha256::digest(content.as_bytes())),
+                providers: c.providers.clone(),
+                truncated,
                 domain: c.domain.clone(),
                 title: c.title.clone(),
                 heading: c.heading.clone(),
                 published_at: c.published_at,
-                content: c.contextual_content.clone(),
+                token_count: estimate_tokens(&content),
+                content,
                 score: (final_scores[idx] * 10_000.0).round() / 10_000.0,
-                token_count: c.token_count,
-            }
+            })
         })
         .collect();
 
@@ -242,6 +300,78 @@ mod tests {
             contextual_content: format!("[Source: {domain} | Title: {title}]\n{body}"),
             token_count: 50,
             is_snippet_fallback: false,
+            providers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn no_match_does_not_turn_into_citations_but_url_only_reads_still_work() {
+        let chunks = vec![mk(
+            "https://a.org/",
+            "a.org",
+            "Planets",
+            "The moons of Saturn.",
+        )];
+        let run = |queries: &[String]| {
+            rerank_and_pack(
+                queries,
+                chunks.clone(),
+                Freshness::Any,
+                RerankMode::Fast,
+                100,
+                &RetrievalConfig::default(),
+            )
+        };
+        assert!(run(&["gardening flowerbeds".into()]).chunks.is_empty());
+        for s in [
+            "of the",
+            "de la",
+            "de l’air",
+            "wie ist das wetter",
+            "do rio",
+            "flowers of spring",
+        ] {
+            assert!(run(&[s.into()]).chunks.is_empty(), "{s}");
+        }
+        let url_only = run(&[]);
+        assert_eq!(url_only.chunks.len(), 1);
+        assert_eq!(url_only.chunks[0].source_kind, ResearchSource::Page);
+    }
+
+    #[test]
+    fn a_snippet_is_identified_and_hashed_after_packing() {
+        let mut snippet = crate::chunker::snippet_chunk(
+            "https://a.org/example",
+            "a.org",
+            "Rust",
+            &"Rust 東京 ✨ ".repeat(120),
+            None,
+        );
+        snippet.providers.push("mwmbl".into());
+        for limit in [0, 1, 2, 12, 100, 1000] {
+            let result = rerank_and_pack(
+                &["rust".into()],
+                vec![snippet.clone()],
+                Freshness::Any,
+                RerankMode::Fast,
+                limit,
+                &RetrievalConfig::default(),
+            );
+            assert!(result.total_tokens <= limit);
+            if limit < 2 {
+                assert!(result.chunks.is_empty());
+                continue;
+            }
+            let c = &result.chunks[0];
+            assert_eq!(c.source_kind, ResearchSource::SearchSnippet);
+            assert_eq!(
+                c.content_sha256,
+                format!("{:x}", Sha256::digest(c.content.as_bytes()))
+            );
+            assert_eq!(c.providers, ["mwmbl"]);
+            assert_eq!(c.truncated, snippet.token_count > limit);
+            assert!(c.content.contains("Rust"));
+            assert_eq!(result.total_tokens, estimate_tokens(&c.content));
         }
     }
 

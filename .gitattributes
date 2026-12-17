@@ -3,3 +3,8 @@ scripts/bench_documents_fixtures/*.pdf binary
 scripts/bench_documents_fixtures/*.html -text -diff
 scripts/bench_documents_fixtures/*.json -text
 examples/canarias/boe.toml text eol=lf
+# These files supply byte-for-byte inputs and the frozen evaluator reference.
+crates/pirgano-eval/fixtures/*.json text eol=lf
+crates/pirgano-providers/tests/fixtures/ranking/*.json text eol=lf
+docs/evaluation/*/*.csv text eol=lf
+docs/evaluation/*/verify.rs text eol=lf

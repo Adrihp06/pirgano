@@ -1,0 +1,22 @@
+# Keep the native providers and add DuckDuckGo as the only HTML engine.
+# Apply to one process with PIRGANO_CONFIG pointing to this file.
+[providers.web_engines]
+enabled = true
+mode = "rotate"
+max_attempts = 1
+# Wait for the first available slot within the search deadline.
+# Set to 0 to skip a busy engine. A block always triggers a cooldown.
+pacing_wait_ms = 3000
+
+[providers.web_engines.duckduckgo]
+enabled = true
+min_interval_ms = 3000
+
+[providers.web_engines.bing]
+enabled = false
+
+[providers.web_engines.rightdao]
+enabled = false
+
+[providers.web_engines.seznam]
+enabled = false

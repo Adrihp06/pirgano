@@ -1,0 +1,107 @@
+[
+  {
+    "name": "week-at-capture",
+    "record": {
+      "queries": ["harbor bulletin"], "category": "news", "freshness": "week",
+      "ranked_at": "2021-01-08T12:00:00Z", "require_dated": true, "pre_limit": 8, "max_results": 3,
+      "batches": [["bulletins", [
+        {"url":"https://harbor.test/archive","title":"Harbor bulletin","snippet":"Issue", "published_at":"2020-04-04T12:00:00Z"},
+        {"url":"https://harbor.test/unknown","title":"Harbor bulletin","snippet":"Issue"},
+        {"url":"https://harbor.test/recent","title":"Harbor bulletin","snippet":"Issue", "published_at":"2021-01-06T12:00:00Z"},
+        {"url":"https://harbor.test/previous","title":"Harbor bulletin","snippet":"Issue", "published_at":"2020-12-24T12:00:00Z"}
+      ]]]
+    },
+    "expected": [
+      {"canonical_url":"https://harbor.test/recent","published_at":"2021-01-06T12:00:00Z"},
+      {"canonical_url":"https://harbor.test/previous"},
+      {"canonical_url":"https://harbor.test/archive"}
+    ]
+  },
+  {
+    "name": "host-scope-and-cap",
+    "record": {
+      "queries":["ceramic glazes"], "category":"general", "pre_limit":10, "max_results":3,
+      "allow_domains":["ceramics.test"], "deny_domains":["staff.ceramics.test"], "max_per_domain":1,
+      "batches":[["catalog",[
+        {"url":"https://staff.ceramics.test/internal","title":"Ceramic glazes","snippet":"Private"},
+        {"url":"https://ceramics.test.evil.test/1","title":"Ceramic glazes","snippet":"Outside"},
+        {"url":"https://ceramics.test/1","title":"Ceramic glazes","snippet":"Guide"},
+        {"url":"https://www.ceramics.test/2","title":"Pottery","snippet":"Glazes"},
+        {"url":"https://lab.ceramics.test/3","title":"Glazes","snippet":"Ceramic"},
+        {"url":"https://news.staff.ceramics.test/4","title":"Ceramic glazes","snippet":"Notice"}
+      ]]]
+    },
+    "expected":[
+      {"canonical_url":"https://ceramics.test/1","domain":"ceramics.test"},
+      {"canonical_url":"https://lab.ceramics.test/3","domain":"lab.ceramics.test"}
+    ]
+  },
+  {
+    "name":"duplicates-and-attribution",
+    "record":{
+      "queries":["building techniques"], "category":"tech", "pre_limit":8, "max_results":2,
+      "batches":[
+        ["reference",[{"url":"https://guide.test/build?b=1&utm_source=test&a=2#setup","title":"Building techniques","snippet":"Guide"}]],
+        ["archive",[{"url":"https://guide.test/build?a=2&b=1","title":"Building techniques","snippet":"Guide about building techniques"},
+                    {"url":"https://guide.test/build?a=3&b=1","title":"Alternative","snippet":"Guide"}]],
+        ["mirror",[{"url":"file:///tmp/ignore","title":"Building techniques","snippet":"Invalid protocol"}]]
+      ]
+    },
+    "expected":[
+      {"canonical_url":"https://guide.test/build?a=2&b=1","sources":["reference","archive"],"snippet":"Guide about building techniques"},
+      {"canonical_url":"https://guide.test/build?a=3&b=1","sources":["archive"]}
+    ]
+  },
+  {
+    "name":"same-brand-nearby",
+    "record":{
+      "queries":["Café Farol"], "category":"places", "place_type":"cafe",
+      "near":{"lat":28.1,"lon":-15.4,"radius_km":2}, "pre_limit":8,"max_results":3,
+      "batches":[
+        ["directories",[{"url":"https://farol.test/","title":"Café Farol","snippet":"Distant branch","place":{"address":"South Pier","lat":29.0,"lon":-15.8,"phone":"wrong"}}]],
+        ["map",[{"url":"https://farol.test/","title":"Café Farol","snippet":"Cafetería","place":{"address":"North Pier","lat":28.101,"lon":-15.401,"distance_km":0.15}},
+                {"url":"https://farol.test/far","title":"Café Farol","snippet":"Out of radius","place":{"distance_km":5}}]]
+      ]
+    },
+    "expected":[{"canonical_url":"https://farol.test/","sources":["map"],"place":{"address":"North Pier","lat":28.101,"lon":-15.401,"distance_km":0.15}}]
+  },
+  {
+    "name":"town-and-entity-filter",
+    "record":{
+      "queries":["Museo Ladera"],"category":"places","place_type":"museum","town_names":["Vilamar"],
+      "pre_limit":8,"max_results":4,"min_entity_match":0.6,
+      "batches":[["atlas",[
+        {"url":"https://ladera.test/east","title":"Museo Ladera","snippet":"Museum in Ribera","place":{"address":"Ribera"}},
+        {"url":"https://ladera.test/west","title":"Museo Ladera","snippet":"Exposición en Vilamar","place":{"address":"Vilamar"}},
+        {"url":"https://other.test/","title":"Restaurante","snippet":"Vilamar"}
+      ]]]
+    },
+    "expected":[{"canonical_url":"https://ladera.test/west","place":{"address":"Vilamar"}}]
+  },
+  {
+    "name":"local-social-order",
+    "record":{
+      "queries":["sailing guide"],"category":"general","pre_limit":6,"max_results":2,
+      "batches":[["empty_provider",[]],["social_local",[
+        {"url":"https://media.test/v/1","title":"Island","snippet":"Sailing","social":{"site":"youtube","origin":"youtube","access":"local","verified_at":"2025-01-01T00:00:00Z","stale":true}},
+        {"url":"https://media.test/v/2","title":"Sailing guide","snippet":"Sailing guide","social":{"site":"youtube","origin":"index","access":"local","verified_at":null,"stale":true}},
+        {"url":"https://media.test/v/3","title":"Sailing guide","snippet":"Sailing guide"}
+      ]]]
+    },
+    "expected":[
+      {"canonical_url":"https://media.test/v/1","social":{"site":"youtube","origin":"youtube","access":"local","verified_at":"2025-01-01T00:00:00Z","stale":true}},
+      {"canonical_url":"https://media.test/v/2","social":{"site":"youtube","origin":"index","access":"local","verified_at":null,"stale":true}}
+    ]
+  },
+  {
+    "name":"verified-social-merge",
+    "record":{
+      "queries":["wave patterns"], "category":"travel","pre_limit":6,"max_results":4,
+      "batches":[
+        ["youtube:index",[{"url":"https://media.test/watch?v=123","title":"Old title","snippet":"An older and longer search engine preview","social":{"site":"youtube","access":"indexed","origin":"index","verified_at":null,"stale":true}}]],
+        ["youtube",[{"url":"https://media.test/watch?v=123","title":"Wave patterns","snippet":"Caption","social":{"site":"youtube","access":"direct","origin":"youtube","author":"Test Channel","verified_at":"2025-02-01T00:00:00Z","stale":false}}]]
+      ]
+    },
+    "expected":[{"canonical_url":"https://media.test/watch?v=123","sources":["youtube:index","youtube"],"title":"Wave patterns","snippet":"Caption","social":{"site":"youtube","access":"direct","origin":"youtube","author":"Test Channel","verified_at":"2025-02-01T00:00:00Z","stale":false}}]
+  }
+]

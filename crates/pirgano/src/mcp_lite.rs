@@ -114,6 +114,8 @@ pub struct PageOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub published_at: Option<String>,
     pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus_matched: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub opening_hours_hints: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -155,6 +157,8 @@ pub struct FetchOut {
     pub title: Option<String>,
     /// Clean Markdown of the page.
     pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus_matched: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub opening_hours_hints: Vec<String>,
 }
@@ -165,15 +169,12 @@ fn to_text<T: Serialize>(v: &T) -> Result<String, ErrorData> {
         .map_err(|e| ErrorData::internal_error(format!("could not serialize response: {e}"), None))
 }
 
-fn snippet(s: &str) -> String {
-    let s = s.trim();
-    match s.char_indices().nth(300) {
-        Some((i, _)) => format!("{}…", &s[..i]),
-        None => s.to_string(),
-    }
-}
-
-fn to_hit(h: SearchHit) -> Hit {
+fn to_hit(h: SearchHit, query: &str) -> Hit {
+    let query = if h.social.is_some() || h.place.is_some() {
+        ""
+    } else {
+        query
+    };
     Hit {
         sources: if h.social.is_some()
             || h.sources.iter().any(|s| {
@@ -186,7 +187,7 @@ fn to_hit(h: SearchHit) -> Hit {
         social: h.social,
         title: h.title,
         url: h.url,
-        snippet: snippet(&h.snippet),
+        snippet: pirgano_providers::excerpt(&h.snippet, query, 300),
         published_at: h.published_at.map(|d| d.to_rfc3339()),
         place: h.place.and_then(|p| {
             let f = PlaceFacts {
@@ -237,6 +238,7 @@ fn fetch_pages(pages: &[FetchedPage], max_tokens: usize) -> (Vec<PageOut>, usize
             title: p.title.clone(),
             published_at: p.published_at.map(|d| d.to_rfc3339()),
             content: truncate_to_tokens(&p.content, budget_share(max_tokens, i, count)),
+            focus_matched: p.focus_matched,
             opening_hours_hints: hours(&p.opening_hours_hints),
             place_data: p.structured_data.first().cloned(),
         })
@@ -251,6 +253,11 @@ fn compact_warnings(
     failed: usize,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
+    // Validation can end a request before any provider is selected. Preserve
+    // that explanation instead of attributing the result to connectivity.
+    if resp.results.is_empty() && resp.provider_stats.is_empty() && !resp.agent_hints.is_empty() {
+        return resp.agent_hints.clone();
+    }
     if resp.results.iter().any(|h| h.social.is_some()) {
         warnings.push(pirgano_core::SOCIAL_CITATION_HINT.to_owned());
     }
@@ -400,7 +407,15 @@ pub(crate) fn compact_search(
 ) -> Result<String, ErrorData> {
     let (pages, failed) = fetch_pages(&resp.fetched_pages, fetch_tokens);
     let warnings = compact_warnings(&resp, fetch_top, pages.len(), failed);
-    let results = resp.results.into_iter().map(to_hit).collect();
+    let query = match resp.queries.as_slice() {
+        [q] => q.as_str(),
+        _ => "",
+    };
+    let results = resp
+        .results
+        .into_iter()
+        .map(|hit| to_hit(hit, query))
+        .collect();
     to_text(&SearchOut {
         results,
         pages,
@@ -422,6 +437,7 @@ pub(crate) fn compact_fetch(
         url: page.final_url,
         title: page.title,
         content: page.content,
+        focus_matched: page.focus_matched,
         opening_hours_hints: hours(&page.opening_hours_hints),
     })?;
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
@@ -619,7 +635,7 @@ mod tests {
 
     #[test]
     fn snippet_is_bounded_on_char_boundaries() {
-        let out = snippet(&"é".repeat(400));
+        let out = pirgano_providers::excerpt(&"é".repeat(400), "", 300);
         assert_eq!(out.chars().count(), 301);
         assert!(out.ends_with('…'));
     }
@@ -634,6 +650,12 @@ mod tests {
 
     #[test]
     fn warnings_cover_degraded_no_matches_and_fetch() {
+        let mut invalid = empty_response("error");
+        invalid.provider_stats.clear();
+        invalid
+            .agent_hints
+            .push("Use bare hosts in deny_domains.".into());
+        assert_eq!(compact_warnings(&invalid, 0, 0, 0), invalid.agent_hints);
         let resp = empty_response("error");
         let warnings = compact_warnings(&resp, 2, 0, 0);
         assert!(
@@ -660,7 +682,7 @@ mod tests {
             "entity_match": 0.8,
         }))
         .unwrap();
-        let out = to_hit(hit);
+        let out = to_hit(hit, "");
         assert_eq!(
             out.published_at.as_deref(),
             Some("2026-12-01T00:00:00+00:00")

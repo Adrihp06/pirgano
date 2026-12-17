@@ -163,10 +163,10 @@ fn youtube_watch(url: &Url, html: &str, doc: &Html) -> Option<(RawHit, Option<Me
     ))
 }
 
-fn metrics(v: &Value, fields: &[(&str, &str)]) -> String {
+fn metrics(fields: &[(&str, &str)], count: impl Fn(&str) -> Option<i64>) -> String {
     fields
         .iter()
-        .filter_map(|(key, label)| counter(&v[key]).map(|n| format!("{n} {label}")))
+        .filter_map(|(key, label)| count(key).map(|n| format!("{n} {label}")))
         .collect::<Vec<_>>()
         .join(" · ")
 }
@@ -178,10 +178,8 @@ fn video_author(item: &Value) -> Option<&str> {
         .filter(|a| handle(a))
 }
 
-fn video_stats(item: &Value) -> &Value {
-    item.get("statsV2")
-        .filter(|s| s.get("playCount").is_some())
-        .unwrap_or(&item["stats"])
+fn video_count(item: &Value, key: &str) -> Option<i64> {
+    counter(&item["statsV2"][key]).or_else(|| counter(&item["stats"][key]))
 }
 
 fn video(item: &Value) -> Option<RawHit> {
@@ -199,13 +197,14 @@ fn video(item: &Value) -> Option<RawHit> {
         .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0));
     let caption = item["desc"].as_str().unwrap_or_default();
     let stats = metrics(
-        video_stats(item),
         &[
             ("playCount", "views"),
             ("diggCount", "likes"),
             ("commentCount", "comments"),
             ("shareCount", "shares"),
+            ("collectCount", "saves"),
         ],
+        |key| video_count(item, key),
     );
     Some(credit(
         RawHit::simple(
@@ -305,7 +304,7 @@ fn tiktok_data(
             return Some(vec![]);
         };
         hit.url = url.to_string();
-        if let Some(views) = counter(&video_stats(item)["playCount"]) {
+        if let Some(views) = video_count(item, "playCount") {
             *stats = Some(Metrics {
                 author: video_author(item).unwrap_or_default().to_ascii_lowercase(),
                 views,
@@ -338,12 +337,12 @@ fn tiktok_data(
             return Some(vec![]);
         }
         let stats = metrics(
-            counts,
             &[
                 ("followerCount", "followers"),
                 ("videoCount", "videos"),
                 ("heartCount", "likes"),
             ],
+            |key| counter(&counts[key]),
         );
         let bio = profile["signature"].as_str().unwrap_or_default();
         let name = profile["nickname"].as_str().unwrap_or_default();

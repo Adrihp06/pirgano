@@ -14,8 +14,8 @@ use chrono::Utc;
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252, X_USER_DEFINED};
 use futures::stream::{self, StreamExt};
 use governor::{Quota, RateLimiter};
-use pirgano_core::tokens::{detect_language, estimate_tokens, truncate_to_tokens};
-use pirgano_core::url_norm::{extract_domain, normalize_url};
+use pirgano_core::tokens::{detect_language, estimate_tokens};
+use pirgano_core::url_norm::{domain_matches_filter, extract_domain, normalize_url};
 use pirgano_core::{
     FetchFormat, FetchRequest, FetchResponse, FetchStatus, FetchedPage, MapRequest, MapResponse,
     PageImage, PirganoConfig, PirganoError, Result, SourceTrust,
@@ -31,8 +31,8 @@ use tokio::sync::Semaphore;
 use tracing::{debug, warn};
 use url::Url;
 
-/// Attempts per scrape download, including the first one.
-const SCRAPE_ATTEMPTS: u32 = 3;
+/// Explicit opt-in caps a scrape at three total attempts.
+const MAX_SCRAPE_RETRIES: u8 = 2;
 /// Error prefixes, since `PirganoError::Http` carries only a message.
 const TRANSPORT_ERROR: &str = "transport: ";
 const COOLDOWN_ERROR: &str = "host cooldown";
@@ -44,6 +44,8 @@ enum Gate {
     Internal,
     /// Page and API requests: quota and slowdown on every hop.
     Fetch,
+    /// Explicit caller opt-out, including any redirects.
+    Explicit,
     /// Like `Fetch`, plus same-origin redirects and robots.txt on every hop.
     Scrape,
 }
@@ -65,6 +67,14 @@ pub struct Fetcher {
     pacer: Pacer,
     renderer: Arc<OnceLock<reqwest::Client>>,
     semaphore: Arc<Semaphore>,
+    scope: Option<Arc<DomainScope>>,
+}
+
+struct DomainScope {
+    allow: Vec<String>,
+    deny: Vec<String>,
+    origin: Option<url::Origin>,
+    parent: Option<Arc<DomainScope>>,
 }
 
 #[derive(Debug, Clone)]
@@ -133,7 +143,55 @@ impl Fetcher {
             pacer: Pacer::new(Duration::from_secs(1) / rps.get()),
             renderer: Arc::default(),
             semaphore,
+            scope: None,
         })
+    }
+
+    /// Apply a per-request policy without creating another client, quota or cache.
+    /// A restricted request cannot ask an external renderer to visit arbitrary hosts.
+    pub fn with_domain_filter(&self, allow: &[String], deny: &[String]) -> Self {
+        let mut fetcher = self.clone();
+        if !allow.is_empty() || !deny.is_empty() {
+            fetcher.scope = Some(Arc::new(DomainScope {
+                allow: allow.to_vec(),
+                deny: deny.to_vec(),
+                origin: None,
+                parent: self.scope.clone(),
+            }));
+        }
+        fetcher
+    }
+
+    pub(crate) fn for_origin(&self, site: &Url) -> Self {
+        let mut restricted = self.clone();
+        restricted.scope = Some(Arc::new(DomainScope {
+            allow: vec![],
+            deny: vec![],
+            origin: Some(site.origin()),
+            parent: self.scope.clone(),
+        }));
+        restricted
+    }
+
+    fn allows(&self, url: &Url) -> bool {
+        let mut scope = self.scope.as_deref();
+        while let Some(s) = scope {
+            if s.origin
+                .as_ref()
+                .is_some_and(|origin| *origin != url.origin())
+                || !url
+                    .host_str()
+                    .is_some_and(|host| domain_matches_filter(host, &s.allow, &s.deny))
+            {
+                return false;
+            }
+            scope = s.parent.as_deref();
+        }
+        true
+    }
+
+    pub fn allows_url(&self, raw_url: &str) -> bool {
+        self.scope.is_none() || Url::parse(raw_url).is_ok_and(|url| self.allows(&url))
     }
 
     pub fn cache(&self) -> &CacheStore {
@@ -163,7 +221,7 @@ impl Fetcher {
                 let opts = opts.clone();
                 async move { self.fetch_one_with_options(&url, &opts).await }
             })
-            .buffer_unordered(concurrency)
+            .buffered(concurrency)
             .collect::<Vec<_>>()
             .await;
 
@@ -216,6 +274,15 @@ impl Fetcher {
         let start = Instant::now();
         let canonical = normalize_url(raw_url).unwrap_or_else(|| raw_url.to_string());
         let domain = extract_domain(&canonical);
+        if !self.allows_url(&canonical) {
+            return error_page(
+                raw_url,
+                &domain,
+                FetchStatus::Blocked,
+                &PirganoError::DomainBlocked.to_string(),
+                start,
+            );
+        }
         let has_selector = opts
             .selector
             .as_deref()
@@ -223,13 +290,33 @@ impl Fetcher {
         let has_schema = !opts.extract_schema.is_empty();
         let has_follow_links = opts.follow_links > 0;
 
-        // 1. Check L1/L2 cache (skip cache hit when custom CSS selector, schema extraction, or 1-hop link crawl requested)
-        let cached_entry =
-            if has_selector || opts.follow_place_links || has_schema || has_follow_links {
-                None
-            } else {
-                self.cache.get_page(&canonical).await
-            };
+        // An explicitly exempt read must never seed a later automated request.
+        // Old cache keys have no policy or representation identity.
+        let cacheable = self.cfg.fetch.respect_robots
+            && !opts.ignore_robots
+            && !has_selector
+            && !opts.follow_place_links
+            && !has_schema
+            && !has_follow_links;
+        let cache_key = format!(
+            "page:v2:{:?}:{}:{}:{}:{:?}:{}",
+            opts.format,
+            opts.extract_images,
+            self.cfg.fetch.allow_private_ips,
+            opts.js_fallback && self.scope.is_none(),
+            self.cfg.general.user_agent,
+            canonical
+        );
+        let cached_entry = if !cacheable {
+            None
+        } else {
+            // Validate cached redirect targets too, including stale entries
+            // that could be reused on a successful 304 revalidation.
+            self.cache.get_page(&cache_key).await.filter(|entry| {
+                self.allows_url(&entry.page.final_url)
+                    && (self.scope.is_none() || entry.page.subpages_fetched.is_empty())
+            })
+        };
         let now = Utc::now().timestamp();
         if !opts.force_refresh {
             if let Some(entry) = &cached_entry {
@@ -239,8 +326,7 @@ impl Fetcher {
                     page.cached = true;
                     page.latency_ms = start.elapsed().as_millis() as u64;
                     if let Some(limit) = opts.max_tokens {
-                        page.content = truncate_to_tokens(&page.content, limit);
-                        page.token_count = estimate_tokens(&page.content);
+                        page.trim_to_tokens(limit);
                     }
                     return page;
                 }
@@ -309,10 +395,10 @@ impl Fetcher {
                     )
                     .await;
                     wiki_page.latency_ms = start.elapsed().as_millis() as u64;
-                } else {
+                } else if cacheable {
                     self.cache
                         .put_page(
-                            &canonical,
+                            &cache_key,
                             &wiki_page,
                             None,
                             None,
@@ -321,8 +407,7 @@ impl Fetcher {
                         .await;
                 }
                 if let Some(limit) = opts.max_tokens {
-                    wiki_page.content = truncate_to_tokens(&wiki_page.content, limit);
-                    wiki_page.token_count = estimate_tokens(&wiki_page.content);
+                    wiki_page.trim_to_tokens(limit);
                 }
                 return wiki_page;
             }
@@ -349,10 +434,10 @@ impl Fetcher {
                     )
                     .await;
                     bsky_page.latency_ms = start.elapsed().as_millis() as u64;
-                } else {
+                } else if cacheable {
                     self.cache
                         .put_page(
-                            &canonical,
+                            &cache_key,
                             &bsky_page,
                             None,
                             None,
@@ -361,8 +446,7 @@ impl Fetcher {
                         .await;
                 }
                 if let Some(limit) = opts.max_tokens {
-                    bsky_page.content = truncate_to_tokens(&bsky_page.content, limit);
-                    bsky_page.token_count = estimate_tokens(&bsky_page.content);
+                    bsky_page.trim_to_tokens(limit);
                 }
                 return bsky_page;
             }
@@ -414,23 +498,26 @@ impl Fetcher {
                                     images: extracted.images,
                                     opening_hours_hints: extracted.opening_hours_hints,
                                     subpages_fetched: Vec::new(),
+                                    content_sources: Vec::new(),
+                                    focus_matched: None,
                                     render_engine: Some("http".to_string()),
                                     structured_data: Vec::new(),
                                     error: None,
                                     source_trust: SourceTrust::UntrustedWeb,
                                 };
-                                self.cache
-                                    .put_page(
-                                        &canonical,
-                                        &page,
-                                        new_etag,
-                                        new_last_mod,
-                                        self.cfg.fetch.cache_ttl_secs,
-                                    )
-                                    .await;
+                                if cacheable {
+                                    self.cache
+                                        .put_page(
+                                            &cache_key,
+                                            &page,
+                                            new_etag,
+                                            new_last_mod,
+                                            self.cfg.fetch.cache_ttl_secs,
+                                        )
+                                        .await;
+                                }
                                 if let Some(limit) = opts.max_tokens {
-                                    page.content = truncate_to_tokens(&page.content, limit);
-                                    page.token_count = estimate_tokens(&page.content);
+                                    page.trim_to_tokens(limit);
                                 }
                                 return page;
                             }
@@ -470,8 +557,13 @@ impl Fetcher {
         let last_mod = cached_entry.as_ref().and_then(|c| c.last_modified.clone());
 
         // 4. Safe SSRF-checked fetch with manual redirect revalidation, paced on every hop
+        let gate = if opts.ignore_robots {
+            Gate::Explicit
+        } else {
+            Gate::Fetch
+        };
         match self
-            .paced_http_get(&parsed, etag.as_deref(), last_mod.as_deref())
+            .http_get_inner(&parsed, etag.as_deref(), last_mod.as_deref(), None, gate)
             .await
         {
             Ok(SafeHttpResponse::NotModified) => {
@@ -482,7 +574,7 @@ impl Fetcher {
                     page.latency_ms = start.elapsed().as_millis() as u64;
                     self.cache
                         .put_page(
-                            &canonical,
+                            &cache_key,
                             &page,
                             entry.etag,
                             entry.last_modified,
@@ -490,8 +582,7 @@ impl Fetcher {
                         )
                         .await;
                     if let Some(limit) = opts.max_tokens {
-                        page.content = truncate_to_tokens(&page.content, limit);
-                        page.token_count = estimate_tokens(&page.content);
+                        page.trim_to_tokens(limit);
                     }
                     return page;
                 }
@@ -535,6 +626,8 @@ impl Fetcher {
                         images: Vec::new(),
                         opening_hours_hints: Vec::new(),
                         subpages_fetched: Vec::new(),
+                        content_sources: Vec::new(),
+                        focus_matched: None,
                         render_engine: Some("http".to_string()),
                         structured_data: Vec::new(),
                         error: Some(format!("HTTP {status_code}")),
@@ -586,6 +679,7 @@ impl Fetcher {
                 // 6. Optional HTTP -> Playwright waterfall fallback ONLY on empty JS/SPA shells
                 if is_html
                     && opts.js_fallback
+                    && self.scope.is_none()
                     && (extracted.status == FetchStatus::JsRequired
                         || extracted.content.len() < 120)
                 {
@@ -635,6 +729,8 @@ impl Fetcher {
                     images: extracted.images,
                     opening_hours_hints: extracted.opening_hours_hints,
                     subpages_fetched: Vec::new(),
+                    content_sources: Vec::new(),
+                    focus_matched: None,
                     render_engine: Some(render_engine),
                     structured_data,
                     error: None,
@@ -683,15 +779,10 @@ impl Fetcher {
                     page.latency_ms = start.elapsed().as_millis() as u64;
                 }
 
-                if page.status == FetchStatus::Ok
-                    && !has_selector
-                    && !opts.follow_place_links
-                    && !has_schema
-                    && !has_follow_links
-                {
+                if page.status == FetchStatus::Ok && cacheable {
                     self.cache
                         .put_page(
-                            &canonical,
+                            &cache_key,
                             &page,
                             new_etag,
                             new_last_mod,
@@ -701,8 +792,7 @@ impl Fetcher {
                 }
 
                 if let Some(limit) = opts.max_tokens {
-                    page.content = truncate_to_tokens(&page.content, limit);
-                    page.token_count = estimate_tokens(&page.content);
+                    page.trim_to_tokens(limit);
                 }
 
                 metrics::histogram!("pirgano_fetch_latency_ms").record(page.latency_ms as f64);
@@ -713,6 +803,46 @@ impl Fetcher {
                 debug!("fetch failed for {raw_url}: {err}");
                 error_page(raw_url, &domain, status, &err.to_string(), start)
             }
+        }
+    }
+
+    /// Fetch a publisher's documentation index once, including robots, pacing
+    /// and same-origin redirect checks. Resolve links against the final URL.
+    pub async fn documentation_index(&self, url: &Url) -> Result<(Url, String)> {
+        self.index_text(url, None).await
+    }
+
+    pub(crate) async fn index_text(
+        &self,
+        url: &Url,
+        prefix: Option<usize>,
+    ) -> Result<(Url, String)> {
+        let _permit = self
+            .semaphore
+            .acquire()
+            .await
+            .map_err(|_| PirganoError::Http("fetch queue closed".into()))?;
+        match self
+            .http_get_inner(url, None, None, prefix, Gate::Scrape)
+            .await?
+        {
+            SafeHttpResponse::Body {
+                final_url,
+                status_code: 200,
+                content_type,
+                body_bytes,
+                ..
+            } => {
+                let base = Url::parse(&final_url)
+                    .map_err(|err| PirganoError::InvalidUrl(err.to_string()))?;
+                let text = String::from_utf8(text_to_utf8(body_bytes, &content_type))
+                    .map_err(|_| PirganoError::Http("invalid documentation index".into()))?;
+                Ok((base, text))
+            }
+            SafeHttpResponse::Body { status_code, .. } => {
+                Err(PirganoError::Http(format!("HTTP {status_code}")))
+            }
+            SafeHttpResponse::NotModified => Err(PirganoError::Http("unexpected 304".into())),
         }
     }
 
@@ -800,6 +930,9 @@ impl Fetcher {
             .and_then(|v| v.as_str())
             .map(String::from)
             .unwrap_or_else(|| url.to_string());
+        if !self.allows_url(&full_url) {
+            return None;
+        }
 
         let mut images = Vec::new();
         if opts.extract_images {
@@ -882,6 +1015,8 @@ impl Fetcher {
             images,
             opening_hours_hints: Vec::new(),
             subpages_fetched: Vec::new(),
+            content_sources: Vec::new(),
+            focus_matched: None,
             render_engine: Some("wikipedia_api".to_string()),
             structured_data: Vec::new(),
             error: None,
@@ -1189,6 +1324,8 @@ impl Fetcher {
             images,
             opening_hours_hints: Vec::new(),
             subpages_fetched: Vec::new(),
+            content_sources: Vec::new(),
+            focus_matched: None,
             render_engine: Some("bluesky_api".to_string()),
             structured_data: Vec::new(),
             error: None,
@@ -1210,6 +1347,7 @@ impl Fetcher {
                 let client = reqwest::Client::builder()
                     .no_proxy()
                     .redirect(Policy::none())
+                    .retry(reqwest::retry::never())
                     .timeout(Duration::from_millis(10_000))
                     .user_agent(&self.cfg.general.user_agent)
                     .build()
@@ -1271,7 +1409,7 @@ impl Fetcher {
             focus_query: None,
             js_fallback: opts.js_fallback,
             force_refresh: opts.force_refresh,
-            ignore_robots: opts.ignore_robots,
+            ignore_robots: false, // Only an explicit root URL can request an exemption.
             extract_schema: Vec::new(),
         };
 
@@ -1280,7 +1418,7 @@ impl Fetcher {
                 let sub_opts = sub_opts.clone();
                 async move { self.fetch_one_with_options(&u, &sub_opts).await }
             })
-            .buffer_unordered(3)
+            .buffered(3)
             .collect()
             .await;
 
@@ -1301,6 +1439,9 @@ impl Fetcher {
             if is_garbage_or_blocked_subpage(&sp) {
                 continue;
             }
+            if sp.final_url == page.final_url || page.subpages_fetched.contains(&sp.final_url) {
+                continue;
+            }
             page.subpages_fetched.push(sp.final_url.clone());
 
             for h in sp.opening_hours_hints {
@@ -1315,11 +1456,11 @@ impl Fetcher {
             }
             if !sp.content.trim().is_empty() {
                 let sub_title = sp.title.as_deref().unwrap_or("Subpage");
-                page.content.push_str(&format!(
-                    "\n\n---\n### {sub_title} ({})\n{}",
-                    sp.final_url,
-                    sp.content.trim()
-                ));
+                page.append_passage(
+                    &format!("\n\n---\n### {sub_title} ({})\n", sp.final_url),
+                    &sp.final_url,
+                    sp.content.trim(),
+                );
             }
         }
         page.token_count = estimate_tokens(&page.content);
@@ -1374,7 +1515,7 @@ impl Fetcher {
             focus_query: opts.focus_query.clone(),
             js_fallback: opts.js_fallback,
             force_refresh: opts.force_refresh,
-            ignore_robots: opts.ignore_robots,
+            ignore_robots: false,
             extract_schema: Vec::new(),
         };
 
@@ -1383,7 +1524,7 @@ impl Fetcher {
                 let hop_opts = hop_opts.clone();
                 async move { self.fetch_one_with_options(&u, &hop_opts).await }
             })
-            .buffer_unordered(3)
+            .buffered(3)
             .collect()
             .await;
 
@@ -1404,9 +1545,10 @@ impl Fetcher {
             if is_garbage_or_blocked_subpage(&sp) {
                 continue;
             }
-            if !page.subpages_fetched.contains(&sp.final_url) {
-                page.subpages_fetched.push(sp.final_url.clone());
+            if sp.final_url == page.final_url || page.subpages_fetched.contains(&sp.final_url) {
+                continue;
             }
+            page.subpages_fetched.push(sp.final_url.clone());
             for h in sp.opening_hours_hints {
                 if page.opening_hours_hints.len() < 12 && seen_hours.insert(h.to_lowercase()) {
                     page.opening_hours_hints.push(h);
@@ -1419,30 +1561,31 @@ impl Fetcher {
             }
             if !sp.content.trim().is_empty() {
                 let sub_title = sp.title.as_deref().unwrap_or("Linked source");
-                page.content.push_str(&format!(
-                    "\n\n---\n### Linked Source: {sub_title} ({})\n{}",
-                    sp.final_url,
-                    sp.content.trim()
-                ));
+                page.append_passage(
+                    &format!(
+                        "\n\n---\n### Linked Source: {sub_title} ({})\n",
+                        sp.final_url
+                    ),
+                    &sp.final_url,
+                    sp.content.trim(),
+                );
             }
         }
         page.token_count = estimate_tokens(&page.content);
     }
 
     async fn check_robots(&self, url: &Url) -> Result<bool> {
-        let origin = format!(
-            "{}://{}{}",
-            url.scheme(),
-            url.host_str().unwrap_or_default(),
-            url.port().map(|p| format!(":{p}")).unwrap_or_default()
-        );
         let path_q = match url.query() {
             Some(q) => format!("{}?{q}", url.path()),
             None => url.path().to_string(),
         };
+        Ok(self.robots_rules(url).await?.is_allowed(&path_q))
+    }
 
+    pub(crate) async fn robots_rules(&self, url: &Url) -> Result<RobotsRules> {
+        let origin = url.origin().ascii_serialization();
         if let Some(rules) = self.robots.get(&origin).await {
-            return Ok(rules.is_allowed(&path_q));
+            return Ok(rules);
         }
 
         let robots_url = Url::parse(&format!("{origin}/robots.txt"))
@@ -1474,9 +1617,8 @@ impl Fetcher {
                 return Err(PirganoError::Http("unexpected 304 for robots.txt".into()));
             }
         };
-        let allowed = rules.is_allowed(&path_q);
-        self.robots.insert(origin, rules).await;
-        Ok(allowed)
+        self.robots.insert(origin, rules.clone()).await;
+        Ok(rules)
     }
 
     async fn safe_http_get(
@@ -1507,7 +1649,7 @@ impl Fetcher {
     }
 
     /// Download an explicit scrape input. Check origin, robots and pacing on every hop.
-    /// Transient failures are retried within the same quota. Text comes back as UTF-8.
+    /// Optional retries consume the same quota. Text comes back as UTF-8.
     pub async fn scrape_body(&self, url: &Url) -> Result<(Url, Vec<u8>)> {
         let response = self
             .scrape_conditional(url, None, None)
@@ -1524,6 +1666,7 @@ impl Fetcher {
     ) -> Result<Option<ScrapeBody>> {
         let host = extract_domain(url.as_str());
         let mut attempt = 1;
+        let max_attempts = 1 + self.cfg.fetch.scrape_retries.min(MAX_SCRAPE_RETRIES);
         let response = loop {
             self.pacer.cooled(&host).await;
             let result = {
@@ -1544,10 +1687,10 @@ impl Fetcher {
                 Err(PirganoError::Http(m)) => (m.starts_with(TRANSPORT_ERROR), false),
                 _ => (false, false),
             };
-            if !transient || attempt == SCRAPE_ATTEMPTS {
+            if !transient || attempt == max_attempts {
                 break result?;
             }
-            debug!("retrying scrape of {url} after attempt {attempt}");
+            debug!("retrying scrape for {host} after attempt {attempt}");
             // The pacer already delays the next attempt after a 429 or 503.
             if !throttled {
                 tokio::time::sleep(Duration::from_millis(250 << attempt)).await;
@@ -1594,7 +1737,18 @@ impl Fetcher {
         let max_bytes = truncate_at_bytes.unwrap_or(self.cfg.fetch.max_body_bytes);
 
         for hop in 0..=self.cfg.fetch.max_redirects {
+            // This happens before DNS, even for robots redirects and site shortcuts.
+            if !self.allows(&current) {
+                return Err(PirganoError::DomainBlocked);
+            }
             let resolved = self.ssrf.validate_and_resolve(&current).await?;
+            if hop > 0
+                && gate == Gate::Fetch
+                && self.cfg.fetch.respect_robots
+                && !Box::pin(self.check_robots(&current)).await?
+            {
+                return Err(PirganoError::RobotsDisallowed("redirect target".into()));
+            }
             if gate == Gate::Scrape {
                 if current.origin() != initial_url.origin()
                     || !current.username().is_empty()
@@ -1631,6 +1785,7 @@ impl Fetcher {
                     reqwest::Client::builder()
                         .no_proxy()
                         .redirect(Policy::none())
+                        .retry(reqwest::retry::never())
                         .timeout(timeout)
                         .user_agent(&self.cfg.general.user_agent)
                         // The URL's own spelling: a trailing dot must not bypass the pin.
@@ -2085,6 +2240,7 @@ pub fn suggest_clean_shortcut(url: &Url) -> Option<String> {
 
 fn fetch_failure_status(err: &PirganoError) -> FetchStatus {
     match err {
+        PirganoError::DomainBlocked => FetchStatus::Blocked,
         PirganoError::SsrfBlocked(_) => FetchStatus::SsrfBlocked,
         PirganoError::Timeout(_) => FetchStatus::Timeout,
         PirganoError::TooLarge { .. } => FetchStatus::TooLarge,
@@ -2122,6 +2278,8 @@ fn error_page(
         images: Vec::new(),
         opening_hours_hints: Vec::new(),
         subpages_fetched: Vec::new(),
+        content_sources: Vec::new(),
+        focus_matched: None,
         render_engine: None,
         structured_data: Vec::new(),
         error: Some(msg.to_string()),
@@ -2256,8 +2414,13 @@ mod tests {
     }
 
     fn local_fetcher(allow_private: bool) -> Fetcher {
+        with_retries(allow_private, 0)
+    }
+
+    fn with_retries(allow_private: bool, retries: u8) -> Fetcher {
         let mut cfg = PirganoConfig::default();
         cfg.fetch.allow_private_ips = allow_private;
+        cfg.fetch.scrape_retries = retries;
         Fetcher::new(Arc::new(cfg), CacheStore::open_in_memory().unwrap()).unwrap()
     }
 
@@ -2268,7 +2431,7 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=ISO-8859-1\r\nContent-Length: 11\r\nConnection: close\r\n\r\n<p>Caf\xe9</p>",
         ]);
         let start = Instant::now();
-        let (_, body) = local_fetcher(true).scrape_body(&url).await.unwrap();
+        let (_, body) = with_retries(true, 1).scrape_body(&url).await.unwrap();
         assert_eq!(body, "<p>Café</p>".as_bytes());
         assert_eq!(seen.lock().unwrap().len(), 2);
         assert!(start.elapsed() >= Duration::from_millis(900), "no slowdown");
@@ -2280,7 +2443,10 @@ mod tests {
             b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         let (url, seen) = serve(vec![BAD_GATEWAY; 5]);
         assert!(local_fetcher(true).scrape_body(&url).await.is_err());
-        assert_eq!(seen.lock().unwrap().len(), SCRAPE_ATTEMPTS as usize);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let (url, seen) = serve(vec![BAD_GATEWAY; 5]);
+        assert!(with_retries(true, 200).scrape_body(&url).await.is_err());
+        assert_eq!(seen.lock().unwrap().len(), 1 + MAX_SCRAPE_RETRIES as usize);
 
         let (url, seen) = serve(vec![
             b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -2299,7 +2465,7 @@ mod tests {
         let (url, seen) = serve(vec![
             b"HTTP/1.1 429 Slow Down\r\nRetry-After: 120\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         ]);
-        let f = local_fetcher(true);
+        let f = with_retries(true, 2);
         let err = f.scrape_body(&url).await.unwrap_err().to_string();
         assert!(err.contains("HTTP 429, retry after"), "{err}");
         let page = f
@@ -2428,6 +2594,8 @@ mod tests {
             images: Vec::new(),
             opening_hours_hints: Vec::new(),
             subpages_fetched: Vec::new(),
+            content_sources: Vec::new(),
+            focus_matched: None,
             render_engine: engine.map(String::from),
             structured_data: Vec::new(),
             error: None,

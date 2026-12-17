@@ -1,0 +1,113 @@
+# Key, check name, then one or more required regular expressions separated by tabs.
+# Apply to normalized evidence only. These diagnostics are never input to search.
+001	hashmap_entry	\bhashmap\b	\bentry\b	\bor_insert(?:_with(?:_key)?)?\b
+002	asyncio_tasks	\basyncio\b	\b(?:gather *\(|taskgroup\b)
+003	git_reset	\bgit +reset +(?:(?:--soft|--mixed) +)?head[~^]	\b(?:commit|changes?|cambios?|index|staged|working tree)\b
+004	compose_health	\bdepends_on\b	\bservice_healthy\b	\b(?:healthcheck|compose|services?|servicios?)\b
+005	websocket_upgrade	\bproxy_set_header +upgrade\b	\b(?:websocket|ws)\b
+006	http_429	\b429\b	\b(?:too many requests|demasiadas (?:solicitudes|peticiones))\b
+007	flex_alignment	\bjustify-content *: *center\b	\balign-items *: *center\b
+008	debounce_throttle	\bdebounc	\bthrottl	\b(?:delay|wait|interval|retardo|espera|intervalo|pausa)
+009	having_groups	\bwhere\b	\bhaving\b	\b(?:group by|aggregat|agregad|agregacion)
+010	postgres_concurrent_index	\bcreate (?:unique )?index +concurrently\b
+011	linux_port	\b(?:lsof +-i|ss +-[a-z]*p|netstat +-[a-z]*p|fuser\b)	\b(?:ports?|puertos?|tcp|udp)\b	\b(?:linux|ubuntu|debian|proc/net)\b
+012	typescript_satisfies	\bsatisfies\b	\b(?:types?|tipos?|typescript)\b	\binfer
+013	react_cleanup	\buseeffect\b	\b(?:unmount|desmont)	\b(?:before|antes)\b
+014	probe_semantics	\bliveness	\breadiness	\b(?:restart|reinici)	\b(?:traffic|trafico|endpoints?)\b
+015	pkce_exchange	\bcode_challenge\b	\bcode_verifier\b	\bs256\b
+016	password_hash	\bargon2id\b	\b(?:password|contrasena|hash)
+017	redis_port	\bredis\b	\b6379\b	\b(?:default|port|puerto|predetermin|defecto)
+018	ssh_command	\bssh-keygen +(?:-[a-z] +)*-t +ed25519\b
+019	pipefail_options	\bpipefail\b	\b(?:unset|no definid|undefined|unbound)	\b(?:exit|salir|termina)
+020	lookahead	\(\?=	\b(?:lookahead|anticipacion)
+021	etag_conditional	\bif-none-match\b	\b304\b
+022	sqlite_journal	\bpragma\b	\bjournal_mode *= *['"]?wal\b
+023	go_timeout	\bcontext\.withtimeout *\(	\bcancel
+024	mcp_stdio	\bjson-?rpc\b	\b(?:newlines?|salto de linea|nueva linea|delimited|line breaks?)\b	\b(?:stdio|mcp|model context protocol)\b
+025	pandas_left_join	\bmerge *\(	\bhow *= *['"]left['"]
+026	berlin_wall	\b1989\b	\b(?:berlin wall|muro de berlin|berliner mauer)\b
+027	teide_height	\bteide\b	\b3[ .,]?71[578] *(?:m|met(?:er|re|ro)s?|msnm)\b
+028	solitude_author	\bgarcia marquez\b	\b(?:solitude|soledad)\b
+029	light_speed	\b299[ .,'’]?792[ .,'’]?458\b	\b(?:light|luz|m/s|metros por segundo|metres per second)\b
+030	australian_capital	\bcanberra\b	\baustralia	\bcapital
+031	ethanol_boiling	\b78[.,][0-9]+ *(?:°|o|degrees?|grados?)? *c(?:elsius|entigrados)?\b	\b(?:etanol|ethanol)\b	\b(?:boil|ebullicion|hierve)
+032	alhambra_heritage	\b1984\b	\balhambra\b	\b(?:heritage|patrimonio|unesco)\b
+033	relativity_publication	\b191[56]\b	\beinstein\b	\brelativi
+034	iceland_population	\b(?:[34][0-9]{2}[ .,]?[0-9]{3}|[34][0-9]{2} (?:thousand|mil))\b	\b(?:iceland|islandia)	\b(?:population|poblacion|inhabitants?|habitantes?)\b
+035	volga_length	\bvolga\b	\b3[ .,]?[5-7][0-9]{2} *(?:km|kilomet\w*)\b
+036	meninas_painting	\bvelazquez\b	\b1656\b	\bmeninas\b
+037	tungsten_element	\b74\b	\b(?:tungsten|wolfram)	\bw\b
+038	first_step_date	\b(?:apollo 11|apolo 11|armstrong|moon|luna|lunar)\b	\b(?:(?:july 2[01]|2[01] (?:de )?jul(?:y|io)?),? (?:de )?1969|1969-07-2[01])\b	\b(?:set foot|first (?:human )?step|first moonwalk|primer paso|piso (?:la luna|el suelo lunar)|puso (?:el |un )?pie)\b
+039	swiss_currency	\b(?:swiss franc|franco suizo|chf)\b	\b(?:switzerland|suiza|swiss|suizo)\b
+040	spain_accession	\b1986\b	\b(?:spain|espana)\b	\b(?:european|europea|eu|ue|cee|eec)\b
+041	attention_paper	\b(?:1706\.03762|vaswani)\b	\btransformer	\battention\b
+042	crispr_award	\b2020\b	\bdoudna\b	\bcharpentier\b	\b(?:nobel|crispr)\b
+043	bert_authors	\bdevlin\b	\bbidirec	\bbert\b
+044	webb_launch	\b(?:25 (?:de )?dec(?:ember)?|december 25|25 de diciembre|2021-12-25)\b	\b2021\b	\b(?:webb|jwst)\b	\b(?:launch|lanz)
+045	ipcc_warming	\b1[.,](?:0|1|07) *(?:°|o|degrees?|grados?)? *c(?:elsius|entigrados)?\b	\b(?:ipcc|ar6)\b	\b(?:warming|calentamiento|temperature|temperatura)
+046	carbon_half_life	\b5[ .,]?7(?:00|30) *(?:years?|anos?)\b	\b(?:carbono?[- ]?14|14c|c-14)\b
+047	messenger_rna	\b(?:mrna|arnm|arn mensajero)\b	\b(?:spike|espicula|proteina s)\b	\b(?:cells?|celulas?)\b	\b(?:instruct\w*|instrucci\w*|teach\w*|produ[cz]\w*|synthesi\w*|sinteti\w*|make|makes|fabric\w*|ensen\w*|crean?|codific\w*|encod\w*)\b
+048	lora_paper	\b(?:2106\.09685|hu)\b	\b(?:low[- ]rank|bajo rango)\b	\blora\b
+049	minutes_with_units	\b150 *(?:(?:-|–|—|to|a|hasta|and|y) *300 *)?(?:min|mins|minutes?|minutos?)\b	\b(?:75|300) *(?:min|mins|minutes?|minutos?)\b
+050	caffeine_amount	\b400 *(?:mg|milligrams?|miligramos?)\b	\b(?:caffeine|cafeina)\b	\b(?:daily|day|dia|diari|adult)
+051	otc_amount	\b1[ .,]?200 *(?:mg|milligrams?|miligramos?)\b	\bibuprofe	\b(?:otc|over[- ]the[- ]counter|sin (?:receta|prescripcion)|venta libre)\b
+052	heart_rate	\b60 *(?:to|a|-|y|–) *100 *(?:bpm|lpm|beats|latidos|pulsaciones)\b	\b(?:heart|cardiac|pulso)
+053	stroke_signs	\b(?:face|facial|cara)\b	\b(?:arms?|brazos?)\b	\b(?:speech|habla)\b	\b(?:fast|ictus|stroke|accidente cerebrovascular)\b
+054	sleep_range	\b8 *(?:to|a|-|–|y) *10[- ]*(?:hours?|horas?|h)\b	\b(?:sleep|sueno|dormir|duerman)\b	\b(?:teen|adolescen|joven)
+055	breach_notification	\b72[- ]*(?:hours?|horas?|h)\b	\b(?:breach|violacion|brecha|gdpr|rgpd)
+056	withdrawal_period	\b14[- ]*(?:calendar |naturales )?(?:days?|dias?)\b	\b(?:withdraw|desistimiento|cooling[- ]off)	\b(?:eu|ue|europe|union europea|european)\b
+057	warranty_period	\b(?:3|three|tres)[- ]*(?:years?|anos?)\b	\b(?:warrant|garantia|guarantee)	\b(?:spain|espana|2022)\b
+058	ai_act_start	\b(?:(?:2 (?:de )?feb(?:ruary|rero)?|february 2),? (?:de )?2025|2025-02-02)\b	\b(?:prohibit|prohibid|banned)	\b(?:ai|ia|inteligencia artificial)\b
+059	mit_license	\b(?:copyright notice|aviso de copyright|aviso de derechos)\b	\b(?:permission|permiso)	\bmit\b
+060	schengen_stay	\b90[- ]*(?:days?|dias?)\b	\b180[- ]*(?:days?|dias?)\b	\b(?:schengen|any|cualquier)\b
+061	tax_return_period	\b303\b	\b(?:1 (?:al|a|to) 20|20 (?:de )?(?:abril|julio|octubre)|primeros 20 dias)\b	\b(?:iva|vat|trimestr|quarter)
+062	alhambra_booking	\balhambra\b	\bpatronato\b	\b(?:ticket|entrada)
+063	prado_opening	\b10[:.h]00\b	\b(?:20[:.h]00|8[:.h]00 *p\.?m)\b	\bprado\b
+064	barajas_metro	\b(?:line|linea|l) *8\b	\bnuevos ministerios\b	\b(?:barajas|airport|aeropuerto|metro)\b
+065	rail_pass	\b(?:temporary visitor|visitante temporal|estancia temporal|short[- ]term)\b	\b(?:japan rail|jr pass|japon)\b
+066	sagrada_familia	\bgaudi\b	\b1882\b	\bsagrada familia\b
+067	machu_picchu_height	\b2[ .,]?4[0-9]0 *(?:m|met(?:er|re|ro)s?|msnm)\b	\bmachu picchu\b
+068	ring_road_length	\b1[ .,]?3[0-9]{2} *(?:km|kilomet\w*)\b	\b(?:ring road|ruta 1|route 1|carretera circular)\b
+069	camino_distance	\b(?:7[5-9][0-9]|800) *(?:km|kilomet\w*)\b	\bsaint[- ]jean\b
+070	etias_cost	(?:€ *(?:7|20)\b|\b(?:7|20) *(?:€|eur\w*))	\betias\b
+071	uk_plug	\b230 *v(?:olts?|oltios?)?\b	\b(?:type|tipo) g\b
+072	tromso_aurora	\b(?:september|septiembre)\b	\b(?:march|marzo)\b	\btroms	\b(?:northern lights|auroras?|aurorae)\b
+073	venice_fee	(?:\b(?:5|10) *(?:€|euro\w*)|€ *(?:5|10)\b)	\b(?:venice|venecia|venezia)\b
+074	pi_hardware	\bcortex[- ]?a76\b	\b8 *gb\b	\b(?:raspberry pi 5|rpi5)\b
+075	framework_ports	\b(?:expansion cards?|tarjetas? de expansion)\b	\bframework\b
+076	usb_bandwidth	\b(?:40|80) *gb(?:ps|/s|it)\b	\busb *4\b
+077	wifi_features	\b320 *mhz\b	\b(?:mlo|multi-link)\b	\b(?:4096|4k)[- ]?qam\b
+078	kindle_rating	\bipx8\b	\bpaperwhite\b
+079	display_light	\b(?:self[- ]emissive|self[- ]lit|emit|luz propia|autoemisiv)	\b(?:backlight|retroilumin)	\boled\b	\bqled\b
+080	battery_cycles	\b(?:lifepo4|lfp)\b	\bnmc\b	\b[0-9][ .,]?000 (?:cycles|ciclos)\b
+081	physics_award	\b(?:2026|2025)\b	\bnobel\b	\b(?:physics|fisica)\b	\b(?:winner|awarded|ganador|otorg|premiad|laureate)
+082	ecb_decision	\b(?:deposit|deposito)	\b[0-9][.,][0-9]{1,2} *(?:%|per ?cent|por ciento)	\b2026\b	\b(?:ecb|bce|central bank|banco central)\b
+083	artemis_mission	\bartemis (?:ii|iii|2|3)\b	\b2026\b	\b(?:launch\w*|liftoff|splashdown|flyby|return\w*|delay\w*|postpon\w*|reschedul\w*|landed|lanz\w*|despeg\w*|ameriz\w*|sobrev\w*|regres\w*|retras\w*|aplaz\w*|aterriz\w*)\b
+084	cop_summit	\bcop ?31\b	\b(?:antalya|turkey|turquia|turkiye)\b	\b(?:agreed|adopt\w*|agreement|deal|pledge\w*|accord|conclu\w*|commitment\w*|failed to reach|acord\w*|acuerd\w*|pact\w*|compromis\w*|sin consenso)\b
+085	world_cup	\b(?:world cup|mundial)\b	\b2026\b	\b(?:won|champions?|campeon(?:a|es|as)?|gano|vencio|derroto|defeated|beat)\b	\b(?:the|la) final(?:$|[.,:;!?]| (?:[0-9]|(?:of|de|against|del|con|en|frente|ante|por|by|match|between|after|in|to|with|contra|on)\b))
+086	spain_wage	(?:\b1[ .,]?2[0-9]{2} *(?:€|euro)|€ *1[ .,]?2[0-9]{2}\b)	\b2026\b	\b(?:smi|salario minimo|minimum wage)\b
+087	openssl_advisory	\bcve-202[56]-[0-9]{4,}\b	\bopenssl\b
+088	water_amount	\b2(?:[.,]0)? *(?:l|litres?|liters?|litros?)\b	\b2[.,]5 *(?:l|litres?|liters?|litros?)\b	\b(?:efsa|water|agua)\b
+089	adult_bones	\b206\b	\b(?:bones|huesos)\b	\badult
+090	chemistry_award	\bhassabis\b	\bjumper\b	\bbaker\b	\b(?:nobel|2024|alphafold)\b
+091	deck_refresh	\b90 *hz\b	\boled\b	\b(?:steam deck|deck)\b
+092	curl_redirects	--location\b	\bredirect|\bredirec	\bcurl\b
+093	python_release	\bpython (?:version |release |es |is )?v?3\.1[4-9]\.[0-9]+\b
+094	rust_release	\brust (?:version |release |es |is )?v?1\.(?:9[0-9]|1[0-9]{2})(?:\.[0-9]+)?\b
+095	node_lts	\bnode(?:\.js|js)?\b	\bv?2[4-9](?:\.[0-9]+)*\b	\blts\b
+096	postgres_release	\bpostgresql (?:version |release |es |is )?v?1[89]\b
+097	ubuntu_lts	\bubuntu (?:version )?26\.04\b	\blts\b
+098	debian_release	\bdebian (?:gnu/linux )?13\b	\btrixie\b
+099	kubernetes_release	\bkubernetes(?:['’]s)?(?: (?:latest|stable|release|version|is|actual|estable|es|la|ultima)){0,5} *[:=-]? *v?1\.3[4-9](?:\.[0-9]+)?\b
+100	react_release	\breact (?:version |release |es |is )?v?19\b
+# Multilingual checks require the subject or the operation as well as the value.
+multi01	capital	\bcanberra\b	\baustrali	\b(?:capital|hauptstadt)
+multi02	year	\b1989\b	\bberli(?:n|m)	\b(?:wall|muros?|mur|mauer|mauerfall)\b
+multi03	speed	\b299[ .,'’]?792[ .,'’]?458\b	\b(?:light|luz|luce|lumiere|licht\w*)\b	\b(?:speed|veloc\w*|vitesse|lichtgeschwindigkeit|m/s|metros? por segundo|vacuum|vakuum|vuoto|vide|vacio|vacuo)\b
+multi04	bones	\b206\b	\b(?:bones?|huesos?|knochen|ossa|ossos?|os)\b	\b(?:adult\w*|erwachsen\w*)\b
+multi05	port	\b6379\b	\bredis\b	\b(?:port\w*|puerto\w*|standardport|default|predetermin\w*|defecto|defaut|predefinit\w*|padrao)\b
+multi06	reset	\bgit reset --soft\b	\b(?:commit\w*|stag\w*|index\w*|indice|preparad\w*)\b
+multi07	asyncio	\basyncio\.gather\b	\b(?:tasks?|tareas?|tarefas?|taches?|aufgaben?|attivita|await\w*|concurr\w*|concorr\w*|gleichzeitig\w*)\b
+multi08	inauguration	\b1889\b	\beiffel(?:turm\w*)?\b	\b(?:inaugur\w*|eroffn\w*|open\w*|apertur\w*|ouvert\w*|abert\w*)\b
+multi09	heritage	\b1984\b	\balhambra\b	\b(?:heritage|patrimoni\w*|patrimoine|unesco|welt(?:kultur)?erbe)\b
+multi10	refresh	\b90 *hz\b	\bsteam deck\b	\boled\b

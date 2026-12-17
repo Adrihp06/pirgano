@@ -27,6 +27,23 @@ fn hit(item: &Value) -> Option<RawHit> {
                 text(&v["detailedMetadataSnippets"][0]["snippetText"]),
             ],
         )
+    } else if let Some(v) = item.get("reelItemRenderer") {
+        (
+            v["videoId"].as_str()?,
+            text(&v["headline"]),
+            vec![text(&v["viewCountText"])],
+        )
+    } else if let Some(v) = item.get("shortsLockupViewModel") {
+        let id = v
+            .pointer("/onTap/innertubeCommand/reelWatchEndpoint/videoId")
+            .or_else(|| v.pointer("/onTap/innertubeCommand/watchEndpoint/videoId"))
+            .and_then(Value::as_str)?;
+        let overlay = &v["overlayMetadata"];
+        (
+            id,
+            text(&overlay["primaryText"]),
+            vec![text(&overlay["secondaryText"])],
+        )
     } else {
         let v = item.get("lockupViewModel")?;
         if v["contentType"] != "LOCKUP_CONTENT_TYPE_VIDEO" {
@@ -102,6 +119,14 @@ pub(super) fn parse(html: &str, limit: usize) -> Vec<RawHit> {
                 .into_iter()
                 .flatten()
         });
+    let results = results.flat_map(|item| {
+        std::iter::once(item).chain(
+            item.pointer("/reelShelfRenderer/items")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten(),
+        )
+    });
     let channel_name = data
         .pointer("/metadata/channelMetadataRenderer/title")
         .and_then(Value::as_str);
@@ -144,4 +169,24 @@ fn public_results_only() {
     assert_eq!(results[0].snippet, "User");
     assert_eq!(results[0].title, "Hello");
     assert!(parse(&html, 0).is_empty());
+}
+
+#[test]
+fn shorts_shelves_keep_primary_results_and_deduplicate_watch_urls() {
+    let short = serde_json::json!({"shortsLockupViewModel":{
+        "onTap":{"innertubeCommand":{"reelWatchEndpoint":{"videoId":"abcdefghij_"}}},
+        "overlayMetadata":{"primaryText":{"content":"Tokyo"},"secondaryText":{"content":"220 views"}}
+    }});
+    let reel = serde_json::json!({"reelItemRenderer":{"videoId":"0123456789A","headline":{"simpleText":"Hiroshima"}}});
+    let shelf = serde_json::json!({"reelShelfRenderer":{"items":[short,reel,short,
+        {"reelItemRenderer":{"videoId":"invalid","headline":{"simpleText":"Invalid"}}}] }});
+    let data = serde_json::json!({"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[shelf]}}]}}}}});
+    let results = parse(&format!("ytInitialData = {data};"), 10);
+    assert_eq!(results.len(), 2);
+    assert_eq!(
+        results[0].url,
+        "https://www.youtube.com/watch?v=abcdefghij_"
+    );
+    assert_eq!(results[0].snippet, "220 views");
+    assert_eq!(results[1].title, "Hiroshima");
 }

@@ -172,6 +172,9 @@ enum Command {
         max_tokens: usize,
         #[arg(long, default_value_t = 6)]
         max_pages: usize,
+        /// Follow up to three relevant outgoing links within the same page budget.
+        #[arg(long, default_value_t = 0)]
+        follow_links: usize,
         #[arg(long, default_value = "auto")]
         rerank: String,
         #[arg(long)]
@@ -197,9 +200,12 @@ enum Command {
         json: bool,
     },
 
-    /// Discover URLs on a domain via llms.txt, sitemap.xml, and optional Common Crawl CDX
+    /// Discover URLs from a site's indexes or the links on one page
     Map {
         domain: String,
+        /// Read only the given page and rank its same-origin links locally
+        #[arg(long, conflicts_with = "common_crawl")]
+        from_page: bool,
         /// Rank pages on the requested host by title and URL keywords
         #[arg(long)]
         query: Option<String>,
@@ -213,7 +219,7 @@ enum Command {
         json: bool,
     },
 
-    /// Search open-licensed images (Openverse, Wikimedia Commons, NASA) with typed metadata
+    /// Find images and source-reported license metadata from Openverse, Wikimedia Commons and NASA
     Images {
         query: String,
         #[arg(long, default_value_t = 10)]
@@ -225,7 +231,7 @@ enum Command {
         min_width: Option<u32>,
         #[arg(long)]
         min_height: Option<u32>,
-        /// Only include images with licenses allowing commercial use
+        /// Require a recognized commercial-use license in the metadata. Verify the source before reuse.
         #[arg(long)]
         commercial_only: bool,
         #[arg(long)]
@@ -314,6 +320,9 @@ enum Command {
     /// Re-rank searches recorded with PIRGANO_RECORD_DIR under the current config, offline.
     /// Prints a JSON array of {query, top: [{url, title, snippet, sources}]}.
     Replay {
+        /// Include complete hit metadata, sources and untrimmed snippets.
+        #[arg(long)]
+        details: bool,
         /// Record files (or directories of them)
         #[arg(required = true)]
         paths: Vec<PathBuf>,
@@ -424,27 +433,13 @@ async fn run(args: Args) -> Result<()> {
     }
     #[cfg(feature = "social-extract")]
     if let Command::Extract { args: extra } = &args.command {
-        let exe = std::env::current_exe()?;
-        let script = std::env::var_os("PIRGANO_SOCIAL_EXTENSION")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                exe.with_file_name("extensions")
-                    .join("social/pirgano_social.py")
-            });
-        anyhow::ensure!(
-            script.is_absolute() && script.is_file(),
-            "Install extensions/social beside the binary or set PIRGANO_SOCIAL_EXTENSION to the absolute path of pirgano_social.py"
-        );
-        let mut cmd = std::process::Command::new("python3");
-        cmd.args(["-I", "-B"])
-            .arg(script)
-            .args(extra)
-            .env("PIRGANO_BIN", exe);
-        if let Some(path) = &args.config {
-            cmd.env("PIRGANO_CONFIG", path);
+        match pirgano_social::run(extra, args.config.clone()) {
+            Ok(doc) => println!("{doc}"),
+            Err(error) => {
+                println!("{}", serde_json::json!({"error":error.to_string()}));
+                std::process::exit(1);
+            }
         }
-        let status = cmd.status()?;
-        anyhow::ensure!(status.success(), "Social extension failed ({status})");
         return Ok(());
     }
     if let Command::Uninstall { agent, print } = &args.command {
@@ -517,9 +512,53 @@ async fn run(args: Args) -> Result<()> {
         struct Input {
             url: String,
             track: Option<String>,
+            media: Option<String>,
+            file: Option<bool>,
+            thumbnail: Option<String>,
         }
         let input: Input = serde_json::from_reader(std::io::stdin().take(32768))?;
         let cache = CacheStore::open(&cfg.resolved_cache_dir())?;
+        if let Some(thumbnail) = input.thumbnail {
+            anyhow::ensure!(
+                input.track.is_none() && input.media.is_none() && input.file != Some(true),
+                "choose one resource"
+            );
+            pirgano_providers::stream_thumbnail(
+                &input.url,
+                &thumbnail,
+                &cfg.general.user_agent,
+                cache,
+                &mut std::io::stdout(),
+            )
+            .await?;
+            return Ok(());
+        }
+        if input.file == Some(true) {
+            anyhow::ensure!(
+                input.track.is_none() && input.media.is_none(),
+                "choose one resource"
+            );
+            pirgano_providers::stream_public_file(
+                &input.url,
+                &cfg.general.user_agent,
+                cache,
+                &mut std::io::stdout(),
+            )
+            .await?;
+            return Ok(());
+        }
+        if let Some(media) = input.media {
+            anyhow::ensure!(input.track.is_none(), "choose one resource");
+            pirgano_providers::stream_media(
+                &input.url,
+                &media,
+                &cfg.general.user_agent,
+                cache,
+                &mut std::io::stdout(),
+            )
+            .await?;
+            return Ok(());
+        }
         let (url, body) = pirgano_providers::extract_source(
             &input.url,
             input.track.as_deref(),
@@ -600,6 +639,7 @@ async fn run(args: Args) -> Result<()> {
     if let Command::Map {
         query,
         domain,
+        from_page,
         filter,
         limit,
         common_crawl,
@@ -609,6 +649,7 @@ async fn run(args: Args) -> Result<()> {
         let req = MapRequest {
             query,
             domain,
+            from_page,
             filter,
             limit,
             include_common_crawl: common_crawl,
@@ -729,6 +770,7 @@ async fn run(args: Args) -> Result<()> {
             freshness,
             max_tokens,
             max_pages,
+            follow_links,
             rerank,
             include_answer,
             allow_domain,
@@ -762,7 +804,7 @@ async fn run(args: Args) -> Result<()> {
                 providers: provider,
                 exclude_providers: exclude_provider,
                 near,
-                follow_links: 0,
+                follow_links,
                 max_per_domain: None,
                 min_entity_match: None,
                 require_dated: false,
@@ -855,14 +897,14 @@ async fn run(args: Args) -> Result<()> {
                 unreachable!("handled before loading the engine")
             }
         },
-        Command::Replay { paths } => {
+        Command::Replay { paths, details } => {
             let mut files = Vec::new();
             for p in paths {
                 if p.is_dir() {
                     let mut entries: Vec<PathBuf> = std::fs::read_dir(&p)?
-                        .filter_map(|e| e.ok().map(|e| e.path()))
-                        .filter(|f| f.extension().is_some_and(|x| x == "json"))
-                        .collect();
+                        .map(|entry| entry.map(|e| e.path()))
+                        .collect::<std::io::Result<_>>()?;
+                    entries.retain(|f| f.extension().is_some_and(|x| x == "json"));
                     entries.sort();
                     files.extend(entries);
                 } else {
@@ -877,6 +919,9 @@ async fn run(args: Args) -> Result<()> {
                 let top: Vec<serde_json::Value> = hits
                     .iter()
                     .map(|h| {
+                        if details {
+                            return serde_json::json!(h);
+                        }
                         serde_json::json!({
                             "url": h.url,
                             "title": h.title,

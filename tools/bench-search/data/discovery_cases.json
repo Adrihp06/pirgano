@@ -1,0 +1,74 @@
+{
+ "source": "scripts/bench_discovery.py",
+ "cases": [
+  {
+   "provider": "people",
+   "domain": "youtube.com",
+   "query": "viajes por libre",
+   "lang": "es",
+   "patterns": [
+    "viaj",
+    "libre"
+   ]
+  },
+  {
+   "provider": "discussions",
+   "domain": "reddit.com",
+   "query": "trip planning app itinerary",
+   "lang": "en",
+   "patterns": [
+    "trip|travel|itiner",
+    "app|tool"
+   ]
+  },
+  {
+   "provider": "pages",
+   "domain": "losviajeros.com",
+   "query": "planificar un viaje por libre a japon",
+   "lang": "es",
+   "patterns": [
+    "japon",
+    "libre|viaj"
+   ]
+  },
+  {
+   "provider": "people",
+   "domain": "travel.stackexchange.com",
+   "query": "travel planning",
+   "lang": "en",
+   "patterns": [
+    "travel|trip",
+    "plan"
+   ]
+  },
+  {
+   "provider": "discussions",
+   "domain": "travel.stackexchange.com",
+   "query": "Japan trip planner",
+   "lang": "en",
+   "patterns": [
+    "japan",
+    "trip|plan"
+   ]
+  },
+  {
+   "provider": "people",
+   "domain": "github.com",
+   "query": "@rust-lang",
+   "lang": "en",
+   "patterns": [
+    "rust-lang"
+   ]
+  },
+  {
+   "provider": "discussions",
+   "domain": "reddit.com",
+   "query": "app organizar viajes itinerario",
+   "lang": "es",
+   "patterns": [
+    "viaj|itiner",
+    "app|aplicacion"
+   ]
+  }
+ ]
+}

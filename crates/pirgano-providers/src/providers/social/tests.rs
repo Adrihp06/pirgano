@@ -443,7 +443,7 @@ async fn robots_unavailable_does_not_grant_permission_or_cache_an_error() {
             .await
             .unwrap_err()
             .to_string()
-            .contains("503")
+            .contains("robots.txt unavailable: HTTP 503")
     );
     let key = format!("social:robots:pirgano:{}", url.join("/robots.txt").unwrap());
     assert!(s.gate.cache.get_kv(&key).await.is_none());
@@ -712,6 +712,13 @@ fn tiktok_numeric_strings_and_invalid_counts() {
         Some("@nasa")
     );
     assert_eq!(stats.unwrap().views, 901);
+    let mixed = html.replace(
+        r#""stats":"#,
+        r#""statsV2":{"playCount":"1.2M","diggCount":"0","collectCount":"8"},"stats":"#,
+    );
+    let (hits, stats) = pages::extract(Tiktok, &url, &mixed, 1);
+    assert_eq!(stats.unwrap().views, 901);
+    assert_eq!(hits[0].snippet, "901 views · 0 likes · 8 saves");
     assert!(
         pages::extract(Tiktok, &url, &html.replace("901", "1.2M"), 1)
             .1
@@ -1045,4 +1052,28 @@ fn tiktok_alternate_layouts_require_the_requested_author_and_id() {
         )
         .is_empty()
     );
+}
+
+#[cfg(feature = "social-extract")]
+#[tokio::test]
+async fn media_pipe_checks_size_type_and_signature_before_writing() {
+    for (mime, body, len, valid) in [
+        ("video/mp4", "0000ftypisomdata", 16, true),
+        ("application/octet-stream", "0000ftypisom", 12, true),
+        ("video/mp4", "0000ftyp", 8, false),
+        ("video/mp4", "this is not mp4!", 16, false),
+        ("text/html", "0000ftypisom", 12, false),
+        ("video/mp4", "0000ftypisom", 134217729, false),
+    ] {
+        let (url, requests) = fixture(vec![format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: {mime}\r\nContent-Length: {len}\r\n\r\n{body}"
+        )]).await;
+        let s = test_provider(CacheStore::open_in_memory().unwrap());
+        let mut turn = s.gate.enter(s.site).await.unwrap();
+        let mut output = Vec::new();
+        let result = s.request(&mut turn, &url, false, Some(&mut output)).await;
+        assert_eq!(result.is_ok(), valid, "{mime}, {body}, {len}");
+        assert_eq!(output, if valid { body.as_bytes() } else { &[] });
+        assert_eq!(requests.await.unwrap().len(), 1);
+    }
 }

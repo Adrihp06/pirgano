@@ -7,7 +7,7 @@ license.workspace = true
 [features]
 default = []
 static-embed = ["dep:model2vec-rs"]
-neural = ["dep:ort", "dep:tokenizers", "dep:hf-hub", "dep:ndarray"]
+neural = ["dep:ort", "dep:tokenizers"]
 
 [dependencies]
 pirgano-core.workspace = true
@@ -20,12 +20,14 @@ metrics.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
-# Optional SOTA tiers
+# Optional local retrieval models
 model2vec-rs = { workspace = true, optional = true }
 ort = { workspace = true, optional = true }
 tokenizers = { workspace = true, optional = true }
-hf-hub = { workspace = true, optional = true }
-ndarray = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = "3"

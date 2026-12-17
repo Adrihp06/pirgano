@@ -19,6 +19,19 @@ pub async fn run(
     let persistent = pirgano_fetch::CacheStore::open(&status.paths.cache_dir).is_ok();
     let mut checks = Vec::new();
     let mut warnings = status.next_steps;
+    let models = pirgano_retrieval::semantic::model_status(&cfg.retrieval);
+    for name in ["static_embed", "neural"] {
+        let model = &models[name];
+        if model["configured"] == true {
+            if model["compiled"] == false {
+                warnings.push(format!("Configured {name} is disabled in this build."));
+            } else if model["files_present"] == false {
+                warnings.push(format!(
+                    "Missing local files for {name}. Check the model directory and runtime."
+                ));
+            }
+        }
+    }
     if !persistent {
         warnings.push("Disk cache unavailable. Check cache directory permissions.".into());
     }
@@ -60,7 +73,7 @@ pub async fn run(
         println!(
             "{}",
             serde_json::to_string_pretty(
-                &json!({"ok":ok,"version":status.version,"paths":status.paths,"active":active,"disk_cache":persistent,"offline":offline,"checks":checks.iter().map(|(p,s,t)|json!({"provider":p,"status":s,"latency_ms":t})).collect::<Vec<_>>(),"warnings":warnings})
+                &json!({"ok":ok,"version":status.version,"paths":status.paths,"active":active,"disk_cache":persistent,"offline":offline,"local_reranking":models,"checks":checks.iter().map(|(p,s,t)|json!({"provider":p,"status":s,"latency_ms":t})).collect::<Vec<_>>(),"warnings":warnings})
             )?
         );
     } else {
@@ -82,6 +95,12 @@ pub async fn run(
             status.paths.cache_dir.display(),
             if persistent { "ok" } else { "unavailable" }
         );
+        for name in ["static_embed", "neural"] {
+            println!(
+                "{name} | compiled {} | configured {} | files present {}",
+                models[name]["compiled"], models[name]["configured"], models[name]["files_present"]
+            );
+        }
         if offline {
             println!("Network checks skipped");
         }

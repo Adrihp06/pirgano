@@ -1833,6 +1833,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repaired_formatting_keeps_hidden_siblings_out_of_visible_content() {
+        // HTML tree repair can move a whole group of siblings to a new parent.
+        // Both pruning and later selector matching must see the repaired tree.
+        for html in [
+            "<strong><p>First<span hidden>private</span><!-- note -->Last</strong></p>",
+            "<b><p>First<!-- note -->Last</b></p>",
+            "<a><p>First<span hidden>private</span>Last</a></p>",
+            "<em><i><p>First<span hidden><u>private</u></span>Last</i></p></em>",
+            "First<div hidden><strong><p>private<span>private</span>private</strong></p></div>Last",
+        ] {
+            let doc = visible_dom(&format!("<main>{html}<p>Next</p></main>"));
+            let text: String = doc.root_element().text().collect();
+            assert_eq!(text, "FirstLastNext", "{html}");
+            assert!(!doc.html().contains("note"));
+            assert!(
+                doc.select(&Selector::parse("span, u").unwrap())
+                    .next()
+                    .is_none()
+            );
+            for node in doc.tree.nodes() {
+                for child in node.children() {
+                    assert_eq!(child.parent().map(|p| p.id()), Some(node.id()));
+                }
+                if let Some(parent) = node.parent() {
+                    assert!(parent.children().any(|c| c.id() == node.id()), "{html}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn strips_hidden_prompt_injection() {
         let html = r#"<html><body>
             <article>

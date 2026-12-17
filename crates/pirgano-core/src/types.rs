@@ -36,7 +36,7 @@ pub enum RerankMode {
     Balanced,
     /// Balanced + mmBERT/ModernBERT INT8 cross-encoder on top candidates (~80 ms)
     Precision,
-    /// Automatically chooses highest available compiled/cached tier
+    /// Use the configured default. If that is also auto, use the highest available local tier.
     Auto,
 }
 
@@ -81,6 +81,7 @@ pub enum FetchStatus {
     Blocked,
     RobotsDisallowed,
     SsrfBlocked,
+    Skipped,
     Timeout,
     TooLarge,
     UnsupportedContentType,
@@ -527,6 +528,16 @@ pub struct PageImage {
     pub height: Option<u32>,
 }
 
+/// Identifies a publisher's contribution to a multi-page response. Byte
+/// offsets are zero-based, end-exclusive, and refer to returned UTF-8 content.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ContentSource {
+    pub url: String,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub sha256: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FetchedPage {
     pub url: String,
@@ -559,9 +570,15 @@ pub struct FetchedPage {
     /// multilingual text patterns across the homepage and any followed place subpages.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opening_hours_hints: Vec<String>,
-    /// Internal subpage URLs fetched when `follow_place_links = true`.
+    /// Additional URLs read through link or place expansion.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subpages_fetched: Vec<String>,
+    /// Per-source attribution when linked passages were merged or reranked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content_sources: Vec<ContentSource>,
+    /// Set only when a long page was ranked for a query. False means the opening excerpt is returned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_matched: Option<bool>,
     /// Extraction engine used (`"http"`, `"wikipedia_api"`, `"playwright"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render_engine: Option<String>,
@@ -600,7 +617,8 @@ pub struct ResearchRequest {
     /// Total token budget across all returned context chunks (default: 4000).
     #[serde(default = "default_research_tokens")]
     pub max_tokens: usize,
-    /// Maximum number of top search result pages to fetch and extract (default: 6).
+    /// Page budget across explicit URLs, search hits and followed links (default 6,
+    /// maximum 15). Zero allows only search snippets. Failed page reads count.
     #[serde(default = "default_max_pages")]
     pub max_pages: usize,
     /// Reranking tier: "fast", "balanced", "precision", or "auto".
@@ -609,8 +627,11 @@ pub struct ResearchRequest {
     /// Optional LLM synthesis (OFF by default — AI-first!).
     #[serde(default)]
     pub include_answer: bool,
+    /// Limit result pages and each fetch redirect to these hosts or subdomains.
+    /// Search provider requests are controlled separately by `providers`.
     #[serde(default)]
     pub allow_domains: Vec<String>,
+    /// Exclude hosts and their subdomains, taking priority over allow_domains.
     #[serde(default)]
     pub deny_domains: Vec<String>,
     #[serde(default)]
@@ -621,9 +642,8 @@ pub struct ResearchRequest {
     /// Optional geographic anchor `{lat, lon, radius_km}` for place/local queries.
     #[serde(default)]
     pub near: Option<GeoNear>,
-    /// Smart 1-hop hyperlink expansion (`0..=3`, default `0`): follows the highest query-matching
-    /// outgoing hyperlinks from fetched pages (and automatically rescues thin Wikipedia/Commons
-    /// stubs via their `extlinks` & sibling language articles) before reranking.
+    /// Follow up to three relevant outgoing links one hop within max_pages.
+    /// Zero (default) disables link expansion, including encyclopedia stubs.
     #[serde(default)]
     pub follow_links: usize,
     /// Optional domain diversity cap per source domain during search & packing (e.g. `1` or `2`).
@@ -652,10 +672,42 @@ fn default_max_pages() -> usize {
     6
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ResearchSource {
+    /// Legacy chunks did not record their origin.
+    #[default]
+    Unknown,
+    Page,
+    SearchSnippet,
+}
+
+impl ResearchSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Page => "page",
+            Self::SearchSnippet => "search_snippet",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ContextChunk {
     pub citation_id: usize,
+    /// Final page URL or the result URL for an unread search snippet.
     pub url: String,
+    #[serde(default)]
+    pub source_kind: ResearchSource,
+    /// Lowercase hex SHA-256 of exactly the returned UTF-8 content, including its breadcrumb.
+    #[serde(default)]
+    pub content_sha256: String,
+    /// Discovery sources, where known. The cited URL identifies the publisher.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<String>,
+    /// The final excerpt was shortened to fit the response budget.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
     pub domain: String,
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -716,10 +768,13 @@ pub struct MapRequest {
     pub query: Option<String>,
     /// Target domain or base URL (e.g. "docs.rs" or "https://example.com").
     pub domain: String,
+    /// Read only this page's same-origin links. Match the query locally and skip other indexes.
+    #[serde(default)]
+    pub from_page: bool,
     /// Optional substring/path filter.
     #[serde(default)]
     pub filter: Option<String>,
-    /// Maximum URLs to return (default: 50).
+    /// Maximum URLs to return, from 1 to 1000 (default 50).
     #[serde(default = "default_map_limit")]
     pub limit: usize,
     /// Also query Common Crawl CDX API if sitemaps/llms.txt are sparse.
@@ -744,7 +799,12 @@ pub struct MappedUrl {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MapResponse {
     pub domain: String,
+    /// Final page that supplied the links when from_page was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_url: Option<String>,
     pub urls: Vec<MappedUrl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub llms_txt_preview: Option<String>,
     pub latency_ms: u64,
@@ -752,7 +812,7 @@ pub struct MapResponse {
 }
 
 // ---------------------------------------------------------------------------
-// web_images (strongly typed open-licensed image search)
+// web_images (image discovery with source-reported license metadata)
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, Default)]
@@ -796,9 +856,9 @@ pub struct ImageLicense {
     pub code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    /// True when the license permits commercial use (excludes NC licenses).
+    /// A recognized license label indicates commercial use. Verify the source before reuse.
     pub commercial_ok: bool,
-    /// True when crediting the creator is required.
+    /// Credit the creator when true, including when license metadata is uncertain.
     pub attribution_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub creator: Option<String>,
@@ -822,7 +882,7 @@ pub struct ImageSearchRequest {
     /// Optional minimum height in pixels.
     #[serde(default)]
     pub min_height: Option<u32>,
-    /// Restrict results to licenses permitting commercial use (excludes CC-BY-NC / NC-ND / NC-SA).
+    /// Require a recognized commercial-use license. Excludes unknown, conflicting and NASA metadata.
     #[serde(default)]
     pub commercial_only: bool,
     /// Optional MIME filter (e.g. ["image/jpeg", "image/png", "image/webp"]).
@@ -993,8 +1053,14 @@ pub fn format_research_chunks(chunks: &[ContextChunk], fmt: OutputFormat) -> Opt
                     .map(|h| format!(" — {h}"))
                     .unwrap_or_default();
                 out.push_str(&format!(
-                    "### [{}] {}{} ({}{})\n{}\n\n",
-                    c.citation_id, c.title, head, c.url, date, c.content
+                    "### [{}] {}{} ({}{} · {})\n{}\n\n",
+                    c.citation_id,
+                    c.title,
+                    head,
+                    c.url,
+                    date,
+                    c.source_kind.as_str(),
+                    c.content
                 ));
             }
             Some(out.trim_end().to_string())
@@ -1007,11 +1073,13 @@ pub fn format_research_chunks(chunks: &[ContextChunk], fmt: OutputFormat) -> Opt
                     .map(|d| d.format("%Y-%m-%d").to_string())
                     .unwrap_or_default();
                 out.push_str(&format!(
-                    "  <source id=\"{}\" url=\"{}\" title=\"{}\" date=\"{}\">\n{}\n  </source>\n",
+                    "  <source id=\"{}\" url=\"{}\" title=\"{}\" date=\"{}\" kind=\"{}\" sha256=\"{}\">\n{}\n  </source>\n",
                     c.citation_id,
                     xml_escape(&c.url),
                     xml_escape(&c.title),
                     xml_escape(&date),
+                    c.source_kind.as_str(),
+                    xml_escape(&c.content_sha256),
                     xml_escape(&c.content)
                 ));
             }

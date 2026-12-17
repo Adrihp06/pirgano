@@ -8,11 +8,20 @@ use serde::Deserialize;
 
 pub struct HackerNewsProvider {
     client: Client,
+    variants: bool,
 }
 
 impl HackerNewsProvider {
     pub fn new(client: Client) -> Self {
-        Self { client }
+        Self {
+            client,
+            variants: false,
+        }
+    }
+
+    pub(crate) fn with_variants(mut self, enabled: bool) -> Self {
+        self.variants = enabled;
+        self
     }
 }
 
@@ -71,7 +80,8 @@ impl SearchProvider for HackerNewsProvider {
             message: "timeout".into(),
         })??;
 
-        if hits.len() < 2
+        if self.variants
+            && hits.len() < 2
             && t0.elapsed() < std::time::Duration::from_millis(900)
             && !focused2.is_empty()
             && focused2 != first_q

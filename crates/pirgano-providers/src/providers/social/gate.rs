@@ -62,6 +62,10 @@ impl Gate {
     }
 
     pub async fn enter(&self, site: Site) -> Result<Turn<'_>> {
+        self.enter_key(site.name()).await
+    }
+
+    pub(super) async fn enter_key(&self, key: &str) -> Result<Turn<'_>> {
         let mut state = self.turn.lock().await;
         let mut lock = None;
         if let Some(dir) = self.cache.pacing_directory() {
@@ -70,7 +74,7 @@ impl Gate {
                 .truncate(false)
                 .read(true)
                 .write(true)
-                .open(dir.join(format!("social-{}.lock", site.name())))?;
+                .open(dir.join(format!("social-{key}.lock")))?;
             loop {
                 match f.try_lock() {
                     Ok(()) => break,
@@ -80,7 +84,7 @@ impl Gate {
                     Err(TryLockError::Error(e)) => return Err(e.into()),
                 }
             }
-            let path = dir.join(format!("social-{}.json", site.name()));
+            let path = dir.join(format!("social-{key}.json"));
             let mut bytes = Vec::new();
             match File::open(&path) {
                 Ok(reader) => reader.take(512).read_to_end(&mut bytes)?,

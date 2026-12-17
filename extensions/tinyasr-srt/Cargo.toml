@@ -1,0 +1,19 @@
+[workspace]
+exclude = ["vendor/tinyasr", "vendor/tinylid"]
+
+[package]
+name = "tinyasr-srt"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+hound = "3.5.1"
+tinyasr = { path = "vendor/tinyasr" }
+tinylid = { path = "vendor/tinylid" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"

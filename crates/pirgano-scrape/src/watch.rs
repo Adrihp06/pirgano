@@ -15,12 +15,22 @@ struct Snapshot {
     documents: Rows,
 }
 
+fn same_values(a: &Fields, b: &Fields) -> bool {
+    // Older snapshots lack the listing digest. The extracted fields and
+    // _source already carry real changes independent of provenance format.
+    fn values(row: &Fields) -> impl Iterator<Item = (&String, &String)> {
+        row.iter()
+            .filter(|(key, _)| !matches!(key.as_str(), "_listing_provenance" | "_listing_sha256"))
+    }
+    values(a).eq(values(b))
+}
+
 fn diff(old: &Rows, new: &Rows) -> Value {
     let mut changes = vec![];
     for (id, row) in new {
         match old.get(id) {
             None => changes.push(json!({"kind":"added","id":id,"row":row})),
-            Some(prev) if prev != row => {
+            Some(prev) if !same_values(prev, row) => {
                 changes.push(json!({"kind":"updated","id":id,"previous":prev,"row":row}))
             }
             _ => {}
@@ -102,6 +112,7 @@ pub async fn poll(
                         name.as_str(),
                         "_source"
                             | "_listing_provenance"
+                            | "_listing_sha256"
                             | "_document_conflicts"
                             | "_invalid"
                             | "_conflicts"
@@ -168,6 +179,11 @@ mod tests {
     fn detects_changes_without_reordering_noise() {
         let row = |v: &str| Fields::from([("amount".into(), v.into())]);
         let old = Rows::from([("a".into(), row("1")), ("b".into(), row("2"))]);
+        let mut upgraded = old.clone();
+        let updated = upgraded.get_mut("a").unwrap();
+        updated.insert("_listing_provenance".into(), "new format".into());
+        updated.insert("_listing_sha256".into(), "digest".into());
+        assert_eq!(diff(&old, &upgraded), json!([]));
         let new = Rows::from([("a".into(), row("3")), ("c".into(), row("2"))]);
         assert_eq!(diff(&old, &old), json!([]));
         let changes = diff(&old, &new);

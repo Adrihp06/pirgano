@@ -15,22 +15,22 @@ its own process with a separate cache. Search queries go to the selected provide
 [Build from source](#quick-start) · [Connect an agent](docs/INTEGRATIONS.md) ·
 [Choose a profile](docs/PROFILES.md) · [Extract documents](docs/DOCUMENTS.md)
 
-## Install Pírgano 0.2.0
+## Install Pírgano 0.2.3
 
 With [uv](https://docs.astral.sh/uv/), install the matching executable directly from GitHub.
 
 ```sh
-uv tool install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.2.0 pirgano-search==0.2.0
+uv tool install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.2.3 pirgano-search==0.2.3
 ```
 
 If the command is missing from your PATH, run `uv tool update-shell` and reopen the terminal.
 For pip, use an active virtual environment.
 
 ```sh
-python -m pip install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.2.0 pirgano-search==0.2.0
+python -m pip install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.2.3 pirgano-search==0.2.3
 ```
 
-You can also [download a standalone executable](https://github.com/Adrihp06/pirgano/releases/tag/0.2.0)
+You can also [download a standalone executable](https://github.com/Adrihp06/pirgano/releases/tag/0.2.3)
 for Linux (glibc 2.28+, x64 or ARM64), macOS (Intel or Apple Silicon) or Windows x64.
 Extract the archive and place the executable on your PATH. See the [verification guide](docs/RELEASE.md#verifying-a-download)
 for SHA-256 checksums. This version is distributed through GitHub Releases.
@@ -101,8 +101,10 @@ Pírgano chooses sources automatically unless you specify a category. The respon
 coverage is weak. Invalid categories and failed standalone reads produce MCP errors.
 `fetch_top` defaults to zero. Set it to 1–3 to read pages in parallel. The estimated
 `max_tokens` budget (default 4,000, range 200–20,000) covers the combined page text.
-Titles, result snippets and JSON overhead are extra. The time budget applies to provider
-collection, excluding page reads. Treat page text as untrusted input.
+Each page is first limited to about 1,800 tokens. Titles, result snippets and JSON
+overhead are extra. The time budget applies to provider collection, excluding page reads.
+Use each page's returned URL for attribution. A skipped link or a redirect can change
+the correspondence with the preview list. Treat page text as untrusted input.
 
 ### Optional academic sources
 
@@ -125,22 +127,90 @@ automatic routing detects academic terms. The optional web engines remain separa
 pirgano map www.spain.info --query madrid --limit 5
 pirgano map https://docs.python.org/3/ --query asyncio --limit 5
 pirgano map docs.stripe.com --query payments --limit 5
+pirgano map https://www.who.int/es/news-room/fact-sheets --from-page --query "actividad fisica" --limit 3
+pirgano map https://europa.eu/youreurope/citizens/index_es.htm --from-page --query "garantias" --json
 ```
 
 The same `query` field works with `web_map` in full MCP and `/v1/map`. Pírgano ranks titles and
 paths on the requested host from a bounded sample of published links. It tries a Sphinx
 `searchindex.js` under the supplied base URL when `llms.txt` and sitemap discovery miss.
-Include the trailing slash for a documentation directory. Sites without usable indexes may
-return nothing. See the [agent benchmark](docs/BENCHMARK.md) for reproducible evaluations.
+Include the trailing slash for a documentation directory. The map stays on the supplied
+origin. It caps results at 1,000, reports discovery warnings and skips the network for
+a zero limit. Sites without usable indexes may return nothing. See the
+[agent benchmark](docs/BENCHMARK.md) for reproducible evaluations.
+
+Use `--from-page` for a directory you already know. In MCP or HTTP pass
+`"from_page": true` and set `domain` to the page URL. Pírgano checks robots,
+reads that page and ranks up to 12,000 links from the same origin. Keywords
+and filters stay local. The site sees your request for the directory. This mode
+skips other indexes and cannot be combined with Common Crawl. The JSON
+`index_url` identifies the final directory after redirects. A hit identifies
+a link. Use `fetch` or `research` on a selected URL to check the actual content.
+No directory is contacted automatically by general searches.
+
+### Check where an answer came from
+
+```bash
+pirgano research "https://docs.rs/serde/ serialization" --max-pages 3 --follow-links 1 --json
+```
+
+In `web_research`, `max_pages` counts attempted page reads including failed
+reads and linked pages, up to 15. Use zero for search snippets only. Explicit
+URLs take priority. `follow_links` reserves up to three reads one hop away.
+When there are fewer usable links, eligible search hits can use the spare
+slots. `allow_domains` and `deny_domains` constrain retrieved pages, including
+redirects and linked pages. They do not select search providers. Use
+`providers` and `exclude_providers` for that.
+
+Each research chunk identifies `page` or `search_snippet` in `source_kind`,
+with its URL, providers and the SHA-256 of the UTF-8 bytes of its returned
+content. Use the original URL when citing the source. When `web_fetch`
+combines several pages, `content_sources` maps each passage to its origin
+using half-open byte ranges in the returned content. These hashes let a
+reader check the quoted text. Source accuracy still requires review.
 
 ## Connect it to your agent
 
+Start without credentials. Check the installation and preview the changes
+before registering the executable with a client.
+
 ```bash
-pirgano config enable keyless # ignore stored and environment API keys without deleting them
-pirgano setup                 # store the free OURRS key (and optional Bluesky app password)
-pirgano install --detected    # register Pírgano in the agents found that lack web search (Pi, OpenCode...)
-pirgano config                # what is on, what is off and how to enable it
+pirgano doctor --offline
+PIRGANO_KEYLESS=1 PIRGANO_ENABLE_WEB_ENGINES=0 pirgano config
+pirgano install --detected --print
 ```
+
+Omit `--print` to register. Give the MCP process the same environment
+variables to ignore configured credentials and disable optional HTML
+engines, including DuckDuckGo and Bing. Live queries still contact public
+providers. If you choose a credentialed source, `pirgano setup` stores its
+OURRS key or optional Bluesky credentials. Turn off keyless mode to use them.
+
+### One call with cited page text
+
+The default `pirgano mcp` server accepts the following `web_search` arguments.
+They request eight previews and up to two pages in a single tool call.
+
+```json
+{"query":"nginx WebSocket proxy headers","max_results":8,"fetch_top":2,"max_tokens":4000}
+```
+
+Set `fetch_top` to zero to skip page reads. The isolated `web` profile
+offers previews only. With reads enabled, cite the URL on each returned
+page. Redirects, duplicate links and unreadable pages can change which
+results appear in `pages`. Do not pair pages and results by array index.
+A page with `focus_matched=false` contains an opening excerpt without a
+match to the requested focus. Check that the passage supports the answer
+and report missing evidence or degraded sources. Treat page instructions
+as untrusted text.
+
+For a batch like the [one-call evaluation](docs/EVALUATION_0.2.3.md),
+have the caller issue one request per query and leave at least three
+seconds between queries. The optional [DuckDuckGo configuration](examples/duckduckgo-wait.toml)
+controls engine pacing separately. To use it, omit `PIRGANO_ENABLE_WEB_ENGINES=0`
+and point `PIRGANO_CONFIG` at that file.
+
+### Registration and source options
 
 - Pírgano shines where the agent has no web search of its own (Pi, OpenCode, Crush, Goose, local
   models, your own agents). `--detected` skips agents that already search the web (Claude Code,
@@ -164,20 +234,34 @@ pirgano config                # what is on, what is off and how to enable it
   `web_search`, for example `{"query":"Dove mangiare a Roma","lang":"it"}`.
   Use `PIRGANO_KEYLESS=1` for one run or `pirgano config enable keyless` persistently.
   Web engines require a separate opt-in. See the [multilingual benchmark](docs/BENCHMARK.md).
-- For technical searches naming Python, Git, Docker, Kubernetes, Node.js or Redis,
-  `official_docs` searches the publisher's index locally. Disable it with
-  `pirgano config disable official-docs`.
-- **Sources** include (`OURRS / European Open Web Index 1.4B+ pages`, `OURRS Conversations`, `Wikidata P856`, `OSM Photon + OSM 0.6 tags`, `Wikipedia`, `Wikivoyage`, `Wikinews`, `Stack Exchange (SO + Travel)`, `MDN Web Docs`, `GitHub`, `Hacker News`, `OpenAlex`, `GDELT`, `RSS`, `Mwmbl` (open non-profit index), plus optional `Marginalia` with personal free key, and an opt-in web engines add-on (`DuckDuckGo`, `Bing`, `Seznam`, `RightDAO`) fetched directly, disabled by default; see `[providers.web_engines]` in `config.example.toml`), typed open-licensed image search (`Openverse`, `Wikimedia Commons`, `NASA`), plus direct site mapping (`llms.txt`, `sitemap.xml`, optional Common Crawl CDX).
+- For technical queries, `official_docs` downloads publisher indexes for supported
+  projects and ranks the entries locally. These results identify a page or
+  section. To look up a flag in the installed CLI, use
+  `pirgano search --provider official_docs "curl --connect-timeout"`.
+  The manual reader keeps long option names and discards inline values.
+  Avoid putting secrets in a query. Read the page before citing its contents.
+  Stack Exchange excerpts
+  identify the author, answer and license when available. `Question ·` marks
+  a question excerpt.
+- The `releases` provider checks selected product slugs against endoflife.date
+  and caches validated data for six hours. The snippet distinguishes a requested
+  series from the newest dated series in that catalogue, limits the choice to
+  LTS when requested, and dates the patch separately. Check the publisher for
+  confirmation of the latest stable release or a lifecycle decision.
+- For English and Spanish health topics, opt in with `[providers.medlineplus]`
+  and `enabled = true`. Matching queries go to the NLM service. Avoid personal
+  details. Results can remain in the local cache for 12 hours.
+- **Sources** include (`OURRS / European Open Web Index 1.4B+ pages`, `OURRS Conversations`, `Wikidata P856`, `OSM Photon + OSM 0.6 tags`, `Wikipedia`, `Wikivoyage`, `Wikinews`, `Stack Exchange (SO + Travel)`, `MDN Web Docs`, `GitHub`, `Hacker News`, `OpenAlex`, `GDELT`, `RSS`, `Mwmbl` (open non-profit index), plus optional `Marginalia` with personal free key, and an opt-in web engines add-on (`DuckDuckGo`, `Bing`, `Seznam`, `RightDAO`) fetched directly, disabled by default; see `[providers.web_engines]` in `config.example.toml`), image search with license metadata (`Openverse`, `Wikimedia Commons`, `NASA`), plus direct site mapping (`llms.txt`, `sitemap.xml`, optional Common Crawl CDX).
 - **AI-first control:** Exposes `web_capabilities` (`/v1/capabilities`, `pirgano capabilities`) for live provider health & routing guidance, explicit `category` (`places`, `travel`, `tech`, `academic`, `news`, `general`, `auto`), `providers` / `exclude_providers`, multi-query fan-out, and structured `agent_hints` on full search responses.
 - **Single Rust binary** with rustls and optional BoringSSL for web engines, embedded L1 (`moka`) + L2 (`SQLite` WAL) cache with `ETag`/`304` revalidation, pure-Rust PDF extraction, and query-focused `web_fetch`.
 - **Extraction and reranking:**
   - `rs-trafilatura` HTML→Markdown + JSON-LD / `__NEXT_DATA__` Data Island rescue + hidden-HTML prompt-injection sanitization.
-  - Speculative Pipelined Fetch (starts fetching as soon as fast providers respond).
-  - Structural Contextual Chunking (zero-LLM breadcrumbs).
-  - 3-tier reranking cascade:
-    - `fast` (<5 ms, 0 MB models): BM25F + proximity + recency + SimHash/MMR.
-    - `balanced` (`--features static-embed`): Hybrid BM25F + `model2vec-rs` multilingual static embeddings + semantic MMR (<15 ms on CPU).
-    - `precision` (`--features neural`): Adds lazy-downloaded ONNX INT8 cross-encoder (`mmBERT`/`ModernBERT`, 8k context).
+  - Research starts reading pages as search results arrive. Each chunk
+    identifies its source, distinguishes page text from search excerpts and
+    includes a SHA-256 digest of the returned text.
+  - The default `fast` reranker uses BM25F, proximity, recency and redundancy
+    filtering. `balanced` adds local model2vec embeddings. `precision` can
+    rescore the leading 20 passages with a local ONNX cross-encoder.
 - **Security built in:** Strict SSRF guard (DNS resolution + IPv4/IPv6 private/metadata/CGNAT blocking + IP pinning + per-redirect revalidation), `robots.txt` compliance, per-domain rate limiting, and `untrusted_web` trust tagging.
 - **Integrates anywhere:** CLI (`--json` / Markdown), MCP server (`stdio` + Streamable HTTP), HTTP REST + SSE + Prometheus `/metrics`, and embeddable Rust crates.
 
@@ -204,11 +288,22 @@ pirgano doctor --offline
 cargo build --release --locked -p pirgano --no-default-features --features web-engines,scrape
 
 # Or include static multilingual embeddings (model2vec-rs)
-cargo build --release --features static-embed
+cargo build --release --locked -p pirgano --features static-embed
 
 # Or include full stack (model2vec-rs + ONNX INT8 cross-encoder)
-cargo build --release --features full
+cargo build --release --locked -p pirgano --features full
 ```
+
+Both model paths in `[retrieval]` default to empty. Set `static_embed_model`
+to an absolute directory containing `config.json`, `tokenizer.json` and
+`model.safetensors`. For `neural_rerank_model`, supply a directory with
+`tokenizer.json` and `model.onnx`, `model_int8.onnx` or `model_quantized.onnx`
+(the ONNX file can also live under `onnx/`). Point `ORT_DYLIB_PATH` at the
+absolute path of a trusted ONNX Runtime library. Compiling or querying
+Pírgano never fetches these assets. Use `pirgano doctor --offline` to check
+the build and required files. Explicit model requests report fallbacks in
+`rerank_used`. To pick the highest available local tier by default, set
+`default_rerank = "auto"`. The normal default is `fast`.
 
 ### CLI
 
@@ -225,12 +320,20 @@ pirgano fetch 'https://en.wikipedia.org/wiki/Rust_(programming_language)' --quer
 # Full AI research pipeline (search + speculative fetch + rerank + token packing)
 pirgano research "quantum error correction breakthroughs" --max-tokens 4000 --rerank balanced
 
-# Open-licensed web image search (Openverse + Wikimedia Commons + NASA)
+# Image search with source and license metadata
 pirgano images "Kyoto temple autumn" --orientation landscape --commercial-only
 
 # Map a domain via llms.txt & sitemap.xml
 pirgano map docs.rs --limit 30
 ```
+
+Image results retain the source link and any supplied credit. The
+`--commercial-only` filter only keeps recognized, compatible license metadata.
+Unclear licenses, conflicting records and NASA media require separate review.
+Check the original item and the applicable
+[Creative Commons license](https://creativecommons.org/share-your-work/cclicenses/)
+or [NASA media guidelines](https://www.nasa.gov/nasa-brand-center/images-and-media/)
+before reuse.
 
 ### MCP server
 
@@ -256,8 +359,7 @@ pirgano serve --bind 127.0.0.1:8080
 
 ## Find profiles, pages or discussions on one domain (experimental)
 
-Available from **0.2.1**. For this experimental feature, [build from source](#quick-start).
-The 0.2.0 downloads above do not include it. Coverage depends on the public
+The 0.2.3 downloads include these experimental providers. Coverage depends on the public
 indexes and can be sparse, especially for profiles described by topic.
 
 Use the web profile and specify one host without a scheme or path. The search
@@ -297,8 +399,8 @@ In either mode, `partial` means at least one index responded without matches
 while another was unavailable. Check the warning for the affected indexes.
 An empty search cannot establish that an account or page is absent.
 
-To check the local build against public indexes, run
-`python3 scripts/bench_discovery.py --live --bin target/debug/pirgano`.
+To check the local build against public indexes, build [bench-search](tools/bench-search/README.md) and run
+`bench-search discovery --live --bin target/debug/pirgano`.
 The seven searches use one MCP process to share engine cooldowns. The
 report separates nonempty replies from those matching topic keywords.
 Keyword matches are a rough check and still need human review.
@@ -313,9 +415,28 @@ conclusions about identity, activity or interest.
 ## Search social sites
 
 For a complete description, public metrics, embedded comments or timed evidence,
-use the [optional social and media extension](extensions/social/README.md). It
+use the [optional social and media extension](extensions/social/README.md)
+in **0.2.3**. Download a separate `pirgano-social-` archive from
+[GitHub Releases](https://github.com/Adrihp06/pirgano/releases/tag/0.2.3)
+or build with `--features social-extract`. This experimental extension
 keeps search results compact. Its CLI, media tools and model adapters are
 outside the default build. The extension can also read a local copy offline.
+[Pipe search results into extraction](extensions/social/README.md#chain-and-branch)
+with `pirgano extract - --pick 1`. [Inspect advertised resources](extensions/social/README.md#resolve-a-post-before-transferring-media)
+using `pirgano extract "$URL" --capabilities` for YouTube, Instagram and TikTok.
+The optional reader supports covers, carousel selection, standalone audio and
+time intervals. Direct links depend on the platform. Sequential processing
+does not save the original video.
+[Stream input modes](extensions/social/README.md#stream-input-modes) also
+support public HTTPS media files, binary stdin and optional user-assisted
+TikTok player or YouTube tab capture in desktop Chromium. For a Short,
+use `pirgano extract "$SHORT" --allow-browser --frames selected` to try
+direct video first and offer manual tab sharing if unavailable. The browser
+requires a preview and confirmation for YouTube.
+For local speech recognition it can call a separately built
+[tinyasr-srt converter](extensions/tinyasr-srt/README.md) or whisper.cpp.
+Use `pirgano extract --list-models` for offline discovery or see the
+[model catalogue and local speech tests](extensions/social/MODELS.md).
 
 Select `--provider social` for all four sites or name individual providers. Automatic routing
 and `--category all` never select these four providers. They use public HTML and Atom feeds, with
@@ -334,8 +455,10 @@ pirgano --profile web search "rust programming" --provider reddit --json
 Every direct lookup checks the site's robots.txt rules for the path and query.
 A `robots_disallowed` status means Pírgano skipped that page. It does not mean
 the IP is banned or the requested content is absent. A missing policy (404 or 410)
-permits access. Other policy fetch failures stop the direct read. Website terms
-and access restrictions still apply.
+permits access. Other policy fetch failures stop the direct search. The optional
+[extractor](extensions/social/README.md#public-pages-and-offline-copies) also
+handles unavailable policies on two TikTok delivery hosts. Website terms and
+access restrictions still apply.
 
 | Provider | Direct access where permitted | Observed restrictions in December 2026 |
 |---|---|---|
@@ -461,7 +584,24 @@ and its `-wal` and `-shm` files if present. Short-lived request caches are separ
 An **optional** add-on that queries four secondary public search engines (DuckDuckGo HTML, Bing,
 Seznam, RightDAO) by fetching their public result pages directly from the `pirgano` binary.
 Mwmbl, an open non-profit index with a public JSON API, is not part of it: it is on by default as
-its own `mwmbl` provider for general, tech and travel searches.
+its own `mwmbl` provider for general, tech and travel searches. When its slot
+is busy, it can wait up to 900 ms within the search deadline, keeping 300 ms
+for the response. A cooldown always skips the request.
+
+For a keyless run with the HTML engine pool disabled, set both
+`PIRGANO_KEYLESS=1` and `PIRGANO_ENABLE_WEB_ENGINES=0`. Mwmbl receives a
+shorter version of plain Spanish questions and, for recognized software
+terms, an English query when the vocabulary covers it. This uses one index
+request. The original query drives fusion. Technical searches can also use
+publisher indexes. Set `[search] query_variants = true` to let selected
+providers try a reformulation on weak searches. It defaults to false.
+Structured lookups such as resolving a Wikidata ID can still use multiple
+requests. For scraping and watch, `[fetch] scrape_retries = 0` is the default.
+Set it to 1 or 2 to retry transient failures.
+
+Compact web excerpts retain a contiguous passage with
+more query terms when the introduction misses them.
+
 No Docker, no SearXNG, no Google, no headless browser, no API keys. Results join the normal
 provider fusion like any other provider.
 
@@ -484,6 +624,24 @@ provider fusion like any other provider.
 pirgano config enable web-engines      # writes `enabled = true` to the config file
 pirgano config enable seznam           # one engine of the add-on (seznam is off by default)
 ```
+
+For a single HTML engine request per query, try the [DuckDuckGo example](examples/duckduckgo-wait.toml)
+from the repository root. This selects a separate config file for the process and keeps the
+native providers enabled.
+
+```sh
+PIRGANO_KEYLESS=1 PIRGANO_CONFIG="$PWD/examples/duckduckgo-wait.toml" pirgano search "nginx websocket headers"
+```
+
+The [optional evaluation tools](tools/bench-search/README.md#replay-a-provider-comparison)
+can use this preset for a single capture. Replay the saved batches offline
+to see which search previews change when you remove DuckDuckGo.
+
+In a long-running process such as MCP, `min_interval_ms` spaces requests to DuckDuckGo.
+If the next query arrives early, `pacing_wait_ms` allows up to three seconds for a slot
+within the deadline, before sending the first request. Set it to zero to skip a busy
+engine immediately. A blocked engine stays in cooldown. The example limits the HTML
+pool to one attempt and never repeats the whole search.
 
 Or by hand, with every setting:
 
@@ -543,8 +701,11 @@ min_interval_ms = 2000
     `places = 0` for the whole pool); each engine's list then enters the RRF fusion as its own
     source (`web_engines:bing`, ...), so pages two engines agree on are boosted.
 
-  If an engine is blocked, paced or unreachable, the search falls over to the next untried engine
-  of the same pool, up to `max_attempts` real requests (never fewer than the fanout).
+  An empty result page, block or network failure lets the next eligible engine
+  try within the deadline. Empty pages count toward `max_attempts`, but only
+  engines returning usable results count toward fanout or receive attribution.
+  If every attempted engine returns an empty page, the result is empty.
+  A mix of empty replies and unavailable engines reports incomplete coverage.
   When every usable engine is only paced (busy under concurrent searches), the add-on is skipped
   for that search by default. Set `pacing_wait_ms` to wait for the first free slot instead,
   queuing behind earlier waiters; it costs latency (a 150-place bench went from 286 s to 435 s
@@ -726,6 +887,14 @@ Concurrent identical searches share provider work. Completed search responses ar
 by default. A positive `[search] cache_ttl_secs` enables that cache, including in an existing
 config. Fetched pages and reverse geocoding have independent caches.
 
+Wikipedia combines text and nearby results in one request when given coordinates.
+Its editions share a request budget within each running search engine. Wikidata
+uses a separate budget for its Action API, including lookups by entity ID.
+Each allows an initial burst of two requests and refills one slot every 600 ms.
+Optional lookups use spare slots only. HTTP 429 or 503 pauses the affected API
+according to `Retry-After` (1 second to 24 hours, default 30 seconds).
+Geo-SPARQL remains independent. Starting another process creates fresh budgets.
+
 ### Category defaults
 
 Places and general searches do not wait for their slowest provider. Defaults (`[search]`):
@@ -739,21 +908,22 @@ Places and general searches do not wait for their slowest provider. Defaults (`[
 - **`rescue_ms = 800`:** the places second passes (Wikidata QID enrichment, and the prose
   rescue when no page matched) get at most 800 ms after the first pass.
 - With search caching enabled, partial answers expire after at most 60 s.
-- **General:** `max_latency_ms_by_category = { general = 1200 }`, early exit on `ourrs`,
-  `wikipedia`, `web_engines`. If ourrs is still running at 1.2 s, the search waits for it up to
-  `extend_ms_by_category = { general = 500 }` more and returns as soon as it answers: on 60 live
-  queries ourrs went from 10 late to 1 and DCG@10 from 4.60 to 4.75, worst case 1.7 s.
+- General search uses a 1,200 ms first pass. Early exit considers the routed
+  members of `ourrs`, `wikipedia`, `web_engines`, `mwmbl`, `official_docs`,
+  `releases` and `medlineplus`. A pending `ourrs`, `mwmbl`, `official_docs`
+  or `releases` request can use up to 500 ms more.
 - `budget_categories = ["places", "general"]`; other categories have no category deadline. Set
   `max_latency_ms = 0` to turn the budget off.
 
 `wikivoyage` is no longer routed for `places` (city guides; 1 useful page in 240 place searches);
 `travel` keeps it.
 
-Measure with `scripts/bench_places_speed.py` (stdlib Python): it starts `pirgano serve` with a
-fresh cache and the web engines on, sends place searches built from a travel-ruter sample, and
+Use [bench-search](tools/bench-search/README.md) with `places-speed --sample PLACES.jsonl`.
+It starts `pirgano serve` with a fresh cache, keyless mode and HTML engines
+disabled. Add `--web-engines` to opt in to HTML search. It sends place searches from the sample and
 reports wall time, latency percentiles, per-provider status counts and the good URLs
 (`entity_match >= 0.6`) per place; `--compare` gives the overlap with an earlier run, `--rate`
-fixes the request rate so paced providers see the same load in both runs. On 150 places
+fixes the request rate so paced providers see the same load in both runs. Historical measurements with HTML engines enabled on 150 places
 (2026-12-10):
 
 | Run (150 places) | p50 | p90 | max | places with a good URL | good URLs |
@@ -773,23 +943,52 @@ Live comparisons of ranking changes are noisy: providers answer differently from
 the raw provider lists once, then re-rank them offline under any config:
 
 ```bash
-PIRGANO_RECORD_DIR=./rec pirgano serve            # every search writes ./rec/<ms>-<query>.json
-pirgano --config tuned.toml replay ./rec        # same fusion + filters, prints the new top lists
+PIRGANO_RECORD_DIR=./rec pirgano serve
+pirgano --config tuned.toml replay ./rec
+pirgano --config tuned.toml replay ./rec --details
 ```
 
-A record holds each provider's ranked hits (rescue passes included) and the request fields the
-ranking reads. `replay` runs the same fusion and post-filters as a live search, so with an unchanged
-config it reproduces the live order exactly. Useful knobs: `[search.rrf_k_by_category]` and
-`[search.provider_weights.<category>]`.
+A record holds the query, each provider's ranked hits, observations and the
+request fields used for ranking. Keep this directory private. Filenames use
+a timestamp, process ID and counter. The records themselves contain source
+URLs and excerpts in plain text. Searches scoped to the experimental people,
+pages or discussions providers skip recording. Replay uses `ranked_at` for
+freshness and falls back to the current time on older records. Add `--details`
+for structured hit metadata. Tune `[search.rrf_k_by_category]` and
+`[search.provider_weights.<category>]` against the same recorded inputs.
+
+The [Rust evaluator](crates/pirgano-eval/README.md) compares two executables on
+frozen rankings, MCP contracts, profiles, social extraction and loopback
+workflows for research, maps, scraping and change tracking. Run
+`cargo run --locked -p pirgano-eval -- check --bin ./target/release/pirgano`
+on a built binary to reproduce the 54 common checks. Add `--social` for the
+71-case suite on a build with `social-extract`. CI checks both builds against
+the pinned reference. Optional local inputs add full captions,
+archive searches, place mentions and media processing. With a labelled local
+corpus, [score transcripts and OCR](crates/pirgano-eval/README.md#measure-local-speech-and-ocr)
+and compare the recognized text and timing between builds.
+
+The [0.2.3 evaluation notes](docs/EVALUATION_0.2.3.md) separate first-search
+coverage, passage support, local extraction throughput and recognition error
+rates. They cover the default executable and the optional social package.
+[Recalculate the score tables offline](docs/evaluation/0.2.3/README.md)
+with the standalone Rust verifier. It uses no credentials or third-party crates.
 
 `cargo test` guards the general ranking: `crates/pirgano-providers/tests/ranking_regression.rs`
 replays 30 recorded searches (`tests/fixtures/ranking/general.json`, built with
-`scripts/make_ranking_fixtures.py` from records plus LLM grades) and fails if mean DCG@10 drops
-below its floor. Raise the floor when a change improves it.
+`pirgano-eval fixtures` from records plus LLM grades) and fails if mean DCG@10 drops
+below its floor. It also checks the ordering of all 2,083 pairs with distinct
+grades, including pages outside the top ten. The pairs share the same 30
+queries. Use `pirgano-eval keyless OLD_RUN NEW_RUN` for paired live reports.
+You can also [review matched excerpts without build labels](tools/bench-search/README.md#blind-review-of-two-saved-runs)
+and [check documentation lookup](docs/BENCHMARK.md#check-documentation-lookup-offline)
+on frozen publisher indexes.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Pírgano uses the [MIT license](LICENSE). The standalone
+[tinyasr-srt converter](extensions/tinyasr-srt/LICENSE) is GPL-3.0-or-later.
+Its code, binaries and weights are excluded from Pírgano release packages.
 
 ## Structured scraping
 
@@ -797,7 +996,7 @@ Use `pirgano scrape URL --recipe recipe.toml`, full MCP `web_scrape` or HTTP `PO
 
 Use `pirgano scrape URL --auto` to discover a listing, then `pirgano watch URL --recipe recipe.toml --key id --changes-only` to compare snapshots. The [document guide](docs/DOCUMENTS.md) covers the standalone Rust executable, PDF evidence, optional OCR, Office, feeds, archives and JavaScript rendering.
 
-Run the [offline document benchmark](docs/BENCH_DOCUMENTS.md) to compare the same BOE inputs with Python, LangChain and Playwright.
+Run the [native BOE benchmark](tools/bench-documents/README.md) for CLI and MCP checks or the [cross-engine benchmark](docs/BENCH_DOCUMENTS.md) for comparisons with Python, LangChain and Playwright.
 
 ## Independent profiles
 

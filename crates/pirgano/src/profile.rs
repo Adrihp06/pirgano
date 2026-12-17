@@ -492,7 +492,7 @@ impl Server {
     }
     #[tool(
         name = "web_watch",
-        description = "Poll once with request={url,recipe} and a unique key field. Persists a snapshot locally. initial=true means baseline, not new events. Repeat with the same arguments for changes."
+        description = "Poll once with request={url,recipe} and a unique key field. Persists a snapshot locally. When initial=true, added rows form the baseline. Repeat with the same arguments for changes."
     )]
     async fn web_watch(
         &self,

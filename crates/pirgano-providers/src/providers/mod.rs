@@ -1,6 +1,7 @@
 pub mod archive_org;
 pub mod arxiv;
 pub mod bluesky;
+pub(crate) mod budget;
 pub mod crossref;
 pub mod devto;
 pub mod discourse;
@@ -23,6 +24,7 @@ pub mod lobsters;
 pub mod marginalia;
 pub mod mastodon;
 pub mod mdn;
+pub(crate) mod medlineplus;
 pub mod official_docs;
 pub mod openalex;
 pub mod openlibrary;
@@ -30,6 +32,7 @@ pub mod osm;
 pub mod osv;
 pub mod ourrs;
 pub mod packages;
+pub(crate) mod releases;
 pub mod rss;
 #[cfg(feature = "web-engines")]
 pub(crate) mod social;

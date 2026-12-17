@@ -1,0 +1,17 @@
+{
+  "/directory": "<div><a href='/irrigation#top'>Index</a><a href='http://localhost:{port}/outside'>Guía práctica</a><a href='/rain'>Guía</a><a href='/irrigation#detail'>Guía práctica</a></div>",
+  "/robots.txt": "User-agent: *\nDisallow: /hidden\nSitemap: http://{host}/sitemap.xml\nSitemap: http://localhost:{port}/private.xml\n",
+  "/llms.txt": "# Field notes\n[Rain gauge](http://{host}/rain)\n[Irrigation schedule](http://{host}/irrigation)\n[Other site](http://localhost:{port}/outside)\n",
+  "/sitemap.xml": "<urlset><url><loc>http://{host}/rain</loc></url><url><loc>http://{host}/irrigation/detail</loc><lastmod>2026-03-04</lastmod></url><url><loc>http://localhost:{port}/foreign</loc></url></urlset>",
+  "/irrigation": "<html><title>Irrigation schedule</title><article><h1>Orchard measurements</h1><p>The winter irrigation survey logged a decrease of 26 litres in the east orchard. Every valve was tested during the morning shift. The team recorded water usage at the meter twice a day.</p><a href='http://localhost:{port}/outside'>Irrigation orchard survey</a><a href='/irrigation/detail'>Irrigation orchard details</a></article></html>",
+  "/irrigation/detail": "<html><title>Flow report</title><article><p>The orchard irrigation meter measured 7 litres in the afternoon and the laboratory confirmed a measurement error below one percent. The report lists each batch of sensors and its calibration date.</p></article></html>",
+  "/plugin": "{\"hits\":[{\"url\":\"http://{host}/unread?utm_campaign=index\",\"title\":\"Orchard irrigation index\",\"snippet\":\"Orchard irrigation sensor recalibration still pending.\"}]}",
+  "/auto": "<main><table><tr><th>Season</th><th>Litres</th></tr><tr><td>Winter</td><td>26</td></tr><tr><td>Spring</td><td>7</td></tr></table><a href='/report.pdf'>Report</a><script type='application/ld+json'>{\"@type\":\"Report\",\"name\":\"Water usage\"}</script></main>",
+  "/listing/0": "<ul><li><b>東</b><i>26</i></li><li><b>west</b><i>7</i></li></ul>",
+  "/listing/1": "<aside>new footer</aside><ul><li><i> 7 </i><b>west</b></li><li><i>26</i><b> 東 </b></li></ul>",
+  "/listing/2": "<ul><li><b>東</b><i>999</i></li></ul><a rel='next' href='/incomplete'>Next</a>",
+  "/listing/3": "<ul><li><b>東</b><i>25</i></li><li><b>north</b><i>2</i></li></ul>",
+  "/sources": "{\"hits\":[{\"url\":\"http://{host}/summary\",\"title\":\"Reservoir readings\",\"snippet\":\"Local reservoir records with an appendix.\"}]}",
+  "/summary": "<html><title>Reservoir readings</title><article><p>The researchers checked the reservoir in Reykjavík and recorded each reading before the shift changed. The twelve stations were inspected and confirmed to be working normally.</p><a href='/appendix'>Reservoir readings appendix</a></article></html>",
+  "/appendix": "<html><title>Field appendix</title><article><p>The reservoir appendix documents the initial measurement of 83 litres. The entire log was independently verified at the next shift before publication.</p></article></html>"
+}

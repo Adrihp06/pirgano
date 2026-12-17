@@ -1,0 +1,3174 @@
+{
+ "source": "scripts/bench_agents_queries.py",
+ "set_hash": "e4cb14da4151",
+ "fresh_categories": [
+  "news",
+  "release"
+ ],
+ "queries": [
+  {
+   "id": "001-en",
+   "intent": 1,
+   "lang": "en",
+   "cat": "tech",
+   "query": "rust std HashMap entry API insert if missing",
+   "evidence": [
+    "or_insert",
+    "hashmap"
+   ],
+   "domains": [
+    "doc.rust-lang.org",
+    "stackoverflow.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "001-es",
+   "intent": 1,
+   "lang": "es",
+   "cat": "tech",
+   "query": "rust HashMap entry insertar si no existe",
+   "evidence": [
+    "or_insert",
+    "hashmap"
+   ],
+   "domains": [
+    "doc.rust-lang.org",
+    "stackoverflow.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "002-en",
+   "intent": 2,
+   "lang": "en",
+   "cat": "tech",
+   "query": "python asyncio run tasks concurrently and collect results",
+   "evidence": [
+    "gather\\(|TaskGroup",
+    "asyncio"
+   ],
+   "domains": [
+    "docs.python.org",
+    "stackoverflow.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "002-es",
+   "intent": 2,
+   "lang": "es",
+   "cat": "tech",
+   "query": "python asyncio ejecutar tareas en paralelo y recoger resultados",
+   "evidence": [
+    "gather\\(|TaskGroup",
+    "asyncio"
+   ],
+   "domains": [
+    "docs.python.org",
+    "stackoverflow.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "003-en",
+   "intent": 3,
+   "lang": "en",
+   "cat": "tech",
+   "query": "git undo last commit but keep changes",
+   "evidence": [
+    "reset (--soft|--mixed)? ?HEAD[~^]",
+    "git"
+   ],
+   "domains": [
+    "git-scm.com",
+    "stackoverflow.com",
+    "atlassian.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "003-es",
+   "intent": 3,
+   "lang": "es",
+   "cat": "tech",
+   "query": "git deshacer el ultimo commit sin perder cambios",
+   "evidence": [
+    "reset (--soft|--mixed)? ?HEAD[~^]",
+    "git"
+   ],
+   "domains": [
+    "git-scm.com",
+    "stackoverflow.com",
+    "atlassian.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "004-en",
+   "intent": 4,
+   "lang": "en",
+   "cat": "tech",
+   "query": "docker compose wait for database healthcheck before starting app",
+   "evidence": [
+    "service_healthy",
+    "depends_on"
+   ],
+   "domains": [
+    "docs.docker.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "004-es",
+   "intent": 4,
+   "lang": "es",
+   "cat": "tech",
+   "query": "docker compose esperar a que la base de datos este lista antes de arrancar",
+   "evidence": [
+    "service_healthy",
+    "depends_on"
+   ],
+   "domains": [
+    "docs.docker.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "005-en",
+   "intent": 5,
+   "lang": "en",
+   "cat": "tech",
+   "query": "nginx reverse proxy websocket headers",
+   "evidence": [
+    "proxy_set_header\\s+Upgrade",
+    "websocket"
+   ],
+   "domains": [
+    "nginx.org",
+    "nginx.com",
+    "f5.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "005-es",
+   "intent": 5,
+   "lang": "es",
+   "cat": "tech",
+   "query": "nginx proxy inverso cabeceras para websocket",
+   "evidence": [
+    "proxy_set_header\\s+Upgrade",
+    "websocket"
+   ],
+   "domains": [
+    "nginx.org",
+    "nginx.com",
+    "f5.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "006-en",
+   "intent": 6,
+   "lang": "en",
+   "cat": "tech",
+   "query": "HTTP status code 429 meaning",
+   "evidence": [
+    "too many requests"
+   ],
+   "domains": [
+    "developer.mozilla.org",
+    "rfc-editor.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "006-es",
+   "intent": 6,
+   "lang": "es",
+   "cat": "tech",
+   "query": "que significa el codigo de estado HTTP 429",
+   "evidence": [
+    "too many requests"
+   ],
+   "domains": [
+    "developer.mozilla.org",
+    "rfc-editor.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "007-en",
+   "intent": 7,
+   "lang": "en",
+   "cat": "tech",
+   "query": "CSS center a div with flexbox",
+   "evidence": [
+    "justify-content:?\\s*center",
+    "align-items"
+   ],
+   "domains": [
+    "developer.mozilla.org",
+    "css-tricks.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "007-es",
+   "intent": 7,
+   "lang": "es",
+   "cat": "tech",
+   "query": "centrar un div con flexbox CSS",
+   "evidence": [
+    "justify-content:?\\s*center",
+    "align-items"
+   ],
+   "domains": [
+    "developer.mozilla.org",
+    "css-tricks.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "008-en",
+   "intent": 8,
+   "lang": "en",
+   "cat": "tech",
+   "query": "JavaScript debounce vs throttle difference",
+   "evidence": [
+    "debounc",
+    "throttl",
+    "delay|wait|interval|retardo|espera|intervalo"
+   ],
+   "domains": [
+    "developer.mozilla.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "008-es",
+   "intent": 8,
+   "lang": "es",
+   "cat": "tech",
+   "query": "diferencia entre debounce y throttle en JavaScript",
+   "evidence": [
+    "debounc",
+    "throttl",
+    "delay|wait|interval|retardo|espera|intervalo"
+   ],
+   "domains": [
+    "developer.mozilla.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "009-en",
+   "intent": 9,
+   "lang": "en",
+   "cat": "tech",
+   "query": "SQL difference between WHERE and HAVING",
+   "evidence": [
+    "having",
+    "group by",
+    "aggregat|agregad|agregacion"
+   ],
+   "domains": [],
+   "fresh": false
+  },
+  {
+   "id": "009-es",
+   "intent": 9,
+   "lang": "es",
+   "cat": "tech",
+   "query": "diferencia entre WHERE y HAVING en SQL",
+   "evidence": [
+    "having",
+    "group by",
+    "aggregat|agregad|agregacion"
+   ],
+   "domains": [],
+   "fresh": false
+  },
+  {
+   "id": "010-en",
+   "intent": 10,
+   "lang": "en",
+   "cat": "tech",
+   "query": "PostgreSQL create index without locking table",
+   "evidence": [
+    "create index concurrently|concurrently"
+   ],
+   "domains": [
+    "postgresql.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "010-es",
+   "intent": 10,
+   "lang": "es",
+   "cat": "tech",
+   "query": "PostgreSQL crear indice sin bloquear la tabla",
+   "evidence": [
+    "create index concurrently|concurrently"
+   ],
+   "domains": [
+    "postgresql.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "011-en",
+   "intent": 11,
+   "lang": "en",
+   "cat": "tech",
+   "query": "linux find which process is using a port",
+   "evidence": [
+    "lsof -i|ss -[a-z]*p|netstat -[a-z]*p|fuser",
+    "port|puerto"
+   ],
+   "domains": [],
+   "fresh": false
+  },
+  {
+   "id": "011-es",
+   "intent": 11,
+   "lang": "es",
+   "cat": "tech",
+   "query": "linux saber que proceso esta usando un puerto",
+   "evidence": [
+    "lsof -i|ss -[a-z]*p|netstat -[a-z]*p|fuser",
+    "port|puerto"
+   ],
+   "domains": [],
+   "fresh": false
+  },
+  {
+   "id": "012-en",
+   "intent": 12,
+   "lang": "en",
+   "cat": "tech",
+   "query": "TypeScript satisfies operator what it does",
+   "evidence": [
+    "satisfies",
+    "type|tipo",
+    "infer"
+   ],
+   "domains": [
+    "typescriptlang.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "012-es",
+   "intent": 12,
+   "lang": "es",
+   "cat": "tech",
+   "query": "para que sirve el operador satisfies en TypeScript",
+   "evidence": [
+    "satisfies",
+    "type|tipo",
+    "infer"
+   ],
+   "domains": [
+    "typescriptlang.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "013-en",
+   "intent": 13,
+   "lang": "en",
+   "cat": "tech",
+   "query": "React useEffect cleanup function when does it run",
+   "evidence": [
+    "unmount|desmont",
+    "before|antes",
+    "useEffect"
+   ],
+   "domains": [
+    "react.dev"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "013-es",
+   "intent": 13,
+   "lang": "es",
+   "cat": "tech",
+   "query": "cuando se ejecuta la funcion de limpieza de useEffect en React",
+   "evidence": [
+    "unmount|desmont",
+    "before|antes",
+    "useEffect"
+   ],
+   "domains": [
+    "react.dev"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "014-en",
+   "intent": 14,
+   "lang": "en",
+   "cat": "tech",
+   "query": "Kubernetes liveness vs readiness probe",
+   "evidence": [
+    "restart|reinici",
+    "traffic|trafico|endpoints"
+   ],
+   "domains": [
+    "kubernetes.io"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "014-es",
+   "intent": 14,
+   "lang": "es",
+   "cat": "tech",
+   "query": "diferencia entre liveness y readiness probe en Kubernetes",
+   "evidence": [
+    "restart|reinici",
+    "traffic|trafico|endpoints"
+   ],
+   "domains": [
+    "kubernetes.io"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "015-en",
+   "intent": 15,
+   "lang": "en",
+   "cat": "tech",
+   "query": "OAuth 2.0 PKCE flow code verifier code challenge",
+   "evidence": [
+    "code_challenge",
+    "code_verifier",
+    "S256"
+   ],
+   "domains": [
+    "oauth.net",
+    "rfc-editor.org",
+    "auth0.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "015-es",
+   "intent": 15,
+   "lang": "es",
+   "cat": "tech",
+   "query": "flujo OAuth PKCE code verifier y code challenge",
+   "evidence": [
+    "code_challenge",
+    "code_verifier",
+    "S256"
+   ],
+   "domains": [
+    "oauth.net",
+    "rfc-editor.org",
+    "auth0.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "016-en",
+   "intent": 16,
+   "lang": "en",
+   "cat": "tech",
+   "query": "OWASP recommended password hashing algorithm",
+   "evidence": [
+    "argon2id"
+   ],
+   "domains": [
+    "owasp.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "016-es",
+   "intent": 16,
+   "lang": "es",
+   "cat": "tech",
+   "query": "algoritmo recomendado por OWASP para guardar contrasenas",
+   "evidence": [
+    "argon2id"
+   ],
+   "domains": [
+    "owasp.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "017-en",
+   "intent": 17,
+   "lang": "en",
+   "cat": "tech",
+   "query": "what is the default port of Redis",
+   "evidence": [
+    "6379",
+    "redis"
+   ],
+   "domains": [
+    "redis.io"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "017-es",
+   "intent": 17,
+   "lang": "es",
+   "cat": "tech",
+   "query": "cual es el puerto por defecto de Redis",
+   "evidence": [
+    "6379",
+    "redis"
+   ],
+   "domains": [
+    "redis.io"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "018-en",
+   "intent": 18,
+   "lang": "en",
+   "cat": "tech",
+   "query": "SSH generate ed25519 key command",
+   "evidence": [
+    "ssh-keygen -t ed25519"
+   ],
+   "domains": [
+    "github.com",
+    "docs.github.com",
+    "openssh.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "018-es",
+   "intent": 18,
+   "lang": "es",
+   "cat": "tech",
+   "query": "comando para generar una clave SSH ed25519",
+   "evidence": [
+    "ssh-keygen -t ed25519"
+   ],
+   "domains": [
+    "github.com",
+    "docs.github.com",
+    "openssh.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "019-en",
+   "intent": 19,
+   "lang": "en",
+   "cat": "tech",
+   "query": "bash set -euo pipefail meaning",
+   "evidence": [
+    "unset|no definid|undefined",
+    "pipefail",
+    "exit|salir|termina"
+   ],
+   "domains": [
+    "gnu.org",
+    "stackoverflow.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "019-es",
+   "intent": 19,
+   "lang": "es",
+   "cat": "tech",
+   "query": "que hace set -euo pipefail en bash",
+   "evidence": [
+    "unset|no definid|undefined",
+    "pipefail",
+    "exit|salir|termina"
+   ],
+   "domains": [
+    "gnu.org",
+    "stackoverflow.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "020-en",
+   "intent": 20,
+   "lang": "en",
+   "cat": "tech",
+   "query": "regex lookahead syntax example",
+   "evidence": [
+    "\\(\\?=",
+    "lookahead|anticipacion"
+   ],
+   "domains": [
+    "developer.mozilla.org",
+    "regular-expressions.info"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "020-es",
+   "intent": 20,
+   "lang": "es",
+   "cat": "tech",
+   "query": "ejemplo de sintaxis lookahead en expresiones regulares",
+   "evidence": [
+    "\\(\\?=",
+    "lookahead|anticipacion"
+   ],
+   "domains": [
+    "developer.mozilla.org",
+    "regular-expressions.info"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "021-en",
+   "intent": 21,
+   "lang": "en",
+   "cat": "tech",
+   "query": "how does HTTP ETag revalidation work 304",
+   "evidence": [
+    "if-none-match",
+    "304"
+   ],
+   "domains": [
+    "developer.mozilla.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "021-es",
+   "intent": 21,
+   "lang": "es",
+   "cat": "tech",
+   "query": "como funciona la revalidacion con ETag y 304",
+   "evidence": [
+    "if-none-match",
+    "304"
+   ],
+   "domains": [
+    "developer.mozilla.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "022-en",
+   "intent": 22,
+   "lang": "en",
+   "cat": "tech",
+   "query": "SQLite enable WAL journal mode",
+   "evidence": [
+    "journal_mode\\s*=\\s*wal"
+   ],
+   "domains": [
+    "sqlite.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "022-es",
+   "intent": 22,
+   "lang": "es",
+   "cat": "tech",
+   "query": "activar modo WAL en SQLite",
+   "evidence": [
+    "journal_mode\\s*=\\s*wal"
+   ],
+   "domains": [
+    "sqlite.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "023-en",
+   "intent": 23,
+   "lang": "en",
+   "cat": "tech",
+   "query": "Go context with timeout cancel example",
+   "evidence": [
+    "context\\.WithTimeout",
+    "cancel"
+   ],
+   "domains": [
+    "go.dev",
+    "pkg.go.dev"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "023-es",
+   "intent": 23,
+   "lang": "es",
+   "cat": "tech",
+   "query": "ejemplo de context con timeout en Go",
+   "evidence": [
+    "context\\.WithTimeout",
+    "cancel"
+   ],
+   "domains": [
+    "go.dev",
+    "pkg.go.dev"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "024-en",
+   "intent": 24,
+   "lang": "en",
+   "cat": "tech",
+   "query": "Model Context Protocol stdio transport message format",
+   "evidence": [
+    "json-?rpc",
+    "newline|salto de linea|nueva linea|delimited"
+   ],
+   "domains": [
+    "modelcontextprotocol.io"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "024-es",
+   "intent": 24,
+   "lang": "es",
+   "cat": "tech",
+   "query": "formato de mensajes del transporte stdio en Model Context Protocol",
+   "evidence": [
+    "json-?rpc",
+    "newline|salto de linea|nueva linea|delimited"
+   ],
+   "domains": [
+    "modelcontextprotocol.io"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "025-en",
+   "intent": 25,
+   "lang": "en",
+   "cat": "tech",
+   "query": "pandas merge two dataframes left join",
+   "evidence": [
+    "how\\s*=\\s*.left",
+    "merge"
+   ],
+   "domains": [
+    "pandas.pydata.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "025-es",
+   "intent": 25,
+   "lang": "es",
+   "cat": "tech",
+   "query": "pandas unir dos dataframes con left join",
+   "evidence": [
+    "how\\s*=\\s*.left",
+    "merge"
+   ],
+   "domains": [
+    "pandas.pydata.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "026-en",
+   "intent": 26,
+   "lang": "en",
+   "cat": "fact",
+   "query": "year the Berlin Wall fell",
+   "evidence": [
+    "1989",
+    "berlin"
+   ],
+   "domains": [
+    "britannica.com",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "026-es",
+   "intent": 26,
+   "lang": "es",
+   "cat": "fact",
+   "query": "en que ano cayo el muro de Berlin",
+   "evidence": [
+    "1989",
+    "berlin"
+   ],
+   "domains": [
+    "britannica.com",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "027-en",
+   "intent": 27,
+   "lang": "en",
+   "cat": "fact",
+   "query": "height of Mount Teide in metres",
+   "evidence": [
+    "3[ .,]?71[578]",
+    "teide"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "spain.info"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "027-es",
+   "intent": 27,
+   "lang": "es",
+   "cat": "fact",
+   "query": "altura del Teide en metros",
+   "evidence": [
+    "3[ .,]?71[578]",
+    "teide"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "spain.info"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "028-en",
+   "intent": 28,
+   "lang": "en",
+   "cat": "fact",
+   "query": "who wrote One Hundred Years of Solitude",
+   "evidence": [
+    "garcia marquez",
+    "solitude|soledad"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "britannica.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "028-es",
+   "intent": 28,
+   "lang": "es",
+   "cat": "fact",
+   "query": "quien escribio Cien anos de soledad",
+   "evidence": [
+    "garcia marquez",
+    "solitude|soledad"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "britannica.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "029-en",
+   "intent": 29,
+   "lang": "en",
+   "cat": "fact",
+   "query": "speed of light in vacuum exact value",
+   "evidence": [
+    "299[ .,]?792[ .,]?458"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "nist.gov",
+    "bipm.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "029-es",
+   "intent": 29,
+   "lang": "es",
+   "cat": "fact",
+   "query": "valor exacto de la velocidad de la luz en el vacio",
+   "evidence": [
+    "299[ .,]?792[ .,]?458"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "nist.gov",
+    "bipm.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "030-en",
+   "intent": 30,
+   "lang": "en",
+   "cat": "fact",
+   "query": "capital of Australia",
+   "evidence": [
+    "canberra",
+    "australia"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "britannica.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "030-es",
+   "intent": 30,
+   "lang": "es",
+   "cat": "fact",
+   "query": "capital de Australia",
+   "evidence": [
+    "canberra",
+    "australia"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "britannica.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "031-en",
+   "intent": 31,
+   "lang": "en",
+   "cat": "fact",
+   "query": "boiling point of ethanol celsius",
+   "evidence": [
+    "78[.,][0-9]",
+    "etanol|ethanol"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "nist.gov"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "031-es",
+   "intent": 31,
+   "lang": "es",
+   "cat": "fact",
+   "query": "punto de ebullicion del etanol en grados",
+   "evidence": [
+    "78[.,][0-9]",
+    "etanol|ethanol"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "nist.gov"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "032-en",
+   "intent": 32,
+   "lang": "en",
+   "cat": "fact",
+   "query": "when was the Alhambra declared World Heritage",
+   "evidence": [
+    "1984",
+    "alhambra"
+   ],
+   "domains": [
+    "unesco.org",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "032-es",
+   "intent": 32,
+   "lang": "es",
+   "cat": "fact",
+   "query": "en que ano fue declarada la Alhambra patrimonio de la humanidad",
+   "evidence": [
+    "1984",
+    "alhambra"
+   ],
+   "domains": [
+    "unesco.org",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "033-en",
+   "intent": 33,
+   "lang": "en",
+   "cat": "fact",
+   "query": "author of the theory of general relativity year published",
+   "evidence": [
+    "1915|1916",
+    "einstein"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "britannica.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "033-es",
+   "intent": 33,
+   "lang": "es",
+   "cat": "fact",
+   "query": "ano de publicacion de la relatividad general de Einstein",
+   "evidence": [
+    "1915|1916",
+    "einstein"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "britannica.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "034-en",
+   "intent": 34,
+   "lang": "en",
+   "cat": "fact",
+   "query": "population of Iceland",
+   "evidence": [
+    "3[5-9][0-9][ .,]?[0-9]{3}|4[0-9]{2}[ .,]?000|(3[89]0|400) (thousand|mil)",
+    "iceland|islandia"
+   ],
+   "domains": [
+    "statice.is",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "034-es",
+   "intent": 34,
+   "lang": "es",
+   "cat": "fact",
+   "query": "poblacion de Islandia",
+   "evidence": [
+    "3[5-9][0-9][ .,]?[0-9]{3}|4[0-9]{2}[ .,]?000|(3[89]0|400) (thousand|mil)",
+    "iceland|islandia"
+   ],
+   "domains": [
+    "statice.is",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "035-en",
+   "intent": 35,
+   "lang": "en",
+   "cat": "fact",
+   "query": "longest river in Europe length",
+   "evidence": [
+    "volga",
+    "3[ .,]?[5-7][0-9]{2}"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "britannica.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "035-es",
+   "intent": 35,
+   "lang": "es",
+   "cat": "fact",
+   "query": "rio mas largo de Europa longitud",
+   "evidence": [
+    "volga",
+    "3[ .,]?[5-7][0-9]{2}"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "britannica.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "036-en",
+   "intent": 36,
+   "lang": "en",
+   "cat": "fact",
+   "query": "who painted Las Meninas and when",
+   "evidence": [
+    "velazquez",
+    "1656"
+   ],
+   "domains": [
+    "museodelprado.es",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "036-es",
+   "intent": 36,
+   "lang": "es",
+   "cat": "fact",
+   "query": "quien pinto Las Meninas y cuando",
+   "evidence": [
+    "velazquez",
+    "1656"
+   ],
+   "domains": [
+    "museodelprado.es",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "037-en",
+   "intent": 37,
+   "lang": "en",
+   "cat": "fact",
+   "query": "chemical symbol and atomic number of tungsten",
+   "evidence": [
+    "74",
+    "tungsten|wolfram|wolframio|tungsteno"
+   ],
+   "domains": [
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "037-es",
+   "intent": 37,
+   "lang": "es",
+   "cat": "fact",
+   "query": "simbolo quimico y numero atomico del wolframio",
+   "evidence": [
+    "74",
+    "tungsten|wolfram|wolframio|tungsteno"
+   ],
+   "domains": [
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "038-en",
+   "intent": 38,
+   "lang": "en",
+   "cat": "fact",
+   "query": "first human on the Moon date",
+   "evidence": [
+    "1969",
+    "armstrong"
+   ],
+   "domains": [
+    "nasa.gov",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "038-es",
+   "intent": 38,
+   "lang": "es",
+   "cat": "fact",
+   "query": "fecha en que el primer humano piso la Luna",
+   "evidence": [
+    "1969",
+    "armstrong"
+   ],
+   "domains": [
+    "nasa.gov",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "039-en",
+   "intent": 39,
+   "lang": "en",
+   "cat": "fact",
+   "query": "currency used in Switzerland",
+   "evidence": [
+    "swiss franc|franco suizo|chf"
+   ],
+   "domains": [
+    "snb.ch",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "039-es",
+   "intent": 39,
+   "lang": "es",
+   "cat": "fact",
+   "query": "moneda oficial de Suiza",
+   "evidence": [
+    "swiss franc|franco suizo|chf"
+   ],
+   "domains": [
+    "snb.ch",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "040-en",
+   "intent": 40,
+   "lang": "en",
+   "cat": "fact",
+   "query": "year Spain joined the European Union",
+   "evidence": [
+    "1986",
+    "spain|espana"
+   ],
+   "domains": [
+    "europa.eu",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "040-es",
+   "intent": 40,
+   "lang": "es",
+   "cat": "fact",
+   "query": "en que ano entro Espana en la Union Europea",
+   "evidence": [
+    "1986",
+    "spain|espana"
+   ],
+   "domains": [
+    "europa.eu",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "041-en",
+   "intent": 41,
+   "lang": "en",
+   "cat": "science",
+   "query": "Attention Is All You Need paper arXiv",
+   "evidence": [
+    "1706\\.03762|vaswani",
+    "transformer"
+   ],
+   "domains": [
+    "arxiv.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "041-es",
+   "intent": 41,
+   "lang": "es",
+   "cat": "science",
+   "query": "articulo Attention Is All You Need arXiv",
+   "evidence": [
+    "1706\\.03762|vaswani",
+    "transformer"
+   ],
+   "domains": [
+    "arxiv.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "042-en",
+   "intent": 42,
+   "lang": "en",
+   "cat": "science",
+   "query": "CRISPR Cas9 Nobel Prize winners year",
+   "evidence": [
+    "2020",
+    "doudna",
+    "charpentier"
+   ],
+   "domains": [
+    "nobelprize.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "042-es",
+   "intent": 42,
+   "lang": "es",
+   "cat": "science",
+   "query": "premio Nobel por CRISPR Cas9 ganadoras y ano",
+   "evidence": [
+    "2020",
+    "doudna",
+    "charpentier"
+   ],
+   "domains": [
+    "nobelprize.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "043-en",
+   "intent": 43,
+   "lang": "en",
+   "cat": "science",
+   "query": "BERT paper pre-training of deep bidirectional transformers authors",
+   "evidence": [
+    "devlin",
+    "bidirectional|bidireccional"
+   ],
+   "domains": [
+    "arxiv.org",
+    "aclanthology.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "043-es",
+   "intent": 43,
+   "lang": "es",
+   "cat": "science",
+   "query": "autores del articulo BERT transformers bidireccionales",
+   "evidence": [
+    "devlin",
+    "bidirectional|bidireccional"
+   ],
+   "domains": [
+    "arxiv.org",
+    "aclanthology.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "044-en",
+   "intent": 44,
+   "lang": "en",
+   "cat": "science",
+   "query": "James Webb Space Telescope launch date",
+   "evidence": [
+    "(25 (de )?dec|december 25|25 de diciembre|2021-12-25)",
+    "2021"
+   ],
+   "domains": [
+    "nasa.gov",
+    "esa.int"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "044-es",
+   "intent": 44,
+   "lang": "es",
+   "cat": "science",
+   "query": "fecha de lanzamiento del telescopio James Webb",
+   "evidence": [
+    "(25 (de )?dec|december 25|25 de diciembre|2021-12-25)",
+    "2021"
+   ],
+   "domains": [
+    "nasa.gov",
+    "esa.int"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "045-en",
+   "intent": 45,
+   "lang": "en",
+   "cat": "science",
+   "query": "IPCC AR6 human caused warming estimate degrees",
+   "evidence": [
+    "1[.,][01]7? ?(°|º|degrees|grados)? ?c",
+    "ipcc"
+   ],
+   "domains": [
+    "ipcc.ch"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "045-es",
+   "intent": 45,
+   "lang": "es",
+   "cat": "science",
+   "query": "calentamiento causado por el ser humano segun el IPCC AR6 en grados",
+   "evidence": [
+    "1[.,][01]7? ?(°|º|degrees|grados)? ?c",
+    "ipcc"
+   ],
+   "domains": [
+    "ipcc.ch"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "046-en",
+   "intent": 46,
+   "lang": "en",
+   "cat": "science",
+   "query": "half-life of carbon 14",
+   "evidence": [
+    "5[ .,]?(700|730)",
+    "carbon"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "nist.gov"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "046-es",
+   "intent": 46,
+   "lang": "es",
+   "cat": "science",
+   "query": "periodo de semidesintegracion del carbono 14",
+   "evidence": [
+    "5[ .,]?(700|730)",
+    "carbon"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "nist.gov"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "047-en",
+   "intent": 47,
+   "lang": "en",
+   "cat": "science",
+   "query": "how does mRNA vaccine work",
+   "evidence": [
+    "mrna|arnm|arn mensajero",
+    "spike|espicula|proteina s"
+   ],
+   "domains": [
+    "cdc.gov",
+    "who.int",
+    "nih.gov"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "047-es",
+   "intent": 47,
+   "lang": "es",
+   "cat": "science",
+   "query": "como funciona una vacuna de ARNm",
+   "evidence": [
+    "mrna|arnm|arn mensajero",
+    "spike|espicula|proteina s"
+   ],
+   "domains": [
+    "cdc.gov",
+    "who.int",
+    "nih.gov"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "048-en",
+   "intent": 48,
+   "lang": "en",
+   "cat": "science",
+   "query": "LoRA low-rank adaptation paper",
+   "evidence": [
+    "2106\\.09685|hu",
+    "low-rank|bajo rango"
+   ],
+   "domains": [
+    "arxiv.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "048-es",
+   "intent": 48,
+   "lang": "es",
+   "cat": "science",
+   "query": "articulo LoRA adaptacion de bajo rango",
+   "evidence": [
+    "2106\\.09685|hu",
+    "low-rank|bajo rango"
+   ],
+   "domains": [
+    "arxiv.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "049-en",
+   "intent": 49,
+   "lang": "en",
+   "cat": "health",
+   "query": "recommended weekly physical activity adults WHO",
+   "evidence": [
+    "150",
+    "300|75",
+    "minut"
+   ],
+   "domains": [
+    "who.int"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "049-es",
+   "intent": 49,
+   "lang": "es",
+   "cat": "health",
+   "query": "actividad fisica semanal recomendada para adultos segun la OMS",
+   "evidence": [
+    "150",
+    "300|75",
+    "minut"
+   ],
+   "domains": [
+    "who.int"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "050-en",
+   "intent": 50,
+   "lang": "en",
+   "cat": "health",
+   "query": "maximum daily caffeine intake healthy adults EFSA FDA",
+   "evidence": [
+    "400 ?mg",
+    "caffeine|cafeina"
+   ],
+   "domains": [
+    "efsa.europa.eu",
+    "fda.gov",
+    "aesan.gob.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "050-es",
+   "intent": 50,
+   "lang": "es",
+   "cat": "health",
+   "query": "consumo maximo diario de cafeina en adultos sanos",
+   "evidence": [
+    "400 ?mg",
+    "caffeine|cafeina"
+   ],
+   "domains": [
+    "efsa.europa.eu",
+    "fda.gov",
+    "aesan.gob.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "051-en",
+   "intent": 51,
+   "lang": "en",
+   "cat": "health",
+   "query": "ibuprofen maximum over the counter daily dose adults",
+   "evidence": [
+    "1[ .,]?200 ?mg",
+    "ibuprofe"
+   ],
+   "domains": [
+    "nhs.uk",
+    "aemps.gob.es",
+    "medlineplus.gov"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "051-es",
+   "intent": 51,
+   "lang": "es",
+   "cat": "health",
+   "query": "dosis maxima diaria de ibuprofeno sin receta en adultos",
+   "evidence": [
+    "1[ .,]?200 ?mg",
+    "ibuprofe"
+   ],
+   "domains": [
+    "nhs.uk",
+    "aemps.gob.es",
+    "medlineplus.gov"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "052-en",
+   "intent": 52,
+   "lang": "en",
+   "cat": "health",
+   "query": "normal resting heart rate adults",
+   "evidence": [
+    "60 ?(to|a|-|y|–) ?100",
+    "heart|cardiac"
+   ],
+   "domains": [
+    "heart.org",
+    "mayoclinic.org",
+    "medlineplus.gov"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "052-es",
+   "intent": 52,
+   "lang": "es",
+   "cat": "health",
+   "query": "frecuencia cardiaca normal en reposo en adultos",
+   "evidence": [
+    "60 ?(to|a|-|y|–) ?100",
+    "heart|cardiac"
+   ],
+   "domains": [
+    "heart.org",
+    "mayoclinic.org",
+    "medlineplus.gov"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "053-en",
+   "intent": 53,
+   "lang": "en",
+   "cat": "health",
+   "query": "symptoms of stroke FAST acronym",
+   "evidence": [
+    "face|cara",
+    "arm|brazo",
+    "speech|habla"
+   ],
+   "domains": [
+    "nhs.uk",
+    "stroke.org",
+    "cdc.gov"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "053-es",
+   "intent": 53,
+   "lang": "es",
+   "cat": "health",
+   "query": "sintomas de un ictus metodo rapido",
+   "evidence": [
+    "face|cara",
+    "arm|brazo",
+    "speech|habla"
+   ],
+   "domains": [
+    "nhs.uk",
+    "stroke.org",
+    "cdc.gov"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "054-en",
+   "intent": 54,
+   "lang": "en",
+   "cat": "health",
+   "query": "hours of sleep recommended for teenagers",
+   "evidence": [
+    "8 ?(to|a|-|–|y) ?10",
+    "sleep|sueno|dormir"
+   ],
+   "domains": [
+    "cdc.gov",
+    "aasm.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "054-es",
+   "intent": 54,
+   "lang": "es",
+   "cat": "health",
+   "query": "horas de sueno recomendadas para adolescentes",
+   "evidence": [
+    "8 ?(to|a|-|–|y) ?10",
+    "sleep|sueno|dormir"
+   ],
+   "domains": [
+    "cdc.gov",
+    "aasm.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "055-en",
+   "intent": 55,
+   "lang": "en",
+   "cat": "legal",
+   "query": "GDPR deadline to notify a personal data breach",
+   "evidence": [
+    "72 (hours|horas)"
+   ],
+   "domains": [
+    "eur-lex.europa.eu",
+    "gdpr-info.eu",
+    "aepd.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "055-es",
+   "intent": 55,
+   "lang": "es",
+   "cat": "legal",
+   "query": "plazo para notificar una brecha de datos personales RGPD",
+   "evidence": [
+    "72 (hours|horas)"
+   ],
+   "domains": [
+    "eur-lex.europa.eu",
+    "gdpr-info.eu",
+    "aepd.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "056-en",
+   "intent": 56,
+   "lang": "en",
+   "cat": "legal",
+   "query": "EU right of withdrawal online purchase days",
+   "evidence": [
+    "14 (days|dias)"
+   ],
+   "domains": [
+    "europa.eu",
+    "boe.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "056-es",
+   "intent": 56,
+   "lang": "es",
+   "cat": "legal",
+   "query": "derecho de desistimiento en compras online cuantos dias",
+   "evidence": [
+    "14 (days|dias)"
+   ],
+   "domains": [
+    "europa.eu",
+    "boe.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "057-en",
+   "intent": 57,
+   "lang": "en",
+   "cat": "legal",
+   "query": "legal warranty period goods Spain 2022 reform",
+   "evidence": [
+    "3 (years|anos)|tres anos|three years",
+    "warrant|garantia|guarantee"
+   ],
+   "domains": [
+    "boe.es",
+    "consumo.gob.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "057-es",
+   "intent": 57,
+   "lang": "es",
+   "cat": "legal",
+   "query": "plazo de garantia legal de productos en Espana desde 2022",
+   "evidence": [
+    "3 (years|anos)|tres anos|three years",
+    "warrant|garantia|guarantee"
+   ],
+   "domains": [
+    "boe.es",
+    "consumo.gob.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "058-en",
+   "intent": 58,
+   "lang": "en",
+   "cat": "legal",
+   "query": "EU AI Act prohibited practices application date",
+   "evidence": [
+    "(2 (de )?feb|february 2|2025-02-02)",
+    "2025"
+   ],
+   "domains": [
+    "europa.eu",
+    "artificialintelligenceact.eu"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "058-es",
+   "intent": 58,
+   "lang": "es",
+   "cat": "legal",
+   "query": "fecha de aplicacion de las practicas prohibidas del Reglamento de IA",
+   "evidence": [
+    "(2 (de )?feb|february 2|2025-02-02)",
+    "2025"
+   ],
+   "domains": [
+    "europa.eu",
+    "artificialintelligenceact.eu"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "059-en",
+   "intent": 59,
+   "lang": "en",
+   "cat": "legal",
+   "query": "MIT license obligations when redistributing",
+   "evidence": [
+    "copyright notice|aviso de copyright|aviso de derechos",
+    "permission|permiso|licen"
+   ],
+   "domains": [
+    "opensource.org",
+    "choosealicense.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "059-es",
+   "intent": 59,
+   "lang": "es",
+   "cat": "legal",
+   "query": "obligaciones de la licencia MIT al redistribuir",
+   "evidence": [
+    "copyright notice|aviso de copyright|aviso de derechos",
+    "permission|permiso|licen"
+   ],
+   "domains": [
+    "opensource.org",
+    "choosealicense.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "060-en",
+   "intent": 60,
+   "lang": "en",
+   "cat": "legal",
+   "query": "Schengen 90 180 days rule short stay",
+   "evidence": [
+    "90 (days|dias)",
+    "180",
+    "(any|cualquier)"
+   ],
+   "domains": [
+    "europa.eu"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "060-es",
+   "intent": 60,
+   "lang": "es",
+   "cat": "legal",
+   "query": "regla Schengen 90 dias de cada 180",
+   "evidence": [
+    "90 (days|dias)",
+    "180",
+    "(any|cualquier)"
+   ],
+   "domains": [
+    "europa.eu"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "061-en",
+   "intent": 61,
+   "lang": "en",
+   "cat": "legal",
+   "query": "modelo 303 VAT return quarterly filing deadline Spain",
+   "evidence": [
+    "(1|1 and|1 al|20)",
+    "20",
+    "303"
+   ],
+   "domains": [
+    "agenciatributaria.es",
+    "agenciatributaria.gob.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "061-es",
+   "intent": 61,
+   "lang": "es",
+   "cat": "legal",
+   "query": "plazo de presentacion trimestral del modelo 303 de IVA",
+   "evidence": [
+    "(1|1 and|1 al|20)",
+    "20",
+    "303"
+   ],
+   "domains": [
+    "agenciatributaria.es",
+    "agenciatributaria.gob.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "062-en",
+   "intent": 62,
+   "lang": "en",
+   "cat": "travel",
+   "query": "Alhambra official ticket booking site",
+   "evidence": [
+    "alhambra",
+    "patronato",
+    "ticket|entrada"
+   ],
+   "domains": [
+    "tickets.alhambra-patronato.es",
+    "alhambra-patronato.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "062-es",
+   "intent": 62,
+   "lang": "es",
+   "cat": "travel",
+   "query": "web oficial para comprar entradas de la Alhambra",
+   "evidence": [
+    "alhambra",
+    "patronato",
+    "ticket|entrada"
+   ],
+   "domains": [
+    "tickets.alhambra-patronato.es",
+    "alhambra-patronato.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "063-en",
+   "intent": 63,
+   "lang": "en",
+   "cat": "travel",
+   "query": "Museo del Prado opening hours",
+   "evidence": [
+    "10[:.h]00",
+    "(20|8)[:.h]00 ?(pm)?",
+    "prado"
+   ],
+   "domains": [
+    "museodelprado.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "063-es",
+   "intent": 63,
+   "lang": "es",
+   "cat": "travel",
+   "query": "horario del Museo del Prado",
+   "evidence": [
+    "10[:.h]00",
+    "(20|8)[:.h]00 ?(pm)?",
+    "prado"
+   ],
+   "domains": [
+    "museodelprado.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "064-en",
+   "intent": 64,
+   "lang": "en",
+   "cat": "travel",
+   "query": "how to get from Madrid Barajas airport to city centre by metro",
+   "evidence": [
+    "(line|linea|l) ?8",
+    "nuevos ministerios"
+   ],
+   "domains": [
+    "metromadrid.es",
+    "aena.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "064-es",
+   "intent": 64,
+   "lang": "es",
+   "cat": "travel",
+   "query": "como ir del aeropuerto de Barajas al centro en metro",
+   "evidence": [
+    "(line|linea|l) ?8",
+    "nuevos ministerios"
+   ],
+   "domains": [
+    "metromadrid.es",
+    "aena.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "065-en",
+   "intent": 65,
+   "lang": "en",
+   "cat": "travel",
+   "query": "Japan Rail Pass who is eligible",
+   "evidence": [
+    "temporary visitor|visitante temporal|estancia temporal|short[- ]term"
+   ],
+   "domains": [
+    "japanrailpass.net",
+    "japan.travel"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "065-es",
+   "intent": 65,
+   "lang": "es",
+   "cat": "travel",
+   "query": "quien puede comprar el Japan Rail Pass",
+   "evidence": [
+    "temporary visitor|visitante temporal|estancia temporal|short[- ]term"
+   ],
+   "domains": [
+    "japanrailpass.net",
+    "japan.travel"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "066-en",
+   "intent": 66,
+   "lang": "en",
+   "cat": "travel",
+   "query": "Sagrada Familia architect and construction start year",
+   "evidence": [
+    "gaudi",
+    "1882"
+   ],
+   "domains": [
+    "sagradafamilia.org",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "066-es",
+   "intent": 66,
+   "lang": "es",
+   "cat": "travel",
+   "query": "arquitecto de la Sagrada Familia y ano de inicio de las obras",
+   "evidence": [
+    "gaudi",
+    "1882"
+   ],
+   "domains": [
+    "sagradafamilia.org",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "067-en",
+   "intent": 67,
+   "lang": "en",
+   "cat": "travel",
+   "query": "Machu Picchu altitude above sea level",
+   "evidence": [
+    "2[ .,]?4[0-9]0",
+    "machu"
+   ],
+   "domains": [
+    "unesco.org",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "067-es",
+   "intent": 67,
+   "lang": "es",
+   "cat": "travel",
+   "query": "altitud de Machu Picchu sobre el nivel del mar",
+   "evidence": [
+    "2[ .,]?4[0-9]0",
+    "machu"
+   ],
+   "domains": [
+    "unesco.org",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "068-en",
+   "intent": 68,
+   "lang": "en",
+   "cat": "travel",
+   "query": "Iceland ring road length kilometres",
+   "evidence": [
+    "1[ .,]?3[0-9]{2} ?(km|kilomet)"
+   ],
+   "domains": [
+    "road.is",
+    "visiticeland.com",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "068-es",
+   "intent": 68,
+   "lang": "es",
+   "cat": "travel",
+   "query": "longitud de la carretera circular de Islandia",
+   "evidence": [
+    "1[ .,]?3[0-9]{2} ?(km|kilomet)"
+   ],
+   "domains": [
+    "road.is",
+    "visiticeland.com",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "069-en",
+   "intent": 69,
+   "lang": "en",
+   "cat": "travel",
+   "query": "Camino de Santiago Frances distance from Saint Jean Pied de Port",
+   "evidence": [
+    "7[5-9][0-9] ?(km|kilomet)|800 ?(km|kilomet)"
+   ],
+   "domains": [],
+   "fresh": false
+  },
+  {
+   "id": "069-es",
+   "intent": 69,
+   "lang": "es",
+   "cat": "travel",
+   "query": "kilometros del Camino Frances desde Saint Jean Pied de Port",
+   "evidence": [
+    "7[5-9][0-9] ?(km|kilomet)|800 ?(km|kilomet)"
+   ],
+   "domains": [],
+   "fresh": false
+  },
+  {
+   "id": "070-en",
+   "intent": 70,
+   "lang": "en",
+   "cat": "travel",
+   "query": "ETIAS who needs it and cost",
+   "evidence": [
+    "(€ ?(7|20)\\b|\\b(7|20) ?(€|eur))",
+    "etias"
+   ],
+   "domains": [
+    "europa.eu"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "070-es",
+   "intent": 70,
+   "lang": "es",
+   "cat": "travel",
+   "query": "ETIAS quien lo necesita y cuanto cuesta",
+   "evidence": [
+    "(€ ?(7|20)\\b|\\b(7|20) ?(€|eur))",
+    "etias"
+   ],
+   "domains": [
+    "europa.eu"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "071-en",
+   "intent": 71,
+   "lang": "en",
+   "cat": "travel",
+   "query": "voltage and plug type in the United Kingdom",
+   "evidence": [
+    "230 ?v",
+    "type g|tipo g"
+   ],
+   "domains": [],
+   "fresh": false
+  },
+  {
+   "id": "071-es",
+   "intent": 71,
+   "lang": "es",
+   "cat": "travel",
+   "query": "voltaje y tipo de enchufe en Reino Unido",
+   "evidence": [
+    "230 ?v",
+    "type g|tipo g"
+   ],
+   "domains": [],
+   "fresh": false
+  },
+  {
+   "id": "072-en",
+   "intent": 72,
+   "lang": "en",
+   "cat": "travel",
+   "query": "best time to see northern lights in Tromso",
+   "evidence": [
+    "september|septiembre",
+    "march|marzo",
+    "troms"
+   ],
+   "domains": [
+    "visittromso.no",
+    "visitnorway.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "072-es",
+   "intent": 72,
+   "lang": "es",
+   "cat": "travel",
+   "query": "mejor epoca para ver auroras boreales en Tromso",
+   "evidence": [
+    "september|septiembre",
+    "march|marzo",
+    "troms"
+   ],
+   "domains": [
+    "visittromso.no",
+    "visitnorway.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "073-en",
+   "intent": 73,
+   "lang": "en",
+   "cat": "travel",
+   "query": "Venice access fee day trippers",
+   "evidence": [
+    "(5|10) ?(€|euro)|€ ?(5|10)",
+    "veni|veneci"
+   ],
+   "domains": [
+    "comune.venezia.it",
+    "cda.ve.it"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "073-es",
+   "intent": 73,
+   "lang": "es",
+   "cat": "travel",
+   "query": "tasa de acceso a Venecia para visitantes de un dia",
+   "evidence": [
+    "(5|10) ?(€|euro)|€ ?(5|10)",
+    "veni|veneci"
+   ],
+   "domains": [
+    "comune.venezia.it",
+    "cda.ve.it"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "074-en",
+   "intent": 74,
+   "lang": "en",
+   "cat": "product",
+   "query": "Raspberry Pi 5 specifications RAM and CPU",
+   "evidence": [
+    "cortex-?a76",
+    "8 ?gb"
+   ],
+   "domains": [
+    "raspberrypi.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "074-es",
+   "intent": 74,
+   "lang": "es",
+   "cat": "product",
+   "query": "especificaciones de Raspberry Pi 5 RAM y procesador",
+   "evidence": [
+    "cortex-?a76",
+    "8 ?gb"
+   ],
+   "domains": [
+    "raspberrypi.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "075-en",
+   "intent": 75,
+   "lang": "en",
+   "cat": "product",
+   "query": "Framework Laptop repairability modular ports",
+   "evidence": [
+    "expansion card|tarjetas? de expansion",
+    "framework"
+   ],
+   "domains": [
+    "frame.work"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "075-es",
+   "intent": 75,
+   "lang": "es",
+   "cat": "product",
+   "query": "portatil Framework puertos modulares reparabilidad",
+   "evidence": [
+    "expansion card|tarjetas? de expansion",
+    "framework"
+   ],
+   "domains": [
+    "frame.work"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "076-en",
+   "intent": 76,
+   "lang": "en",
+   "cat": "product",
+   "query": "USB4 maximum bandwidth",
+   "evidence": [
+    "(40|80) ?gb(ps|/s|it)",
+    "usb ?4"
+   ],
+   "domains": [
+    "usb.org",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "076-es",
+   "intent": 76,
+   "lang": "es",
+   "cat": "product",
+   "query": "ancho de banda maximo de USB4",
+   "evidence": [
+    "(40|80) ?gb(ps|/s|it)",
+    "usb ?4"
+   ],
+   "domains": [
+    "usb.org",
+    "wikipedia.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "077-en",
+   "intent": 77,
+   "lang": "en",
+   "cat": "product",
+   "query": "Wi-Fi 7 802.11be key features 320 MHz MLO",
+   "evidence": [
+    "320 ?mhz",
+    "mlo|multi-link",
+    "4096|4k[- ]?qam"
+   ],
+   "domains": [
+    "wi-fi.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "077-es",
+   "intent": 77,
+   "lang": "es",
+   "cat": "product",
+   "query": "caracteristicas de Wi-Fi 7 canales de 320 MHz y MLO",
+   "evidence": [
+    "320 ?mhz",
+    "mlo|multi-link",
+    "4096|4k[- ]?qam"
+   ],
+   "domains": [
+    "wi-fi.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "078-en",
+   "intent": 78,
+   "lang": "en",
+   "cat": "product",
+   "query": "Kindle Paperwhite water resistance rating",
+   "evidence": [
+    "ipx8",
+    "paperwhite"
+   ],
+   "domains": [
+    "amazon.com",
+    "amazon.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "078-es",
+   "intent": 78,
+   "lang": "es",
+   "cat": "product",
+   "query": "resistencia al agua del Kindle Paperwhite",
+   "evidence": [
+    "ipx8",
+    "paperwhite"
+   ],
+   "domains": [
+    "amazon.com",
+    "amazon.es"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "079-en",
+   "intent": 79,
+   "lang": "en",
+   "cat": "product",
+   "query": "OLED vs QLED difference",
+   "evidence": [
+    "self-emissive|self-lit|emit|luz propia|autoemisiv",
+    "backlight|retroilumin"
+   ],
+   "domains": [
+    "rtings.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "079-es",
+   "intent": 79,
+   "lang": "es",
+   "cat": "product",
+   "query": "diferencia entre OLED y QLED",
+   "evidence": [
+    "self-emissive|self-lit|emit|luz propia|autoemisiv",
+    "backlight|retroilumin"
+   ],
+   "domains": [
+    "rtings.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "080-en",
+   "intent": 80,
+   "lang": "en",
+   "cat": "product",
+   "query": "LiFePO4 vs NMC battery cycle life",
+   "evidence": [
+    "lifepo4|lfp",
+    "nmc",
+    "[0-9][ .,]?000 (cycles|ciclos)"
+   ],
+   "domains": [
+    "batteryuniversity.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "080-es",
+   "intent": 80,
+   "lang": "es",
+   "cat": "product",
+   "query": "ciclos de vida de baterias LiFePO4 frente a NMC",
+   "evidence": [
+    "lifepo4|lfp",
+    "nmc",
+    "[0-9][ .,]?000 (cycles|ciclos)"
+   ],
+   "domains": [
+    "batteryuniversity.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "081-en",
+   "intent": 81,
+   "lang": "en",
+   "cat": "news",
+   "query": "latest Nobel Prize in Physics winners",
+   "evidence": [
+    "(2026|2025)",
+    "nobel",
+    "physics|fisica"
+   ],
+   "domains": [
+    "nobelprize.org"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "081-es",
+   "intent": 81,
+   "lang": "es",
+   "cat": "news",
+   "query": "ganadores del ultimo premio Nobel de Fisica",
+   "evidence": [
+    "(2026|2025)",
+    "nobel",
+    "physics|fisica"
+   ],
+   "domains": [
+    "nobelprize.org"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "082-en",
+   "intent": 82,
+   "lang": "en",
+   "cat": "news",
+   "query": "European Central Bank latest interest rate decision",
+   "evidence": [
+    "(deposit|deposito)",
+    "[0-9][.,][0-9]{1,2} ?(%|per ?cent|por ciento)",
+    "2026"
+   ],
+   "domains": [
+    "ecb.europa.eu"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "082-es",
+   "intent": 82,
+   "lang": "es",
+   "cat": "news",
+   "query": "ultima decision de tipos de interes del Banco Central Europeo",
+   "evidence": [
+    "(deposit|deposito)",
+    "[0-9][.,][0-9]{1,2} ?(%|per ?cent|por ciento)",
+    "2026"
+   ],
+   "domains": [
+    "ecb.europa.eu"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "083-en",
+   "intent": 83,
+   "lang": "en",
+   "cat": "news",
+   "query": "latest Artemis mission news",
+   "evidence": [
+    "artemis (ii|iii|2|3)",
+    "2026"
+   ],
+   "domains": [
+    "nasa.gov",
+    "esa.int"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "083-es",
+   "intent": 83,
+   "lang": "es",
+   "cat": "news",
+   "query": "ultimas noticias de la mision Artemis",
+   "evidence": [
+    "artemis (ii|iii|2|3)",
+    "2026"
+   ],
+   "domains": [
+    "nasa.gov",
+    "esa.int"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "084-en",
+   "intent": 84,
+   "lang": "en",
+   "cat": "news",
+   "query": "COP climate summit 2026 host and outcome",
+   "evidence": [
+    "cop ?31",
+    "antalya|turkey|turquia"
+   ],
+   "domains": [
+    "unfccc.int"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "084-es",
+   "intent": 84,
+   "lang": "es",
+   "cat": "news",
+   "query": "cumbre del clima COP 2026 sede y resultado",
+   "evidence": [
+    "cop ?31",
+    "antalya|turkey|turquia"
+   ],
+   "domains": [
+    "unfccc.int"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "085-en",
+   "intent": 85,
+   "lang": "en",
+   "cat": "news",
+   "query": "FIFA World Cup 2026 champion",
+   "evidence": [
+    "(world cup|mundial)",
+    "2026",
+    "(won|win|champion|campeon|gano|beat|vencio)",
+    "(?<![0-9-])[0-7] ?[-–] ?[0-7](?![0-9-])"
+   ],
+   "domains": [
+    "fifa.com"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "085-es",
+   "intent": 85,
+   "lang": "es",
+   "cat": "news",
+   "query": "campeon del Mundial de futbol 2026",
+   "evidence": [
+    "(world cup|mundial)",
+    "2026",
+    "(won|win|champion|campeon|gano|beat|vencio)",
+    "(?<![0-9-])[0-7] ?[-–] ?[0-7](?![0-9-])"
+   ],
+   "domains": [
+    "fifa.com"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "086-en",
+   "intent": 86,
+   "lang": "en",
+   "cat": "news",
+   "query": "Spain minimum wage 2026 amount",
+   "evidence": [
+    "(1[ .,]?2[0-9]{2}) ?(€|euro)|€ ?1[ .,]?2[0-9]{2}",
+    "2026"
+   ],
+   "domains": [
+    "boe.es",
+    "mites.gob.es",
+    "lamoncloa.gob.es"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "086-es",
+   "intent": 86,
+   "lang": "es",
+   "cat": "news",
+   "query": "salario minimo interprofesional 2026 en Espana",
+   "evidence": [
+    "(1[ .,]?2[0-9]{2}) ?(€|euro)|€ ?1[ .,]?2[0-9]{2}",
+    "2026"
+   ],
+   "domains": [
+    "boe.es",
+    "mites.gob.es",
+    "lamoncloa.gob.es"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "087-en",
+   "intent": 87,
+   "lang": "en",
+   "cat": "news",
+   "query": "recent critical OpenSSL security advisory",
+   "evidence": [
+    "cve-202[56]-[0-9]{4,}",
+    "openssl"
+   ],
+   "domains": [
+    "openssl.org",
+    "openssl-library.org",
+    "nvd.nist.gov"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "087-es",
+   "intent": 87,
+   "lang": "es",
+   "cat": "news",
+   "query": "aviso de seguridad reciente de OpenSSL",
+   "evidence": [
+    "cve-202[56]-[0-9]{4,}",
+    "openssl"
+   ],
+   "domains": [
+    "openssl.org",
+    "openssl-library.org",
+    "nvd.nist.gov"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "088-en",
+   "intent": 88,
+   "lang": "en",
+   "cat": "health",
+   "query": "how much water should an adult drink per day EFSA",
+   "evidence": [
+    "2([.,]0)? ?(l\\b|litres|liters|litros)",
+    "2[.,]5 ?(l\\b|litres|liters|litros)"
+   ],
+   "domains": [
+    "efsa.europa.eu"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "088-es",
+   "intent": 88,
+   "lang": "es",
+   "cat": "health",
+   "query": "cuanta agua debe beber un adulto al dia segun la EFSA",
+   "evidence": [
+    "2([.,]0)? ?(l\\b|litres|liters|litros)",
+    "2[.,]5 ?(l\\b|litres|liters|litros)"
+   ],
+   "domains": [
+    "efsa.europa.eu"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "089-en",
+   "intent": 89,
+   "lang": "en",
+   "cat": "fact",
+   "query": "number of bones in the adult human body",
+   "evidence": [
+    "206",
+    "bones|huesos"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "britannica.com",
+    "medlineplus.gov"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "089-es",
+   "intent": 89,
+   "lang": "es",
+   "cat": "fact",
+   "query": "cuantos huesos tiene el cuerpo humano adulto",
+   "evidence": [
+    "206",
+    "bones|huesos"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "britannica.com",
+    "medlineplus.gov"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "090-en",
+   "intent": 90,
+   "lang": "en",
+   "cat": "science",
+   "query": "AlphaFold Nobel Prize in Chemistry 2024 laureates",
+   "evidence": [
+    "hassabis",
+    "jumper",
+    "baker"
+   ],
+   "domains": [
+    "nobelprize.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "090-es",
+   "intent": 90,
+   "lang": "es",
+   "cat": "science",
+   "query": "premio Nobel de Quimica 2024 AlphaFold galardonados",
+   "evidence": [
+    "hassabis",
+    "jumper",
+    "baker"
+   ],
+   "domains": [
+    "nobelprize.org"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "091-en",
+   "intent": 91,
+   "lang": "en",
+   "cat": "product",
+   "query": "Steam Deck OLED screen refresh rate",
+   "evidence": [
+    "90 ?hz",
+    "oled"
+   ],
+   "domains": [
+    "steamdeck.com",
+    "store.steampowered.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "091-es",
+   "intent": 91,
+   "lang": "es",
+   "cat": "product",
+   "query": "frecuencia de refresco de la pantalla de Steam Deck OLED",
+   "evidence": [
+    "90 ?hz",
+    "oled"
+   ],
+   "domains": [
+    "steamdeck.com",
+    "store.steampowered.com"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "092-en",
+   "intent": 92,
+   "lang": "en",
+   "cat": "tech",
+   "query": "curl follow redirects flag",
+   "evidence": [
+    "--location",
+    "redirect|redirec"
+   ],
+   "domains": [
+    "curl.se",
+    "everything.curl.dev"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "092-es",
+   "intent": 92,
+   "lang": "es",
+   "cat": "tech",
+   "query": "opcion de curl para seguir redirecciones",
+   "evidence": [
+    "--location",
+    "redirect|redirec"
+   ],
+   "domains": [
+    "curl.se",
+    "everything.curl.dev"
+   ],
+   "fresh": false
+  },
+  {
+   "id": "093-en",
+   "intent": 93,
+   "lang": "en",
+   "cat": "release",
+   "query": "latest stable Python version release",
+   "evidence": [
+    "3\\.1[4-9]\\.[0-9]+",
+    "python"
+   ],
+   "domains": [
+    "python.org",
+    "endoflife.date"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "093-es",
+   "intent": 93,
+   "lang": "es",
+   "cat": "release",
+   "query": "ultima version estable de Python",
+   "evidence": [
+    "3\\.1[4-9]\\.[0-9]+",
+    "python"
+   ],
+   "domains": [
+    "python.org",
+    "endoflife.date"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "094-en",
+   "intent": 94,
+   "lang": "en",
+   "cat": "release",
+   "query": "latest stable Rust release",
+   "evidence": [
+    "1\\.(9[0-9]|1[0-9]{2})(\\.[0-9])?",
+    "rust"
+   ],
+   "domains": [
+    "blog.rust-lang.org",
+    "rust-lang.org",
+    "github.com",
+    "endoflife.date"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "094-es",
+   "intent": 94,
+   "lang": "es",
+   "cat": "release",
+   "query": "ultima version estable de Rust",
+   "evidence": [
+    "1\\.(9[0-9]|1[0-9]{2})(\\.[0-9])?",
+    "rust"
+   ],
+   "domains": [
+    "blog.rust-lang.org",
+    "rust-lang.org",
+    "github.com",
+    "endoflife.date"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "095-en",
+   "intent": 95,
+   "lang": "en",
+   "cat": "release",
+   "query": "current Node.js LTS version",
+   "evidence": [
+    "(v|node(\\.js)? )?2[4-9](\\.[0-9]+)*",
+    "lts"
+   ],
+   "domains": [
+    "nodejs.org",
+    "endoflife.date"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "095-es",
+   "intent": 95,
+   "lang": "es",
+   "cat": "release",
+   "query": "version LTS actual de Node.js",
+   "evidence": [
+    "(v|node(\\.js)? )?2[4-9](\\.[0-9]+)*",
+    "lts"
+   ],
+   "domains": [
+    "nodejs.org",
+    "endoflife.date"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "096-en",
+   "intent": 96,
+   "lang": "en",
+   "cat": "release",
+   "query": "latest PostgreSQL major release",
+   "evidence": [
+    "postgresql 1[89]|postgresql.org 1[89]"
+   ],
+   "domains": [
+    "postgresql.org",
+    "endoflife.date"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "096-es",
+   "intent": 96,
+   "lang": "es",
+   "cat": "release",
+   "query": "ultima version principal de PostgreSQL",
+   "evidence": [
+    "postgresql 1[89]|postgresql.org 1[89]"
+   ],
+   "domains": [
+    "postgresql.org",
+    "endoflife.date"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "097-en",
+   "intent": 97,
+   "lang": "en",
+   "cat": "release",
+   "query": "latest Ubuntu LTS release",
+   "evidence": [
+    "26\\.04",
+    "lts"
+   ],
+   "domains": [
+    "ubuntu.com",
+    "canonical.com",
+    "endoflife.date"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "097-es",
+   "intent": 97,
+   "lang": "es",
+   "cat": "release",
+   "query": "ultima version LTS de Ubuntu",
+   "evidence": [
+    "26\\.04",
+    "lts"
+   ],
+   "domains": [
+    "ubuntu.com",
+    "canonical.com",
+    "endoflife.date"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "098-en",
+   "intent": 98,
+   "lang": "en",
+   "cat": "release",
+   "query": "latest Debian stable version codename",
+   "evidence": [
+    "trixie",
+    "13"
+   ],
+   "domains": [
+    "debian.org",
+    "endoflife.date"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "098-es",
+   "intent": 98,
+   "lang": "es",
+   "cat": "release",
+   "query": "nombre en clave de la version estable actual de Debian",
+   "evidence": [
+    "trixie",
+    "13"
+   ],
+   "domains": [
+    "debian.org",
+    "endoflife.date"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "099-en",
+   "intent": 99,
+   "lang": "en",
+   "cat": "release",
+   "query": "latest Kubernetes release version",
+   "evidence": [
+    "1\\.3[4-9](\\.[0-9]+)?",
+    "kubernetes"
+   ],
+   "domains": [
+    "kubernetes.io",
+    "github.com",
+    "endoflife.date"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "099-es",
+   "intent": 99,
+   "lang": "es",
+   "cat": "release",
+   "query": "ultima version publicada de Kubernetes",
+   "evidence": [
+    "1\\.3[4-9](\\.[0-9]+)?",
+    "kubernetes"
+   ],
+   "domains": [
+    "kubernetes.io",
+    "github.com",
+    "endoflife.date"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "100-en",
+   "intent": 100,
+   "lang": "en",
+   "cat": "release",
+   "query": "latest React major version",
+   "evidence": [
+    "react (v|version )?19|19\\.[0-9]+\\.[0-9]+"
+   ],
+   "domains": [
+    "react.dev",
+    "github.com"
+   ],
+   "fresh": true
+  },
+  {
+   "id": "100-es",
+   "intent": 100,
+   "lang": "es",
+   "cat": "release",
+   "query": "ultima version principal de React",
+   "evidence": [
+    "react (v|version )?19|19\\.[0-9]+\\.[0-9]+"
+   ],
+   "domains": [
+    "react.dev",
+    "github.com"
+   ],
+   "fresh": true
+  }
+ ]
+}

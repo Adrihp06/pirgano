@@ -527,25 +527,6 @@ const PLACE_HINTS: &[&str] = &[
     "mosteiro",
     "miradouro",
     "praia",
-    "espana",
-    "spain",
-    "italia",
-    "italy",
-    "france",
-    "francia",
-    "portugal",
-    "germany",
-    "alemania",
-    "greece",
-    "grecia",
-    "japan",
-    "japon",
-    "mexico",
-    "argentina",
-    "colombia",
-    "netherlands",
-    "switzerland",
-    "austria",
     "caffe",
     "plaza",
     "piazza",
@@ -847,11 +828,19 @@ pub fn route_providers(
         SearchCategory::Auto => {
             let mut picks: Vec<&str> = Vec::new();
 
+            // A country alone does not imply a venue search ("Italy tax rate").
+            // Explicit Places and Travel routing remain independent of these hints.
             let is_place = has(PLACE_HINTS);
             let is_travel = has(TRAVEL_HINTS);
-            let is_news = freshness != Freshness::Any || has(NEWS_HINTS);
+            let is_release = !queries.is_empty()
+                && available.contains(&"releases")
+                && !excluded.contains("releases")
+                && queries
+                    .iter()
+                    .all(|q| crate::providers::releases::relevant(q));
+            let is_news = freshness != Freshness::Any || (has(NEWS_HINTS) && !is_release);
             let is_academic = has(ACADEMIC_HINTS);
-            let is_tech = has(TECH_HINTS) || is_web_dev;
+            let is_tech = (has(TECH_HINTS) || is_web_dev) && !is_release;
             let is_discussion = has(DISCUSSION_HINTS);
 
             // Always include Gemini Grounding (when API key is configured) + open web index (OURRS)
@@ -870,16 +859,30 @@ pub fn route_providers(
             picks.push("wikipedia");
             picks.push("bluesky");
             picks.push("marginalia");
-            // Mwmbl helps general, tech and travel queries but not place or paper lookups.
-            if !is_place && !(is_academic && !is_tech) {
+            // Broad science terms are not proof that the user wants only papers.
+            let paper_lookup = has(&[
+                "doi",
+                "preprint",
+                "arxiv",
+                "pubmed",
+                "meta analysis",
+                "systematic review",
+                "peer reviewed",
+                "revista cientifica",
+                "ensayo clinico",
+            ]);
+            if !is_place && (!paper_lookup || is_tech || is_news) {
                 picks.push("mwmbl");
             }
             picks.push("web_engines");
 
-            if is_web_dev {
+            if is_web_dev && !is_release {
                 picks.push("mdn");
             }
-            if (is_travel || is_tech) && !is_place {
+            if (is_travel || is_tech || crate::query_focus::technical(&query_words))
+                && !is_place
+                && !is_release
+            {
                 picks.push("stackexchange");
             }
             if (is_discussion || is_tech || is_travel) && !is_place {
@@ -910,14 +913,74 @@ pub fn route_providers(
                 picks.push("github");
                 picks.push("hackernews");
                 picks.push("lobsters");
-                picks.push("packages");
+                // Registry searches are expensive and match product names even
+                // when the user is asking how a program works. Keep short name
+                // lookups, installation questions and explicit package intent.
+                if queries.iter().any(|q| q.split_whitespace().count() <= 2)
+                    || has(&[
+                        "package",
+                        "packages",
+                        "library",
+                        "libraries",
+                        "sdk",
+                        "registry",
+                        "crate",
+                        "crates",
+                        "cargo",
+                        "npm",
+                        "pypi",
+                        "pip",
+                        "dependency",
+                        "dependencies",
+                        "install",
+                        "module",
+                        "plugin",
+                        "paquete",
+                        "paquetes",
+                        "libreria",
+                        "biblioteca",
+                        "dependencia",
+                        "dependencias",
+                        "instalar",
+                        "modulo",
+                        "pacote",
+                        "pacotes",
+                        "pacchetto",
+                        "paquet",
+                        "bibliotheque",
+                        "installer",
+                        "paket",
+                        "bibliothek",
+                        "installieren",
+                        "bindings",
+                        "wrapper",
+                        "client",
+                        "cliente",
+                        "driver",
+                        "adapter",
+                    ])
+                {
+                    picks.push("packages");
+                }
                 picks.push("osv");
                 picks.push("ietf");
                 picks.push("huggingface");
                 picks.push("devto");
                 picks.push("mastodon");
-                picks.push("openalex");
-                picks.push("arxiv");
+                // Ordinary implementation questions should not exhaust the
+                // academic APIs. Explicit Tech and Academic keep full coverage.
+                if has(&[
+                    "model",
+                    "llm",
+                    "rag",
+                    "embedding",
+                    "machine learning",
+                    "deep learning",
+                    "research",
+                ]) {
+                    picks.push("openalex");
+                    picks.push("arxiv");
+                }
                 picks.push("rss");
             }
 
@@ -928,18 +991,38 @@ pub fn route_providers(
         }
     };
 
-    if matches!(category, SearchCategory::Tech | SearchCategory::Auto)
-        && queries
+    if matches!(
+        category,
+        SearchCategory::Tech | SearchCategory::Auto | SearchCategory::General
+    ) {
+        if queries
             .iter()
             .any(|q| crate::providers::official_docs::index(q).is_some())
+        {
+            wanted.push("official_docs");
+        }
+        if queries
+            .iter()
+            .any(|q| crate::providers::releases::relevant(q))
+        {
+            wanted.push("releases");
+        }
+    }
+    if available.contains(&"medlineplus")
+        && matches!(category, SearchCategory::General | SearchCategory::Auto)
+        && queries
+            .iter()
+            .any(|q| crate::providers::medlineplus::relevant(q))
     {
-        wanted.push("official_docs");
+        wanted.push("medlineplus");
     }
     const BUILTIN_PROVIDERS: &[&str] = &[
         "people",
         "pages",
         "discussions",
         "official_docs",
+        "releases",
+        "medlineplus",
         "ourrs",
         "ourrs_conversations",
         "marginalia",
@@ -1049,6 +1132,42 @@ mod tests {
     }
 
     #[test]
+    fn package_registries_follow_lookup_intent() {
+        let names = ["packages", "github", "official_docs"];
+        for query in [
+            "PostgreSQL connection timeout",
+            "Configurar servidor de Docker",
+            "JavaScript date format",
+        ] {
+            assert!(
+                !route(SearchCategory::Auto, query, &names, &[])
+                    .iter()
+                    .any(|p| p == "packages"),
+                "{query}"
+            );
+            assert!(
+                route(SearchCategory::Tech, query, &names, &[])
+                    .iter()
+                    .any(|p| p == "packages"),
+                "{query}"
+            );
+        }
+        for query in [
+            "python httpx",
+            "rust async client",
+            "paquete de Python para fechas",
+            "JavaScript npm plugin",
+        ] {
+            assert!(
+                route(SearchCategory::Auto, query, &names, &[])
+                    .iter()
+                    .any(|p| p == "packages"),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
     fn multilingual_routing_uses_words_and_named_products() {
         let avail = ["github", "gdelt", "official_docs", "osm", "wikivoyage"];
         for (q, name) in [
@@ -1087,6 +1206,119 @@ mod tests {
         assert!(route(SearchCategory::Auto, "Madrid", &names, &[]).is_empty());
         assert!(route(SearchCategory::General, "trial", &names, &[]).is_empty());
     }
+    #[test]
+    fn keyless_documentation_does_not_require_the_html_pool() {
+        let available = ["official_docs", "mwmbl", "stackexchange", "web_engines"];
+        let docs = route(
+            SearchCategory::General,
+            "Git configuración",
+            &available,
+            &[],
+        );
+        assert!(docs.contains(&"official_docs".into()));
+        assert!(docs.contains(&"mwmbl".into()));
+        assert!(!docs.contains(&"web_engines".into()));
+        let server = route(SearchCategory::Auto, "nginx proxy inverso", &available, &[]);
+        assert!(server.contains(&"stackexchange".into()));
+        let excluded = route_providers(
+            &["Git config".into()],
+            SearchCategory::General,
+            Freshness::Any,
+            &[],
+            &["official_docs".into()],
+            &available,
+            &[],
+        );
+        assert!(!excluded.contains(&"official_docs".into()));
+    }
+
+    #[test]
+    fn health_catalogue_is_not_a_catch_all() {
+        let names = ["medlineplus"];
+        assert_eq!(
+            route(SearchCategory::Auto, "diabetes symptoms", &names, &[]),
+            names
+        );
+        assert!(route(SearchCategory::Auto, "comida en Tokio", &names, &[]).is_empty());
+        assert!(route(SearchCategory::Tech, "diabetes data", &names, &[]).is_empty());
+    }
+
+    #[test]
+    fn country_and_science_hints_preserve_general_sources() {
+        let names = [
+            "osm",
+            "mwmbl",
+            "gdelt",
+            "releases",
+            "openalex",
+            "github",
+            "stackexchange",
+            "arxiv",
+        ];
+        for q in [
+            "tax return deadline in Italy",
+            "salario en España",
+            "latest physics award",
+        ] {
+            let r = route(SearchCategory::Auto, q, &names, &[]);
+            assert!(
+                r.contains(&"mwmbl".into()) && !r.contains(&"osm".into()),
+                "{q}: {r:?}"
+            );
+        }
+        let r = route(SearchCategory::Auto, "latest Erlang version", &names, &[]);
+        assert!(!r.contains(&"gdelt".into()));
+        let fallback = route_providers(
+            &["latest Python version".into()],
+            SearchCategory::Auto,
+            Freshness::Any,
+            &[],
+            &["releases".into()],
+            &names,
+            &[],
+        );
+        assert!(
+            fallback.contains(&"stackexchange".into()) && !fallback.contains(&"releases".into()),
+            "{fallback:?}"
+        );
+        let r = route(SearchCategory::Auto, "latest Ruby release", &names, &[]);
+        assert!(r.contains(&"releases".into()));
+        let r = route(SearchCategory::Auto, "Python console output", &names, &[]);
+        assert!(r.contains(&"stackexchange".into()) && !r.contains(&"openalex".into()));
+        let r = route(SearchCategory::Auto, "park in Spain", &names, &[]);
+        assert!(r.contains(&"osm".into()));
+        let r = route(
+            SearchCategory::Auto,
+            "systematic review in biology",
+            &names,
+            &[],
+        );
+        assert!(r.contains(&"openalex".into()) && !r.contains(&"mwmbl".into()));
+    }
+
+    #[test]
+    fn releases_are_scoped_and_excludable() {
+        let names = ["releases"];
+        assert_eq!(
+            route(SearchCategory::Auto, "versión LTS de Ubuntu", &names, &[]),
+            ["releases"]
+        );
+        assert!(route(SearchCategory::Auto, "Ubuntu systemd", &names, &[]).is_empty());
+        assert!(route(SearchCategory::Places, "Rust release", &names, &[]).is_empty());
+        assert!(
+            route_providers(
+                &["Rust release".into()],
+                SearchCategory::General,
+                Freshness::Any,
+                &[],
+                &["releases".into()],
+                &names,
+                &[]
+            )
+            .is_empty()
+        );
+    }
+
     #[test]
     fn routes_news_and_academic_appropriately() {
         let avail = [

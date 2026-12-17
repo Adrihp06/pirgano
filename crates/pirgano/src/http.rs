@@ -3,7 +3,7 @@ use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures::stream::Stream;
+use futures::stream::{self, Stream, StreamExt};
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use pirgano_core::{
     CapabilitiesResponse, FetchRequest, FetchResponse, ImageSearchRequest, ImageSearchResponse,
@@ -135,53 +135,32 @@ async fn api_research_stream(
     State(st): State<AppState>,
     Json(req): Json<ResearchRequest>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(32);
-    let engine = st.engine.clone();
-
-    tokio::spawn(async move {
-        let search_req = SearchRequest {
-            time_budget_ms: None,
-            queries: req.queries.clone(),
-            category: req.category,
-            lang: req.lang.clone(),
-            max_results: req.max_pages * 2,
-            freshness: req.freshness,
-            allow_domains: req.allow_domains.clone(),
-            deny_domains: req.deny_domains.clone(),
-            providers: req.providers.clone(),
-            exclude_providers: req.exclude_providers.clone(),
-            near: req.near,
-            locality: None,
-            place_type: None,
-            batch: false,
-            fetch_top: 0,
-            follow_place_links: false,
-            follow_links: 0,
-            max_per_domain: req.max_per_domain,
-            min_entity_match: req.min_entity_match,
-            require_dated: req.require_dated,
-            output_format: pirgano_core::OutputFormat::Json,
-            verbosity: pirgano_core::OutputVerbosity::Standard,
-        };
-
-        let (mut batch_rx, _, _) = engine.search_engine().search_streaming(&search_req);
-        while let Some(batch) = batch_rx.recv().await {
-            if let Ok(json) = serde_json::to_string(&batch.stat) {
-                let _ = tx
-                    .send(Ok(Event::default().event("provider_batch").data(json)))
-                    .await;
-            }
-        }
-
-        let final_resp = engine.research(&req).await;
-        if let Ok(json) = serde_json::to_string(&final_resp) {
-            let _ = tx
-                .send(Ok(Event::default().event("research_result").data(json)))
-                .await;
+    // Closing the SSE connection drops the receiver and cancels in-flight
+    // work. The last event is emitted only after all queued stats are read.
+    let (tx, rx) = tokio::sync::mpsc::channel(32);
+    let task = tokio::spawn(async move {
+        tokio::select! {
+            biased;
+            _ = tx.closed() => None,
+            result = st.engine.research_with_progress(&req, Some(&tx)) => Some(result),
         }
     });
-
-    Sse::new(ReceiverStream::new(rx)).keep_alive(KeepAlive::default())
+    let batches = ReceiverStream::new(rx).map(|stat| {
+        Ok(Event::default()
+            .event("provider_batch")
+            .json_data(stat)
+            .unwrap_or_else(|_| Event::default().event("error").data("invalid batch")))
+    });
+    let result = stream::once(async move {
+        let event = task.await.ok().flatten().and_then(|response| {
+            Event::default()
+                .event("research_result")
+                .json_data(response)
+                .ok()
+        });
+        Ok(event.unwrap_or_else(|| Event::default().event("error").data("research failed")))
+    });
+    Sse::new(batches.chain(result)).keep_alive(KeepAlive::default())
 }
 
 #[cfg(feature = "scrape")]

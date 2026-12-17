@@ -1,12 +1,13 @@
+use crate::providers::budget::RequestBudget;
 use crate::query_utils::clean_query;
-use futures::stream::{FuturesUnordered, StreamExt};
+use futures::stream::{FuturesOrdered, StreamExt};
 use pirgano_core::url_norm::normalize_url;
 use pirgano_core::{
     ImageHit, ImageLicense, ImageOrientation, ImageSearchRequest, ImageSearchResponse, MediaType,
     PirganoConfig, PirganoError, ProviderStat, Result, SourceTrust,
 };
 use pirgano_fetch::CacheStore;
-use reqwest::Client;
+use reqwest::{Client, RequestBuilder, Url};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -44,32 +45,78 @@ const SPACE_SCIENCE_HINTS: &[&str] = &[
     "asteroid",
 ];
 
+struct ImageService {
+    url: String,
+    budget: RequestBudget,
+}
+
+impl ImageService {
+    async fn read(&self, request: RequestBuilder) -> Result<Vec<u8>> {
+        let response = self.budget.send(request, true).await?;
+        self.budget.body(response, 4 * 1024 * 1024).await
+    }
+}
+
+fn invalid_response(provider: &str) -> PirganoError {
+    PirganoError::Provider {
+        provider: provider.into(),
+        message: "invalid image search response".into(),
+    }
+}
+
 #[derive(Clone)]
 pub struct ImageSearchEngine {
     cfg: Arc<PirganoConfig>,
     client: Client,
     cache: CacheStore,
+    services: Arc<HashMap<&'static str, ImageService>>,
 }
 
 impl ImageSearchEngine {
     pub fn new(cfg: Arc<PirganoConfig>, cache: CacheStore) -> Result<Self> {
         let client = Client::builder()
             .timeout(Duration::from_millis(
-                cfg.search.provider_timeout_ms + 2_000,
+                cfg.search.provider_timeout_ms.saturating_add(2_000),
             ))
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .user_agent(&cfg.general.user_agent)
             .build()
             .map_err(|e| PirganoError::Http(format!("image http client: {e}")))?;
 
-        Ok(Self { cfg, client, cache })
+        let services = [
+            ("openverse", "https://api.openverse.org/v1/images/"),
+            (
+                "wikimedia_commons",
+                "https://commons.wikimedia.org/w/api.php",
+            ),
+            ("nasa", "https://images-api.nasa.gov/search"),
+        ]
+        .into_iter()
+        .map(|(name, url)| {
+            (
+                name,
+                ImageService {
+                    url: url.into(),
+                    budget: RequestBudget::new(name),
+                },
+            )
+        })
+        .collect();
+        Ok(Self {
+            cfg,
+            client,
+            cache,
+            services: Arc::new(services),
+        })
     }
 
     pub async fn search(&self, req: &ImageSearchRequest) -> ImageSearchResponse {
         let start = Instant::now();
         let trimmed = req.query.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || req.max_results == 0 {
             return ImageSearchResponse {
-                query: String::new(),
+                query: trimmed.to_owned(),
                 total_returned: 0,
                 images: Vec::new(),
                 provider_stats: Vec::new(),
@@ -79,38 +126,46 @@ impl ImageSearchEngine {
         }
 
         let cache_key = build_cache_key(req);
-        if let Some(cached_json) = self.cache.get_kv(&cache_key).await {
-            if let Ok(mut cached) = serde_json::from_str::<ImageSearchResponse>(&cached_json) {
-                cached.latency_ms = start.elapsed().as_millis() as u64;
-                metrics::counter!("pirgano_image_cache_hits_total").increment(1);
-                return cached;
-            }
+        let ttl = self.cfg.search.cache_ttl_secs;
+        if ttl > 0
+            && let Some(cached_json) = self.cache.get_kv(&cache_key).await
+            && let Ok(mut cached) = serde_json::from_str::<ImageSearchResponse>(&cached_json)
+        {
+            cached.query = trimmed.to_owned();
+            cached.latency_ms = start.elapsed().as_millis() as u64;
+            metrics::counter!("pirgano_image_cache_hits_total").increment(1);
+            return cached;
         }
         metrics::counter!("pirgano_image_cache_misses_total").increment(1);
 
         let sources = select_sources(trimmed, &req.sources);
         let cleaned = clean_query(trimmed);
-        let per_source = (req.max_results * 2).clamp(8, 25);
-        let timeout = Duration::from_millis(self.cfg.search.provider_timeout_ms + 1_000);
+        let per_source = req.max_results.saturating_mul(2).clamp(8, 20);
+        let timeout =
+            Duration::from_millis(self.cfg.search.provider_timeout_ms.saturating_add(1_000));
 
-        let mut futs = FuturesUnordered::new();
+        // All sources run concurrently. Resolve ties in the requested order.
+        let mut futs = FuturesOrdered::new();
         for src in sources {
-            let client = self.client.clone();
+            let Some(service) = self.services.get(src.as_str()) else {
+                continue;
+            };
+            let client = &self.client;
             let q = cleaned.clone();
             let orientation = req.orientation;
             let commercial_only = req.commercial_only;
-            futs.push(async move {
+            futs.push_back(async move {
                 let t0 = Instant::now();
                 let res = tokio::time::timeout(timeout, async {
                     match src.as_str() {
                         "openverse" => {
-                            search_openverse(&client, &q, per_source, orientation, commercial_only)
+                            search_openverse(service, client, &q, per_source, orientation, commercial_only)
                                 .await
                         }
                         "wikimedia_commons" => {
-                            search_wikimedia_commons(&client, &q, per_source).await
+                            search_wikimedia_commons(service, client, &q, per_source).await
                         }
-                        "nasa" => search_nasa(&client, &q, per_source).await,
+                        "nasa" => search_nasa(service, client, &q, per_source).await,
                         _ => Ok(Vec::new()),
                     }
                 })
@@ -135,7 +190,7 @@ impl ImageSearchEngine {
                         Vec::new(),
                         ProviderStat {
                             provider: src,
-                            status: "error".into(),
+                            status: if matches!(&e, PirganoError::Provider {message,..} if message.starts_with("paced:")) {"paced"} else {"error"}.into(),
                             hits: 0,
                             latency_ms: elapsed,
                             error: Some(e.to_string()),
@@ -165,54 +220,56 @@ impl ImageSearchEngine {
         }
 
         // Deduplicate & apply strict typed filters
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut filtered: Vec<ImageHit> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut filtered: Vec<(String, ImageHit)> = Vec::new();
+        let restricted = all_hits
+            .iter()
+            .filter(|hit| hit.license.code.starts_with("cc-by-nc"))
+            .filter_map(|hit| normalize_url(&hit.url))
+            .collect::<HashSet<_>>();
         let allowed_mimes: HashSet<String> = req
             .mime_types
             .iter()
-            .map(|m| m.to_ascii_lowercase())
+            .map(|m| m.trim().to_ascii_lowercase())
             .collect();
 
-        for hit in all_hits {
+        for mut hit in all_hits {
+            if !web_url(&hit.url) {
+                continue;
+            }
             let Some(canon) = normalize_url(&hit.url) else {
                 continue;
             };
-            if !seen.insert(canon) {
+            // Multiple aggregators can return conflicting metadata for an
+            // identical asset. Never suppress a reported NC restriction.
+            if hit.license.commercial_ok && restricted.contains(&canon) {
+                hit.license.commercial_ok = false;
+                hit.license.code = "conflicting".to_string();
+                hit.license.attribution_required = true;
+            }
+            if (req.commercial_only && !hit.license.commercial_ok)
+                || req.orientation.is_some_and(|wanted| {
+                    wanted != ImageOrientation::Unknown && wanted != hit.orientation
+                })
+                || hit.width.unwrap_or(0) < req.min_width.unwrap_or(0)
+                || hit.height.unwrap_or(0) < req.min_height.unwrap_or(0)
+                || (!allowed_mimes.is_empty()
+                    && !allowed_mimes.contains(
+                        &hit.mime_type
+                            .as_deref()
+                            .unwrap_or_default()
+                            .to_ascii_lowercase(),
+                    ))
+            {
                 continue;
             }
-            if req.commercial_only && !hit.license.commercial_ok {
-                continue;
-            }
-            if let Some(wanted_ori) = req.orientation {
-                if wanted_ori != ImageOrientation::Unknown && hit.orientation != wanted_ori {
-                    continue;
-                }
-            }
-            if let Some(min_w) = req.min_width {
-                if hit.width.unwrap_or(0) < min_w {
-                    continue;
-                }
-            }
-            if let Some(min_h) = req.min_height {
-                if hit.height.unwrap_or(0) < min_h {
-                    continue;
-                }
-            }
-            if !allowed_mimes.is_empty() {
-                let m = hit
-                    .mime_type
-                    .as_deref()
-                    .map(str::to_ascii_lowercase)
-                    .unwrap_or_default();
-                if !allowed_mimes.contains(&m) {
-                    continue;
-                }
-            }
-            filtered.push(hit);
+            hit.source_page_url = hit.source_page_url.filter(|u| web_url(u));
+            hit.thumbnail_url = hit.thumbnail_url.filter(|u| web_url(u));
+            filtered.push((canon, hit));
         }
 
         // Prefer raster images (jpeg/png/webp) with known dimensions and commercial-safe licenses
-        filtered.sort_by(|a, b| {
+        filtered.sort_by(|(_, a), (_, b)| {
             let score = |h: &ImageHit| -> i32 {
                 let mut s = 0;
                 if h.width.is_some() && h.height.is_some() {
@@ -235,7 +292,12 @@ impl ImageSearchEngine {
             score(b).cmp(&score(a))
         });
 
-        filtered.truncate(req.max_results.clamp(1, 50));
+        // Apply typed filters and quality ranking before deduplication.
+        let filtered: Vec<_> = filtered
+            .into_iter()
+            .filter_map(|(key, hit)| seen.insert(key).then_some(hit))
+            .take(req.max_results.min(50))
+            .collect();
 
         let resp = ImageSearchResponse {
             query: trimmed.to_string(),
@@ -246,12 +308,12 @@ impl ImageSearchEngine {
             source_trust: SourceTrust::UntrustedWeb,
         };
 
-        if !resp.images.is_empty() {
-            if let Ok(json) = serde_json::to_string(&resp) {
-                self.cache
-                    .put_kv(&cache_key, &json, self.cfg.search.cache_ttl_secs)
-                    .await;
-            }
+        if ttl > 0
+            && !resp.images.is_empty()
+            && resp.provider_stats.iter().all(|p| p.status == "ok")
+            && let Ok(json) = serde_json::to_string(&resp)
+        {
+            self.cache.put_kv(&cache_key, &json, ttl).await;
         }
 
         resp
@@ -260,15 +322,20 @@ impl ImageSearchEngine {
 
 fn select_sources(query: &str, explicit: &[String]) -> Vec<String> {
     if !explicit.is_empty() {
+        let mut seen = HashSet::new();
         return explicit
             .iter()
-            .map(|s| s.to_ascii_lowercase())
+            .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| matches!(s.as_str(), "openverse" | "wikimedia_commons" | "nasa"))
+            .filter(|s| seen.insert(s.clone()))
             .collect();
     }
     let mut out = vec!["openverse".to_string(), "wikimedia_commons".to_string()];
     let lower = query.to_ascii_lowercase();
-    if SPACE_SCIENCE_HINTS.iter().any(|h| lower.contains(h)) {
+    if lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|term| SPACE_SCIENCE_HINTS.contains(&term))
+    {
         out.push("nasa".to_string());
     }
     out
@@ -287,7 +354,7 @@ fn build_cache_key(req: &ImageSearchRequest) -> String {
         req.mime_types,
         req.sources
     ));
-    format!("images:{}", hex::encode(hasher.finalize()))
+    format!("images:v2:{}", hex::encode(hasher.finalize()))
 }
 
 // ---------------------------------------------------------------------------
@@ -336,6 +403,7 @@ struct OpenverseTag {
 }
 
 async fn search_openverse(
+    service: &ImageService,
     client: &Client,
     query: &str,
     limit: usize,
@@ -361,27 +429,10 @@ async fn search_openverse(
         }
     }
 
-    let resp = client
-        .get("https://api.openverse.org/v1/images/")
-        .query(&params)
-        .send()
-        .await
-        .map_err(|e| PirganoError::Provider {
-            provider: "openverse".into(),
-            message: e.to_string(),
-        })?;
-
-    if !resp.status().is_success() {
-        return Err(PirganoError::Provider {
-            provider: "openverse".into(),
-            message: format!("HTTP {}", resp.status()),
-        });
-    }
-
-    let body: OpenverseResp = resp.json().await.map_err(|e| PirganoError::Provider {
-        provider: "openverse".into(),
-        message: format!("decode json: {e}"),
-    })?;
+    let request = client.get(&service.url).query(&params);
+    let bytes = service.read(request).await?;
+    let body: OpenverseResp =
+        serde_json::from_slice(&bytes).map_err(|_| invalid_response("openverse"))?;
 
     Ok(body
         .results
@@ -477,48 +528,31 @@ struct CommonsMetaVal {
 }
 
 async fn search_wikimedia_commons(
+    service: &ImageService,
     client: &Client,
     query: &str,
     limit: usize,
 ) -> Result<Vec<ImageHit>> {
     let limit_s = limit.clamp(1, 20).to_string();
-    let resp = client
-        .get("https://commons.wikimedia.org/w/api.php")
-        .query(&[
-            ("action", "query"),
-            ("generator", "search"),
-            ("gsrnamespace", "6"),
-            ("gsrsearch", query),
-            ("gsrlimit", limit_s.as_str()),
-            ("prop", "imageinfo"),
-            ("iiprop", "url|size|mime|extmetadata"),
-            ("iiurlwidth", "480"),
-            ("format", "json"),
-        ])
-        .send()
-        .await
-        .map_err(|e| PirganoError::Provider {
-            provider: "wikimedia_commons".into(),
-            message: e.to_string(),
-        })?;
-
-    if !resp.status().is_success() {
-        return Err(PirganoError::Provider {
-            provider: "wikimedia_commons".into(),
-            message: format!("HTTP {}", resp.status()),
-        });
-    }
-
-    let body: CommonsResp = resp.json().await.map_err(|e| PirganoError::Provider {
-        provider: "wikimedia_commons".into(),
-        message: format!("decode json: {e}"),
-    })?;
+    let request = client.get(&service.url).query(&[
+        ("action", "query"),
+        ("generator", "search"),
+        ("gsrnamespace", "6"),
+        ("gsrsearch", query),
+        ("gsrlimit", limit_s.as_str()),
+        ("prop", "imageinfo"),
+        ("iiprop", "url|size|mime|extmetadata"),
+        ("iiurlwidth", "480"),
+        ("format", "json"),
+    ]);
+    let bytes = service.read(request).await?;
+    let body: CommonsResp = service.budget.action_json(&bytes)?;
 
     let mut pages: Vec<CommonsPage> = body
         .query
         .map(|q| q.pages.into_values().collect())
         .unwrap_or_default();
-    pages.sort_by_key(|p| p.index);
+    pages.sort_by(|a, b| a.index.cmp(&b.index).then_with(|| a.title.cmp(&b.title)));
 
     let mut hits = Vec::new();
     for page in pages {
@@ -545,7 +579,7 @@ async fn search_wikimedia_commons(
                 .filter(|s| !s.is_empty())
         };
 
-        let lic_raw = meta_str("LicenseShortName").unwrap_or_else(|| "cc-by-sa".to_string());
+        let lic_raw = meta_str("LicenseShortName").unwrap_or_else(|| "unknown".to_string());
         let lic_url = meta_str("LicenseUrl");
         let creator = meta_str("Artist");
         let desc = meta_str("ImageDescription");
@@ -586,7 +620,7 @@ async fn search_wikimedia_commons(
 }
 
 // ---------------------------------------------------------------------------
-// NASA Image Library (public domain space & science imagery, keyless)
+// NASA Image Library (check each item's credit and terms before reuse)
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -636,32 +670,19 @@ struct NasaLink {
     size: Option<u64>,
 }
 
-async fn search_nasa(client: &Client, query: &str, limit: usize) -> Result<Vec<ImageHit>> {
-    let resp = client
-        .get("https://images-api.nasa.gov/search")
-        .query(&[
-            ("q", query),
-            ("media_type", "image"),
-            ("page_size", &limit.clamp(1, 20).to_string()),
-        ])
-        .send()
-        .await
-        .map_err(|e| PirganoError::Provider {
-            provider: "nasa".into(),
-            message: e.to_string(),
-        })?;
-
-    if !resp.status().is_success() {
-        return Err(PirganoError::Provider {
-            provider: "nasa".into(),
-            message: format!("HTTP {}", resp.status()),
-        });
-    }
-
-    let body: NasaResp = resp.json().await.map_err(|e| PirganoError::Provider {
-        provider: "nasa".into(),
-        message: format!("decode json: {e}"),
-    })?;
+async fn search_nasa(
+    service: &ImageService,
+    client: &Client,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<ImageHit>> {
+    let request = client.get(&service.url).query(&[
+        ("q", query),
+        ("media_type", "image"),
+        ("page_size", &limit.clamp(1, 20).to_string()),
+    ]);
+    let bytes = service.read(request).await?;
+    let body: NasaResp = serde_json::from_slice(&bytes).map_err(|_| invalid_response("nasa"))?;
 
     let items = body.collection.map(|c| c.items).unwrap_or_default();
     let mut hits = Vec::new();
@@ -705,10 +726,11 @@ async fn search_nasa(client: &Client, query: &str, limit: usize) -> Result<Vec<I
             source: "nasa".to_string(),
             source_page_url,
             license: ImageLicense {
-                code: "public_domain".to_string(),
+                // The search API returns a credit, not per-item rights.
+                code: "nasa_media".to_string(),
                 url: Some("https://www.nasa.gov/nasa-brand-center/images-and-media/".to_string()),
-                commercial_ok: true,
-                attribution_required: false,
+                commercial_ok: false,
+                attribution_required: true,
                 attribution_text: creator.as_deref().map(|c| format!("Credit: {c}")),
                 creator,
             },
@@ -738,32 +760,78 @@ pub fn normalize_license(
     creator: Option<String>,
     attribution_text: Option<String>,
 ) -> ImageLicense {
-    let lc = raw.trim().to_ascii_lowercase();
-    let is_pd = lc.contains("public domain")
-        || lc == "pd"
-        || lc == "pdm"
-        || lc == "cc0"
-        || lc.starts_with("cc0 ")
-        || lc.contains("no known copyright");
-    let is_nc = lc.contains("nc");
-
-    let code = if lc == "cc0" || lc.starts_with("cc0 ") {
-        "cc0".to_string()
-    } else if is_pd {
-        "public_domain".to_string()
-    } else if lc.starts_with("by") {
-        format!("cc-{lc}")
-    } else {
-        lc.replace(' ', "-")
+    let base = raw
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>()
+        .join("-");
+    let without_version = match base.rsplit_once('-') {
+        Some((label, "1.0" | "2.0" | "2.5" | "3.0" | "4.0")) => label,
+        _ => base.as_str(),
     };
-
-    ImageLicense {
+    let code = match without_version
+        .strip_prefix("cc-")
+        .unwrap_or(without_version)
+    {
+        "cc0" if without_version == "cc0" => "cc0",
+        "zero" if without_version == "cc-zero" => "cc0",
+        "public-domain" | "public_domain" | "pd" | "pdm" | "public-domain-mark" => "public_domain",
+        "by" => "cc-by",
+        "by-nd" => "cc-by-nd",
+        "by-sa" => "cc-by-sa",
+        "by-nc" => "cc-by-nc",
+        "by-nc-nd" => "cc-by-nc-nd",
+        "by-nc-sa" => "cc-by-nc-sa",
+        _ => "unknown",
+    };
+    let recognized = matches!(
         code,
-        url,
-        commercial_ok: !is_nc && (is_pd || lc.contains("by") || lc.contains("cc")),
-        attribution_required: !is_pd,
+        "cc0" | "public_domain" | "cc-by" | "cc-by-nd" | "cc-by-sa"
+    );
+    let conflict = url
+        .as_deref()
+        .is_some_and(|url| !license_matches(url, code));
+    ImageLicense {
+        code: if conflict && recognized {
+            "conflicting".into()
+        } else {
+            code.into()
+        },
+        url: url.filter(|u| web_url(u)),
+        commercial_ok: recognized && !conflict,
+        attribution_required: conflict || !matches!(code, "public_domain" | "cc0"),
         creator,
         attribution_text,
+    }
+}
+
+fn web_url(raw: &str) -> bool {
+    Url::parse(raw).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
+}
+
+fn license_matches(raw: &str, code: &str) -> bool {
+    let Ok(url) = Url::parse(raw) else {
+        return false;
+    };
+    if !web_url(raw)
+        || !matches!(
+            url.host_str(),
+            Some("creativecommons.org" | "www.creativecommons.org")
+        )
+    {
+        return false;
+    }
+    let mut path = url.path().trim_start_matches('/').split('/');
+    match (path.next(), path.next()) {
+        (Some("licenses"), Some(license)) => code.strip_prefix("cc-") == Some(license),
+        (Some("publicdomain"), Some("zero")) => code == "cc0",
+        (Some("publicdomain"), Some("mark")) => code == "public_domain",
+        _ => false,
     }
 }
 
@@ -811,8 +879,140 @@ fn strip_html_simple(s: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../pirgano/tests/common/server.rs"]
+mod test_server;
+
+#[cfg(test)]
 mod tests {
+    use super::test_server::{HttpResponse, TestServer};
     use super::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn local_search(server: &TestServer) -> ImageSearchEngine {
+        let mut cfg = PirganoConfig::default();
+        cfg.search.cache_ttl_secs = 60;
+        let mut engine =
+            ImageSearchEngine::new(Arc::new(cfg), CacheStore::open_in_memory().unwrap()).unwrap();
+        for (name, service) in Arc::get_mut(&mut engine.services).unwrap() {
+            service.url = server.url(&format!("/{name}"));
+        }
+        engine
+    }
+
+    #[tokio::test]
+    async fn filters_before_dedupe_and_keeps_source_attribution() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let server = TestServer::start(move |request| {
+            count.fetch_add(1, Ordering::Relaxed);
+            let body = match request.path.split('?').next().unwrap() {
+                "/openverse" => json!({"results":[
+                    {"url":"https://assets.test/shore.png?utm_source=index","width":120,"height":80,"license":"by"},
+                    {"url":"https://assets.test/ambiguous.png","width":1200,"height":800,"license":"by-nc"},
+                    {"url":"https://user:password@assets.test/misleading.png","width":1200,"height":800,"license":"cc0"}
+                ]}),
+                "/wikimedia_commons" => json!({"query":{"pages":{
+                    "1":{"index":1,"title":"File:shore.png","imageinfo":[{
+                        "url":"https://assets.test/shore.png","mime":"image/png","width":1200,"height":800,
+                        "descriptionurl":"https://example.org/source","thumburl":"javascript:bad",
+                        "extmetadata":{"Artist":{"value":"<b>Alice</b>"},"LicenseShortName":{"value":"CC BY-SA 4.0"},
+                            "LicenseUrl":{"value":"https://creativecommons.org/licenses/by-sa/4.0/"}}}]},
+                    "2":{"index":2,"imageinfo":[{"url":"https://assets.test/missing.png","width":1200,"height":800}]},
+                    "3":{"index":3,"imageinfo":[{"url":"https://assets.test/ambiguous.png","width":1200,"height":800,
+                        "extmetadata":{"LicenseShortName":{"value":"CC0"}}}]}
+                }}}),
+                "/nasa" => {
+                    json!({"collection":{"items":[{"data":[{"nasa_id":"sample","secondary_creator":"Example agency"}],
+                    "links":[{"href":"https://assets.test/planet.png","width":1200,"height":800,"rel":"canonical"}]}]}})
+                }
+                _ => panic!("unexpected source"),
+            };
+            HttpResponse::new(200, body.to_string()).header("Content-Type", "application/json")
+        });
+        let engine = local_search(&server);
+        let mut req: ImageSearchRequest = serde_json::from_value(json!({
+            "query":"Mars","sources":["openverse"," OPENVERSE ","wikimedia_commons","nasa"],
+            "orientation":"landscape","min_width":800,"mime_types":["IMAGE/PNG"],
+            "max_results":usize::MAX,"commercial_only":true
+        }))
+        .unwrap();
+        let result = engine.search(&req).await;
+        assert_eq!(result.total_returned, 1, "{result:?}");
+        let hit = &result.images[0];
+        assert_eq!(hit.source, "wikimedia_commons");
+        assert_eq!(
+            hit.source_page_url.as_deref(),
+            Some("https://example.org/source")
+        );
+        assert_eq!(hit.license.creator.as_deref(), Some("Alice"));
+        assert_eq!(hit.license.code, "cc-by-sa");
+        assert!(hit.thumbnail_url.is_none());
+        assert!(
+            hit.license
+                .attribution_text
+                .as_ref()
+                .unwrap()
+                .contains("Alice")
+        );
+        assert_eq!(engine.search(&req).await.images.len(), 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
+        req.commercial_only = false;
+        let all = engine.search(&req).await;
+        assert_eq!(all.total_returned, 4, "{all:?}");
+        let license = |name: &str| {
+            &all.images
+                .iter()
+                .find(|h| h.url.ends_with(name))
+                .unwrap()
+                .license
+        };
+        assert_eq!(license("missing.png").code, "unknown");
+        assert_eq!(
+            license("planet.png").creator.as_deref(),
+            Some("Example agency")
+        );
+        for name in ["missing.png", "planet.png", "ambiguous.png"] {
+            assert!(!license(name).commercial_ok);
+        }
+        req.max_results = 0;
+        assert!(engine.search(&req).await.images.is_empty());
+        assert_eq!(calls.load(Ordering::Relaxed), 6);
+    }
+
+    #[tokio::test]
+    async fn a_provider_cooldown_does_not_cache_partial_results_or_repeat_a_request() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let count = attempts.clone();
+        let server = TestServer::start(move |request| {
+            count.fetch_add(1, Ordering::Relaxed);
+            if request.path.starts_with("/openverse?") {
+                HttpResponse::new(
+                    200,
+                    r#"{"results":[{"url":"https://assets.test/sample.jpg","license":"cc0"}]}"#,
+                )
+            } else {
+                HttpResponse::new(429, "private provider message").header("Retry-After", "30")
+            }
+        });
+        let engine = local_search(&server);
+        let req: ImageSearchRequest =
+            serde_json::from_value(json!({"query":"private roses"})).unwrap();
+        for expected in [2, 3] {
+            let resp = engine.search(&req).await;
+            assert_eq!(resp.total_returned, 1);
+            assert_eq!(resp.provider_stats[1].status, "paced");
+            assert!(
+                !resp.provider_stats[1]
+                    .error
+                    .as_deref()
+                    .unwrap()
+                    .contains("private")
+            );
+            assert_eq!(attempts.load(Ordering::Relaxed), expected);
+        }
+    }
 
     #[test]
     fn normalizes_licenses_and_commercial_flags() {
@@ -829,6 +1029,37 @@ mod tests {
         let by = normalize_license("CC BY-SA 4.0", None, Some("Bob".into()), None);
         assert!(by.commercial_ok);
         assert!(by.attribution_required);
+        for label in [
+            "not public domain",
+            "made by someone",
+            "CC BY-NC 4.0",
+            "unknown",
+            "cc",
+            "all rights reserved",
+        ] {
+            assert!(
+                !normalize_license(label, None, None, None).commercial_ok,
+                "{label}"
+            );
+        }
+        let mixed = normalize_license(
+            "by",
+            Some("https://creativecommons.org/licenses/by-nc/4.0/".into()),
+            None,
+            None,
+        );
+        assert!(!mixed.commercial_ok);
+        assert_eq!(mixed.code, "conflicting");
+        assert!(
+            !select_sources("workspaces", &[])
+                .iter()
+                .any(|s| s == "nasa")
+        );
+        assert!(
+            select_sources("Hubble telescope", &[])
+                .iter()
+                .any(|s| s == "nasa")
+        );
     }
 
     #[test]

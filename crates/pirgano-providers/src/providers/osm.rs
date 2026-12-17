@@ -1,6 +1,6 @@
+use super::budget::RequestBudget;
 use crate::providers::{ProviderQuery, RawHit, SearchProvider};
 use async_trait::async_trait;
-use futures::FutureExt;
 use futures::stream::{self, StreamExt};
 use governor::clock::DefaultClock;
 use governor::state::{InMemoryState, NotKeyed};
@@ -9,7 +9,7 @@ use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use pirgano_core::{GeoNear, PirganoError, PlaceMetadata, Result};
 use reqwest::Client;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,41 +50,50 @@ const COUNTRY_SUFFIXES: &[&str] = &[
 /// linked `wikipedia` article & `wikidata`) + non-blocking Nominatim fallback.
 pub struct OsmNominatimProvider {
     client: Client,
-    nominatim_limiter: Arc<RateLimiter<NotKeyed, InMemoryState, DefaultClock>>,
-    /// photon.komoot.io is a shared public instance: it refused all connections from the bench
-    /// host after a 1-4 searches/s ramp at 2 requests per search (2026-12-10). At most 1
-    /// request per second; a search without a slot goes without Photon.
-    photon_limiter: RateLimiter<NotKeyed, InMemoryState, DefaultClock>,
+    nominatim: Arc<RequestBudget>,
+    photon: RequestBudget,
+    elements: RequestBudget,
 }
 
 impl OsmNominatimProvider {
     pub fn new(client: Client) -> Self {
-        let quota = Quota::with_period(Duration::from_millis(1_100))
-            .expect("valid period")
-            .allow_burst(NonZeroU32::new(1).unwrap());
-        Self::with_nominatim_limiter(client, Arc::new(RateLimiter::direct(quota)))
+        Self::with_nominatim_limiter(client, crate::geocode::new_nominatim_limiter())
     }
 
-    /// Shares the Nominatim 1 req/s limit with other Nominatim callers (reverse geocoding).
     pub fn with_nominatim_limiter(
         client: Client,
-        nominatim_limiter: Arc<RateLimiter<NotKeyed, InMemoryState, DefaultClock>>,
+        limiter: Arc<RateLimiter<NotKeyed, InMemoryState, DefaultClock>>,
     ) -> Self {
+        Self::with_nominatim_budget(
+            client,
+            Arc::new(RequestBudget::with_limiter("osm", limiter)),
+        )
+    }
+
+    pub(crate) fn with_nominatim_budget(client: Client, nominatim: Arc<RequestBudget>) -> Self {
         Self {
             client,
-            nominatim_limiter,
-            photon_limiter: RateLimiter::direct(
-                Quota::with_period(Duration::from_millis(1_000))
-                    .expect("valid period")
-                    .allow_burst(NonZeroU32::new(1).unwrap()),
+            nominatim,
+            // A single search can hydrate the first three distinct elements.
+            // Separate origins must not share a cooldown.
+            elements: RequestBudget::with_quota(
+                "osm",
+                Quota::per_second(NonZeroU32::new(3).unwrap()),
             ),
+            photon: RequestBudget::with_quota("osm", Quota::per_second(NonZeroU32::MIN)),
         }
+    }
+}
+
+fn provider_error(reason: &'static str) -> PirganoError {
+    PirganoError::Provider {
+        provider: "osm".into(),
+        message: reason.into(),
     }
 }
 
 #[derive(Deserialize)]
 struct PhotonResp {
-    #[serde(default)]
     features: Vec<PhotonFeature>,
 }
 
@@ -133,14 +142,6 @@ struct PhotonProps {
 /// Half side of the OSM 0.6 tiny bbox around `near` (~60 m).
 const BBOX_HALF_DEG: f64 = 0.000_55;
 
-/// The tiny-bbox lookup: matching hits, plus every tagged element by (type, id) so Photon
-/// features inside the box need no tag request of their own.
-#[derive(Default)]
-struct BboxResult {
-    hits: Vec<RawHit>,
-    tags: HashMap<(&'static str, u64), HashMap<String, String>>,
-}
-
 /// OSM element type and id of a Photon feature (`N`/`W`/`R` or full names).
 fn element_key(props: &PhotonProps) -> Option<(&'static str, u64)> {
     let t = match props.osm_type.as_deref()? {
@@ -149,32 +150,11 @@ fn element_key(props: &PhotonProps) -> Option<(&'static str, u64)> {
         "R" | "relation" => "relation",
         _ => return None,
     };
-    Some((t, props.osm_id?))
-}
-
-/// Photon geometry is `[lon, lat]`.
-fn feature_lat_lon(feat: &PhotonFeature) -> Option<(f64, f64)> {
-    match feat.geometry.as_ref()?.coordinates.as_slice() {
-        [lon, lat, ..] => Some((*lat, *lon)),
-        _ => None,
-    }
-}
-
-#[derive(Deserialize)]
-struct OsmElementResp {
-    #[serde(default)]
-    elements: Vec<OsmElement>,
-}
-
-#[derive(Deserialize)]
-struct OsmElement {
-    #[serde(default)]
-    tags: HashMap<String, String>,
+    Some((t, props.osm_id.filter(|id| *id != 0)?))
 }
 
 #[derive(Deserialize)]
 struct OsmMapResp {
-    #[serde(default)]
     elements: Vec<OsmMapElement>,
 }
 
@@ -223,181 +203,92 @@ impl SearchProvider for OsmNominatimProvider {
     }
 
     async fn search(&self, q: &ProviderQuery) -> Result<Vec<RawHit>> {
-        let limit = q.limit.clamp(1, 6);
-        let variants = build_poi_query_variants(&q.query);
-
-        // 1. Fast fuzzy search via Photon (open-source OSM geocoder, zero keys).
-        // When `near` is supplied, bias Photon to `(lat, lon)` and reject anything outside `radius_km`.
-        let near = q.near;
-        // 1b. Exact OSM 0.6 tiny-bbox (±60 m) spatial lookup. It is needed whenever Photon finds
-        // nothing or nothing with a website/opening_hours (most searches), so it runs alongside
-        // Photon instead of after it (saves up to 1.4 s). Its elements also carry full tags, so
-        // a Photon feature inside the box takes its tags from there instead of its own request.
-        let bbox = async {
-            Arc::new(match near {
-                Some(n) => self.query_osm_bbox(&q.query, n).await,
-                None => BboxResult::default(),
-            })
+        let subject = venue_subject(&q.query);
+        if q.limit == 0 || subject.is_empty() {
+            return Ok(vec![]);
         }
-        .shared();
-        // With `near` only the bbox is asked: on 150-place benches at 1 search/s Photon (the
-        // shared public instance) added no place with a good URL, yet it slowed to its 650 ms
-        // timeout under that load and then refused connections; the bbox answers in ~100 ms.
-        let photon = async {
-            if near.is_some() {
-                return Vec::new();
-            }
-            let variant_results: Vec<Vec<PhotonFeature>> =
-                stream::iter(variants.iter().take(1).cloned())
-                    .filter(|_| std::future::ready(self.photon_limiter.check().is_ok()))
-                    .map(|v| async move {
-                        self.query_photon(&v, 10, near)
-                            .await
-                            .map(|found| filter_and_rank_photon(&q.query, found, near))
-                            .unwrap_or_default()
-                    })
-                    .buffered(2)
-                    .collect()
-                    .await;
-            let features: Vec<PhotonFeature> = variant_results
-                .into_iter()
-                .find(|v| !v.is_empty())
-                .unwrap_or_default();
-            // Hydrate top 3 OSM elements in parallel via official OSM 0.6 REST API to get
-            // verified `website`, `opening_hours`, `phone`, `wikipedia`, `wikidata`, `addr:*`.
-            // Use `buffered(3)` to preserve relevance ranking order.
-            let top: Vec<PhotonFeature> = features.into_iter().take(limit.min(4)).collect();
-            let hydrated: Vec<Vec<RawHit>> = stream::iter(top.into_iter().enumerate())
-                .map(|(idx, feat)| {
-                    let bbox = bbox.clone();
-                    async move {
-                        let tags = if idx < 3 {
-                            let in_box =
-                                near.zip(feature_lat_lon(&feat))
-                                    .is_some_and(|(n, (lat, lon))| {
-                                        (lat - n.lat).abs() <= BBOX_HALF_DEG
-                                            && (lon - n.lon).abs() <= BBOX_HALF_DEG
-                                    });
-                            let boxed = match (in_box, element_key(&feat.properties)) {
-                                (true, Some(key)) => bbox.await.tags.get(&key).cloned(),
-                                _ => None,
-                            };
-                            match boxed {
-                                Some(tags) => tags,
-                                None => self
-                                    .fetch_osm_tags(&feat.properties)
-                                    .await
-                                    .unwrap_or_default(),
-                            }
-                        } else {
-                            HashMap::new()
-                        };
-                        photon_feature_to_hits(feat, tags, near)
-                    }
-                })
-                .buffered(3)
-                .collect()
-                .await;
-            hydrated
-                .into_iter()
-                .flatten()
-                .take(limit + 2)
-                .collect::<Vec<RawHit>>()
+        // With coordinates, use just the map around the point. Do not send the name
+        // to Photon or Nominatim, even when the box is empty or unavailable.
+        if let Some(near) = q.near {
+            return self.query_osm_bbox(subject, near).await;
+        }
+        let limit = q.limit.min(6);
+        let query = primary_poi_query(subject);
+        let (top, primary_error) = match self.query_photon(&query).await {
+            Ok(features) => (filter_and_rank_photon(subject, features, None), None),
+            Err(error) => (vec![], Some(error)),
         };
-        let (mut hits, bbox_out) = tokio::join!(photon, bbox.clone());
-        let bbox_hits = bbox_out.hits.clone();
-
-        // Even if Photon returned hits, if none carries a website or opening_hours, supplement
-        // with the bbox hits to catch name variants (e.g. "Chiesa di Zianigo" for "Parrocchia di
-        // Zianigo", "George Hotel" for "The George").
-        let has_rich_tag = hits.iter().any(|h| {
-            h.place
-                .as_ref()
-                .is_some_and(|p| p.website.is_some() || p.opening_hours.is_some())
-        });
-        if !has_rich_tag {
-            let mut seen_urls: std::collections::HashSet<String> =
-                hits.iter().map(|h| h.url.clone()).collect();
-            for bh in bbox_hits {
-                if seen_urls.insert(bh.url.clone()) {
-                    hits.push(bh);
-                }
-            }
-        }
+        let mut seen = HashSet::new();
+        let hydrated: Vec<Vec<RawHit>> = stream::iter(
+            top.into_iter()
+                .filter(|f| element_key(&f.properties).is_some_and(|key| seen.insert(key)))
+                .take(limit.min(4))
+                .enumerate(),
+        )
+        .map(|(index, feat)| async move {
+            let tags = if index < 3 {
+                self.fetch_osm_tags(&feat.properties)
+                    .await
+                    .unwrap_or_default()
+            } else {
+                HashMap::new()
+            };
+            photon_feature_to_hits(feat, tags, None)
+        })
+        .buffered(3)
+        .collect()
+        .await;
+        let hits: Vec<_> = hydrated.into_iter().flatten().take(limit + 2).collect();
         if !hits.is_empty() {
             return Ok(hits);
         }
+        // The independent Nominatim fallback is non-blocking. If neither source
+        // replied, expose the failure rather than caching a fictitious empty set.
+        choose_answer(
+            primary_error,
+            self.query_nominatim(&query, &q.lang, limit).await,
+        )
+    }
+}
 
-        // 2. Non-blocking, time-bounded fallback to Nominatim (if Photon & bbox missed). Not with
-        // `near`: the bbox already looked at the exact spot, and Nominatim takes ~630 ms.
-        if near.is_some() || self.nominatim_limiter.check().is_err() {
-            return Ok(Vec::new());
-        }
-        let nom_q = variants.first().map(String::as_str).unwrap_or(&q.query);
-        Ok(self
-            .query_nominatim(nom_q, &q.lang, limit, near)
-            .await
-            .unwrap_or_default())
+fn choose_answer(
+    primary_error: Option<PirganoError>,
+    fallback: Result<Vec<RawHit>>,
+) -> Result<Vec<RawHit>> {
+    match (primary_error, fallback) {
+        (_, Ok(hits)) => Ok(hits),
+        (Some(error), Err(_)) => Err(error),
+        // Photon did complete without matching any names. A skipped optional
+        // fallback cannot turn that response into a search outage.
+        (None, Err(_)) => Ok(vec![]),
     }
 }
 
 impl OsmNominatimProvider {
-    async fn query_photon(
-        &self,
-        query: &str,
-        limit: usize,
-        near: Option<GeoNear>,
-    ) -> Result<Vec<PhotonFeature>> {
+    async fn query_photon(&self, query: &str) -> Result<Vec<PhotonFeature>> {
         let fut = async {
-            let mut params: Vec<(&str, String)> =
-                vec![("q", query.to_string()), ("limit", limit.to_string())];
-            if let Some(n) = near {
-                params.push(("lat", format!("{:.6}", n.lat)));
-                params.push(("lon", format!("{:.6}", n.lon)));
-                params.push(("location_bias_scale", "0.5".to_string()));
-            }
-            let resp = self
+            let request = self
                 .client
                 .get("https://photon.komoot.io/api/")
-                .query(&params)
-                .send()
-                .await
-                .map_err(|e| PirganoError::Provider {
-                    provider: "osm".into(),
-                    message: e.to_string(),
-                })?;
-
-            if !resp.status().is_success() {
-                return Err(PirganoError::Provider {
-                    provider: "osm".into(),
-                    message: format!("photon HTTP {}", resp.status()),
-                });
-            }
-            let body: PhotonResp = resp.json().await.map_err(|e| PirganoError::Provider {
-                provider: "osm".into(),
-                message: format!("photon decode: {e}"),
-            })?;
+                .query(&[("q", query), ("limit", "10")]);
+            let response = self.photon.send(request, false).await?;
+            let bytes = self.photon.body(response, 1024 * 1024).await?;
+            let body: PhotonResp = serde_json::from_slice(&bytes)
+                .map_err(|_| provider_error("invalid photon response"))?;
             Ok(body.features)
         };
-
         tokio::time::timeout(Duration::from_millis(650), fut)
             .await
-            .map_err(|_| PirganoError::Provider {
-                provider: "osm".into(),
-                message: "photon timeout".into(),
-            })?
+            .map_err(|_| provider_error("photon timeout"))?
     }
 
     async fn fetch_osm_tags(&self, props: &PhotonProps) -> Option<HashMap<String, String>> {
         let (osm_type, id) = element_key(props)?;
         let url = format!("https://api.openstreetmap.org/api/0.6/{osm_type}/{id}.json");
         let fut = async {
-            let resp = self.client.get(&url).send().await.ok()?;
-            if !resp.status().is_success() {
-                return None;
-            }
-            let body: OsmElementResp = resp.json().await.ok()?;
-            body.elements.into_iter().next().map(|e| e.tags)
+            let response = self.elements.send(self.client.get(url), false).await.ok()?;
+            let bytes = self.elements.body(response, 1024 * 1024).await.ok()?;
+            tags_for_element(&bytes, osm_type, id)
         };
         tokio::time::timeout(Duration::from_millis(550), fut)
             .await
@@ -405,10 +296,7 @@ impl OsmNominatimProvider {
             .flatten()
     }
 
-    /// Official OSM 0.6 tiny-bbox (`±0.00055°`, ~60 m) spatial lookup returning nodes/ways with
-    /// full tags (`website`, `opening_hours`, `phone`, `wikipedia`, `wikidata`) whose `name` matches
-    /// at least one distinctive token (or CJK 2-char stem) of `query`. Always non-fatal.
-    async fn query_osm_bbox(&self, query: &str, near: GeoNear) -> BboxResult {
+    async fn query_osm_bbox(&self, query: &str, near: GeoNear) -> Result<Vec<RawHit>> {
         let d = BBOX_HALF_DEG;
         let url = format!(
             "https://api.openstreetmap.org/api/0.6/map.json?bbox={:.6},{:.6},{:.6},{:.6}",
@@ -418,108 +306,47 @@ impl OsmNominatimProvider {
             near.lat + d
         );
         let fut = async {
-            let resp = self.client.get(&url).send().await.ok()?;
-            if !resp.status().is_success() {
-                return None;
-            }
-            let body: OsmMapResp = resp.json().await.ok()?;
-            let tags = body
-                .elements
-                .iter()
-                .filter(|e| !e.tags.is_empty())
-                .filter_map(|e| {
-                    let t = match e.elem_type.as_str() {
-                        "node" => "node",
-                        "way" => "way",
-                        "relation" => "relation",
-                        _ => return None,
-                    };
-                    Some(((t, e.id), e.tags.clone()))
-                })
-                .collect();
-            Some(BboxResult {
-                hits: parse_osm_bbox_elements(query, near, body.elements),
-                tags,
-            })
+            let response = self.elements.send(self.client.get(url), false).await?;
+            let bytes = self.elements.body(response, 4 * 1024 * 1024).await?;
+            let body: OsmMapResp = serde_json::from_slice(&bytes)
+                .map_err(|_| provider_error("invalid map response"))?;
+            Ok(parse_osm_bbox_elements(query, near, body.elements))
         };
-        tokio::time::timeout(Duration::from_millis(1_400), fut)
+        tokio::time::timeout(Duration::from_millis(1400), fut)
             .await
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+            .map_err(|_| provider_error("map timeout"))?
     }
 
-    async fn query_nominatim(
-        &self,
-        query: &str,
-        lang: &str,
-        limit: usize,
-        near: Option<GeoNear>,
-    ) -> Result<Vec<RawHit>> {
-        let limit_s = limit.to_string();
+    async fn query_nominatim(&self, query: &str, lang: &str, limit: usize) -> Result<Vec<RawHit>> {
         let fut = async {
-            let mut params: Vec<(&str, String)> = vec![
-                ("q", query.to_string()),
-                ("format", "jsonv2".into()),
-                ("extratags", "1".into()),
-                ("addressdetails", "1".into()),
-                ("limit", limit_s),
-            ];
-            if let Some(n) = near {
-                // Bounded viewbox around `near` so Nominatim focuses strictly on the target area
-                let d_lat = (n.clamped_radius_km() / 111.0).max(0.02);
-                let cos_lat = n.lat.to_radians().cos().abs().max(0.2);
-                let d_lon = d_lat / cos_lat;
-                let viewbox = format!(
-                    "{:.5},{:.5},{:.5},{:.5}",
-                    n.lon - d_lon,
-                    n.lat + d_lat,
-                    n.lon + d_lon,
-                    n.lat - d_lat
-                );
-                params.push(("viewbox", viewbox));
-                params.push(("bounded", "1".into()));
-            }
-            let resp = self
+            let limit = limit.to_string();
+            let request = self
                 .client
                 .get("https://nominatim.openstreetmap.org/search")
                 .header("Accept-Language", lang)
-                .query(&params)
-                .send()
-                .await
-                .map_err(|e| PirganoError::Provider {
-                    provider: "osm".into(),
-                    message: e.to_string(),
-                })?;
-
-            if !resp.status().is_success() {
-                return Err(PirganoError::Provider {
-                    provider: "osm".into(),
-                    message: format!("nominatim HTTP {}", resp.status()),
-                });
-            }
-
-            let places: Vec<NominatimPlace> =
-                resp.json().await.map_err(|e| PirganoError::Provider {
-                    provider: "osm".into(),
-                    message: format!("nominatim decode: {e}"),
-                })?;
-            Ok(places)
+                .query(&[
+                    ("q", query),
+                    ("format", "jsonv2"),
+                    ("extratags", "1"),
+                    ("addressdetails", "1"),
+                    ("limit", limit.as_str()),
+                ]);
+            let response = self.nominatim.send(request, false).await?;
+            let bytes = self.nominatim.body(response, 1024 * 1024).await?;
+            serde_json::from_slice::<Vec<NominatimPlace>>(&bytes)
+                .map_err(|_| provider_error("invalid nominatim response"))
         };
-
         let places = tokio::time::timeout(Duration::from_millis(650), fut)
             .await
-            .map_err(|_| PirganoError::Provider {
-                provider: "osm".into(),
-                message: "nominatim timeout".into(),
-            })??;
-
+            .map_err(|_| provider_error("nominatim timeout"))??;
         let mut hits = Vec::new();
         for p in places {
             let tags = p.extratags.unwrap_or_default();
             let official_web = extract_website(&tags);
             let osm_url = match (p.osm_type.as_deref(), p.osm_id) {
-                (Some(t), Some(id)) => format!("https://www.openstreetmap.org/{t}/{id}"),
+                (Some(t @ ("node" | "way" | "relation")), Some(id)) if id != 0 => {
+                    format!("https://www.openstreetmap.org/{t}/{id}")
+                }
                 _ => continue,
             };
             let title = p.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| {
@@ -532,15 +359,6 @@ impl OsmNominatimProvider {
             });
             let lat_f = p.lat.as_deref().and_then(|s| s.parse::<f64>().ok());
             let lon_f = p.lon.as_deref().and_then(|s| s.parse::<f64>().ok());
-            let mut dist_km = None;
-            if let (Some(n), Some(la), Some(lo)) = (near, lat_f, lon_f) {
-                let d = n.distance_km(la, lo);
-                if d > n.clamped_radius_km() {
-                    continue;
-                }
-                dist_km = Some((d * 100.0).round() / 100.0);
-            }
-
             let addr_str = p.display_name.clone();
             let mut details = vec![p.display_name];
             append_tag_details(&tags, &mut details);
@@ -559,7 +377,7 @@ impl OsmNominatimProvider {
                 osm_url.clone(),
                 lat_f,
                 lon_f,
-                dist_km,
+                None,
             );
             let snippet = details.join(" | ");
             hits.push(RawHit {
@@ -578,22 +396,26 @@ impl OsmNominatimProvider {
     }
 }
 
+fn tags_for_element(bytes: &[u8], kind: &str, id: u64) -> Option<HashMap<String, String>> {
+    let body: OsmMapResp = serde_json::from_slice(bytes).ok()?;
+    let mut matching = body
+        .elements
+        .into_iter()
+        .filter(|e| e.elem_type == kind && e.id == id);
+    let element = matching.next()?;
+    matching.next().is_none().then_some(element.tags)
+}
+
 fn photon_feature_to_hits(
     feat: PhotonFeature,
     tags: HashMap<String, String>,
     near: Option<GeoNear>,
 ) -> Vec<RawHit> {
     let p = feat.properties;
-    let osm_type_full = match p.osm_type.as_deref() {
-        Some("N") | Some("node") => Some("node"),
-        Some("W") | Some("way") => Some("way"),
-        Some("R") | Some("relation") => Some("relation"),
-        _ => None,
+    let Some((kind, id)) = element_key(&p) else {
+        return Vec::new();
     };
-    let osm_url = match (osm_type_full, p.osm_id) {
-        (Some(t), Some(id)) => format!("https://www.openstreetmap.org/{t}/{id}"),
-        _ => return Vec::new(),
-    };
+    let osm_url = format!("https://www.openstreetmap.org/{kind}/{id}");
 
     let title = tags
         .get("name")
@@ -775,72 +597,64 @@ fn append_tag_details(tags: &HashMap<String, String>, details: &mut Vec<String>)
     }
 }
 
-/// Build smart fallback query variants for POI geocoders:
-/// 1) Strip redundant trailing country names ("Hola Coffee Roastery Madrid España" -> "Hola Coffee Roastery Madrid")
-/// 2) Drop generic descriptors ("Roastery", "di tutte le guerre") -> "Hola Coffee Madrid"
-fn build_poi_query_variants(raw: &str) -> Vec<String> {
-    let mut variants = Vec::new();
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return variants;
+/// Strip only unambiguous requests for a venue attribute. Keep the
+/// original spelling, locality and articles inside the place name.
+fn venue_subject(raw: &str) -> &str {
+    let query = raw.trim();
+    if query.contains(['"', ':', '|'])
+        || query.split_whitespace().any(|w| w.starts_with(['-', '+']))
+    {
+        return query;
     }
+    let text = query.trim_matches(['¿', '?']).trim();
+    // Count original words when slicing: folding can change their byte length.
+    let words: Vec<_> = text.split_whitespace().collect();
+    let folded: Vec<_> = words.iter().map(|w| fold_ascii(w)).collect();
+    let parts: Vec<_> = folded.iter().map(String::as_str).collect();
+    let start = match parts.as_slice() {
+        ["opening" | "visiting", "hours", "of" | "for" | "at", ..]
+        | ["phone", "number", "of" | "for" | "at", ..]
+        | ["site", "officiel", "de" | "du", ..] => 3,
+        [
+            "horario" | "horarios" | "telefono" | "direccion",
+            "de" | "del",
+            ..,
+        ]
+        | ["horaires" | "adresse", "du" | "de", ..]
+        | ["orari" | "indirizzo", "di" | "del", ..]
+        | ["horario" | "telefone", "do" | "da", ..]
+        | ["offnungszeiten", "von", ..]
+        | ["hours" | "address" | "website", "of" | "for" | "at", ..] => 2,
+        _ => 0,
+    };
+    if start > 0 && words.len() > start {
+        return words[..start].iter().fold(text, |rest, word| {
+            rest.strip_prefix(*word).unwrap_or(rest).trim_start()
+        });
+    }
+    if let [.., "opening" | "visiting", "hours"] | [.., "phone", "number"] = parts.as_slice()
+        && words.len() > 2
+    {
+        return words[words.len() - 2..]
+            .iter()
+            .rev()
+            .fold(text, |rest, word| {
+                rest.strip_suffix(*word).unwrap_or(rest).trim_end()
+            });
+    }
+    query
+}
 
-    let words: Vec<&str> = trimmed.split_whitespace().collect();
-    // Variant 1: strip trailing country token if present
-    let without_country: Vec<&str> = if words.len() >= 3
+fn primary_poi_query(subject: &str) -> String {
+    let mut words: Vec<_> = subject.split_whitespace().collect();
+    if words.len() >= 3
         && COUNTRY_SUFFIXES
             .iter()
             .any(|c| words.last().unwrap().eq_ignore_ascii_case(c))
     {
-        words[..words.len() - 1].to_vec()
-    } else {
-        words.clone()
-    };
-
-    let v1 = without_country.join(" ");
-    variants.push(v1.clone());
-
-    // Variant 2: drop descriptor/slash noise (e.g. "Roastery", "l'Alguer/Alghero" -> "Alghero")
-    // and deduplicate repeated tokens case-insensitively.
-    let mut cleaned_words: Vec<String> = Vec::new();
-    for w in &without_country {
-        if matches!(
-            w.to_ascii_lowercase().as_str(),
-            "roastery" | "roasters" | "oficial" | "official" | "specialty" | "speciality"
-        ) {
-            continue;
-        }
-        let token = w.split('/').last().unwrap_or(w).to_string();
-        if !cleaned_words
-            .iter()
-            .any(|prev| prev.eq_ignore_ascii_case(&token))
-        {
-            cleaned_words.push(token);
-        }
+        words.pop();
     }
-    let v2 = cleaned_words.join(" ");
-    if !v2.is_empty() && v2 != v1 {
-        variants.push(v2);
-    }
-
-    // Variant 3: first 2 content words (len >= 3) + last word (city) for long multi-word names
-    if without_country.len() >= 4 {
-        let city = *without_country.last().unwrap();
-        let head: Vec<&str> = without_country[..without_country.len() - 1]
-            .iter()
-            .copied()
-            .filter(|w| w.chars().count() >= 3)
-            .take(2)
-            .collect();
-        if !head.is_empty() {
-            let v3 = format!("{} {}", head.join(" "), city);
-            if !variants.contains(&v3) {
-                variants.push(v3);
-            }
-        }
-    }
-
-    variants
+    words.join(" ")
 }
 
 fn fold_ascii(s: &str) -> String {
@@ -1067,16 +881,20 @@ fn feature_loc_text(p: &PhotonProps) -> String {
 
 fn normalize_web_tag(raw: &str) -> Option<String> {
     let s = raw.trim();
-    if s.is_empty() {
+    if s.contains(char::is_whitespace) || s.contains([';', '\\']) || s.chars().any(char::is_control)
+    {
         return None;
     }
-    if s.starts_with("http://") || s.starts_with("https://") {
-        Some(s.to_string())
-    } else if s.contains('.') && !s.contains(' ') {
-        Some(format!("https://{s}"))
+    let value = if s.starts_with("http://") || s.starts_with("https://") {
+        s.to_owned()
+    } else if s.contains('.') && !s.contains("://") && !s.starts_with('/') {
+        format!("https://{s}")
     } else {
-        None
-    }
+        return None;
+    };
+    let parsed = url::Url::parse(&value).ok()?;
+    (parsed.has_host() && parsed.username().is_empty() && parsed.password().is_none())
+        .then_some(value)
 }
 
 /// Strictly filters OSM 0.6 tiny-bbox (`±60 m`) elements so only elements matching at least one
@@ -1376,10 +1194,65 @@ mod tests {
     }
 
     #[test]
-    fn builds_clean_poi_fallback_variants() {
-        let vars = build_poi_query_variants("Hola Coffee Roastery Madrid España");
-        assert_eq!(vars[0], "Hola Coffee Roastery Madrid");
-        assert!(vars.contains(&"Hola Coffee Madrid".to_string()));
+    fn primary_query_removes_attribute_phrases_but_preserves_names() {
+        assert_eq!(
+            primary_poi_query("Hola Coffee Roastery Madrid España"),
+            "Hola Coffee Roastery Madrid"
+        );
+        for (raw, expected) in [
+            ("¿Horario del Museo del Vino?", "Museo del Vino"),
+            ("Teléfono  de La Bodega", "La Bodega"),
+            ("Opening hours of The Opera House", "The Opera House"),
+            ("École Lumière visiting hours", "École Lumière"),
+            ("Öffnungszeiten von Café Stern", "Café Stern"),
+            ("Telefone do Museu Nacional", "Museu Nacional"),
+            ("orari del Museo della Carta", "Museo della Carta"),
+            ("Adresse du Café des Arts", "Café des Arts"),
+            ("Opening Hours", "Opening Hours"),
+            ("The Hours Hotel", "The Hours Hotel"),
+            ("address of", "address of"),
+            (
+                "phone number for \"The Shop\"",
+                "phone number for \"The Shop\"",
+            ),
+        ] {
+            assert_eq!(venue_subject(raw), expected, "{raw}");
+        }
+    }
+
+    #[test]
+    fn confirms_tags_belong_to_the_requested_osm_element() {
+        let body = br#"{"elements":[
+            {"type":"node","id":9,"tags":{"phone":"wrong type"}},
+            {"type":"way","id":3,"tags":{"phone":"wrong id"}},
+            {"type":"way","id":9,"tags":{"phone":"correct"}}
+        ]}"#;
+        assert_eq!(
+            tags_for_element(body, "way", 9).unwrap()["phone"],
+            "correct"
+        );
+        assert!(tags_for_element(body, "way", 11).is_none());
+        let ambiguous = br#"{"elements":[{"type":"way","id":9},{"type":"way","id":9}]}"#;
+        assert!(tags_for_element(ambiguous, "way", 9).is_none());
+        for tag in [
+            "https://me:pass@foo.example",
+            "https://",
+            "ftp://foo.example",
+            "name@host.example",
+            "x.example;y.example",
+        ] {
+            assert!(normalize_web_tag(tag).is_none(), "{tag}");
+        }
+    }
+
+    #[test]
+    fn distinguishes_no_answer_from_an_answer_with_no_matches() {
+        let error = || provider_error("paced: no slot");
+        assert!(choose_answer(Some(error()), Err(error())).is_err());
+        assert!(choose_answer(Some(error()), Ok(vec![])).unwrap().is_empty());
+        assert!(choose_answer(None, Err(error())).unwrap().is_empty());
+        assert!(serde_json::from_str::<PhotonResp>("{}").is_err());
+        assert!(serde_json::from_str::<OsmMapResp>(r#"{"error":"unavailable"}"#).is_err());
     }
 
     #[test]

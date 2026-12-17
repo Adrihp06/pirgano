@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pírgano · Local capture</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#111917;color:#f6faf8;font:16px/1.5 system-ui}
+main{display:flex;align-items:center;justify-content:center;gap:5vw;min-height:100vh;padding:24px;flex-wrap:wrap}
+#clip{isolation:isolate;width:min(88vw,48vh);aspect-ratio:9/16;background:#050908}
+iframe,video{width:100%;height:100%;border:0;display:block}section{max-width:380px}
+[hidden]{display:none}a{color:#a5f2d1}video{object-fit:contain}small{letter-spacing:.14em;color:#9be6c7}h1{font-size:2rem;line-height:1.15}
+button{border:0;border-radius:8px;padding:12px 16px;font:inherit;font-weight:600;background:#a5f2d1;cursor:pointer;color:#123629}
+button+button{background:#324943;color:white}button:disabled{opacity:.5;cursor:default}
+output{display:block;color:#a5f2d1;margin-top:24px}p{color:#c6d5d0}
+</style>
+<main>
+<div id="clip"><iframe allow="autoplay" title="TikTok player" id="player"></iframe></div>
+<section>
+<small>PÍRGANO / LOCAL CAPTURE</small>
+<h1 id="heading">Analyse this TikTok</h1>
+<p id="guide">Check the player first. Only capture content you have permission to process. Choose <b>This Tab</b> in the share dialog. Keep the player visible.</p>
+<p id="yt" hidden><a id="open" target="_blank" rel="noopener noreferrer">Open YouTube</a> in a separate tab and pause at the start. Only share content you have permission to process. Choose that tab, return here and check the preview. The entire tab, including overlays, is shared. Do not navigate away in that tab.</p>
+<p id="info"></p>
+<button id="start">Share this tab</button> <button id="confirm" hidden>Start analysis</button> <button id="stop">Cancel</button>
+<output id="status" role="status">Ready for your permission.</output>
+</section>
+</main>
+<script>
+"use strict";
+const token = location.hash.slice(1);
+history.replaceState(null, "", "/");
+const el = id => document.getElementById(id);
+const player = el("player"), start = el("start"), stop = el("stop"), statusText = el("status");
+const youtube = __YOUTUBE__, visual = __VISUAL__, confirmTab = el("confirm");
+const origin = "https://www.tiktok.com", audio = __AUDIO__;
+el("info").textContent = (audio ? "Include tab audio. " : "Audio is off. ") +
+  "Only the player area and requested tab audio go to your local Pírgano process. Stop at any time.";
+if (youtube) {
+  player.remove();
+  el("guide").hidden = true;
+  el("heading").textContent = "Check your YouTube tab";
+  el("yt").hidden = false;
+  el("open").href = "https://www.youtube.com/watch?v=__POST__";
+  start.textContent = "Choose a tab";
+  el("info").textContent = (!visual ? "Only tab audio is sent for analysis. Include tab audio. " : audio ? "Include tab audio. " : "Audio is off. ") +
+    "Check video __POST__. Nothing is sent to Pírgano until you start analysis. Stop when the clip ends.";
+}
+let stream, recorder, ended = false, chain = Promise.resolve(), seq = 0, queued = 0;
+const command = (type, value) => !youtube && player.contentWindow.postMessage({"x-tiktok-player":true,type,value}, origin);
+async function send(path, body) {
+  const res = await fetch("/"+path, {method:"POST", headers:{"X-Session":token}, body, credentials:"omit",redirect:"error",signal:AbortSignal.timeout(15000)});
+  if (!res.ok) throw Error();
+  if (res.status === 205) finish("Sample limit reached. Return to the terminal.");
+}
+function finish(message) {
+  if (ended) return;
+  ended = true;
+  stream?.getTracks().forEach(t => t.stop());
+  command("pause");
+  start.disabled = confirmTab.disabled = stop.disabled = true;
+  statusText.textContent = message;
+}
+function cancel(message = "Capture cancelled.") {
+  if (ended) return;
+  finish(message);
+  send("cancel").catch(()=>{});
+}
+function end() {
+  if (ended) return;
+  if (!recorder) return cancel();
+  if (recorder.state === "recording") recorder.stop();
+  stream.getTracks().forEach(t=>t.stop());
+  stop.disabled = true;
+  command("pause");
+  statusText.textContent = "Finishing…";
+}
+setTimeout(() => {
+  if (!recorder) cancel("Session expired. Restart from the terminal.");
+}, 115000);
+stop.onclick = end;
+start.onclick = async () => {
+  start.disabled = true;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video:true, audio, preferCurrentTab:!youtube, selfBrowserSurface:youtube?"exclude":"include",
+      surfaceSwitching:"exclude", systemAudio:"exclude", monitorTypeSurfaces:"exclude"
+    });
+    if (ended) return stream.getTracks().forEach(t=>t.stop());
+    const [video] = stream.getVideoTracks();
+    if (video.getSettings().displaySurface !== "browser") throw Error();
+    const clip = el("clip");
+    if (audio && !stream.getAudioTracks().length) return cancel("Tab audio missing. Restart and enable tab audio.");
+    if (!audio) {
+      for (const track of stream.getAudioTracks()) { track.stop(); stream.removeTrack(track); }
+    }
+    video.onended = end;
+    if (youtube) {
+      const preview = document.createElement("video");
+      preview.muted = true;
+      preview.playsInline = true;
+      preview.srcObject = stream;
+      clip.append(preview);
+      await preview.play();
+      if (ended) return;
+      start.hidden = true;
+      confirmTab.hidden = false;
+      statusText.textContent = "Preview only. Confirm the whole tab is safe to analyse.";
+      confirmTab.onclick = () => {
+        if (ended || video.readyState !== "live") return cancel();
+        confirmTab.disabled = true;
+        try { record(); } catch { cancel("Recording unavailable."); }
+      };
+      return;
+    }
+    if (window.RestrictionTarget && video.restrictTo) {
+      await video.restrictTo(await RestrictionTarget.fromElement(clip));
+    } else {
+      await video.cropTo(await CropTarget.fromElement(clip));
+    }
+    if (!ended) record();
+  } catch { cancel("Capture unavailable. Use desktop Chromium and select a browser tab."); }
+};
+function record() {
+    recorder = visual
+      ? new MediaRecorder(stream, {mimeType:"video/webm;codecs=vp8"+(audio?",opus":""),videoBitsPerSecond:800000})
+      : new MediaRecorder(new MediaStream(stream.getAudioTracks()), {mimeType:"audio/webm;codecs=opus"});
+    recorder.ondataavailable = ({data}) => {
+      if (!data.size || ended) return;
+      queued += data.size;
+      if (queued > 8388608) return cancel("Local processing is too slow.");
+      chain = chain.then(async () => {
+        for(let i=0; i<data.size && !ended; i+=1048576)
+          await send("chunk/"+seq++, data.slice(i,i+1048576));
+        queued -= data.size;
+      }).catch(()=>cancel("The local stream failed."));
+    };
+    recorder.onerror = () => cancel("Recording failed.");
+    recorder.onstop = () => chain.then(async () => {
+      if (ended) return;
+      await send("finish");
+      finish("Capture complete. Check the analysis in your terminal.");
+    }).catch(()=>cancel("The local stream failed."));
+    recorder.start(1000);
+    stop.textContent = "Stop and analyse";
+    setTimeout(end,900000);
+    if (youtube) {
+      statusText.textContent = "Capturing locally. Play the clip in the shared tab, then stop here.";
+      return;
+    }
+    statusText.textContent = "Capturing locally. Press play if needed.";
+    command("seekTo", 0);
+    if(audio) command("unMute");
+    command("play");
+}
+window.addEventListener("message", e => {
+  if (youtube || ended || e.origin!==origin || e.source!==player.contentWindow || !e.data?.["x-tiktok-player"]) return;
+  if (e.data.type==="onStateChange" && e.data.value===0 && recorder) end();
+  if (e.data.type==="onPlayerError" && e.data.value?.errorCode!==3002) cancel("Player unavailable.");
+});
+if (!token || !navigator.mediaDevices?.getDisplayMedia || !window.MediaRecorder || (!youtube && !(window.CropTarget || window.RestrictionTarget)))
+  cancel("Use desktop Chromium with tab capture support.");
+else if (!youtube) player.src = origin + "/player/v1/__POST__?autoplay=0&loop=0";
+</script>
+</html>

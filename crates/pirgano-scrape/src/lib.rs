@@ -12,6 +12,7 @@ use regex::{Regex, RegexBuilder};
 use schemars::JsonSchema;
 use scraper::Selector;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
@@ -53,7 +54,7 @@ pub struct Recipe {
     /// Include PDF text up to about this many tokens (1..=20000), also bounded by `text_chars`.
     #[serde(default)]
     pub text_tokens: Option<usize>,
-    /// Add `_provenance`: JSON with URL, snippet and, if verifiable, page per PDF field.
+    /// Add `_listing_provenance` (URL, selector, excerpt and SHA-256) and `_provenance` for PDF fields.
     #[serde(default)]
     pub provenance: bool,
     /// Try page-by-page lopdf, falling back when required captures are missing.
@@ -116,6 +117,37 @@ fn local(base: &Url, raw: &str) -> Result<Url> {
     ensure!(url.origin() == base.origin(), "cross-origin link refused");
     Ok(url)
 }
+const LISTING_EXCERPT_CHARS: usize = 240;
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn listing_provenance(
+    recipe_fields: &Fields,
+    row: &Fields,
+    base: &Url,
+) -> Result<(String, String)> {
+    // Hash only extracted values in sorted field order. An unrelated change
+    // elsewhere on the listing must not alter this item's fingerprint.
+    let mut canonical = BTreeMap::new();
+    let mut evidence = serde_json::Map::new();
+    for (field, selector) in recipe_fields {
+        let Some(value) = row.get(field) else {
+            continue;
+        };
+        canonical.insert(field, value);
+        evidence.insert(
+            field.clone(),
+            serde_json::json!({
+                "url": base.as_str(),
+                "selector": selector,
+                "snippet": value.chars().take(LISTING_EXCERPT_CHARS).collect::<String>(),
+                "sha256": sha256_hex(value.as_bytes()),
+            }),
+        );
+    }
+    let digest = sha256_hex(&serde_json::to_vec(&canonical)?);
+    Ok((serde_json::Value::Object(evidence).to_string(), digest))
+}
 struct Plan {
     item: Selector,
     next: Option<Selector>,
@@ -148,7 +180,6 @@ impl Plan {
                 r.captures.is_empty()
                     && r.text_chars == 0
                     && r.text_tokens.is_none()
-                    && !r.provenance
                     && !r.fast_pdf,
                 "PDF options require pdf"
             );
@@ -452,16 +483,9 @@ async fn scrape(
                 }
             }
             if plan.provenance {
-                let mut sources = serde_json::Map::new();
-                for field in plan.fields.keys() {
-                    if let Some(value) = row.get(field) {
-                        sources.insert(field.clone(),serde_json::json!({"url":base.as_str(),"selector":recipe.fields[field],"snippet":value.chars().take(240).collect::<String>()}));
-                    }
-                }
-                row.insert(
-                    "_listing_provenance".into(),
-                    serde_json::Value::Object(sources).to_string(),
-                );
+                let (provenance, digest) = listing_provenance(&recipe.fields, &row, &base)?;
+                row.insert("_listing_provenance".into(), provenance);
+                row.insert("_listing_sha256".into(), digest);
             }
             validate::check(&plan.types, &plan.same, &mut row);
             size += row.values().map(String::len).sum::<usize>();

@@ -10,6 +10,9 @@ pub enum PirganoError {
     #[error("ssrf protection blocked target: {0}")]
     SsrfBlocked(String),
 
+    #[error("outside the requested domain filters")]
+    DomainBlocked,
+
     #[error("disallowed by robots.txt: {0}")]
     RobotsDisallowed(String),
 

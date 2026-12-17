@@ -1,0 +1,895 @@
+{
+ "source": "scripts/bench_agents_languages.py",
+ "set_hash": "58da176e1f49",
+ "fresh_categories": [],
+ "queries": [
+  {
+   "id": "multi01-en",
+   "intent": 1,
+   "cat": "fact",
+   "lang": "en",
+   "evidence": [
+    "canberra"
+   ],
+   "domains": [
+    "australia.gov.au",
+    "wikipedia.org"
+   ],
+   "query": "What is the capital of Australia?",
+   "fresh": false
+  },
+  {
+   "id": "multi01-es",
+   "intent": 1,
+   "cat": "fact",
+   "lang": "es",
+   "evidence": [
+    "canberra"
+   ],
+   "domains": [
+    "australia.gov.au",
+    "wikipedia.org"
+   ],
+   "query": "¿Cuál es la capital de Australia?",
+   "fresh": false
+  },
+  {
+   "id": "multi01-it",
+   "intent": 1,
+   "cat": "fact",
+   "lang": "it",
+   "evidence": [
+    "canberra"
+   ],
+   "domains": [
+    "australia.gov.au",
+    "wikipedia.org"
+   ],
+   "query": "Qual è la capitale dell'Australia?",
+   "fresh": false
+  },
+  {
+   "id": "multi01-fr",
+   "intent": 1,
+   "cat": "fact",
+   "lang": "fr",
+   "evidence": [
+    "canberra"
+   ],
+   "domains": [
+    "australia.gov.au",
+    "wikipedia.org"
+   ],
+   "query": "Quelle est la capitale de l'Australie ?",
+   "fresh": false
+  },
+  {
+   "id": "multi01-de",
+   "intent": 1,
+   "cat": "fact",
+   "lang": "de",
+   "evidence": [
+    "canberra"
+   ],
+   "domains": [
+    "australia.gov.au",
+    "wikipedia.org"
+   ],
+   "query": "Was ist die Hauptstadt von Australien?",
+   "fresh": false
+  },
+  {
+   "id": "multi01-pt",
+   "intent": 1,
+   "cat": "fact",
+   "lang": "pt",
+   "evidence": [
+    "canberra"
+   ],
+   "domains": [
+    "australia.gov.au",
+    "wikipedia.org"
+   ],
+   "query": "Qual é a capital da Austrália?",
+   "fresh": false
+  },
+  {
+   "id": "multi02-en",
+   "intent": 2,
+   "cat": "fact",
+   "lang": "en",
+   "evidence": [
+    "1989"
+   ],
+   "domains": [
+    "berlin.de",
+    "wikipedia.org"
+   ],
+   "query": "When did the Berlin Wall fall?",
+   "fresh": false
+  },
+  {
+   "id": "multi02-es",
+   "intent": 2,
+   "cat": "fact",
+   "lang": "es",
+   "evidence": [
+    "1989"
+   ],
+   "domains": [
+    "berlin.de",
+    "wikipedia.org"
+   ],
+   "query": "¿Cuándo cayó el muro de Berlín?",
+   "fresh": false
+  },
+  {
+   "id": "multi02-it",
+   "intent": 2,
+   "cat": "fact",
+   "lang": "it",
+   "evidence": [
+    "1989"
+   ],
+   "domains": [
+    "berlin.de",
+    "wikipedia.org"
+   ],
+   "query": "Quando è caduto il muro di Berlino?",
+   "fresh": false
+  },
+  {
+   "id": "multi02-fr",
+   "intent": 2,
+   "cat": "fact",
+   "lang": "fr",
+   "evidence": [
+    "1989"
+   ],
+   "domains": [
+    "berlin.de",
+    "wikipedia.org"
+   ],
+   "query": "Quand le mur de Berlin est-il tombé ?",
+   "fresh": false
+  },
+  {
+   "id": "multi02-de",
+   "intent": 2,
+   "cat": "fact",
+   "lang": "de",
+   "evidence": [
+    "1989"
+   ],
+   "domains": [
+    "berlin.de",
+    "wikipedia.org"
+   ],
+   "query": "Wann fiel die Berliner Mauer?",
+   "fresh": false
+  },
+  {
+   "id": "multi02-pt",
+   "intent": 2,
+   "cat": "fact",
+   "lang": "pt",
+   "evidence": [
+    "1989"
+   ],
+   "domains": [
+    "berlin.de",
+    "wikipedia.org"
+   ],
+   "query": "Quando caiu o Muro de Berlim?",
+   "fresh": false
+  },
+  {
+   "id": "multi03-en",
+   "intent": 3,
+   "cat": "science",
+   "lang": "en",
+   "evidence": [
+    "299[ .,'’]?792[ .,'’]?458"
+   ],
+   "domains": [
+    "bipm.org",
+    "nist.gov",
+    "wikipedia.org"
+   ],
+   "query": "Exact speed of light in vacuum",
+   "fresh": false
+  },
+  {
+   "id": "multi03-es",
+   "intent": 3,
+   "cat": "science",
+   "lang": "es",
+   "evidence": [
+    "299[ .,'’]?792[ .,'’]?458"
+   ],
+   "domains": [
+    "bipm.org",
+    "nist.gov",
+    "wikipedia.org"
+   ],
+   "query": "Velocidad exacta de la luz en el vacío",
+   "fresh": false
+  },
+  {
+   "id": "multi03-it",
+   "intent": 3,
+   "cat": "science",
+   "lang": "it",
+   "evidence": [
+    "299[ .,'’]?792[ .,'’]?458"
+   ],
+   "domains": [
+    "bipm.org",
+    "nist.gov",
+    "wikipedia.org"
+   ],
+   "query": "Velocità esatta della luce nel vuoto",
+   "fresh": false
+  },
+  {
+   "id": "multi03-fr",
+   "intent": 3,
+   "cat": "science",
+   "lang": "fr",
+   "evidence": [
+    "299[ .,'’]?792[ .,'’]?458"
+   ],
+   "domains": [
+    "bipm.org",
+    "nist.gov",
+    "wikipedia.org"
+   ],
+   "query": "Vitesse exacte de la lumière dans le vide",
+   "fresh": false
+  },
+  {
+   "id": "multi03-de",
+   "intent": 3,
+   "cat": "science",
+   "lang": "de",
+   "evidence": [
+    "299[ .,'’]?792[ .,'’]?458"
+   ],
+   "domains": [
+    "bipm.org",
+    "nist.gov",
+    "wikipedia.org"
+   ],
+   "query": "Exakte Lichtgeschwindigkeit im Vakuum",
+   "fresh": false
+  },
+  {
+   "id": "multi03-pt",
+   "intent": 3,
+   "cat": "science",
+   "lang": "pt",
+   "evidence": [
+    "299[ .,'’]?792[ .,'’]?458"
+   ],
+   "domains": [
+    "bipm.org",
+    "nist.gov",
+    "wikipedia.org"
+   ],
+   "query": "Velocidade exata da luz no vácuo",
+   "fresh": false
+  },
+  {
+   "id": "multi04-en",
+   "intent": 4,
+   "cat": "science",
+   "lang": "en",
+   "evidence": [
+    "206"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "medlineplus.gov"
+   ],
+   "query": "How many bones are in an adult human body?",
+   "fresh": false
+  },
+  {
+   "id": "multi04-es",
+   "intent": 4,
+   "cat": "science",
+   "lang": "es",
+   "evidence": [
+    "206"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "medlineplus.gov"
+   ],
+   "query": "¿Cuántos huesos tiene el cuerpo humano adulto?",
+   "fresh": false
+  },
+  {
+   "id": "multi04-it",
+   "intent": 4,
+   "cat": "science",
+   "lang": "it",
+   "evidence": [
+    "206"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "medlineplus.gov"
+   ],
+   "query": "Quante ossa ha il corpo umano adulto?",
+   "fresh": false
+  },
+  {
+   "id": "multi04-fr",
+   "intent": 4,
+   "cat": "science",
+   "lang": "fr",
+   "evidence": [
+    "206"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "medlineplus.gov"
+   ],
+   "query": "Combien d'os compte le corps humain adulte ?",
+   "fresh": false
+  },
+  {
+   "id": "multi04-de",
+   "intent": 4,
+   "cat": "science",
+   "lang": "de",
+   "evidence": [
+    "206"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "medlineplus.gov"
+   ],
+   "query": "Wie viele Knochen hat ein erwachsener Mensch?",
+   "fresh": false
+  },
+  {
+   "id": "multi04-pt",
+   "intent": 4,
+   "cat": "science",
+   "lang": "pt",
+   "evidence": [
+    "206"
+   ],
+   "domains": [
+    "wikipedia.org",
+    "medlineplus.gov"
+   ],
+   "query": "Quantos ossos tem o corpo humano adulto?",
+   "fresh": false
+  },
+  {
+   "id": "multi05-en",
+   "intent": 5,
+   "cat": "tech",
+   "lang": "en",
+   "evidence": [
+    "6379"
+   ],
+   "domains": [
+    "redis.io"
+   ],
+   "query": "Default port for Redis",
+   "fresh": false
+  },
+  {
+   "id": "multi05-es",
+   "intent": 5,
+   "cat": "tech",
+   "lang": "es",
+   "evidence": [
+    "6379"
+   ],
+   "domains": [
+    "redis.io"
+   ],
+   "query": "Puerto predeterminado de Redis",
+   "fresh": false
+  },
+  {
+   "id": "multi05-it",
+   "intent": 5,
+   "cat": "tech",
+   "lang": "it",
+   "evidence": [
+    "6379"
+   ],
+   "domains": [
+    "redis.io"
+   ],
+   "query": "Porta predefinita di Redis",
+   "fresh": false
+  },
+  {
+   "id": "multi05-fr",
+   "intent": 5,
+   "cat": "tech",
+   "lang": "fr",
+   "evidence": [
+    "6379"
+   ],
+   "domains": [
+    "redis.io"
+   ],
+   "query": "Port par défaut de Redis",
+   "fresh": false
+  },
+  {
+   "id": "multi05-de",
+   "intent": 5,
+   "cat": "tech",
+   "lang": "de",
+   "evidence": [
+    "6379"
+   ],
+   "domains": [
+    "redis.io"
+   ],
+   "query": "Standardport von Redis",
+   "fresh": false
+  },
+  {
+   "id": "multi05-pt",
+   "intent": 5,
+   "cat": "tech",
+   "lang": "pt",
+   "evidence": [
+    "6379"
+   ],
+   "domains": [
+    "redis.io"
+   ],
+   "query": "Porta padrão do Redis",
+   "fresh": false
+  },
+  {
+   "id": "multi06-en",
+   "intent": 6,
+   "cat": "tech",
+   "lang": "en",
+   "evidence": [
+    "git reset --soft"
+   ],
+   "domains": [
+    "git-scm.com"
+   ],
+   "query": "Git undo last commit keeping changes staged",
+   "fresh": false
+  },
+  {
+   "id": "multi06-es",
+   "intent": 6,
+   "cat": "tech",
+   "lang": "es",
+   "evidence": [
+    "git reset --soft"
+   ],
+   "domains": [
+    "git-scm.com"
+   ],
+   "query": "Git deshacer el último commit conservando los cambios preparados",
+   "fresh": false
+  },
+  {
+   "id": "multi06-it",
+   "intent": 6,
+   "cat": "tech",
+   "lang": "it",
+   "evidence": [
+    "git reset --soft"
+   ],
+   "domains": [
+    "git-scm.com"
+   ],
+   "query": "Git annullare l'ultimo commit mantenendo le modifiche nell'indice",
+   "fresh": false
+  },
+  {
+   "id": "multi06-fr",
+   "intent": 6,
+   "cat": "tech",
+   "lang": "fr",
+   "evidence": [
+    "git reset --soft"
+   ],
+   "domains": [
+    "git-scm.com"
+   ],
+   "query": "Git annuler le dernier commit en gardant les modifications indexées",
+   "fresh": false
+  },
+  {
+   "id": "multi06-de",
+   "intent": 6,
+   "cat": "tech",
+   "lang": "de",
+   "evidence": [
+    "git reset --soft"
+   ],
+   "domains": [
+    "git-scm.com"
+   ],
+   "query": "Git letzten Commit rückgängig machen und Änderungen im Index behalten",
+   "fresh": false
+  },
+  {
+   "id": "multi06-pt",
+   "intent": 6,
+   "cat": "tech",
+   "lang": "pt",
+   "evidence": [
+    "git reset --soft"
+   ],
+   "domains": [
+    "git-scm.com"
+   ],
+   "query": "Git desfazer o último commit mantendo as alterações no índice",
+   "fresh": false
+  },
+  {
+   "id": "multi07-en",
+   "intent": 7,
+   "cat": "tech",
+   "lang": "en",
+   "evidence": [
+    "asyncio\\.gather"
+   ],
+   "domains": [
+    "docs.python.org"
+   ],
+   "query": "Python asyncio collect results of concurrent tasks",
+   "fresh": false
+  },
+  {
+   "id": "multi07-es",
+   "intent": 7,
+   "cat": "tech",
+   "lang": "es",
+   "evidence": [
+    "asyncio\\.gather"
+   ],
+   "domains": [
+    "docs.python.org"
+   ],
+   "query": "Python asyncio recoger resultados de tareas concurrentes",
+   "fresh": false
+  },
+  {
+   "id": "multi07-it",
+   "intent": 7,
+   "cat": "tech",
+   "lang": "it",
+   "evidence": [
+    "asyncio\\.gather"
+   ],
+   "domains": [
+    "docs.python.org"
+   ],
+   "query": "Python asyncio raccogliere i risultati di attività concorrenti",
+   "fresh": false
+  },
+  {
+   "id": "multi07-fr",
+   "intent": 7,
+   "cat": "tech",
+   "lang": "fr",
+   "evidence": [
+    "asyncio\\.gather"
+   ],
+   "domains": [
+    "docs.python.org"
+   ],
+   "query": "Python asyncio récupérer les résultats de tâches concurrentes",
+   "fresh": false
+  },
+  {
+   "id": "multi07-de",
+   "intent": 7,
+   "cat": "tech",
+   "lang": "de",
+   "evidence": [
+    "asyncio\\.gather"
+   ],
+   "domains": [
+    "docs.python.org"
+   ],
+   "query": "Python asyncio Ergebnisse gleichzeitiger Aufgaben sammeln",
+   "fresh": false
+  },
+  {
+   "id": "multi07-pt",
+   "intent": 7,
+   "cat": "tech",
+   "lang": "pt",
+   "evidence": [
+    "asyncio\\.gather"
+   ],
+   "domains": [
+    "docs.python.org"
+   ],
+   "query": "Python asyncio coletar resultados de tarefas concorrentes",
+   "fresh": false
+  },
+  {
+   "id": "multi08-en",
+   "intent": 8,
+   "cat": "travel",
+   "lang": "en",
+   "evidence": [
+    "1889"
+   ],
+   "domains": [
+    "toureiffel.paris",
+    "wikipedia.org"
+   ],
+   "query": "When was the Eiffel Tower inaugurated?",
+   "fresh": false
+  },
+  {
+   "id": "multi08-es",
+   "intent": 8,
+   "cat": "travel",
+   "lang": "es",
+   "evidence": [
+    "1889"
+   ],
+   "domains": [
+    "toureiffel.paris",
+    "wikipedia.org"
+   ],
+   "query": "¿Cuándo se inauguró la Torre Eiffel?",
+   "fresh": false
+  },
+  {
+   "id": "multi08-it",
+   "intent": 8,
+   "cat": "travel",
+   "lang": "it",
+   "evidence": [
+    "1889"
+   ],
+   "domains": [
+    "toureiffel.paris",
+    "wikipedia.org"
+   ],
+   "query": "Quando è stata inaugurata la Torre Eiffel?",
+   "fresh": false
+  },
+  {
+   "id": "multi08-fr",
+   "intent": 8,
+   "cat": "travel",
+   "lang": "fr",
+   "evidence": [
+    "1889"
+   ],
+   "domains": [
+    "toureiffel.paris",
+    "wikipedia.org"
+   ],
+   "query": "Quand la tour Eiffel a-t-elle été inaugurée ?",
+   "fresh": false
+  },
+  {
+   "id": "multi08-de",
+   "intent": 8,
+   "cat": "travel",
+   "lang": "de",
+   "evidence": [
+    "1889"
+   ],
+   "domains": [
+    "toureiffel.paris",
+    "wikipedia.org"
+   ],
+   "query": "Wann wurde der Eiffelturm eröffnet?",
+   "fresh": false
+  },
+  {
+   "id": "multi08-pt",
+   "intent": 8,
+   "cat": "travel",
+   "lang": "pt",
+   "evidence": [
+    "1889"
+   ],
+   "domains": [
+    "toureiffel.paris",
+    "wikipedia.org"
+   ],
+   "query": "Quando foi inaugurada a Torre Eiffel?",
+   "fresh": false
+  },
+  {
+   "id": "multi09-en",
+   "intent": 9,
+   "cat": "travel",
+   "lang": "en",
+   "evidence": [
+    "1984"
+   ],
+   "domains": [
+    "unesco.org",
+    "wikipedia.org"
+   ],
+   "query": "When was the Alhambra listed as World Heritage?",
+   "fresh": false
+  },
+  {
+   "id": "multi09-es",
+   "intent": 9,
+   "cat": "travel",
+   "lang": "es",
+   "evidence": [
+    "1984"
+   ],
+   "domains": [
+    "unesco.org",
+    "wikipedia.org"
+   ],
+   "query": "¿Cuándo se declaró la Alhambra Patrimonio de la Humanidad?",
+   "fresh": false
+  },
+  {
+   "id": "multi09-it",
+   "intent": 9,
+   "cat": "travel",
+   "lang": "it",
+   "evidence": [
+    "1984"
+   ],
+   "domains": [
+    "unesco.org",
+    "wikipedia.org"
+   ],
+   "query": "Quando è stata dichiarata l'Alhambra patrimonio mondiale?",
+   "fresh": false
+  },
+  {
+   "id": "multi09-fr",
+   "intent": 9,
+   "cat": "travel",
+   "lang": "fr",
+   "evidence": [
+    "1984"
+   ],
+   "domains": [
+    "unesco.org",
+    "wikipedia.org"
+   ],
+   "query": "Quand l'Alhambra a-t-elle été inscrite au patrimoine mondial ?",
+   "fresh": false
+  },
+  {
+   "id": "multi09-de",
+   "intent": 9,
+   "cat": "travel",
+   "lang": "de",
+   "evidence": [
+    "1984"
+   ],
+   "domains": [
+    "unesco.org",
+    "wikipedia.org"
+   ],
+   "query": "Seit wann ist die Alhambra Weltkulturerbe?",
+   "fresh": false
+  },
+  {
+   "id": "multi09-pt",
+   "intent": 9,
+   "cat": "travel",
+   "lang": "pt",
+   "evidence": [
+    "1984"
+   ],
+   "domains": [
+    "unesco.org",
+    "wikipedia.org"
+   ],
+   "query": "Quando a Alhambra foi declarada Patrimônio Mundial?",
+   "fresh": false
+  },
+  {
+   "id": "multi10-en",
+   "intent": 10,
+   "cat": "product",
+   "lang": "en",
+   "evidence": [
+    "90\\s*hz"
+   ],
+   "domains": [
+    "steamdeck.com",
+    "steampowered.com"
+   ],
+   "query": "Steam Deck OLED screen refresh rate",
+   "fresh": false
+  },
+  {
+   "id": "multi10-es",
+   "intent": 10,
+   "cat": "product",
+   "lang": "es",
+   "evidence": [
+    "90\\s*hz"
+   ],
+   "domains": [
+    "steamdeck.com",
+    "steampowered.com"
+   ],
+   "query": "Frecuencia de refresco de la pantalla Steam Deck OLED",
+   "fresh": false
+  },
+  {
+   "id": "multi10-it",
+   "intent": 10,
+   "cat": "product",
+   "lang": "it",
+   "evidence": [
+    "90\\s*hz"
+   ],
+   "domains": [
+    "steamdeck.com",
+    "steampowered.com"
+   ],
+   "query": "Frequenza di aggiornamento dello schermo Steam Deck OLED",
+   "fresh": false
+  },
+  {
+   "id": "multi10-fr",
+   "intent": 10,
+   "cat": "product",
+   "lang": "fr",
+   "evidence": [
+    "90\\s*hz"
+   ],
+   "domains": [
+    "steamdeck.com",
+    "steampowered.com"
+   ],
+   "query": "Fréquence de rafraîchissement de l'écran Steam Deck OLED",
+   "fresh": false
+  },
+  {
+   "id": "multi10-de",
+   "intent": 10,
+   "cat": "product",
+   "lang": "de",
+   "evidence": [
+    "90\\s*hz"
+   ],
+   "domains": [
+    "steamdeck.com",
+    "steampowered.com"
+   ],
+   "query": "Bildwiederholfrequenz des Steam Deck OLED Displays",
+   "fresh": false
+  },
+  {
+   "id": "multi10-pt",
+   "intent": 10,
+   "cat": "product",
+   "lang": "pt",
+   "evidence": [
+    "90\\s*hz"
+   ],
+   "domains": [
+    "steamdeck.com",
+    "steampowered.com"
+   ],
+   "query": "Taxa de atualização da tela do Steam Deck OLED",
+   "fresh": false
+  }
+ ]
+}

@@ -1,6 +1,27 @@
 mod lang;
 pub use lang::detect_language;
 
+/// Shared folding table for search fusion and passage retrieval. Use the
+/// original spelling in source excerpts and entity identifiers.
+pub fn fold_letter(c: char) -> char {
+    match c.to_lowercase().next().unwrap_or(c) {
+        'á' | 'à' | 'ä' | 'â' | 'ã' => 'a',
+        'é' | 'è' | 'ë' | 'ê' => 'e',
+        'í' | 'ì' | 'ï' | 'î' => 'i',
+        'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o',
+        'ú' | 'ù' | 'ü' | 'û' => 'u',
+        'ñ' => 'n',
+        'ç' | 'ć' | 'č' => 'c',
+        'ø' => 'o',
+        'ł' => 'l',
+        'đ' => 'd',
+        'å' => 'a',
+        'ź' | 'ż' | 'ž' => 'z',
+        'š' | 'ś' => 's',
+        other => other,
+    }
+}
+
 /// Fast, zero-dependency token estimator calibrated for multilingual prose + code/markdown.
 /// Approximates cl100k_base / o200k_base within ~10% without loading heavy BPE tables.
 pub fn estimate_tokens(text: &str) -> usize {

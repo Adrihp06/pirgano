@@ -15,6 +15,7 @@ pub struct CandidateChunk {
     pub contextual_content: String,
     pub token_count: usize,
     pub is_snippet_fallback: bool,
+    pub providers: Vec<String>,
 }
 
 /// Markdown-aware chunker that preserves heading hierarchy (H1 > H2 > H3),
@@ -25,15 +26,58 @@ pub fn chunk_page(
     target_tokens: usize,
     overlap_tokens: usize,
 ) -> Vec<CandidateChunk> {
-    let title = page
-        .title
-        .clone()
-        .filter(|t| !t.trim().is_empty())
-        .unwrap_or_else(|| page.domain.clone());
+    if page.content_sources.is_empty() {
+        return chunk_section(
+            page,
+            &page.final_url,
+            &page.content,
+            target_tokens,
+            overlap_tokens,
+        );
+    }
+    // Never infer boundaries from Markdown headings, which may have been
+    // written by the publisher. Use only spans recorded by the transport.
+    let mut chunks = Vec::new();
+    for span in &page.content_sources {
+        if let Some(content) = page.content.get(span.start_byte..span.end_byte) {
+            chunks.extend(chunk_section(
+                page,
+                &span.url,
+                content,
+                target_tokens,
+                overlap_tokens,
+            ));
+        }
+    }
+    chunks
+}
+
+fn chunk_section(
+    page: &FetchedPage,
+    url: &str,
+    content: &str,
+    target_tokens: usize,
+    overlap_tokens: usize,
+) -> Vec<CandidateChunk> {
+    let root = url == page.final_url;
+    let domain = if root {
+        page.domain.clone()
+    } else {
+        pirgano_core::url_norm::extract_domain(url)
+    };
+    let title = if root {
+        page.title
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| domain.clone())
+    } else {
+        url.to_owned()
+    };
+    let published_at = if root { page.published_at } else { None };
     let target = target_tokens.max(80);
     let overlap = overlap_tokens.min(target / 2);
 
-    let blocks = split_markdown_blocks(&page.content);
+    let blocks = split_markdown_blocks(content);
     let mut chunks = Vec::new();
     let mut h1: Option<String> = None;
     let mut h2: Option<String> = None;
@@ -55,20 +99,20 @@ pub fn chunk_page(
             *tokens = 0;
             return;
         }
-        let breadcrumb =
-            build_breadcrumb(&page.domain, &title, page.published_at, heading.as_deref());
+        let breadcrumb = build_breadcrumb(&domain, &title, published_at, heading.as_deref());
         let contextual_content = format!("{breadcrumb}\n{body}");
         let tok = estimate_tokens(&contextual_content);
         out.push(CandidateChunk {
-            url: page.final_url.clone(),
-            domain: page.domain.clone(),
+            url: url.to_owned(),
+            domain: domain.clone(),
             title: title.clone(),
             heading,
-            published_at: page.published_at,
+            published_at,
             body,
             contextual_content,
             token_count: tok,
             is_snippet_fallback: false,
+            providers: Vec::new(),
         });
 
         // Keep tail overlap
@@ -164,6 +208,7 @@ pub fn snippet_chunk(
         contextual_content,
         token_count,
         is_snippet_fallback: true,
+        providers: Vec::new(),
     }
 }
 
@@ -306,6 +351,8 @@ mod tests {
             images: vec![],
             opening_hours_hints: vec![],
             subpages_fetched: vec![],
+                content_sources: Vec::new(),
+                focus_matched: None,
             render_engine: None,
             structured_data: vec![],
             error: None,

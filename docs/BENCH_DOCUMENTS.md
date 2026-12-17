@@ -1,9 +1,32 @@
 # Document benchmark
 
-How fast, how heavy and how correct is Pírgano at one bounded document task compared with
-the Python, LangChain and Playwright equivalents? `scripts/bench_documents.py` answers
-that question offline, on frozen public fixtures, with the existing release binary and no
-provider credentials.
+## Repeat the offline checks in Rust
+
+The [native document benchmark](../tools/bench-documents/README.md) tests
+both BOE readers against frozen listings and PDFs on a local HTTP server.
+Run these commands from the repository root.
+
+```sh
+cargo build --release --locked -p pirgano
+cargo build --release --locked --manifest-path tools/bench-documents/Cargo.toml
+export PIRGANO_BIN="$PWD/target/release/pirgano"
+bench=tools/bench-documents/target/release/bench-documents
+"$bench" verify --bin "$PIRGANO_BIN"
+"$bench" boe-check --bin "$PIRGANO_BIN"
+```
+
+`verify` checks the dataset, captured values, cold CLI calls, warm MCP calls
+and text coverage. `boe-check` runs each of seven scenarios with both PDF
+readers and checks field provenance. These scenarios reuse five PDFs.
+Five-word coverage measures overlap with official body text. It cannot
+establish layout, OCR quality or the meaning of the documents.
+
+## Optional comparison with other stacks
+
+The historical `scripts/bench_documents.py` benchmark runs the Python,
+LangChain and Playwright implementations on the same fixtures. Use it for
+those comparisons only. The native checker and the default CI path require
+none of those packages.
 
 ## Local baseline for 0.1.0
 

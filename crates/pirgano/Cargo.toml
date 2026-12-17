@@ -11,7 +11,7 @@ name = "pirgano"
 path = "src/main.rs"
 
 [features]
-social-extract = ["web-engines", "pirgano-providers/social-extract"]
+social-extract = ["dep:pirgano-social", "web-engines", "pirgano-providers/social-extract"]
 default = ["web-engines", "impersonate", "scrape"]
 scrape = ["dep:pirgano-scrape", "dep:pirgano-doc"]
 # Secondary web engines add-on (still disabled at runtime until `[providers.web_engines] enabled = true`).
@@ -23,6 +23,7 @@ neural = ["pirgano-retrieval/neural"]
 full = ["static-embed", "neural"]
 
 [dependencies]
+pirgano-social = { path = "../pirgano-social", optional = true }
 pirgano-doc = { path = "../pirgano-doc", default-features = false, optional = true }
 pirgano-scrape = { path = "../pirgano-scrape", optional = true }
 pirgano-core.workspace = true
@@ -47,3 +48,6 @@ tokio-stream.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

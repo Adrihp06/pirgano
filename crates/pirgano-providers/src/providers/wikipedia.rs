@@ -1,4 +1,5 @@
-use crate::providers::{ProviderQuery, RawHit, SearchProvider};
+use super::budget::RequestBudget;
+use crate::providers::{ProviderQuery, RawHit, SearchProvider, until_deadline};
 use crate::query_utils::{
     clean_query, extract_focused_terms, extract_parent_monument_query,
     localize_place_query_for_lang, normalize_catalogue_place_query,
@@ -24,11 +25,26 @@ const WIKI_PATH_SET: &AsciiSet = &CONTROLS
 
 pub struct WikipediaProvider {
     client: Client,
+    #[cfg(test)]
+    test_endpoint: Option<String>,
+    variants: bool,
+    api: RequestBudget,
 }
 
 impl WikipediaProvider {
     pub fn new(client: Client) -> Self {
-        Self { client }
+        Self {
+            client,
+            #[cfg(test)]
+            test_endpoint: None,
+            variants: false,
+            api: RequestBudget::new("wikipedia"),
+        }
+    }
+
+    pub(crate) fn with_variants(mut self, enabled: bool) -> Self {
+        self.variants = enabled;
+        self
     }
 }
 
@@ -87,41 +103,64 @@ impl SearchProvider for WikipediaProvider {
         };
         let is_places = matches!(q.category, pirgano_core::SearchCategory::Places);
         let url = format!("https://{lang}.wikipedia.org/w/api.php");
+        #[cfg(test)]
+        let url = self.test_endpoint.clone().unwrap_or(url);
         let limit = q.limit.clamp(1, 15);
         let raw_norm = normalize_catalogue_place_query(&q.query);
+        let subject = (q.near.is_none()
+            && matches!(
+                q.category,
+                pirgano_core::SearchCategory::Auto | pirgano_core::SearchCategory::General
+            ))
+        .then(|| crate::query_focus::attribution_subject(&q.query, lang))
+        .flatten();
         let cleaned = if is_places {
             clean_query(&q.query)
         } else {
-            topic_query(&q.query, lang)
+            topic_query(subject.unwrap_or(&q.query), lang)
         };
+        let anchor = subject.map(str::to_owned).or_else(|| {
+            (!is_places && q.near.is_none())
+                .then(|| article_anchor(&q.query, &cleaned))
+                .flatten()
+        });
         let primary_q = if is_places {
             localize_place_query_for_lang(&cleaned, lang)
         } else {
-            cleaned.clone()
+            article_query(&cleaned, anchor.as_deref())
         };
         let word_count = cleaned.split_whitespace().count();
         let query_terms = fold_terms(&cleaned);
         let hinted_lang = detect_query_hint_lang(&cleaned);
 
-        // When `near` coordinates are supplied, run MediaWiki `list=geosearch` in parallel
-        // with standard full-text search so nearby articles (e.g. Edinburgh's Covenanters'
-        // Memorial, local churches, shrines) rank ahead of distant homonyms!
-        let (text_res, geo_hits) = if let Some(near) = q.near {
-            let (t, g) = tokio::join!(
-                tokio::time::timeout(
-                    std::time::Duration::from_millis(1_400),
-                    self.query_once(&url, lang, &primary_q, limit, !is_places),
-                ),
-                self.query_geosearch_multilang(lang, hinted_lang, near, &query_terms)
-            );
-            (t, g)
-        } else {
-            let t = tokio::time::timeout(
-                std::time::Duration::from_millis(1_600),
-                self.query_once(&url, lang, &primary_q, limit, !is_places),
+        // A single Action API response can carry text and nearby pages. Keep
+        // alternative editions opportunistic and reserve the first slot for this request.
+        let primary = tokio::time::timeout(
+            std::time::Duration::from_millis(1600),
+            self.request(&url, &primary_q, limit, !is_places, q.near, true),
+        )
+        .await;
+        let mut nearby = Vec::new();
+        let text_res = primary.map(|res| {
+            res.map(|mut body| {
+                if let Some(query) = body.query.as_mut() {
+                    nearby = std::mem::take(&mut query.geosearch);
+                }
+                Self::hits(body, lang, !is_places, subject)
+            })
+        });
+        let geo_hits = if let Some(near) = q.near.filter(|_| matches!(text_res, Ok(Ok(_)))) {
+            self.query_geosearch_multilang(
+                lang,
+                hinted_lang,
+                near,
+                &query_terms,
+                nearby,
+                q.deadline,
             )
-            .await;
-            (t, Vec::new())
+            .await
+        } else {
+            Vec::new()
         };
 
         // Preserve the primary failure unless geosearch or another fallback finds evidence.
@@ -142,11 +181,11 @@ impl SearchProvider for WikipediaProvider {
         } else {
             None
         };
-        if is_places && text_hits.is_empty() {
+        if is_places && text_hits.is_empty() && geo_hits.is_empty() && primary_error.is_none() {
             if let Some(fb) = &place_fallback {
                 let fb_loc = localize_place_query_for_lang(fb, lang);
                 if let Ok(Ok(extra)) = tokio::time::timeout(
-                    std::time::Duration::from_millis(1_100),
+                    optional_time(q.deadline, 1_100),
                     self.query_once(&url, lang, &fb_loc, limit, false),
                 )
                 .await
@@ -176,6 +215,8 @@ impl SearchProvider for WikipediaProvider {
             }
         });
         if is_places
+            && primary_error.is_none()
+            && geo_hits.is_empty()
             && (text_hits.is_empty()
                 || hinted_lang.is_some_and(|hl| hl != lang)
                 || regional_lang.is_some_and(|rl| rl != lang)
@@ -197,17 +238,10 @@ impl SearchProvider for WikipediaProvider {
                     extra_langs.push(hl);
                 }
             }
-            if text_hits.is_empty() {
-                for cand in ["de", "en", "fr", "es", "it", "pt"] {
-                    if cand != lang && !extra_langs.contains(&cand) {
-                        extra_langs.push(cand);
-                        if extra_langs.len() >= 3 {
-                            break;
-                        }
-                    }
-                }
+            if text_hits.is_empty() && lang != "en" && extra_langs.is_empty() {
+                extra_langs.push("en");
             }
-            extra_langs.truncate(3);
+            extra_langs.truncate(1);
             let xq_stripped: String = strip_country_words_wiki(&cleaned);
             let fb_ref = place_fallback.as_deref();
             let futs = extra_langs.into_iter().map(|xl| {
@@ -269,32 +303,10 @@ impl SearchProvider for WikipediaProvider {
                 }
             });
             let mut seen_urls: HashSet<String> = text_hits.iter().map(|h| h.url.clone()).collect();
-            for batch in futures::future::join_all(futs).await {
+            for batch in until_deadline(q.deadline, futures::future::join_all(futs)).await {
                 for h in batch {
                     if seen_urls.insert(h.url.clone()) {
                         text_hits.push(h);
-                    }
-                }
-            }
-        }
-
-        // Only relax long conversational queries (>4 words). Never relax short POI/entity names
-        // like "Hola Coffee Roastery" or "Small Caffe", which would drop the brand and match Starbucks!
-        if text_hits.len() < 3 && word_count > 4 && geo_hits.is_empty() {
-            let focused = extract_focused_terms(&q.query, 3).join(" ");
-            if !focused.is_empty() && focused != cleaned {
-                if let Ok(Ok(extra)) = tokio::time::timeout(
-                    std::time::Duration::from_millis(1_000),
-                    self.query_once(&url, lang, &focused, limit, false),
-                )
-                .await
-                {
-                    let mut seen: HashSet<String> =
-                        text_hits.iter().map(|h| h.url.clone()).collect();
-                    for h in extra {
-                        if seen.insert(h.url.clone()) {
-                            text_hits.push(h);
-                        }
                     }
                 }
             }
@@ -307,33 +319,74 @@ impl SearchProvider for WikipediaProvider {
             .as_deref()
             .map(fold_terms)
             .unwrap_or_default();
-        if query_terms.len() >= 2 {
-            text_hits.retain(|h| {
-                if is_places && is_person_or_surname_title(&h.title) {
+        let relevant = |h: &RawHit| {
+            if query_terms.len() < 2 {
+                return true;
+            }
+            if is_places && is_person_or_surname_title(&h.title) {
+                return false;
+            }
+            let title_lc = fold_str(&h.title);
+            // A relevant article may discuss the requested attribute outside its lead.
+            if let Some(name) = &anchor
+                && title_lc == fold_str(name)
+            {
+                return true;
+            }
+            let hay = fold_str(&format!("{} {}", h.title, h.snippet));
+            let passes = |terms: &[String]| -> bool {
+                if terms.len() < 2 {
                     return false;
                 }
-                let title_lc = fold_str(&h.title);
-                let hay = fold_str(&format!("{} {}", h.title, h.snippet));
-                let passes = |terms: &[String]| -> bool {
-                    if terms.len() < 2 {
-                        return false;
+                let title_matches = terms
+                    .iter()
+                    .filter(|t| title_lc.contains(t.as_str()))
+                    .count();
+                let hay_matches = terms.iter().filter(|t| hay.contains(t.as_str())).count();
+                if title_matches == terms.len() {
+                    return true;
+                }
+                if terms.len() >= 3 {
+                    hay_matches >= 2 && title_matches >= 1
+                } else {
+                    hay_matches >= 2
+                }
+            };
+            passes(&query_terms) || passes(&fallback_terms)
+        };
+        text_hits.retain(relevant);
+
+        // Filter before retrying so off-topic hits cannot prevent the fallback.
+        // Never relax short POI/entity names
+        // like "Hola Coffee Roastery" or "Small Caffe", which would drop the brand and match Starbucks!
+        if (self.variants || is_places)
+            && (word_count > 4 && text_hits.len() < 3
+                || !is_places && word_count >= 3 && text_hits.is_empty())
+            && primary_error.is_none()
+            && geo_hits.is_empty()
+            && !q.query.contains('"')
+        {
+            let focused = if is_places {
+                extract_focused_terms(&q.query, 3).join(" ")
+            } else {
+                fallback_topic(&cleaned)
+            };
+            if !focused.is_empty() && focused != primary_q && focused != cleaned {
+                if let Ok(Ok(extra)) = tokio::time::timeout(
+                    optional_time(q.deadline, 1_000),
+                    self.query_once(&url, lang, &focused, limit, !is_places),
+                )
+                .await
+                {
+                    let mut seen: HashSet<String> =
+                        text_hits.iter().map(|h| h.url.clone()).collect();
+                    for h in extra.into_iter().filter(relevant) {
+                        if seen.insert(h.url.clone()) {
+                            text_hits.push(h);
+                        }
                     }
-                    let title_matches = terms
-                        .iter()
-                        .filter(|t| title_lc.contains(t.as_str()))
-                        .count();
-                    let hay_matches = terms.iter().filter(|t| hay.contains(t.as_str())).count();
-                    if title_matches == terms.len() {
-                        return true;
-                    }
-                    if terms.len() >= 3 {
-                        hay_matches >= 2 && title_matches >= 1
-                    } else {
-                        hay_matches >= 2
-                    }
-                };
-                passes(&query_terms) || passes(&fallback_terms)
-            });
+                }
+            }
         }
 
         // Merge: verified geo-matched hits first, then filtered text hits (deduplicated by URL).
@@ -358,6 +411,13 @@ impl SearchProvider for WikipediaProvider {
         combined.truncate(limit);
         Ok(combined)
     }
+}
+
+fn optional_time(deadline: Option<std::time::Instant>, millis: u64) -> std::time::Duration {
+    let cap = std::time::Duration::from_millis(millis);
+    deadline.map_or(cap, |at| {
+        cap.min(at.saturating_duration_since(std::time::Instant::now()))
+    })
 }
 
 fn detect_query_hint_lang(query: &str) -> Option<&'static str> {
@@ -424,6 +484,8 @@ impl WikipediaProvider {
         hinted_lang: Option<&str>,
         near: GeoNear,
         query_terms: &[String],
+        primary: Vec<WikiGeoItem>,
+        deadline: Option<std::time::Instant>,
     ) -> Vec<RawHit> {
         let mut langs_to_query = vec![lang.to_string()];
         if let Some(hl) = hinted_lang {
@@ -455,20 +517,9 @@ impl WikipediaProvider {
                 langs_to_query.push("eu".to_string());
             }
         }
-        if !langs_to_query.iter().any(|l| l == "en") {
-            langs_to_query.push("en".to_string());
-        }
-        // Always include `de` for British/European megaliths & heritage when room remains
-        if (35.0..=61.0).contains(&near.lat)
-            && (-10.5..=19.0).contains(&near.lon)
-            && !langs_to_query.iter().any(|l| l == "de")
-        {
-            langs_to_query.push("de".to_string());
-        }
-        langs_to_query.truncate(4);
-
-        let mut raw = Vec::new();
-        let futs = langs_to_query.iter().map(|wlang| {
+        // Only consult a relevant local or hinted edition beyond the primary.
+        let mut raw: Vec<_> = primary.into_iter().map(|g| (g, lang.to_string())).collect();
+        let futs = langs_to_query.iter().skip(1).take(1).map(|wlang| {
             let url = format!("https://{wlang}.wikipedia.org/w/api.php");
             let wl = wlang.clone();
             async move {
@@ -480,7 +531,7 @@ impl WikipediaProvider {
                 .unwrap_or_default()
             }
         });
-        for batch in futures::future::join_all(futs).await {
+        for batch in until_deadline(deadline, futures::future::join_all(futs)).await {
             raw.extend(batch);
         }
 
@@ -551,24 +602,17 @@ impl WikipediaProvider {
         let coord = format!("{:.6}|{:.6}", near.lat, near.lon);
         let radius_s = radius_m.to_string();
         let fut = async {
-            let resp = self
-                .client
-                .get(url)
-                .query(&[
-                    ("action", "query"),
-                    ("list", "geosearch"),
-                    ("format", "json"),
-                    ("gscoord", coord.as_str()),
-                    ("gsradius", radius_s.as_str()),
-                    ("gslimit", "15"),
-                ])
-                .send()
-                .await
-                .ok()?;
-            if !resp.status().is_success() {
-                return None;
-            }
-            let body: WikiResp = resp.json().await.ok()?;
+            let request = self.client.get(url).query(&[
+                ("action", "query"),
+                ("list", "geosearch"),
+                ("format", "json"),
+                ("gscoord", coord.as_str()),
+                ("gsradius", radius_s.as_str()),
+                ("gslimit", "15"),
+            ]);
+            let resp = self.api.send(request, false).await.ok()?;
+            let bytes = self.api.body(resp, 512 * 1024).await.ok()?;
+            let body: WikiResp = self.api.action_json(&bytes).ok()?;
             Some(
                 body.query
                     .map(|q| q.geosearch)
@@ -593,6 +637,23 @@ impl WikipediaProvider {
         limit: usize,
         introductions: bool,
     ) -> Result<Vec<RawHit>> {
+        let body = self
+            .request(url, query, limit, introductions, None, false)
+            .await?;
+        Ok(Self::hits(body, lang, introductions, None))
+    }
+
+    async fn request(
+        &self,
+        url: &str,
+        query: &str,
+        limit: usize,
+        introductions: bool,
+        near: Option<GeoNear>,
+        wait: bool,
+    ) -> Result<WikiResp> {
+        let coord;
+        let radius;
         let limit_s = limit.to_string();
         let mut params = vec![
             ("action", "query"),
@@ -616,34 +677,41 @@ impl WikipediaProvider {
             ]);
         } else {
             params.extend([
-                ("list", "search"),
+                (
+                    "list",
+                    if near.is_some() {
+                        "search|geosearch"
+                    } else {
+                        "search"
+                    },
+                ),
                 ("srsearch", query),
                 ("srlimit", &limit_s),
             ]);
         }
-        let resp = self
-            .client
-            .get(url)
-            .query(&params)
-            .send()
-            .await
-            .map_err(|e| PirganoError::Provider {
-                provider: "wikipedia".into(),
-                message: e.to_string(),
-            })?;
-
-        if !resp.status().is_success() {
-            return Err(PirganoError::Provider {
-                provider: "wikipedia".into(),
-                message: format!("HTTP {}", resp.status()),
-            });
+        if let Some(near) = near {
+            if introductions {
+                params.push(("list", "geosearch"));
+            }
+            coord = format!("{:.6}|{:.6}", near.lat, near.lon);
+            radius = ((near.clamped_radius_km() * 1000.) as u32)
+                .clamp(100, 10000)
+                .to_string();
+            params.extend([
+                ("gscoord", coord.as_str()),
+                ("gsradius", radius.as_str()),
+                ("gslimit", "15"),
+            ]);
         }
+        let resp = self
+            .api
+            .send(self.client.get(url).query(&params), wait)
+            .await?;
+        let bytes = self.api.body(resp, 1024 * 1024).await?;
+        self.api.action_json(&bytes)
+    }
 
-        let body: WikiResp = resp.json().await.map_err(|e| PirganoError::Provider {
-            provider: "wikipedia".into(),
-            message: format!("decode json: {e}"),
-        })?;
-
+    fn hits(body: WikiResp, lang: &str, introductions: bool, subject: Option<&str>) -> Vec<RawHit> {
         let items = body
             .query
             .map(|w| {
@@ -656,7 +724,7 @@ impl WikipediaProvider {
                 }
             })
             .unwrap_or_default();
-        Ok(items
+        items
             .into_iter()
             .map(|item| {
                 let slug =
@@ -667,13 +735,25 @@ impl WikipediaProvider {
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" ");
-                if !lead.is_empty() && !lead.contains(&clean_snippet) {
-                    if !clean_snippet.is_empty() {
+                // The lead of the requested work often gives the credit.
+                // The search excerpt can instead be an arbitrary reference
+                // to its title. Keep both pieces under the original URL.
+                let named_work = subject.is_some_and(|name| {
+                    let title = item
+                        .title
+                        .split_once(" (")
+                        .map_or(item.title.as_str(), |(t, _)| t);
+                    fold_str(name) == fold_str(title)
+                });
+                if !lead.is_empty() {
+                    if lead.contains(&clean_snippet) {
+                        clean_snippet = lead;
+                    } else if named_work {
+                        clean_snippet = format!("{lead} … {clean_snippet}");
+                    } else {
                         clean_snippet.push_str(" … ");
+                        clean_snippet.push_str(&lead);
                     }
-                    clean_snippet.push_str(&lead);
-                } else if !lead.is_empty() {
-                    clean_snippet = lead;
                 }
                 let published_at = item
                     .timestamp
@@ -693,7 +773,7 @@ impl WikipediaProvider {
                     }),
                 }
             })
-            .collect())
+            .collect()
     }
 }
 
@@ -827,15 +907,275 @@ fn coarse_local_wiki_lang(near: GeoNear) -> Option<&'static str> {
     None
 }
 
+// Keep identifier spelling and qualifiers. Only a clear subject, not a
+// generic bag of query terms, can satisfy the exact article title shortcut.
+fn literal_expression(query: &str) -> bool {
+    query.contains(['"', ':', '(', ')', '|', '/', '*', '='])
+        || query
+            .split_whitespace()
+            .any(|w| w.starts_with(['-', '+']) || matches!(w, "OR" | "AND" | "NOT"))
+}
+
+fn constrained(query: &str) -> bool {
+    literal_expression(query)
+        || query.contains('+')
+        || query.split_whitespace().any(|w| {
+            w.chars().any(|c| c.is_numeric())
+                || matches!(
+                    w.to_ascii_lowercase().as_str(),
+                    "no" | "sin"
+                        | "not"
+                        | "without"
+                        | "except"
+                        | "excepto"
+                        | "between"
+                        | "entre"
+                        | "vs"
+                        | "versus"
+                        | "before"
+                        | "after"
+                        | "contra"
+                        | "avant"
+                        | "apres"
+                        | "après"
+                        | "zwischen"
+                        | "sem"
+                        | "ohne"
+                        | "senza"
+                        | "sans"
+                        | "contro"
+                        | "antes"
+                        | "después"
+                        | "despues"
+                        | "today"
+                        | "hoy"
+                        | "latest"
+                        | "current"
+                )
+        })
+}
+
+fn article_anchor(raw: &str, cleaned: &str) -> Option<String> {
+    // In a superlative, a geographic qualifier is usually the scope of
+    // the comparison. Searching for the place alone loses the subject.
+    if constrained(raw)
+        || raw.split_whitespace().any(|w| {
+            let word = fold_str(w);
+            matches!(
+                word.as_str(),
+                "most" | "least" | "mas" | "menos" | "mayor" | "menor" | "first" | "last"
+            ) || (word.len() > 5 && word.ends_with("est"))
+        })
+    {
+        return None;
+    }
+    if let Some(name) = super::wikidata::fact_subject(raw) {
+        return Some(name);
+    }
+    if let Some(setting) = crate::query_focus::project_setting(raw) {
+        return Some(setting.project.to_owned());
+    }
+
+    // Article names often contain a connector lost in keyword cleanup, as
+    // in "la costa de Galicia" or "the Statue of Liberty". Avoid comparing
+    // two places as though they formed a single name.
+    let original = raw
+        .trim_matches(['¿', '?', ' '])
+        .split_whitespace()
+        .collect::<Vec<_>>();
+    if let Some((i, _)) = original.windows(4).enumerate().find(|(_, span)| {
+        matches!(span[0].to_ascii_lowercase().as_str(), "el" | "la" | "the")
+            && span[1].chars().all(char::is_alphabetic)
+            && matches!(span[2], "de" | "of")
+            && span[3].starts_with(char::is_uppercase)
+    }) {
+        let end = i
+            + 3
+            + original[i + 3..]
+                .iter()
+                .take_while(|w| w.starts_with(char::is_uppercase))
+                .count();
+        if end - i <= 6
+            && !original[end..]
+                .iter()
+                .any(|w| w.starts_with(char::is_uppercase))
+            && !original[1..i.max(1)]
+                .iter()
+                .any(|w| w.starts_with(char::is_uppercase))
+        {
+            return Some(original[i + 1..end].join(" "));
+        }
+    }
+    let words: Vec<_> = cleaned.split_whitespace().collect();
+    if words.len() < 3 {
+        return None;
+    }
+    let chunks: Vec<_> = words
+        .split(|w| !w.starts_with(char::is_uppercase))
+        .filter(|chunk| !chunk.is_empty())
+        .collect();
+    let name = match chunks.as_slice() {
+        [name] => *name,
+        // A sentence-initial noun can introduce an attribute rather than
+        // a second entity ("Durée de vie du Kindle Paperwhite"). Require a
+        // grammatical connector, intervening prose and a full multiword name.
+        [first, name]
+            if first.len() == 1
+                && original.first() == first.first()
+                && original.get(1).is_some_and(|p| name_connector(p))
+                && first[0].chars().skip(1).all(char::is_lowercase)
+                && name.len() >= 2
+                && name.len() + 1 < words.len() =>
+        {
+            *name
+        }
+        _ => return None,
+    };
+    // Consecutive acronyms may be lists of sources or products, not a name.
+    if (name.len() >= 2 && name.iter().all(|w| w.chars().all(char::is_uppercase)))
+        || name.len() == words.len()
+        || name.len() > 5
+    {
+        return None;
+    }
+    if !original.windows(name.len()).any(|run| run == name) {
+        // Topic cleanup removes articles and prepositions inside proper
+        // names. Recover the exact span without joining a list of entities.
+        let start = original.iter().position(|w| *w == name[0])?;
+        let end = original.iter().rposition(|w| Some(w) == name.last())?;
+        if end < start || end - start >= 8 {
+            return None;
+        }
+        let span = &original[start..=end];
+        if !span
+            .iter()
+            .copied()
+            .filter(|w| !name_connector(w))
+            .eq(name.iter().copied())
+        {
+            return None;
+        }
+        return Some(span.join(" "));
+    }
+    if name.len() == 1 {
+        let w = name[0];
+        let mixed = w
+            .chars()
+            .skip(1)
+            .any(|c| c.is_ascii_digit() || c.is_uppercase());
+        let named = original
+            .windows(2)
+            .any(|p| matches!(p[0], "el" | "la" | "the") && p[1] == w);
+        if w.chars().count() < 4 || !mixed && !named && (w == words[0] || words.len() > 4) {
+            return None;
+        }
+    }
+    Some(name.join(" "))
+}
+
+fn name_connector(word: &str) -> bool {
+    matches!(
+        word,
+        "of" | "the"
+            | "de"
+            | "del"
+            | "la"
+            | "las"
+            | "los"
+            | "el"
+            | "du"
+            | "des"
+            | "le"
+            | "les"
+            | "di"
+            | "della"
+            | "dello"
+            | "da"
+            | "do"
+            | "dos"
+    )
+}
+
+fn article_query(cleaned: &str, anchor: Option<&str>) -> String {
+    // Ask this index for the named article. The full question is still used
+    // to rank results and select supporting text. Boolean OR in CirrusSearch
+    // doesn't reliably union all terms of the two operands.
+    if let Some(name) = anchor {
+        return name.to_owned();
+    }
+    // Long plain-language questions often overconstrain encyclopedia search.
+    // Keep an ordered set of topical terms. Explicit expressions stay intact.
+    let terms = cleaned.split_whitespace().collect::<Vec<_>>();
+    if terms.len() < 4
+        || constrained(cleaned)
+        || terms.iter().any(|t| !t.chars().all(char::is_alphabetic))
+    {
+        return cleaned.to_owned();
+    }
+    let focus = terms
+        .iter()
+        .filter(|w| {
+            !matches!(
+                fold_str(w).as_str(),
+                "year"
+                    | "ano"
+                    | "date"
+                    | "fecha"
+                    | "where"
+                    | "according"
+                    | "segun"
+                    | "can"
+                    | "puede"
+                    | "debe"
+                    | "should"
+                    | "typically"
+                    | "common"
+                    | "usual"
+                    | "using"
+                    | "used"
+            )
+        })
+        .copied()
+        .collect::<Vec<_>>();
+    if focus.len() >= 2 && focus.len() < terms.len() {
+        return focus.join(" ");
+    }
+    cleaned.to_owned()
+}
+
+// A name embedded in a longer question often identifies the article. Keep
+// a single unambiguous multiword name intact. Never drop explicit operators
+// or a numeric qualifier such as an edition, year or version.
+fn fallback_topic(cleaned: &str) -> String {
+    let words: Vec<_> = cleaned.split_whitespace().collect();
+    if constrained(cleaned) {
+        return String::new();
+    }
+    let names: Vec<_> = words
+        .split(|w| !w.starts_with(char::is_uppercase))
+        .filter(|run| !run.is_empty())
+        .collect();
+    if let [name] = names.as_slice()
+        && name.len() >= 2
+    {
+        return name.join(" ");
+    }
+    let focused = extract_focused_terms(cleaned, if words.len() > 4 { 3 } else { 2 });
+    if focused.len() < 2 {
+        return String::new();
+    }
+    focused.join(" ")
+}
+
 // Strip question scaffolding only for the selected language. Avoid modifying
 // place names, quoted queries and technical symbols.
 fn topic_query(query: &str, lang: &str) -> String {
     let stop = match lang {
         "en" => {
-            "what which who how why when where is are was were do did does the a an of in on for many much has have"
+            "what which who how why when where is are was were do did does the a an of in on for many much has have and"
         }
         "es" => {
-            "qué que cuál cual cuáles cuales quién quien cómo como cuándo cuando dónde donde cuánto cuántos cuántas es son fue se ha tiene hay el la las los un una de del en al para por"
+            "que cual cuales quien como cuando donde cuanto cuantos cuantas es son fue se ha tiene hay el la las los un una de del en al para por y"
         }
         "it" => {
             "cosa che chi come quale quali qual dove quando perché quanto quanti quante è sono si ha nel nella di del dello della dell il lo la un una le i gli l per in a"
@@ -851,14 +1191,18 @@ fn topic_query(query: &str, lang: &str) -> String {
         }
         _ => return clean_query(query),
     };
-    if query.contains('"') {
+    if literal_expression(query) {
         return query.to_string();
     }
     let terms: Vec<_> = query
         .split(|c: char| c.is_whitespace() || matches!(c, '’' | '\''))
         .map(|w| w.trim_matches(['¿', '?', '!', ',', ':', ';']))
         .filter(|w| {
-            let lower = w.to_lowercase();
+            let lower = if lang == "es" {
+                fold_str(w)
+            } else {
+                w.to_lowercase()
+            };
             !w.is_empty() && !stop.split_whitespace().any(|s| s == lower)
         })
         .collect();
@@ -870,18 +1214,7 @@ fn topic_query(query: &str, lang: &str) -> String {
 }
 
 fn fold_str(s: &str) -> String {
-    s.chars()
-        .map(|c| match c.to_lowercase().next().unwrap_or(c) {
-            'á' | 'à' | 'ä' | 'â' | 'ã' => 'a',
-            'é' | 'è' | 'ë' | 'ê' => 'e',
-            'í' | 'ì' | 'ï' | 'î' => 'i',
-            'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o',
-            'ú' | 'ù' | 'ü' | 'û' => 'u',
-            'ñ' => 'n',
-            'ç' => 'c',
-            other => other,
-        })
-        .collect()
+    crate::engine::fold_basic(s)
 }
 
 fn fold_terms(cleaned: &str) -> Vec<String> {
@@ -919,6 +1252,279 @@ fn strip_html_tags(s: &str) -> String {
 #[cfg(test)]
 mod topics {
     use super::*;
+    #[tokio::test]
+    async fn attribution_uses_one_request_per_index_on_a_match_and_a_miss() {
+        use crate::providers::wikidata::WikidataProvider;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}/w/api.php", listener.local_addr().unwrap());
+        let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut lines = BufReader::new(&mut stream).lines();
+                let line = lines.next_line().await.unwrap().unwrap();
+                while lines
+                    .next_line()
+                    .await
+                    .unwrap()
+                    .is_some_and(|s| !s.is_empty())
+                {}
+                let url = url::Url::parse(&format!(
+                    "http://localhost{}",
+                    line.split_whitespace().nth(1).unwrap()
+                ))
+                .unwrap();
+                let args: std::collections::HashMap<_, _> =
+                    url.query_pairs().into_owned().collect();
+                let body = if line.contains("Nebula") {
+                    r#"{"query":{"pages":[]},"search":[]}"#
+                } else {
+                    r#"{"query":{"pages":[{"title":"Solar Echo","extract":"A play by Ada."}]},"search":[{"id":"Q22","label":"Solar Echo","description":"play by Ada"}]}"#
+                };
+                sent.send(args).unwrap();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let mut wiki = WikipediaProvider::new(client.clone());
+        wiki.test_endpoint = Some(api.clone());
+        let mut data = WikidataProvider::new(client);
+        data.test_endpoint = Some(api);
+        for (title, count) in [("Solar Echo", 1), ("Nebula Lights", 0)] {
+            let q = ProviderQuery {
+                query: format!("¿Quién escribió {title}?"),
+                lang: "es".into(),
+                lang_explicit: false,
+                limit: 8,
+                near: None,
+                deadline: None,
+                freshness: pirgano_core::Freshness::Any,
+                category: pirgano_core::SearchCategory::Auto,
+            };
+            assert_eq!(wiki.search(&q).await.unwrap().len(), count);
+            assert_eq!(data.search(&q).await.unwrap().len(), count);
+            let wp = seen.try_recv().unwrap();
+            let wd = seen.try_recv().unwrap();
+            assert_eq!(wp["gsrsearch"], title);
+            assert_eq!(wp["prop"], "extracts");
+            assert_eq!(wd["action"], "wbsearchentities");
+            assert_eq!(wd["search"], title);
+            assert_eq!(wd["language"], "es");
+            assert!(seen.try_recv().is_err());
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn one_request_fetches_text_and_nearby_and_throttling_stops_followups() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/w/api.php", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for status in ["200 OK", "429 Too Many Requests"] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                    .unwrap();
+                let mut lines = BufReader::new(&socket).lines();
+                let request = lines.next().unwrap().unwrap();
+                for line in lines {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let body = r#"{"query":{"search":[{"title":"Test monument"}],"geosearch":[{"title":"Test monument","lat":1,"lon":2,"dist":10}]}}"#;
+                write!(socket,"HTTP/1.1 {status}\r\nContent-Length: {}\r\nRetry-After: 30\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                assert!(request.contains("list=search%7Cgeosearch"));
+                assert!(request.contains("gscoord=1.000000%7C2.000000"));
+                assert!(request.contains("gsradius=10000"));
+                assert!(request.contains("srsearch=Test"));
+            }
+        });
+        let wiki = WikipediaProvider::new(Client::builder().no_proxy().build().unwrap());
+        let call = || {
+            wiki.request(
+                &url,
+                "Test",
+                5,
+                false,
+                Some(GeoNear {
+                    lat: 1.,
+                    lon: 2.,
+                    radius_km: 30.,
+                }),
+                true,
+            )
+        };
+        let body = call().await.unwrap().query.unwrap();
+        assert_eq!(body.search.len(), 1);
+        assert_eq!(body.geosearch.len(), 1);
+        assert!(call().await.err().unwrap().to_string().contains("HTTP 429"));
+        server.join().unwrap();
+        assert!(
+            wiki.query_once(&url, "en", "Test", 5, false)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("cooldown")
+        );
+    }
+
+    #[test]
+    fn focuses_named_subjects_without_erasing_comparisons() {
+        for (raw, lang, name) in [
+            (
+                "Durée de vie du Kindle Paperwhite",
+                "fr",
+                "Kindle Paperwhite",
+            ),
+            (
+                "Frequenza di aggiornamento dello schermo Steam Deck OLED",
+                "it",
+                "Steam Deck OLED",
+            ),
+            (
+                "¿Cuándo se declaró la Alhambra Patrimonio de la Humanidad?",
+                "es",
+                "Alhambra Patrimonio de la Humanidad",
+            ),
+            (
+                "historia Palacio Real de Madrid",
+                "es",
+                "Palacio Real de Madrid",
+            ),
+        ] {
+            let topic = topic_query(raw, lang);
+            assert_eq!(article_anchor(raw, &topic).as_deref(), Some(name), "{raw}");
+        }
+        for (raw, lang) in [
+            ("vols Paris et New York", "fr"),
+            ("viaje de Lima a Buenos Aires", "es"),
+            ("voo Porto e Rio de Janeiro", "pt"),
+            ("Flüge zwischen Hamburg und New York", "de"),
+            ("aeroporto di Roma contro Milano Malpensa", "it"),
+            ("Durée de vie du Kindle Paperwhite 2025", "fr"),
+            ("USB ou Thunderbolt Pro", "fr"),
+        ] {
+            let topic = topic_query(raw, lang);
+            assert!(article_anchor(raw, &topic).is_none(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn fallback_preserves_unique_names_and_explicit_restrictions() {
+        assert_eq!(
+            fallback_topic("historia Buenos Aires argentina"),
+            "Buenos Aires"
+        );
+        assert_eq!(
+            fallback_topic("Mount Everest first ascent"),
+            "Mount Everest"
+        );
+        for query in [
+            "Lisbon conference 2020",
+            "space OR time",
+            "one -two three",
+            "site:example.org one two",
+        ] {
+            assert!(fallback_topic(query).is_empty());
+        }
+        assert_eq!(
+            topic_query("¿Cuantos habitantes tiene Bogotá?", "es"),
+            "habitantes Bogotá"
+        );
+    }
+
+    #[test]
+    fn single_call_focus_preserves_user_constraints() {
+        for (raw, lang, name) in [
+            ("población de Costa Rica", "es", "Costa Rica"),
+            (
+                "James Webb Space Telescope launch date",
+                "en",
+                "James Webb Space Telescope",
+            ),
+            ("batería del Kindle Paperwhite", "es", "Kindle Paperwhite"),
+            (
+                "¿En qué año cayó el muro de Berlín?",
+                "es",
+                "muro de Berlín",
+            ),
+            (
+                "fecha de construcción de la Giralda de noche",
+                "es",
+                "Giralda",
+            ),
+            (
+                "who built the Statue of Liberty?",
+                "en",
+                "Statue of Liberty",
+            ),
+        ] {
+            let topic = topic_query(raw, lang);
+            let anchor = article_anchor(raw, &topic);
+            assert_eq!(anchor.as_deref(), Some(name));
+            assert_eq!(article_query(&topic, anchor.as_deref()), name);
+        }
+        for q in [
+            "city Berlin 1989",
+            "Cairo metro Q4 22",
+            "latest news about NASA",
+            "difference between Rome and Naples",
+            "quién gobierna hoy en Puerto Rico",
+            "all about Rust v1.80",
+            "before London -museum",
+            "history of C++",
+            "site:wikipedia.org Los Angeles tourism",
+            "price of \"New York\" tickets",
+            "latest news NOT Berlin",
+            "france without Paris museums",
+            "New York vs Los Angeles",
+            "tallest building in Germany",
+            "recommended water intake WHO CDC",
+        ] {
+            assert!(article_anchor(q, q).is_none(), "{q}");
+            assert_eq!(article_query(q, None), q, "{q}");
+        }
+        for raw in [
+            "longest lake in Africa length",
+            "el río más caudaloso de América",
+        ] {
+            let topic = topic_query(raw, if raw.starts_with("el") { "es" } else { "en" });
+            assert!(article_anchor(raw, &topic).is_none());
+            assert_eq!(article_query(&topic, None), topic);
+        }
+    }
+
+    #[test]
+    fn attribution_surfaces_the_lead_only_for_the_named_article() {
+        let response = || {
+            serde_json::from_str::<super::WikiResp>(r#"{"query":{"pages":[
+            {"index":1,"title":"Island Song (opera)","snippet":"Later performance","extract":"Island Song was composed by Ada."},
+            {"index":2,"title":"Island Song Festival","snippet":"Later performance","extract":"A festival of works."}
+        ]}}"#).unwrap()
+        };
+        let hits = super::WikipediaProvider::hits(response(), "en", true, Some("island song"));
+        assert_eq!(
+            hits[0].snippet,
+            "Island Song was composed by Ada. … Later performance"
+        );
+        assert_eq!(hits[1].snippet, "Later performance … A festival of works.");
+        let hits = super::WikipediaProvider::hits(response(), "en", true, None);
+        assert_eq!(
+            hits[0].snippet,
+            "Later performance … Island Song was composed by Ada."
+        );
+    }
+
     #[test]
     fn local_questions_keep_topics_and_symbols() {
         assert_eq!(
@@ -931,5 +1537,16 @@ mod topics {
         );
         assert_eq!(topic_query("¿Qué es C++?", "es"), "C++");
         assert_eq!(topic_query("The Who", "en"), "The Who");
+        for raw in [
+            "capital of New York -state",
+            "how to use +rust",
+            "a OR b",
+            "the \"capital of Peru\"",
+        ] {
+            assert_eq!(topic_query(raw, "en"), raw);
+            assert!(fallback_topic(raw).is_empty());
+        }
+        let raw = "flights from Lima and Quito";
+        assert!(article_anchor(raw, &topic_query(raw, "en")).is_none());
     }
 }

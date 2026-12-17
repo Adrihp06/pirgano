@@ -178,8 +178,12 @@ pub async fn run_research_cli(engine: &ResearchEngine, req: ResearchRequest, jso
     println!("<!-- UNTRUSTED_WEB_CONTENT_START -->");
     for chunk in &resp.chunks {
         println!(
-            "## [{}] {} (score: {:.3}, {} tokens)",
-            chunk.citation_id, chunk.url, chunk.score, chunk.token_count
+            "## [{}] {} ({} · {:.3} · {} tokens)",
+            chunk.citation_id,
+            chunk.url,
+            chunk.source_kind.as_str(),
+            chunk.score,
+            chunk.token_count
         );
         println!("{}\n", chunk.content);
     }
@@ -202,6 +206,9 @@ pub async fn run_map_cli(fetcher: &pirgano_fetch::Fetcher, req: MapRequest, json
         resp.urls.len(),
         resp.latency_ms
     );
+    for warning in &resp.warnings {
+        eprintln!("{warning}");
+    }
     if let Some(preview) = &resp.llms_txt_preview {
         println!("## llms.txt preview\n\n{preview}\n");
     }

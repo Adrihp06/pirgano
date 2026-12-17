@@ -3,7 +3,7 @@
 //!
 //! The fixture (`tests/fixtures/ranking/general.json`) holds 30 recorded searches (raw provider
 //! lists) and a 0/1/2 grade for every candidate URL; rebuild it with
-//! `scripts/make_ranking_fixtures.py`. Replay is deterministic, so any change in the number is a
+//! `pirgano-eval fixtures`. Replay is deterministic, so any change in the number is a
 //! real change in ranking. If a change improves it, raise `FLOOR` to the new value.
 
 use pirgano_core::config::SearchConfig;
@@ -11,9 +11,9 @@ use pirgano_providers::replay::FusionRecord;
 use serde::Deserialize;
 use std::collections::HashMap;
 
-/// Mean DCG@10 of the current ranking on the fixture is 4.610 (2026-12-11); the ranking before
-/// the general score (`general_rank`) scored 4.459 on the same cases.
-const FLOOR: f64 = 4.60;
+#[path = "fixtures/ranking/thresholds.rs"]
+mod thresholds;
+use thresholds::MEAN_DCG10_FLOOR as FLOOR;
 
 #[derive(Deserialize)]
 struct Fixture {
@@ -59,5 +59,42 @@ fn general_ranking_does_not_regress() {
         mean >= FLOOR,
         "general ranking DCG@10 dropped to {mean:.3} (floor {FLOOR}); lowest: {:?}",
         &worst[..3]
+    );
+}
+
+/// Check every unequal-grade URL pair, including candidates outside the first
+/// page. These are correlated pairs within 30 queries, not independent samples.
+/// Keep the denominator fixed so a dropped URL cannot improve this measurement.
+#[test]
+fn full_list_pairwise_preference() {
+    let fixture: Fixture =
+        serde_json::from_str(include_str!("fixtures/ranking/general.json")).unwrap();
+    let cfg = SearchConfig::default();
+    let (mut correct, mut total) = (0, 0);
+    for mut case in fixture.cases {
+        case.record.pre_limit = 512;
+        case.record.max_results = 512;
+        let hits = case.record.rank(&cfg.fusion_for(case.record.category));
+        let positions: HashMap<_, _> = hits.iter().enumerate().map(|(i, h)| (&h.url, i)).collect();
+        for (high, a) in &case.grades {
+            for (low, b) in &case.grades {
+                if a <= b {
+                    continue;
+                }
+                total += 1;
+                if let (Some(i), Some(j)) = (positions.get(high), positions.get(low)) {
+                    correct += usize::from(i < j);
+                }
+            }
+        }
+    }
+    eprintln!("Correct pair order {correct}/{total}");
+    assert_eq!(
+        total, 2083,
+        "update pair counts only after reviewing fixture changes"
+    );
+    assert!(
+        correct >= 1485,
+        "pair ordering fell below the reviewed baseline"
     );
 }
