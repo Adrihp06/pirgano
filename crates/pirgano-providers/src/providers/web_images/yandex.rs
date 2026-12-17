@@ -50,7 +50,13 @@ pub(super) async fn fetch(
     if lower.contains("showcaptcha") || lower.contains("smartcaptcha") {
         return Err(EngineError::Blocked("Yandex captcha page".into()));
     }
-    parse_state(&page).ok_or_else(|| EngineError::Blocked("no parsable Yandex data-state".into()))
+    parse_state(&page).ok_or_else(|| {
+        if page.contains("data-state") {
+            EngineError::Strike("a results page with no images".into())
+        } else {
+            EngineError::Blocked("no Yandex data-state in the page".into())
+        }
+    })
 }
 
 fn parse_state(page: &str) -> Option<Vec<RawItem>> {

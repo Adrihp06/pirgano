@@ -20,8 +20,9 @@ joins the default image sources, never with `commercial_only`.
 
 Each search tries at most one attempt per engine, in order, inside one overall
 deadline. It stops at the first answer: hits, or a genuine empty result from an
-engine that can say "no results". A suspended, blocked, poisoned, errored or
-timed-out engine gives way to the next one. `provider_stats` lists one entry per
+engine that can say "no results". An engine that is suspended, blocked, poisoned,
+errored or timed out, or whose results are all filtered out, gives way to the
+next one. `provider_stats` lists one entry per
 engine tried; each hit says which engine served it (`source`).
 
 With `rotate = true`, the starting engine alternates between searches and falls
@@ -73,8 +74,8 @@ PIRGANO_WEB_IMAGES_MARKET=es-ES pirgano images "nara" --source bing
 The value must be `language-REGION` (for example `en-US` or `es-ES`); an invalid
 value is a config/startup error, never a silent fallback. There is no automatic
 country detection or IP lookup service: the operator sets it. `pirgano config`
-and `pirgano config show` display the effective value, and the `bing` entry in
-`provider_stats` reports the market used. One Bing request is sent per search;
+and `pirgano config show` display the effective value, and a failed `bing` entry
+in `provider_stats` names the market used. One Bing request is sent per search;
 Pírgano does not retry with another market.
 
 ### Symptom and check
@@ -97,13 +98,16 @@ even outside the United States. Keep a value that works for your deployment.
   suspend the engine for 5 minutes; a later block escalates to 30 minutes, then
   2 hours, and a good answer resets the streak. The same-image-set-for-a-clearly-
   different-query check suspends at once, as do 403, 429, 503, redirects and
-  oversized pages.
+  oversized pages. That check ignores pages whose top results name the query, so
+  searching one place under two names is safe.
 - **Suspensions are per engine and persisted** in the cache store; a suspended
   engine is skipped (with remaining seconds in its stat) and the pool moves to
   the next engine.
-- **No name match** is not a block or a strike. If Yandex filtering drops every
-  hit, the stat reports how many were dropped and the pool tries the next
-  engine.
+- **`filtered`** is not a block or a strike: every result was dropped because of
+  its name (Yandex), its address, or the download check. The stat says which, and
+  the pool tries the next engine.
 - **Verification** drops candidates that are not JPEG/PNG/WebP, under 300x200,
   over 12 megapixels, wider than 3:1 or taller than 1:2.2. It is skipped with
-  `verify = false`; decoy and block detection still run.
+  `verify = false`; decoy and block detection still run. Bing then reports no
+  dimensions, so `min_width` and `min_height` drop its hits.
+- **Caching.** Only answers where every source tried was `ok` are cached.

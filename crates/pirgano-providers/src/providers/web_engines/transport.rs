@@ -24,6 +24,7 @@ pub fn active() -> bool {
     cfg!(feature = "impersonate") && ENABLED.load(Ordering::Relaxed)
 }
 
+#[cfg(feature = "web-images")]
 /// Failure of a bounded, no-redirect transfer through the browser-grade client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LimitedSendError {
@@ -37,7 +38,9 @@ pub(crate) enum LimitedSendError {
 
 #[cfg(feature = "impersonate")]
 mod imp {
+    #[cfg(feature = "web-images")]
     use super::LimitedSendError;
+    #[cfg(feature = "web-images")]
     use futures::StreamExt;
     use std::sync::OnceLock;
     use std::time::Duration;
@@ -93,6 +96,7 @@ mod imp {
         Ok((status, body))
     }
 
+    #[cfg(feature = "web-images")]
     /// One request with no redirects, an explicit timeout and a streaming byte cap.
     pub(super) async fn send_limited(
         req: reqwest::Request,
@@ -161,7 +165,7 @@ pub(crate) async fn send(req: reqwest::Request) -> Result<(u16, String), String>
 }
 
 /// Sends one request without redirects, bounded by time and bytes.
-#[cfg(feature = "impersonate")]
+#[cfg(all(feature = "impersonate", feature = "web-images"))]
 pub(crate) async fn send_limited(
     req: reqwest::Request,
     timeout: std::time::Duration,
@@ -175,7 +179,7 @@ pub(crate) async fn send(_req: reqwest::Request) -> Result<(u16, String), String
     Err("built without the `impersonate` feature".into())
 }
 
-#[cfg(not(feature = "impersonate"))]
+#[cfg(all(not(feature = "impersonate"), feature = "web-images"))]
 pub(crate) async fn send_limited(
     _req: reqwest::Request,
     _timeout: std::time::Duration,

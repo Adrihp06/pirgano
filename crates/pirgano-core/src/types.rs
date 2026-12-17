@@ -889,9 +889,9 @@ pub struct ImageSearchRequest {
     #[serde(default)]
     pub mime_types: Vec<String>,
     /// Optional explicit source list ("openverse", "wikimedia_commons", "nasa",
-    /// "web_images", "duckduckgo", "bing"). "web_images" is the opt-in pool of DuckDuckGo
-    /// and Bing image engines; "duckduckgo" and "bing" query only that engine with no
-    /// fallback. The add-on is off by default: enable it with `pirgano config enable
+    /// "web_images", "bing", "yandex", "duckduckgo"). "web_images" is the opt-in pool of the
+    /// Bing, Yandex and DuckDuckGo image engines; an engine name queries only that engine
+    /// with no fallback. The add-on is off by default: enable it with `pirgano config enable
     /// web_images` or PIRGANO_ENABLE_WEB_IMAGES=1. Its hits link to third-party pages with
     /// unknown rights, are skipped with commercial_only, and each engine may refuse or
     /// answer with nothing or unrelated results depending on the network.

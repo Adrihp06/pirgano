@@ -325,7 +325,7 @@ pub fn providers(cfg: &PirganoConfig) -> Vec<ProviderStatus> {
         },
         ProviderStatus {
             name: "web_images",
-            what: "Add-on: DuckDuckGo and Bing image results as links to third-party pages with unknown rights",
+            what: "Add-on: Bing, Yandex and DuckDuckGo image results as links to third-party pages with unknown rights",
             active: p.web_images.enabled,
             key: KeyNeed::None,
             key_set: false,

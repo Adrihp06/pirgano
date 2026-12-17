@@ -353,7 +353,7 @@ pub struct ProvidersConfig {
     /// Opt-in "web engines" add-on: secondary public web search engines (DuckDuckGo HTML, Bing,
     /// Mwmbl, Seznam, RightDAO) queried directly from the binary. Disabled by default.
     pub web_engines: WebEnginesConfig,
-    /// Opt-in web image engines (DuckDuckGo Images and Bing Images) for image searches:
+    /// Opt-in web image engines (Bing, Yandex and DuckDuckGo Images) for image searches:
     /// links to third-party pages with unknown rights. Independent of `web_engines` and
     /// disabled by default.
     pub web_images: WebImagesConfig,

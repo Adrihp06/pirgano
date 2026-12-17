@@ -1,7 +1,7 @@
-//! Opt-in web image engines (`web-images` feature): a small pool over DuckDuckGo Images and
-//! Bing Images, queried directly from the binary for the existing image search.
+//! Opt-in web image engines (`web-images` feature): a small pool over Bing, Yandex and
+//! DuckDuckGo Images, queried directly from the binary for the existing image search.
 //!
-//! Each engine is a separate source (`duckduckgo`, `bing`) or joins the pool (`web_images`).
+//! Each engine is a separate source (`bing`, `yandex`, `duckduckgo`) or joins the pool (`web_images`).
 //! Suspension, poisoning strikes, answer fingerprints and verification are shared here and
 //! kept per engine in the cache store. Only image and page addresses come back, never copied
 //! or proxied images. Licensing is always unknown.
@@ -36,6 +36,9 @@ const VERIFY_BUDGET: Duration = Duration::from_secs(6);
 const MAX_QUERY_CHARS: usize = 200;
 const MAX_PAGE_BYTES: usize = 2_000_000;
 const MAX_ITEM_CHARS: usize = 8_000;
+/// Usable items kept from one page; name filtering runs on these.
+const MAX_PARSED: usize = 40;
+/// Items returned, or downloaded and checked, after name filtering.
 const MAX_CANDIDATES: usize = 8;
 const VERIFY_CONCURRENCY: usize = 4;
 const MAX_IMAGE_BYTES: usize = 5_000_000;
@@ -477,12 +480,14 @@ impl WebImages {
             Err(EngineError::Failed(reason)) => return Trial::failure("error", reason),
         };
 
+        let returned = fetched.len();
         let (mut candidates, urls) = validate_items(fetched);
         let normalized_query = normalize_query(query);
         let previous = self.load_last_answer(name).await;
         let fingerprint_decoy = previous.as_ref().is_some_and(|previous| {
             clearly_different_queries(&previous.query, &normalized_query)
                 && substantial_overlap(&previous.urls, &urls)
+                && !names_the_query(query, &candidates)
         });
         if !urls.is_empty() {
             self.save_last_answer(name, &normalized_query, &urls).await;
@@ -527,6 +532,12 @@ impl WebImages {
         }
 
         self.note_good(name).await;
+        if candidates.is_empty() && returned > 0 {
+            return Trial::failure(
+                "filtered",
+                format!("none of {returned} results had a usable image address"),
+            );
+        }
         let subject = subject.map(str::trim).filter(|value| !value.is_empty());
         let mut dropped = 0usize;
         if engine == EngineKind::Yandex {
@@ -597,10 +608,20 @@ impl WebImages {
             }
             candidates.sort_by_key(|candidate| !candidate.name_match.unwrap_or(false));
         }
-        let dropped_note =
-            (dropped > 0).then(|| format!("dropped {dropped} hits without a name match"));
-        let hits = if verify {
-            self.verify_candidates(engine, candidates, deadline).await
+        if dropped > 0 {
+            debug!("{name} images: dropped {dropped} hits without a name match");
+        }
+        candidates.truncate(MAX_CANDIDATES);
+        let hits = if verify && !candidates.is_empty() {
+            let checked = candidates.len();
+            let verified = self.verify_candidates(engine, candidates, deadline).await;
+            if verified.is_empty() {
+                return Trial::failure(
+                    "filtered",
+                    format!("none of {checked} images passed the download check"),
+                );
+            }
+            verified
         } else {
             candidates
                 .into_iter()
@@ -610,17 +631,16 @@ impl WebImages {
         Trial {
             hits,
             status: "ok".into(),
-            error: dropped_note,
+            error: None,
         }
     }
 
     async fn verify_candidates(
         &self,
         engine: EngineKind,
-        mut candidates: Vec<Candidate>,
+        candidates: Vec<Candidate>,
         deadline: TokioInstant,
     ) -> Vec<ImageHit> {
-        candidates.truncate(MAX_CANDIDATES);
         let downloader = self.downloader.clone();
         let stream = futures::stream::iter(candidates.into_iter().enumerate())
             .map(move |(index, candidate)| {
@@ -783,14 +803,12 @@ impl EngineKind {
     }
 }
 
+/// Bing failures name the market, the first thing to check; a good answer has no error.
 fn with_market(engine: EngineKind, error: Option<String>, market: &str) -> Option<String> {
     if engine != EngineKind::Bing {
         return error;
     }
-    Some(match error {
-        Some(error) => format!("{error}; market {market}"),
-        None => format!("market {market}"),
-    })
+    error.map(|error| format!("{error}; market {market}"))
 }
 
 struct Trial {
@@ -940,18 +958,14 @@ fn validate_items(raw_items: Vec<RawItem>) -> (Vec<Candidate>, Vec<String>) {
         if valid_https_url(&raw.page_url).is_none() {
             continue;
         }
-        let image_host = image.host_str().unwrap_or_default().to_ascii_lowercase();
-        if BLOCKED_HOST_PARTS
-            .iter()
-            .any(|part| image_host.contains(part))
-        {
+        if is_refused_host(image.host_str().unwrap_or_default()) {
             continue;
         }
         let image_url = image_url.to_owned();
         if !seen.insert(image_url.clone()) {
             continue;
         }
-        if candidates.len() >= MAX_CANDIDATES {
+        if candidates.len() >= MAX_PARSED {
             continue;
         }
         let title = clean_text(&raw.title);
@@ -977,6 +991,38 @@ fn validate_items(raw_items: Vec<RawItem>) -> (Vec<Candidate>, Vec<String>) {
         });
     }
     (candidates, urls.into_iter().collect())
+}
+
+/// Entries with a dot match from a label boundary, so `bing.com` does not refuse `climbing.com`.
+fn is_refused_host(host: &str) -> bool {
+    let host = format!(".{}", host.to_ascii_lowercase());
+    BLOCKED_HOST_PARTS.iter().any(|part| {
+        if part.contains('.') {
+            host.contains(&format!(".{part}"))
+        } else {
+            host.contains(part)
+        }
+    })
+}
+
+/// One of the top results names a word of the query. The same place searched under two names
+/// shares images legitimately; a repeated decoy set does not name the new query.
+fn names_the_query(query: &str, candidates: &[Candidate]) -> bool {
+    let terms: Vec<String> = name::query_distinctive_terms(query)
+        .into_iter()
+        .filter(|term| !term.is_ascii() || term.len() >= 3)
+        .collect();
+    candidates.iter().take(5).any(|candidate| {
+        terms.iter().any(|term| {
+            name::subject_matches(
+                term,
+                &candidate.title,
+                candidate.alt.as_deref(),
+                &candidate.page_url,
+                &candidate.image_url,
+            )
+        })
+    })
 }
 
 fn valid_https_url(raw: &str) -> Option<Url> {

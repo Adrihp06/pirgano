@@ -556,15 +556,7 @@ async fn bing_market_parameters_and_provider_stats() {
     let engine = make_engine(cache, clock, downloader, &server).with_market("es-ES");
     let result = bing_search(&engine, "Roque Nublo Gran Canaria", true, None).await;
     assert_eq!(result.status, "ok", "{:?}", result.error);
-    assert!(
-        result.stats[0]
-            .error
-            .as_deref()
-            .unwrap_or_default()
-            .contains("es-ES"),
-        "provider_stats reports the market: {:?}",
-        result.stats[0].error
-    );
+    assert_eq!(result.stats[0].error, None, "a good answer has no error");
     let seen = seen.lock().unwrap();
     let parsed = Url::parse(&format!("http://x{}", seen[0].0)).unwrap();
     let params: HashMap<_, _> = parsed.query_pairs().into_owned().collect();
@@ -601,10 +593,11 @@ async fn page_with_only_refused_items_is_not_a_block() {
     let (clock, _) = clock_at(1_000);
     let engine = make_engine(cache, clock, empty_downloader(), &server);
     let result = bing_search(&engine, "Kyoto temples", true, None).await;
-    assert_eq!(result.status, "ok", "{:?}", result.error);
+    assert_eq!(result.status, "filtered", "{:?}", result.error);
     assert!(result.hits.is_empty());
     let second = bing_search(&engine, "Kyoto temples", true, None).await;
-    assert_eq!(second.status, "ok");
+    assert_eq!(second.status, "filtered");
+    assert!(second.error.unwrap().contains("market en-US"));
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
@@ -833,9 +826,9 @@ async fn fingerprint_decoy_needs_a_clear_query_and_substantial_overlap() {
         .map(|(index, url)| {
             item(
                 url,
-                &format!("https://www.example.org/roque/{index}"),
-                "Roque Nublo Gran Canaria",
-                "Roque Nublo rock",
+                &format!("https://www.example.org/gallery/{index}"),
+                "Company logo",
+                "Logo wallpaper",
             )
         })
         .collect();
@@ -860,6 +853,131 @@ async fn fingerprint_decoy_needs_a_clear_query_and_substantial_overlap() {
         "{error}"
     );
     assert!(error.contains("suspended for 300s"), "{error}");
+}
+
+#[tokio::test]
+async fn same_place_under_another_name_is_not_a_decoy() {
+    let urls: Vec<String> = (0..10)
+        .map(|index| format!("https://images.example.org/temple{index}.jpg"))
+        .collect();
+    let body = page(&related_items(
+        "金閣寺 Kinkaku-ji Golden Pavilion",
+        10,
+        &urls,
+    ));
+    let server = TestServer::start(move |_| HttpResponse::new(200, body.clone()));
+    let cache = CacheStore::open_in_memory().unwrap();
+    let (clock, _) = clock_at(4_050_000);
+    let engine = make_engine(cache, clock, empty_downloader(), &server);
+    for query in ["Kinkaku-ji", "Golden Pavilion", "金閣寺"] {
+        let result = bing_search(&engine, query, false, None).await;
+        assert_eq!(result.status, "ok", "{query}: {:?}", result.error);
+    }
+}
+
+#[tokio::test]
+async fn name_filter_sees_results_past_the_first_eight() {
+    let mut entities: Vec<(String, Value)> = (0..12)
+        .map(|index| {
+            (
+                format!("e{index}"),
+                yandex_item(
+                    index,
+                    &format!("https://images.example.org/menton{index}.jpg"),
+                    "https://www.example.org/menton",
+                    "Menton Nara",
+                    "Menton",
+                ),
+            )
+        })
+        .collect();
+    entities.push((
+        "last".into(),
+        yandex_item(
+            12,
+            "https://images.example.org/right.jpg",
+            "https://www.example.org/right",
+            "Mentoan Nara",
+            "Mentoan",
+        ),
+    ));
+    let body = yandex_page(entities);
+    let server = TestServer::start(move |_| HttpResponse::new(200, body.clone()));
+    let cache = CacheStore::open_in_memory().unwrap();
+    let (clock, _) = clock_at(4_060_000);
+    let engine = make_engine(cache, clock, empty_downloader(), &server);
+    let result = yandex_search(&engine, "Mentoan Nara", false, Some("Mentoan")).await;
+    assert_eq!(result.status, "ok", "{:?}", result.error);
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.hits[0].url, "https://images.example.org/right.jpg");
+}
+
+#[tokio::test]
+async fn images_that_fail_the_download_check_give_way_to_the_next_engine() {
+    let bing = page(&[item(
+        "https://images.example.org/gone.jpg",
+        "https://www.example.org/a",
+        "Roque Nublo",
+        "Roque Nublo",
+    )]);
+    let good = "https://images.example.org/good.jpg";
+    let yandex = yandex_page(vec![(
+        "a".into(),
+        yandex_item(0, good, "https://www.example.org/b", "Roque Nublo", "Roque"),
+    )]);
+    let server = TestServer::start(move |request| {
+        if request.path.starts_with("/bing?") {
+            HttpResponse::new(200, bing.clone())
+        } else {
+            HttpResponse::new(200, yandex.clone())
+        }
+    });
+    let cache = CacheStore::open_in_memory().unwrap();
+    let (clock, _) = clock_at(4_070_000);
+    let downloader = MapDownloader::new(HashMap::from([(good.to_owned(), jpeg_bytes(1200, 800))]));
+    let engine = make_engine(cache, clock, downloader, &server);
+    let pool = engine
+        .search_pool(
+            &["bing".to_owned(), "yandex".to_owned()],
+            false,
+            "Roque Nublo",
+            true,
+            None,
+        )
+        .await;
+    assert_eq!(pool.stats[0].status, "filtered");
+    assert_eq!(pool.stats[1].status, "ok");
+    assert_eq!(pool.hits[0].url, good);
+}
+
+#[tokio::test]
+async fn yandex_page_without_results_is_a_strike() {
+    let server = TestServer::start(|_| {
+        HttpResponse::new(200, "<div data-state=\"{&quot;entities&quot;:{}}\"></div>")
+    });
+    let cache = CacheStore::open_in_memory().unwrap();
+    let (clock, _) = clock_at(4_080_000);
+    let engine = make_engine(cache, clock, empty_downloader(), &server);
+    let result = yandex_search(&engine, "Roque Nublo", true, None).await;
+    assert_eq!(result.status, "blocked");
+    let error = result.error.unwrap();
+    assert!(error.contains("1/3 in a row"), "{error}");
+    assert!(!error.contains("suspended"), "{error}");
+}
+
+#[test]
+fn refused_hosts_match_from_a_label_boundary() {
+    for host in [
+        "th.bing.com",
+        "tse1.mm.bing.net",
+        "www.google.es",
+        "x.fbcdn.net",
+    ] {
+        assert!(is_refused_host(host), "{host}");
+    }
+    for host in ["www.climbing.com", "plumbing.com", "example.org"] {
+        assert!(!is_refused_host(host), "{host}");
+    }
 }
 
 #[tokio::test]
@@ -1211,13 +1329,12 @@ async fn yandex_orders_by_pos_and_zandex_fields_are_filled() {
 
 #[tokio::test]
 async fn yandex_captcha_and_unparsable_state_are_blocked() {
-    for kind in ["captcha1", "captcha2", "malformed", "no_state", "429"] {
+    for kind in ["captcha1", "captcha2", "no_state", "429"] {
         let kind = kind.to_owned();
         let kind_for_server = kind.clone();
         let server = TestServer::start(move |_| match kind_for_server.as_str() {
             "captcha1" => HttpResponse::new(200, "<html>showcaptcha</html>"),
             "captcha2" => HttpResponse::new(200, "<html>smartcaptcha</html>"),
-            "malformed" => HttpResponse::new(200, "<div data-state=\"{&quot;bad&quot;\"></div>"),
             "no_state" => HttpResponse::new(200, "<html><body>nothing</body></html>"),
             "429" => HttpResponse::new(429, "slow"),
             _ => HttpResponse::new(500, ""),
@@ -1270,8 +1387,7 @@ async fn yandex_subject_drops_non_matching_hits_and_reports_count() {
     assert_eq!(result.hits.len(), 1);
     assert_eq!(result.hits[0].url, "https://images.example.org/mentoan.jpg");
     assert_eq!(result.hits[0].name_match, Some(true));
-    let error = result.error.unwrap();
-    assert!(error.contains("dropped 1"), "{error}");
+    assert_eq!(result.error, None);
 }
 
 #[tokio::test]

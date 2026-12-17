@@ -247,7 +247,7 @@ enum Command {
         /// unrelated results depending on the network. See docs/WEB_IMAGES.md.
         #[arg(long)]
         source: Vec<String>,
-        /// Skip downloading and checking web image candidates (web_images, duckduckgo, bing);
+        /// Skip downloading and checking web image candidates (web_images, bing, yandex, duckduckgo);
         /// returns engine-reported data. Decoy and block detection still run.
         #[arg(long)]
         no_verify: bool,

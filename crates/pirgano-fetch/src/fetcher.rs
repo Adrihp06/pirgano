@@ -1771,7 +1771,9 @@ impl Fetcher {
     ) -> Result<SafeHttpResponse> {
         let mut current = initial_url.clone();
         let timeout = Duration::from_millis(self.cfg.fetch.timeout_ms);
-        let max_bytes = body_limit.unwrap_or(self.cfg.fetch.max_body_bytes);
+        let max_bytes = body_limit
+            .or(truncate_at_bytes)
+            .unwrap_or(self.cfg.fetch.max_body_bytes);
 
         for hop in 0..=self.cfg.fetch.max_redirects {
             if gate == Gate::Media
@@ -2425,6 +2427,21 @@ mod tests {
             assert!(f.clone().limiter.check_key(&host).is_err());
             assert!(f.limiter.check_key(&"b.example".to_owned()).is_ok());
         }
+    }
+
+    #[tokio::test]
+    async fn a_prefix_request_stops_at_the_prefix() {
+        let (url, _) = serve(vec![
+            b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 10\r\nconnection: close\r\n\r\n0123456789",
+        ]);
+        let reply = local_fetcher(true)
+            .safe_http_get(&url, None, None, Some(4))
+            .await
+            .unwrap();
+        let SafeHttpResponse::Body { body_bytes, .. } = reply else {
+            panic!("expected a body");
+        };
+        assert_eq!(body_bytes, b"0123");
     }
 
     /// Serve one canned reply per connection on loopback. robots.txt is always missing.

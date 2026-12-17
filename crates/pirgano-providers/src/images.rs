@@ -370,8 +370,14 @@ impl ImageSearchEngine {
                 if h.width.is_some() && h.height.is_some() {
                     s += 4;
                 }
-                if h.width.unwrap_or(0) >= 800 {
+                // Web image engines already rank by relevance, which matters more than size.
+                if h.width.unwrap_or(0) >= 800
+                    && !matches!(h.source.as_str(), "bing" | "yandex" | "duckduckgo")
+                {
                     s += 3;
+                }
+                if h.name_match == Some(false) {
+                    s -= 20;
                 }
                 if h.thumbnail_url.is_some() {
                     s += 2;
@@ -1619,11 +1625,7 @@ mod tests {
                 .find(|stat| stat.provider == "bing")
                 .unwrap();
             assert_eq!(bing.status, "ok");
-            assert!(
-                bing.error.as_deref().unwrap_or_default().contains("es-ES"),
-                "bing provider_stats reports the market: {:?}",
-                bing.error
-            );
+            assert_eq!(bing.error, None);
             assert!(first.images.iter().any(|hit| hit.source == "bing"));
             assert_eq!(bing_calls.load(Ordering::Relaxed), 1);
             assert_eq!(openverse_calls.load(Ordering::Relaxed), 1);
@@ -1807,14 +1809,7 @@ mod tests {
             assert_eq!(hit.name_match, Some(true));
             let stat = &resp.provider_stats[0];
             assert_eq!(stat.status, "ok");
-            assert!(
-                stat.error
-                    .as_deref()
-                    .unwrap_or_default()
-                    .contains("dropped 1"),
-                "{:?}",
-                stat.error
-            );
+            assert_eq!(stat.error, None);
         }
     }
 }
