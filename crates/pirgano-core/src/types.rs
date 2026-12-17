@@ -888,7 +888,11 @@ pub struct ImageSearchRequest {
     /// Optional MIME filter (e.g. ["image/jpeg", "image/png", "image/webp"]).
     #[serde(default)]
     pub mime_types: Vec<String>,
-    /// Optional explicit source list ("openverse", "wikimedia_commons", "nasa").
+    /// Optional explicit source list ("openverse", "wikimedia_commons", "nasa", "bing").
+    /// "bing" is an opt-in add-on, off by default: enable it with `pirgano config enable
+    /// bing_images` or PIRGANO_ENABLE_BING_IMAGES=1. It returns links to third-party pages
+    /// with unknown rights, is skipped with commercial_only, and may answer with nothing or
+    /// with unrelated results depending on the network.
     #[serde(default)]
     pub sources: Vec<String>,
 }

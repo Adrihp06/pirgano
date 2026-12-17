@@ -1,5 +1,7 @@
 pub mod archive_org;
 pub mod arxiv;
+#[cfg(feature = "bing-images")]
+pub(crate) mod bing_images;
 pub mod bluesky;
 pub(crate) mod budget;
 pub mod crossref;
@@ -32,6 +34,8 @@ pub mod osm;
 pub mod osv;
 pub mod ourrs;
 pub mod packages;
+#[cfg(any(feature = "web-engines", feature = "bing-images"))]
+pub(crate) mod poison;
 pub(crate) mod releases;
 pub mod rss;
 #[cfg(feature = "web-engines")]

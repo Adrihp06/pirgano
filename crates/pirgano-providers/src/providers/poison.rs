@@ -9,8 +9,14 @@
 //! the page is poisoned. One shared real word is enough to pass, so the check only catches pages
 //! that ignore the query outright; short words ("ver" in "Netflix: ver series") don't count alone. Queries without Latin terms are never flagged,
 //! so CJK or Cyrillic queries cannot trip it.
+//!
+//! A mismatch is only evidence when the inspected hit text is mostly in the query's script: a
+//! romanised shop name can legitimately return titles and descriptions written only in Japanese.
 
 use crate::providers::RawHit;
+
+/// Consecutive relevance-mismatched pages that put an engine in cooldown.
+pub(crate) const POISON_STRIKES: u32 = 3;
 
 /// Hits inspected; a real page always has a relevant result near the top.
 const TOP: usize = 5;
@@ -42,7 +48,20 @@ pub(crate) fn looks_poisoned(query: &str, hits: &[RawHit]) -> bool {
     }
     let scoped = query.split_whitespace().any(site_operator);
     let terms = query_terms(query);
-    if terms.is_empty() {
+    if terms.is_empty() || !query_is_mostly_latin(query) {
+        return false;
+    }
+    let top = &hits[..hits.len().min(TOP)];
+    // A page written in another script than the Latin query is not evidence of poisoning:
+    // romanised names often find shops whose titles and descriptions are only local-script.
+    let other_script = top
+        .iter()
+        .filter(|h| {
+            let (latin, non_latin) = letter_scripts(&format!("{} {}", h.title, h.snippet));
+            non_latin > latin
+        })
+        .count();
+    if other_script * 2 > top.len() {
         return false;
     }
     let related = |h: &RawHit| {
@@ -61,7 +80,25 @@ pub(crate) fn looks_poisoned(query: &str, hits: &[RawHit]) -> bool {
         matched.iter().any(|t| t.chars().count() >= LONG_TERM_CHARS)
             || matched.len() * 2 >= terms.len()
     };
-    !hits.iter().take(TOP).any(related)
+    !top.iter().any(related)
+}
+
+fn query_is_mostly_latin(query: &str) -> bool {
+    let (latin, non_latin) = letter_scripts(query);
+    latin > 0 && latin >= non_latin
+}
+
+fn letter_scripts(text: &str) -> (usize, usize) {
+    let mut latin = 0;
+    let mut non_latin = 0;
+    for c in text.chars().filter(|c| c.is_alphabetic()) {
+        if is_latin(c) {
+            latin += 1;
+        } else {
+            non_latin += 1;
+        }
+    }
+    (latin, non_latin)
 }
 
 fn site_operator(token: &str) -> bool {
@@ -206,6 +243,23 @@ mod tests {
         ]);
         assert!(!looks_poisoned("京都 寺院 無料", &junk));
         assert!(!looks_poisoned("Kyoto temples", &junk[..2]));
+    }
+
+    #[test]
+    fn romanised_query_with_local_script_titles_is_not_flagged() {
+        let page = hits(&[
+            ("麺屋 K 奈良店", "https://example.jp/shop/1"),
+            ("奈良 ラーメン 麺屋 K", "https://example.jp/shop/2"),
+            ("麺屋 K 近鉄奈良", "https://example.jp/shop/3"),
+        ]);
+        assert!(!looks_poisoned("Menya K Nara", &page));
+        // One local-script title among mostly Latin unrelated results still flags.
+        let mixed = hits(&[
+            ("麺屋 K 奈良店", "https://example.jp/shop/1"),
+            ("Walmart", "https://www.walmart.com/"),
+            ("HBO Max", "https://www.hbomax.com/"),
+        ]);
+        assert!(looks_poisoned("Menya K Nara", &mixed));
     }
     #[test]
     fn host_and_site_operator_are_not_topic_evidence() {

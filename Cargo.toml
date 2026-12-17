@@ -32,7 +32,7 @@ description = "Federated web search, extraction and reranking for agents in Rust
 
 [workspace.dependencies]
 # Browser-grade TLS/HTTP2 for the scraped web engines (builds BoringSSL: needs cmake and libclang).
-wreq = { version = "=0.16.5", default-features = false, features = ["webpki-roots", "tokio-rt", "gzip", "brotli", "zstd", "deflate"] }
+wreq = { version = "=0.16.5", default-features = false, features = ["webpki-roots", "tokio-rt", "gzip", "brotli", "zstd", "deflate", "stream"] }
 wreq-util = { version = "=0.2.1", default-features = false, features = ["emulation", "emulation-compression"] }
 # Internal crates
 pirgano-core = { path = "crates/pirgano-core" }

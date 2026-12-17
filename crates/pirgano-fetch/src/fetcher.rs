@@ -48,6 +48,9 @@ enum Gate {
     Explicit,
     /// Like `Fetch`, plus same-origin redirects and robots.txt on every hop.
     Scrape,
+    /// Image and other media downloads: HTTPS on port 443 without credentials, every redirect
+    /// checked by the SSRF guard and bounded by an explicit byte limit.
+    Media,
 }
 
 type DomainLimiter = RateLimiter<
@@ -563,7 +566,14 @@ impl Fetcher {
             Gate::Fetch
         };
         match self
-            .http_get_inner(&parsed, etag.as_deref(), last_mod.as_deref(), None, gate)
+            .http_get_inner(
+                &parsed,
+                etag.as_deref(),
+                last_mod.as_deref(),
+                None,
+                None,
+                gate,
+            )
             .await
         {
             Ok(SafeHttpResponse::NotModified) => {
@@ -823,7 +833,7 @@ impl Fetcher {
             .await
             .map_err(|_| PirganoError::Http("fetch queue closed".into()))?;
         match self
-            .http_get_inner(url, None, None, prefix, Gate::Scrape)
+            .http_get_inner(url, None, None, prefix, None, Gate::Scrape)
             .await?
         {
             SafeHttpResponse::Body {
@@ -1633,6 +1643,7 @@ impl Fetcher {
             etag,
             last_modified,
             truncate_at_bytes,
+            None,
             Gate::Internal,
         )
         .await
@@ -1644,8 +1655,42 @@ impl Fetcher {
         etag: Option<&str>,
         last_modified: Option<&str>,
     ) -> Result<SafeHttpResponse> {
-        self.http_get_inner(initial_url, etag, last_modified, None, Gate::Fetch)
+        self.http_get_inner(
+            initial_url,
+            etag,
+            last_modified,
+            None,
+            None,
+            Gate::Fetch,
+        )
             .await
+    }
+
+    /// Download media bytes through the SSRF guard, private-IP checks, DNS pinning and pacing.
+    /// Only HTTPS on port 443 without credentials is accepted, every redirect hop is re-checked,
+    /// and a body larger than `max_bytes` fails instead of being truncated.
+    pub async fn fetch_guarded_media(&self, url: &Url, max_bytes: usize) -> Result<Vec<u8>> {
+        let _permit = self
+            .semaphore
+            .acquire()
+            .await
+            .map_err(|_| PirganoError::Http("fetch queue closed".into()))?;
+        match self
+            .http_get_inner(url, None, None, None, Some(max_bytes), Gate::Media)
+            .await?
+        {
+            SafeHttpResponse::Body {
+                status_code: 200..=299,
+                body_bytes,
+                ..
+            } => Ok(body_bytes),
+            SafeHttpResponse::Body { status_code, .. } => {
+                Err(PirganoError::Http(format!("HTTP {status_code}")))
+            }
+            SafeHttpResponse::NotModified => {
+                Err(PirganoError::Http("unexpected 304".into()))
+            }
+        }
     }
 
     /// Download an explicit scrape input. Check origin, robots and pacing on every hop.
@@ -1675,7 +1720,7 @@ impl Fetcher {
                     .acquire()
                     .await
                     .map_err(|e| PirganoError::Http(e.to_string()))?;
-                self.http_get_inner(url, etag, modified, None, Gate::Scrape)
+                self.http_get_inner(url, etag, modified, None, None, Gate::Scrape)
                     .await
             };
             let (transient, throttled) = match &result {
@@ -1730,13 +1775,24 @@ impl Fetcher {
         etag: Option<&str>,
         last_modified: Option<&str>,
         truncate_at_bytes: Option<usize>,
+        body_limit: Option<usize>,
         gate: Gate,
     ) -> Result<SafeHttpResponse> {
         let mut current = initial_url.clone();
         let timeout = Duration::from_millis(self.cfg.fetch.timeout_ms);
-        let max_bytes = truncate_at_bytes.unwrap_or(self.cfg.fetch.max_body_bytes);
+        let max_bytes = body_limit.unwrap_or(self.cfg.fetch.max_body_bytes);
 
         for hop in 0..=self.cfg.fetch.max_redirects {
+            if gate == Gate::Media
+                && (current.scheme() != "https"
+                    || current.port_or_known_default() != Some(443)
+                    || !current.username().is_empty()
+                    || current.password().is_some())
+            {
+                return Err(PirganoError::SsrfBlocked(
+                    "media URL must be https on port 443 without credentials".into(),
+                ));
+            }
             // This happens before DNS, even for robots redirects and site shortcuts.
             if !self.allows(&current) {
                 return Err(PirganoError::DomainBlocked);

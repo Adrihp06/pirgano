@@ -1,12 +1,14 @@
 use crate::providers::budget::RequestBudget;
 use crate::query_utils::clean_query;
 use futures::stream::{FuturesOrdered, StreamExt};
+#[cfg(feature = "bing-images")]
+use crate::providers::bing_images::BingImages;
 use pirgano_core::url_norm::normalize_url;
 use pirgano_core::{
     ImageHit, ImageLicense, ImageOrientation, ImageSearchRequest, ImageSearchResponse, MediaType,
     PirganoConfig, PirganoError, ProviderStat, Result, SourceTrust,
 };
-use pirgano_fetch::CacheStore;
+use pirgano_fetch::{CacheStore, Fetcher};
 use reqwest::{Client, RequestBuilder, Url};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -70,10 +72,25 @@ pub struct ImageSearchEngine {
     client: Client,
     cache: CacheStore,
     services: Arc<HashMap<&'static str, ImageService>>,
+    #[cfg(feature = "bing-images")]
+    bing: BingImages,
 }
 
 impl ImageSearchEngine {
     pub fn new(cfg: Arc<PirganoConfig>, cache: CacheStore) -> Result<Self> {
+        Self::build(cfg, cache, None)
+    }
+
+    /// Build the image engine sharing an existing fetcher for guarded media downloads.
+    pub fn new_with_fetcher(
+        cfg: Arc<PirganoConfig>,
+        cache: CacheStore,
+        fetcher: Fetcher,
+    ) -> Result<Self> {
+        Self::build(cfg, cache, Some(fetcher))
+    }
+
+    fn build(cfg: Arc<PirganoConfig>, cache: CacheStore, fetcher: Option<Fetcher>) -> Result<Self> {
         let client = Client::builder()
             .timeout(Duration::from_millis(
                 cfg.search.provider_timeout_ms.saturating_add(2_000),
@@ -103,11 +120,23 @@ impl ImageSearchEngine {
             )
         })
         .collect();
+        #[cfg(feature = "bing-images")]
+        let bing = {
+            let fetcher = match fetcher {
+                Some(fetcher) => fetcher,
+                None => Fetcher::new(cfg.clone(), cache.clone())?,
+            };
+            BingImages::new(cache.clone(), fetcher)?
+        };
+        #[cfg(not(feature = "bing-images"))]
+        let _ = fetcher;
         Ok(Self {
             cfg,
             client,
             cache,
             services: Arc::new(services),
+            #[cfg(feature = "bing-images")]
+            bing,
         })
     }
 
@@ -125,7 +154,7 @@ impl ImageSearchEngine {
             };
         }
 
-        let cache_key = build_cache_key(req);
+        let cache_key = build_cache_key(req, self.cfg.providers.bing_images.enabled);
         let ttl = self.cfg.search.cache_ttl_secs;
         if ttl > 0
             && let Some(cached_json) = self.cache.get_kv(&cache_key).await
@@ -138,65 +167,113 @@ impl ImageSearchEngine {
         }
         metrics::counter!("pirgano_image_cache_misses_total").increment(1);
 
-        let sources = select_sources(trimmed, &req.sources);
+        let bing_default =
+            cfg!(feature = "bing-images") && self.cfg.providers.bing_images.enabled;
+        let sources = select_sources(trimmed, &req.sources, bing_default);
         let cleaned = clean_query(trimmed);
         let per_source = req.max_results.saturating_mul(2).clamp(8, 20);
         let timeout =
             Duration::from_millis(self.cfg.search.provider_timeout_ms.saturating_add(1_000));
 
+        #[cfg(feature = "bing-images")]
+        let bing_timeout = crate::providers::bing_images::SOURCE_TIMEOUT;
+        #[cfg(not(feature = "bing-images"))]
+        let bing_timeout = timeout;
+
         // All sources run concurrently. Resolve ties in the requested order.
         let mut futs = FuturesOrdered::new();
         for src in sources {
-            let Some(service) = self.services.get(src.as_str()) else {
+            let is_bing = src == "bing";
+            let service = self.services.get(src.as_str());
+            if !is_bing && service.is_none() {
                 continue;
-            };
+            }
+            let engine = self;
             let client = &self.client;
             let q = cleaned.clone();
+            let bing_query = trimmed.to_owned();
             let orientation = req.orientation;
             let commercial_only = req.commercial_only;
+            let enabled = self.cfg.providers.bing_images.enabled;
+            let source_timeout = if is_bing { bing_timeout } else { timeout };
             futs.push_back(async move {
                 let t0 = Instant::now();
-                let res = tokio::time::timeout(timeout, async {
-                    match src.as_str() {
+                let res = tokio::time::timeout(source_timeout, async {
+                    if is_bing {
+                        if !cfg!(feature = "bing-images") {
+                            return (
+                                Vec::new(),
+                                "unavailable".to_string(),
+                                Some(BING_UNAVAILABLE_ERROR.to_string()),
+                            );
+                        }
+                        if !enabled {
+                            return (
+                                Vec::new(),
+                                "disabled".to_string(),
+                                Some(BING_DISABLED_ERROR.to_string()),
+                            );
+                        }
+                        return engine.search_bing(&bing_query, commercial_only).await;
+                    }
+                    let Some(service) = service else {
+                        return (
+                            Vec::new(),
+                            "error".to_string(),
+                            Some("unknown image source".to_string()),
+                        );
+                    };
+                    let outcome = match src.as_str() {
                         "openverse" => {
-                            search_openverse(service, client, &q, per_source, orientation, commercial_only)
-                                .await
+                            search_openverse(
+                                service,
+                                client,
+                                &q,
+                                per_source,
+                                orientation,
+                                commercial_only,
+                            )
+                            .await
                         }
                         "wikimedia_commons" => {
                             search_wikimedia_commons(service, client, &q, per_source).await
                         }
                         "nasa" => search_nasa(service, client, &q, per_source).await,
                         _ => Ok(Vec::new()),
+                    };
+                    match outcome {
+                        Ok(hits) => (hits, "ok".to_string(), None),
+                        Err(e) => {
+                            let status = if matches!(
+                                &e,
+                                PirganoError::Provider { message, .. }
+                                    if message.starts_with("paced:")
+                            ) {
+                                "paced"
+                            } else {
+                                "error"
+                            };
+                            (Vec::new(), status.to_string(), Some(e.to_string()))
+                        }
                     }
                 })
                 .await;
                 let elapsed = t0.elapsed().as_millis() as u64;
                 match res {
-                    Ok(Ok(hits)) => {
+                    Ok((hits, status, error)) => {
                         let count = hits.len();
                         (
                             hits,
                             ProviderStat {
                                 provider: src,
-                                status: "ok".into(),
+                                status,
                                 hits: count,
                                 latency_ms: elapsed,
-                                error: None,
+                                error,
                                 served_by: Vec::new(),
                             },
                         )
                     }
-                    Ok(Err(e)) => (
-                        Vec::new(),
-                        ProviderStat {
-                            provider: src,
-                            status: if matches!(&e, PirganoError::Provider {message,..} if message.starts_with("paced:")) {"paced"} else {"error"}.into(),
-                            hits: 0,
-                            latency_ms: elapsed,
-                            error: Some(e.to_string()),
-                            served_by: Vec::new(),
-                        },
-                    ),
                     Err(_) => (
                         Vec::new(),
                         ProviderStat {
@@ -318,15 +395,54 @@ impl ImageSearchEngine {
 
         resp
     }
+
+    #[cfg(feature = "bing-images")]
+    async fn search_bing(
+        &self,
+        query: &str,
+        commercial_only: bool,
+    ) -> (Vec<ImageHit>, String, Option<String>) {
+        if commercial_only {
+            return (
+                Vec::new(),
+                "skipped".to_string(),
+                Some(BING_COMMERCIAL_ONLY_ERROR.to_string()),
+            );
+        }
+        let outcome = self.bing.search(query).await;
+        (outcome.hits, outcome.status, outcome.error)
+    }
+
+    #[cfg(not(feature = "bing-images"))]
+    async fn search_bing(
+        &self,
+        _query: &str,
+        _commercial_only: bool,
+    ) -> (Vec<ImageHit>, String, Option<String>) {
+        (
+            Vec::new(),
+            "unavailable".to_string(),
+            Some(BING_UNAVAILABLE_ERROR.to_string()),
+        )
+    }
 }
 
-fn select_sources(query: &str, explicit: &[String]) -> Vec<String> {
+const BING_DISABLED_ERROR: &str = "bing image search is disabled by default; enable it with `pirgano config enable bing_images`, `[providers.bing_images] enabled = true`, or PIRGANO_ENABLE_BING_IMAGES=1";
+const BING_UNAVAILABLE_ERROR: &str = "this build was compiled without the `bing-images` Cargo feature; rebuild with `--features bing-images` (included in default features) to use the bing image source";
+const BING_COMMERCIAL_ONLY_ERROR: &str = "bing image search returns only unknown-rights links and has no license metadata, so it is not run with commercial_only; clear commercial_only or use a licensed source";
+
+fn select_sources(query: &str, explicit: &[String], bing_default: bool) -> Vec<String> {
     if !explicit.is_empty() {
         let mut seen = HashSet::new();
         return explicit
             .iter()
             .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| matches!(s.as_str(), "openverse" | "wikimedia_commons" | "nasa"))
+            .filter(|s| {
+                matches!(
+                    s.as_str(),
+                    "openverse" | "wikimedia_commons" | "nasa" | "bing"
+                )
+            })
             .filter(|s| seen.insert(s.clone()))
             .collect();
     }
@@ -338,13 +454,16 @@ fn select_sources(query: &str, explicit: &[String]) -> Vec<String> {
     {
         out.push("nasa".to_string());
     }
+    if bing_default {
+        out.push("bing".to_string());
+    }
     out
 }
 
-fn build_cache_key(req: &ImageSearchRequest) -> String {
+fn build_cache_key(req: &ImageSearchRequest, bing_enabled: bool) -> String {
     let mut hasher = Sha256::new();
     hasher.update(format!(
-        "{}|{}|{:?}|{:?}|{:?}|{}|{:?}|{:?}",
+        "{}|{}|{:?}|{:?}|{:?}|{}|{:?}|{:?}|{}|{}",
         req.query.trim().to_ascii_lowercase(),
         req.max_results,
         req.orientation,
@@ -352,7 +471,9 @@ fn build_cache_key(req: &ImageSearchRequest) -> String {
         req.min_height,
         req.commercial_only,
         req.mime_types,
-        req.sources
+        req.sources,
+        bing_enabled,
+        cfg!(feature = "bing-images")
     ));
     format!("images:v2:{}", hex::encode(hasher.finalize()))
 }
@@ -893,8 +1014,16 @@ mod tests {
     fn local_search(server: &TestServer) -> ImageSearchEngine {
         let mut cfg = PirganoConfig::default();
         cfg.search.cache_ttl_secs = 60;
-        let mut engine =
-            ImageSearchEngine::new(Arc::new(cfg), CacheStore::open_in_memory().unwrap()).unwrap();
+        let cache = CacheStore::open_in_memory().unwrap();
+        local_search_with(server, cfg, cache)
+    }
+
+    fn local_search_with(
+        server: &TestServer,
+        cfg: PirganoConfig,
+        cache: CacheStore,
+    ) -> ImageSearchEngine {
+        let mut engine = ImageSearchEngine::new(Arc::new(cfg), cache).unwrap();
         for (name, service) in Arc::get_mut(&mut engine.services).unwrap() {
             service.url = server.url(&format!("/{name}"));
         }
@@ -1051,14 +1180,28 @@ mod tests {
         assert!(!mixed.commercial_ok);
         assert_eq!(mixed.code, "conflicting");
         assert!(
-            !select_sources("workspaces", &[])
+            !select_sources("workspaces", &[], false)
                 .iter()
                 .any(|s| s == "nasa")
         );
         assert!(
-            select_sources("Hubble telescope", &[])
+            select_sources("Hubble telescope", &[], false)
                 .iter()
                 .any(|s| s == "nasa")
+        );
+        assert!(
+            !select_sources("Kyoto temples", &[], false)
+                .iter()
+                .any(|s| s == "bing")
+        );
+        assert!(
+            select_sources("Kyoto temples", &[], true)
+                .iter()
+                .any(|s| s == "bing")
+        );
+        assert_eq!(
+            select_sources("anything", &["BING".into()], false),
+            vec!["bing"]
         );
     }
 
@@ -1077,5 +1220,287 @@ mod tests {
             ImageOrientation::Square
         );
         assert_eq!(calc_aspect_ratio(Some(1600), Some(900)), Some(1.78));
+    }
+
+    #[cfg(feature = "bing-images")]
+    mod bing_tests {
+        use super::*;
+        use crate::providers::bing_images::{BingImages, Clock, ImageDownloader};
+        use async_trait::async_trait;
+        use std::sync::atomic::AtomicI64;
+
+        struct FixedClock(Arc<AtomicI64>);
+
+        impl Clock for FixedClock {
+            fn now_secs(&self) -> i64 {
+                self.0.load(Ordering::Relaxed)
+            }
+        }
+
+        struct StaticDownloader(HashMap<String, Vec<u8>>);
+
+        #[async_trait]
+        impl ImageDownloader for StaticDownloader {
+            async fn download(&self, url: &Url) -> Result<Vec<u8>> {
+                self.0
+                    .get(url.as_str())
+                    .cloned()
+                    .ok_or_else(|| PirganoError::Http("missing test image".into()))
+            }
+        }
+
+        fn jpeg(width: u32, height: u32) -> Vec<u8> {
+            let w = (width as u16).to_be_bytes();
+            let h = (height as u16).to_be_bytes();
+            vec![
+                0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, h[0], h[1], w[0], w[1], 0x01, 0x01,
+                0x11, 0x00, 0xFF, 0xD9,
+            ]
+        }
+
+        fn bing_page(items: &[(&str, &str, &str, &str)]) -> String {
+            let mut out = String::from("<div>");
+            for (image, page, title, desc) in items {
+                let payload = json!({
+                    "murl": image,
+                    "purl": page,
+                    "t": title,
+                    "desc": desc
+                })
+                .to_string();
+                let escaped = payload
+                    .replace('&', "&amp;")
+                    .replace('"', "&quot;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;");
+                out.push_str(&format!("<a m=\"{escaped}\" href=\"#\"></a>"));
+            }
+            out.push_str("</div>");
+            out
+        }
+
+        fn openverse_body() -> String {
+            json!({"results":[{
+                "url":"https://assets.test/openverse.jpg",
+                "width":1200,"height":800,"license":"cc0"
+            }]})
+            .to_string()
+        }
+
+        fn set_bing_test_endpoint(
+            engine: &mut ImageSearchEngine,
+            cache: CacheStore,
+            server: &TestServer,
+            image_urls: &[&str],
+        ) {
+            let clock = Arc::new(FixedClock(Arc::new(AtomicI64::new(10_000))));
+            let images = image_urls
+                .iter()
+                .map(|url| (url.to_string(), jpeg(1600, 900)))
+                .collect();
+            engine.bing = BingImages::for_test(
+                cache,
+                clock,
+                Arc::new(StaticDownloader(images)),
+                server.url("/bing"),
+            );
+        }
+
+        #[tokio::test]
+        async fn bing_is_off_by_default_and_explicit_reports_how_to_enable() {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let count = calls.clone();
+            let server = TestServer::start(move |_| {
+                count.fetch_add(1, Ordering::Relaxed);
+                HttpResponse::new(200, openverse_body())
+                    .header("Content-Type", "application/json")
+            });
+            let engine = local_search(&server);
+            let req: ImageSearchRequest =
+                serde_json::from_value(json!({"query":"Kyoto temples","sources":["bing"]}))
+                    .unwrap();
+            let resp = engine.search(&req).await;
+            assert_eq!(resp.total_returned, 0);
+            assert_eq!(resp.provider_stats.len(), 1);
+            let stat = &resp.provider_stats[0];
+            assert_eq!(stat.provider, "bing");
+            assert_eq!(stat.status, "disabled");
+            let error = stat.error.as_deref().unwrap();
+            assert!(error.contains("bing_images"), "{error}");
+            assert!(error.contains("PIRGANO_ENABLE_BING_IMAGES"), "{error}");
+            assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+            let default_req: ImageSearchRequest =
+                serde_json::from_value(json!({"query":"Kyoto temples"})).unwrap();
+            let resp = engine.search(&default_req).await;
+            assert!(
+                resp.provider_stats
+                    .iter()
+                    .all(|stat| stat.provider != "bing"),
+                "{:?}",
+                resp.provider_stats
+            );
+            assert_eq!(resp.total_returned, 1);
+            assert!(calls.load(Ordering::Relaxed) >= 1);
+        }
+
+        #[tokio::test]
+        async fn bing_commercial_only_is_skipped_with_an_explanation() {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let count = calls.clone();
+            let server = TestServer::start(move |_| {
+                count.fetch_add(1, Ordering::Relaxed);
+                HttpResponse::new(200, openverse_body())
+                    .header("Content-Type", "application/json")
+            });
+            let mut cfg = PirganoConfig::default();
+            cfg.search.cache_ttl_secs = 60;
+            cfg.providers.bing_images.enabled = true;
+            let engine = local_search_with(&server, cfg, CacheStore::open_in_memory().unwrap());
+            let req: ImageSearchRequest = serde_json::from_value(json!({
+                "query":"Kyoto temples","sources":["bing"],"commercial_only":true
+            }))
+            .unwrap();
+            let resp = engine.search(&req).await;
+            assert!(resp.images.is_empty());
+            assert_eq!(resp.provider_stats[0].status, "skipped");
+            let error = resp.provider_stats[0].error.as_deref().unwrap();
+            assert!(error.contains("commercial_only"), "{error}");
+            assert!(error.contains("license"), "{error}");
+            assert_eq!(calls.load(Ordering::Relaxed), 0);
+        }
+
+        #[tokio::test]
+        async fn bing_joins_default_when_enabled_and_cache_key_tracks_the_switch() {
+            let bing_calls = Arc::new(AtomicUsize::new(0));
+            let openverse_calls = Arc::new(AtomicUsize::new(0));
+            let bing_count = bing_calls.clone();
+            let openverse_count = openverse_calls.clone();
+            let bing_body = bing_page(&[(
+                "https://images.example.org/kyoto.jpg",
+                "https://www.example.org/kyoto",
+                "Kyoto temple photo",
+                "Kyoto temple",
+            )]);
+            let server = TestServer::start(move |request| {
+                if request.path.starts_with("/bing?") {
+                    bing_count.fetch_add(1, Ordering::Relaxed);
+                    HttpResponse::new(200, bing_body.clone())
+                } else if request.path.starts_with("/openverse?") {
+                    openverse_count.fetch_add(1, Ordering::Relaxed);
+                    HttpResponse::new(200, openverse_body())
+                        .header("Content-Type", "application/json")
+                } else {
+                    HttpResponse::new(200, r#"{"query":{"pages":{}}}"#)
+                        .header("Content-Type", "application/json")
+                }
+            });
+            let cache = CacheStore::open_in_memory().unwrap();
+            let mut cfg = PirganoConfig::default();
+            cfg.search.cache_ttl_secs = 60;
+            cfg.providers.bing_images.enabled = true;
+            let mut engine = local_search_with(&server, cfg.clone(), cache.clone());
+            set_bing_test_endpoint(
+                &mut engine,
+                cache.clone(),
+                &server,
+                &["https://images.example.org/kyoto.jpg"],
+            );
+            let req: ImageSearchRequest =
+                serde_json::from_value(json!({"query":"Kyoto temples"})).unwrap();
+            let first = engine.search(&req).await;
+            assert_eq!(first.total_returned, 2, "{first:?}");
+            assert!(
+                first
+                    .provider_stats
+                    .iter()
+                    .any(|stat| stat.provider == "bing" && stat.status == "ok")
+            );
+            assert!(first.images.iter().any(|hit| hit.source == "bing"));
+            assert_eq!(bing_calls.load(Ordering::Relaxed), 1);
+            assert_eq!(openverse_calls.load(Ordering::Relaxed), 1);
+
+            let cached = engine.search(&req).await;
+            assert_eq!(cached.total_returned, 2);
+            assert_eq!(bing_calls.load(Ordering::Relaxed), 1);
+            assert_eq!(openverse_calls.load(Ordering::Relaxed), 1);
+
+            cfg.providers.bing_images.enabled = false;
+            let disabled = local_search_with(&server, cfg, cache.clone());
+            let after_disable = disabled.search(&req).await;
+            assert_eq!(after_disable.total_returned, 1);
+            assert!(
+                after_disable
+                    .provider_stats
+                    .iter()
+                    .all(|stat| stat.provider != "bing")
+            );
+            assert_eq!(bing_calls.load(Ordering::Relaxed), 1);
+            assert_eq!(openverse_calls.load(Ordering::Relaxed), 2);
+        }
+
+        #[tokio::test]
+        async fn bing_decoy_page_is_never_cached() {
+            let bing_calls = Arc::new(AtomicUsize::new(0));
+            let openverse_calls = Arc::new(AtomicUsize::new(0));
+            let bing_count = bing_calls.clone();
+            let openverse_count = openverse_calls.clone();
+            let decoy = bing_page(&[
+                (
+                    "https://images.example.org/logo1.png",
+                    "https://founder.example.org/a",
+                    "OpenAI logo",
+                    "Company logo",
+                ),
+                (
+                    "https://images.example.org/logo2.png",
+                    "https://winbuzzer.example.org/b",
+                    "OpenAI logo mark",
+                    "News logo",
+                ),
+                (
+                    "https://images.example.org/logo3.png",
+                    "https://logosworld.example.org/c",
+                    "OpenAI wordmark",
+                    "Vector logo",
+                ),
+            ]);
+            let server = TestServer::start(move |request| {
+                if request.path.starts_with("/bing?") {
+                    bing_count.fetch_add(1, Ordering::Relaxed);
+                    HttpResponse::new(200, decoy.clone())
+                } else if request.path.starts_with("/openverse?") {
+                    openverse_count.fetch_add(1, Ordering::Relaxed);
+                    HttpResponse::new(200, openverse_body())
+                        .header("Content-Type", "application/json")
+                } else {
+                    HttpResponse::new(200, r#"{"query":{"pages":{}}}"#)
+                        .header("Content-Type", "application/json")
+                }
+            });
+            let cache = CacheStore::open_in_memory().unwrap();
+            let mut cfg = PirganoConfig::default();
+            cfg.search.cache_ttl_secs = 60;
+            cfg.providers.bing_images.enabled = true;
+            let mut engine = local_search_with(&server, cfg, cache.clone());
+            set_bing_test_endpoint(&mut engine, cache, &server, &[]);
+            let req: ImageSearchRequest = serde_json::from_value(json!({
+                "query":"Kyoto temples","sources":["bing","openverse"]
+            }))
+            .unwrap();
+            for expected_calls in [1usize, 2] {
+                let resp = engine.search(&req).await;
+                assert_eq!(resp.total_returned, 1);
+                let bing = resp
+                    .provider_stats
+                    .iter()
+                    .find(|stat| stat.provider == "bing")
+                    .unwrap();
+                assert_eq!(bing.status, "poisoned", "{:?}", bing.error);
+                assert!(resp.images.iter().all(|hit| hit.source != "bing"));
+                assert_eq!(bing_calls.load(Ordering::Relaxed), expected_calls);
+                assert_eq!(openverse_calls.load(Ordering::Relaxed), expected_calls);
+            }
+        }
     }
 }

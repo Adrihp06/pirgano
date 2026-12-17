@@ -6,7 +6,6 @@
 pub mod bing;
 pub mod duckduckgo;
 pub mod mwmbl;
-mod poison;
 pub mod rightdao;
 pub mod rotate;
 pub mod seznam;
@@ -14,6 +13,7 @@ pub mod transport;
 
 pub use rotate::{RotateStep, Rotation, WebEnginesRotator, probe_rotation};
 
+use crate::providers::poison::{POISON_STRIKES, looks_poisoned};
 use crate::providers::{ProviderAnswer, ProviderQuery, RawHit, SearchProvider};
 use async_trait::async_trait;
 use governor::clock::DefaultClock;
@@ -245,7 +245,7 @@ pub(crate) fn interpret(
             ));
         }
     }
-    if poison::looks_poisoned(query, &hits) {
+    if looks_poisoned(query, &hits) {
         return Err(format!(
             "{POISONED_PREFIX} results (top hits unrelated to the query)"
         ));
@@ -255,8 +255,6 @@ pub(crate) fn interpret(
 
 /// Prefix of a page whose results ignore the query.
 pub(crate) const POISONED_PREFIX: &str = "poisoned";
-/// Consecutive poisoned pages that put the engine in cooldown.
-const POISON_STRIKES: u32 = 3;
 
 /// Shared transport: one GET/POST, body read as text. Scraped engines go through the
 /// browser-grade client when it is available (see `transport`); Mwmbl, an open API, never does.

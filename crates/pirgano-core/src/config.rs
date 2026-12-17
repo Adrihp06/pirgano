@@ -353,6 +353,9 @@ pub struct ProvidersConfig {
     /// Opt-in "web engines" add-on: secondary public web search engines (DuckDuckGo HTML, Bing,
     /// Mwmbl, Seznam, RightDAO) queried directly from the binary. Disabled by default.
     pub web_engines: WebEnginesConfig,
+    /// Opt-in Bing Images source for image searches: links to third-party pages with unknown
+    /// rights. Independent of `web_engines` and disabled by default.
+    pub bing_images: BingImagesConfig,
     /// Declarative local or remote HTTP plugin providers (e.g. Travel Ruter Places API, DuckDB Plane 1).
     pub http_plugins: Vec<HttpPluginConfig>,
 }
@@ -520,6 +523,22 @@ pub const SEARCH_CATEGORIES: [SearchCategory; 8] = [
     SearchCategory::Places,
     SearchCategory::All,
 ];
+
+/// Opt-in Bing Images source for the existing image search. Results are links to third-party
+/// pages with unknown rights; Bing may answer with nothing or with unrelated pages depending on
+/// the network the request comes from.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BingImagesConfig {
+    /// Off by default. Env override: `PIRGANO_ENABLE_BING_IMAGES=1`.
+    pub enabled: bool,
+}
+
+impl Default for BingImagesConfig {
+    fn default() -> Self {
+        Self { enabled: false }
+    }
+}
 
 /// Opt-in add-on querying secondary public web search engines directly (no Docker/SearXNG).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1353,6 +1372,16 @@ impl PirganoConfig {
             _ => {}
         }
 
+        // Opt-in Bing Images source, disabled by default and independent of web engines.
+        match std::env::var("PIRGANO_ENABLE_BING_IMAGES")
+            .as_deref()
+            .map(str::trim)
+        {
+            Ok("1" | "true" | "TRUE" | "yes") => cfg.providers.bing_images.enabled = true,
+            Ok("0" | "false" | "FALSE" | "no") => cfg.providers.bing_images.enabled = false,
+            _ => {}
+        }
+
         match std::env::var("PIRGANO_REVERSE_GEOCODE")
             .as_deref()
             .map(str::trim)
@@ -1427,6 +1456,16 @@ mod web_engines_tests {
             .unwrap()
             .providers
             .web_engines
+    }
+
+    #[test]
+    fn bing_images_is_off_by_default_and_independent_of_web_engines() {
+        let cfg = PirganoConfig::default();
+        assert!(!cfg.providers.bing_images.enabled);
+        let cfg: PirganoConfig =
+            toml::from_str("[providers.bing_images]\nenabled = true\n").unwrap();
+        assert!(cfg.providers.bing_images.enabled);
+        assert!(!cfg.providers.web_engines.enabled);
     }
 
     #[test]

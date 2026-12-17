@@ -18,11 +18,13 @@
 #   hotpepper.key      HOTPEPPER_API_KEY       turns HotPepper (restaurants in Japan) on
 #   gemini.key         GEMINI_API_KEY          only with PIRGANO_ENABLE_GEMINI_ORACLE=1
 #
-# Other environment switches: PIRGANO_ENABLE_WEB_ENGINES=1, PIRGANO_REVERSE_GEOCODE=0,
-# PIRGANO_CACHE_DIR, PIRGANO_PLAYWRIGHT_URL, PIRGANO_RECORD_DIR (record searches for `pirgano replay`).
+# Other environment switches: PIRGANO_ENABLE_WEB_ENGINES=1, PIRGANO_ENABLE_BING_IMAGES=1,
+# PIRGANO_REVERSE_GEOCODE=0, PIRGANO_CACHE_DIR, PIRGANO_PLAYWRIGHT_URL, PIRGANO_RECORD_DIR
+# (record searches for `pirgano replay`).
 #
 # Off by default on purpose: the web engines add-on (DuckDuckGo, Bing... block or poison automated
-# clients) and Gemini (a Google service). Not configurable: the ranking formula of general
+# clients), the Bing Images add-on (unknown-rights links; results depend on the network) and
+# Gemini (a Google service). Not configurable: the ranking formula of general
 # searches and the places scoring (they are measured and tested, see README), and the MCP tool set
 # (`pirgano mcp` light by default, `pirgano mcp --full` for every tool).
 
@@ -138,6 +140,15 @@ min_interval_ms = 4000          # when enabled it joins only the general/all poo
 [providers.web_engines.rightdao]
 enabled = true
 min_interval_ms = 2000
+
+# Optional add-on (opt-in): Bing Images source for the existing image search, independent of
+# web engines and disabled by default. Compiled behind the `bing-images` cargo feature (in
+# default features). Images are links to third-party pages with unknown rights (license code
+# `unknown`, commercial_ok false, attribution required). Never runs with commercial_only.
+# Bing may serve nothing or unrelated results depending on the network; a second call with the
+# local-language name can help. Env override: PIRGANO_ENABLE_BING_IMAGES=1.
+[providers.bing_images]
+enabled = false
 
 # Per-category engine pools: rotate mode picks only from the query category's pool (own
 # round-robin cursor per category, last engine = last fallback); all mode routes only the pool's

@@ -323,6 +323,18 @@ pub fn providers(cfg: &PirganoConfig) -> Vec<ProviderStatus> {
                 "off by default (these engines block or poison automated clients); turn on with `pirgano config enable web-engines` or PIRGANO_ENABLE_WEB_ENGINES=1".into()
             },
         },
+        ProviderStatus {
+            name: "bing_images",
+            what: "Add-on: Bing Images results as links to third-party pages with unknown rights",
+            active: p.bing_images.enabled,
+            key: KeyNeed::None,
+            key_set: false,
+            how_to_enable: if p.bing_images.enabled {
+                String::new()
+            } else {
+                "off by default (images link to third-party pages with unknown rights and results depend on the network); turn on with `pirgano config enable bing_images` or PIRGANO_ENABLE_BING_IMAGES=1".into()
+            },
+        },
     ]
 }
 
@@ -341,6 +353,15 @@ mod tests {
             get("web_engines")
                 .how_to_enable
                 .contains("PIRGANO_ENABLE_WEB_ENGINES")
+        );
+        assert!(
+            !get("bing_images").active,
+            "Bing Images is off by default"
+        );
+        assert!(
+            get("bing_images")
+                .how_to_enable
+                .contains("PIRGANO_ENABLE_BING_IMAGES")
         );
         assert!(!get("gemini_search").active);
     }

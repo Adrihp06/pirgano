@@ -24,8 +24,19 @@ pub fn active() -> bool {
     cfg!(feature = "impersonate") && ENABLED.load(Ordering::Relaxed)
 }
 
+/// Failure of a bounded, no-redirect transfer through the browser-grade client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LimitedSendError {
+    /// The body grew past the caller's byte cap.
+    Oversized,
+    /// Connection, TLS, timeout or body read failure.
+    Failed(String),
+}
+
 #[cfg(feature = "impersonate")]
 mod imp {
+    use super::LimitedSendError;
+    use futures::StreamExt;
     use std::sync::OnceLock;
     use std::time::Duration;
 
@@ -79,6 +90,59 @@ mod imp {
             .map_err(|e| format!("read body failed: {e}"))?;
         Ok((status, body))
     }
+
+    /// One request with no redirects, an explicit timeout and a streaming byte cap.
+    pub(super) async fn send_limited(
+        req: reqwest::Request,
+        timeout: Duration,
+        max_bytes: usize,
+    ) -> Result<(u16, Vec<u8>), LimitedSendError> {
+        let client = client().map_err(LimitedSendError::Failed)?;
+        let method = match req.method().as_str() {
+            "POST" => wreq::Method::POST,
+            _ => wreq::Method::GET,
+        };
+        let mut rb = client
+            .request(method, req.url().as_str())
+            .timeout(timeout)
+            .redirect(wreq::redirect::Policy::none());
+        for (name, value) in req.headers() {
+            if CARRIED.contains(&name.as_str())
+                && let Ok(v) = value.to_str()
+            {
+                rb = rb.header(name.as_str(), v);
+            }
+        }
+        if let Some(bytes) = req.body().and_then(|b| b.as_bytes()) {
+            rb = rb.body(bytes.to_vec());
+        }
+        let resp = rb
+            .send()
+            .await
+            .map_err(|e| LimitedSendError::Failed(format!("request failed: {e}")))?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Ok((status, Vec::new()));
+        }
+        if resp
+            .content_length()
+            .is_some_and(|len| len > max_bytes as u64)
+        {
+            return Err(LimitedSendError::Oversized);
+        }
+        let mut stream = resp.bytes_stream();
+        let mut body = Vec::with_capacity(32 * 1024);
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| {
+                LimitedSendError::Failed(format!("read body failed: {e}"))
+            })?;
+            if body.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(LimitedSendError::Oversized);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok((status, body))
+    }
 }
 
 /// Sends a built request through the browser-grade client.
@@ -87,7 +151,28 @@ pub(crate) async fn send(req: reqwest::Request) -> Result<(u16, String), String>
     imp::send(req).await
 }
 
+/// Sends one request without redirects, bounded by time and bytes.
+#[cfg(feature = "impersonate")]
+pub(crate) async fn send_limited(
+    req: reqwest::Request,
+    timeout: std::time::Duration,
+    max_bytes: usize,
+) -> Result<(u16, Vec<u8>), LimitedSendError> {
+    imp::send_limited(req, timeout, max_bytes).await
+}
+
 #[cfg(not(feature = "impersonate"))]
 pub(crate) async fn send(_req: reqwest::Request) -> Result<(u16, String), String> {
     Err("built without the `impersonate` feature".into())
+}
+
+#[cfg(not(feature = "impersonate"))]
+pub(crate) async fn send_limited(
+    _req: reqwest::Request,
+    _timeout: std::time::Duration,
+    _max_bytes: usize,
+) -> Result<(u16, Vec<u8>), LimitedSendError> {
+    Err(LimitedSendError::Failed(
+        "built without the `impersonate` feature".into(),
+    ))
 }

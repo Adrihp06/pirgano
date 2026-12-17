@@ -219,7 +219,8 @@ enum Command {
         json: bool,
     },
 
-    /// Find images and source-reported license metadata from Openverse, Wikimedia Commons and NASA
+    /// Find images and source-reported license metadata from Openverse, Wikimedia Commons and
+    /// NASA, plus the opt-in Bing Images add-on (off by default; unknown-rights links)
     Images {
         query: String,
         #[arg(long, default_value_t = 10)]
@@ -236,6 +237,11 @@ enum Command {
         commercial_only: bool,
         #[arg(long)]
         mime: Vec<String>,
+        /// Source to query ("openverse", "wikimedia_commons", "nasa", "bing"); repeat for several.
+        /// "bing" is an opt-in add-on, off by default: enable with `pirgano config enable
+        /// bing_images` or PIRGANO_ENABLE_BING_IMAGES=1. It returns links to third-party pages
+        /// with unknown rights, is skipped with --commercial-only, and may serve nothing or
+        /// unrelated results depending on the network.
         #[arg(long)]
         source: Vec<String>,
         #[arg(long)]
@@ -399,7 +405,7 @@ fn build_engine(cfg: Arc<PirganoConfig>) -> Result<ResearchEngine> {
     let cache = open_cache(&cfg)?;
     let fetcher = Fetcher::new(cfg.clone(), cache.clone())?;
     let search = SearchEngine::new(cfg.clone(), cache.clone())?;
-    let images = ImageSearchEngine::new(cfg.clone(), cache)?;
+    let images = ImageSearchEngine::new_with_fetcher(cfg.clone(), cache, fetcher.clone())?;
     Ok(ResearchEngine::new(cfg, search, images, fetcher))
 }
 

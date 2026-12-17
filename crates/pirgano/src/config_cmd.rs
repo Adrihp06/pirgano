@@ -27,7 +27,11 @@ pub fn status(
 ) -> Status {
     let mut providers = inventory::providers(cfg);
     for p in &mut providers {
-        p.active = registered.iter().any(|r| r == p.name);
+        p.active = if p.name == "bing_images" {
+            cfg.providers.bing_images.enabled && cfg!(feature = "bing-images")
+        } else {
+            registered.iter().any(|r| r == p.name)
+        };
     }
     let other_active: Vec<String> = registered
         .iter()
@@ -124,8 +128,8 @@ pub fn defaults() -> String {
     show(&PirganoConfig::default())
 }
 
-/// The config table that holds a provider's `enabled` switch. Accepts `web-engines` for the
-/// add-on and the engine names (`duckduckgo`, `mwmbl`...) for its engines.
+/// The config table that holds a provider's `enabled` switch. Accepts `web-engines` and
+/// `bing-images` for the add-ons and the engine names (`duckduckgo`, `mwmbl`...) for web engines.
 fn provider_table(provider: &str) -> Option<Vec<String>> {
     let name = provider.trim().to_ascii_lowercase().replace('-', "_");
     if name == "keyless" {
@@ -152,7 +156,7 @@ pub fn set_enabled(
 ) -> anyhow::Result<std::path::PathBuf> {
     let Some(table) = provider_table(provider) else {
         anyhow::bail!(
-            "unknown provider `{provider}`; `pirgano config` lists them (use `web-engines` for the add-on)"
+            "unknown provider `{provider}`; `pirgano config` lists them (use `web-engines` or `bing-images` for the add-ons)"
         );
     };
     let path = config
@@ -210,12 +214,17 @@ mod tests {
         set_enabled(Some(&file), "web-engines", true).unwrap();
         set_enabled(Some(&file), "seznam", true).unwrap();
         set_enabled(Some(&file), "bluesky", false).unwrap();
+        set_enabled(Some(&file), "bing-images", true).unwrap();
         let raw = std::fs::read_to_string(&file).unwrap();
         assert!(raw.contains("# mine"), "{raw}");
         let cfg: PirganoConfig = toml::from_str(&raw).unwrap();
         assert!(cfg.providers.web_engines.enabled);
         assert!(cfg.providers.web_engines.seznam.enabled);
         assert!(!cfg.providers.bluesky.enabled);
+        assert!(cfg.providers.bing_images.enabled);
+        set_enabled(Some(&file), "bing_images", false).unwrap();
+        let cfg: PirganoConfig = toml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(!cfg.providers.bing_images.enabled);
 
         assert!(set_enabled(Some(&file), "nope", true).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -304,5 +313,20 @@ mod tests {
         );
         assert!(!s.providers.iter().find(|p| p.name == "osm").unwrap().active);
         assert!(s.next_steps.iter().any(|n| n.contains("OURRS")));
+        let bing = s
+            .providers
+            .iter()
+            .find(|p| p.name == "bing_images")
+            .unwrap();
+        assert!(!bing.active);
+        let mut cfg = PirganoConfig::default();
+        cfg.providers.bing_images.enabled = true;
+        let enabled = status(&cfg, None, &[]);
+        let bing = enabled
+            .providers
+            .iter()
+            .find(|p| p.name == "bing_images")
+            .unwrap();
+        assert_eq!(bing.active, cfg!(feature = "bing-images"));
     }
 }
