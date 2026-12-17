@@ -219,16 +219,18 @@ pub(crate) struct WebImages {
     clock: Arc<dyn Clock>,
     endpoints: Endpoints,
     request_timeout: Duration,
+    market: String,
 }
 
 impl WebImages {
-    pub(crate) fn new(cache: CacheStore, fetcher: Fetcher) -> Result<Self> {
+    pub(crate) fn new(cache: CacheStore, fetcher: Fetcher, market: &str) -> Result<Self> {
         Self::build(
             cache,
             Arc::new(FetcherDownloader { fetcher }),
             Arc::new(SystemClock),
             Endpoints::default(),
             REQUEST_TIMEOUT,
+            market,
         )
     }
 
@@ -238,6 +240,7 @@ impl WebImages {
         clock: Arc<dyn Clock>,
         endpoints: Endpoints,
         request_timeout: Duration,
+        market: &str,
     ) -> Result<Self> {
         let client = Client::builder()
             .timeout(request_timeout)
@@ -253,7 +256,14 @@ impl WebImages {
             clock,
             endpoints,
             request_timeout,
+            market: market.to_owned(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_market(mut self, market: &str) -> Self {
+        self.market = market.to_owned();
+        self
     }
 
     #[cfg(test)]
@@ -285,6 +295,7 @@ impl WebImages {
                 duckduckgo_json: endpoints.3.to_owned(),
             },
             request_timeout,
+            "en-US",
         )
         .expect("test web images client")
     }
@@ -358,7 +369,7 @@ impl WebImages {
                 &outcome.status,
                 count,
                 elapsed,
-                outcome.error,
+                with_market(engine, outcome.error, &self.market),
             ));
             if ok {
                 hits = outcome.hits;
@@ -405,7 +416,7 @@ impl WebImages {
             &outcome.status,
             count,
             elapsed,
-            outcome.error,
+            with_market(engine, outcome.error, &self.market),
         )];
         let hits = if ok { outcome.hits } else { Vec::new() };
         PoolOutcome { hits, stats }
@@ -436,6 +447,7 @@ impl WebImages {
                 query,
                 deadline,
                 self.request_timeout,
+                &self.market,
             )
             .await
         {
@@ -739,6 +751,7 @@ impl EngineKind {
         query: &str,
         deadline: TokioInstant,
         request_timeout: Duration,
+        market: &str,
     ) -> std::result::Result<Vec<RawItem>, EngineError> {
         match self {
             Self::DuckDuckGo => {
@@ -753,13 +766,31 @@ impl EngineKind {
                 .await
             }
             Self::Bing => {
-                bing::fetch(client, &endpoints.bing, query, deadline, request_timeout).await
+                bing::fetch(
+                    client,
+                    &endpoints.bing,
+                    query,
+                    deadline,
+                    request_timeout,
+                    market,
+                )
+                .await
             }
             Self::Yandex => {
                 yandex::fetch(client, &endpoints.yandex, query, deadline, request_timeout).await
             }
         }
     }
+}
+
+fn with_market(engine: EngineKind, error: Option<String>, market: &str) -> Option<String> {
+    if engine != EngineKind::Bing {
+        return error;
+    }
+    Some(match error {
+        Some(error) => format!("{error}; market {market}"),
+        None => format!("market {market}"),
+    })
 }
 
 struct Trial {

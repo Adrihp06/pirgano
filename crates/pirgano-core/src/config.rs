@@ -538,6 +538,11 @@ pub struct WebImagesConfig {
     /// Alternate the starting engine between searches. Off by default: always try `engines`
     /// in order and fall back to the next one.
     pub rotate: bool,
+    /// Market sent to Bing Images as `mkt` (language-REGION, e.g. `en-US`, `es-ES`). Its
+    /// language part is `setlang` and shapes `Accept-Language`. Set it to the market of the
+    /// network the requests leave from; a mismatch can produce unrelated results.
+    #[serde(deserialize_with = "deserialize_market")]
+    pub market: String,
 }
 
 impl Default for WebImagesConfig {
@@ -550,7 +555,33 @@ impl Default for WebImagesConfig {
                 "duckduckgo".to_string(),
             ],
             rotate: false,
+            market: "en-US".to_string(),
         }
+    }
+}
+
+/// A Bing market parameter: a lowercase 2-3 letter language, `-`, an uppercase 2 letter region.
+pub fn is_valid_market(value: &str) -> bool {
+    let Some((language, region)) = value.split_once('-') else {
+        return false;
+    };
+    (2..=3).contains(&language.len())
+        && language.chars().all(|c| c.is_ascii_lowercase())
+        && region.len() == 2
+        && region.chars().all(|c| c.is_ascii_uppercase())
+}
+
+fn deserialize_market<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    if is_valid_market(&value) {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom(
+            "market must be language-REGION (for example en-US or es-ES)",
+        ))
     }
 }
 
@@ -1396,6 +1427,17 @@ impl PirganoConfig {
             _ => {}
         }
 
+        // Deployment market for Bing Images; the operator sets it, env wins over the file.
+        if let Ok(value) = std::env::var("PIRGANO_WEB_IMAGES_MARKET") {
+            let value = value.trim();
+            if !is_valid_market(value) {
+                return Err(PirganoError::Config(format!(
+                    "PIRGANO_WEB_IMAGES_MARKET must be language-REGION (for example es-ES), got `{value}`"
+                )));
+            }
+            cfg.providers.web_images.market = value.to_owned();
+        }
+
         match std::env::var("PIRGANO_REVERSE_GEOCODE")
             .as_deref()
             .map(str::trim)
@@ -1481,6 +1523,27 @@ mod web_engines_tests {
             ["bing", "yandex", "duckduckgo"]
         );
         assert!(!cfg.providers.web_images.rotate);
+        assert_eq!(cfg.providers.web_images.market, "en-US");
+        let cfg: PirganoConfig =
+            toml::from_str("[providers.web_images]\nenabled = true\nmarket = \"es-ES\"\n").unwrap();
+        assert_eq!(cfg.providers.web_images.market, "es-ES");
+        for invalid in [
+            "english",
+            "en_US",
+            "EN-us",
+            "es-",
+            "-ES",
+            "es-ES-extra",
+            "es-es",
+        ] {
+            assert!(
+                toml::from_str::<PirganoConfig>(&format!(
+                    "[providers.web_images]\nmarket = \"{invalid}\"\n"
+                ))
+                .is_err(),
+                "{invalid} should be rejected"
+            );
+        }
         let cfg: PirganoConfig =
             toml::from_str("[providers.web_images]\nenabled = true\n").unwrap();
         assert!(cfg.providers.web_images.enabled);
@@ -1495,6 +1558,36 @@ mod web_engines_tests {
         .unwrap();
         assert_eq!(cfg.providers.web_images.engines, ["bing"]);
         assert!(cfg.providers.web_images.rotate);
+    }
+
+    #[test]
+    fn web_images_market_env_overrides_the_file_and_invalid_values_fail() {
+        let dir =
+            std::env::temp_dir().join(format!("pirgano-web-images-market-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        std::fs::write(
+            &file,
+            "[providers.web_images]\nenabled = true\nmarket = \"en-US\"\n",
+        )
+        .unwrap();
+        unsafe {
+            std::env::set_var("PIRGANO_WEB_IMAGES_MARKET", "ja-JP");
+        }
+        let cfg = PirganoConfig::load(Some(&file)).unwrap();
+        assert_eq!(cfg.providers.web_images.market, "ja-JP");
+        unsafe {
+            std::env::set_var("PIRGANO_WEB_IMAGES_MARKET", "not_a_market");
+        }
+        let error = PirganoConfig::load(Some(&file)).unwrap_err().to_string();
+        assert!(error.contains("PIRGANO_WEB_IMAGES_MARKET"), "{error}");
+        assert!(error.contains("language-REGION"), "{error}");
+        unsafe {
+            std::env::remove_var("PIRGANO_WEB_IMAGES_MARKET");
+        }
+        let cfg = PirganoConfig::load(Some(&file)).unwrap();
+        assert_eq!(cfg.providers.web_images.market, "en-US");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

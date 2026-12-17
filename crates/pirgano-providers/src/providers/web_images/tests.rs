@@ -339,6 +339,7 @@ async fn bing_parses_entities_filters_hosts_and_extracts_fields() {
         "Kyoto temples",
         TokioInstant::now() + Duration::from_secs(5),
         Duration::from_secs(2),
+        "en-US",
     )
     .await
     .unwrap();
@@ -529,6 +530,47 @@ async fn empty_bing_page_is_a_strike_until_three_in_a_row() {
     let fourth = bing_search(&engine, "Kinkaku-ji Kyoto", true, None).await;
     assert_eq!(fourth.status, "suspended");
     assert_eq!(calls.load(Ordering::Relaxed), 3);
+}
+
+#[tokio::test]
+async fn bing_market_parameters_and_provider_stats() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let image = "https://images.example.org/a.jpg";
+    let body = page(&[item(
+        image,
+        "https://www.example.org/place",
+        "Roque Nublo Gran Canaria",
+        "Roque Nublo",
+    )]);
+    let server = TestServer::start(move |request| {
+        log.lock().unwrap().push((
+            request.path.clone(),
+            request.header("accept-language").unwrap_or("").to_owned(),
+        ));
+        HttpResponse::new(200, body.clone())
+    });
+    let cache = CacheStore::open_in_memory().unwrap();
+    let (clock, _) = clock_at(70_000);
+    let downloader = MapDownloader::new(HashMap::from([(image.to_owned(), jpeg_bytes(1600, 900))]));
+    let engine = make_engine(cache, clock, downloader, &server).with_market("es-ES");
+    let result = bing_search(&engine, "Roque Nublo Gran Canaria", true, None).await;
+    assert_eq!(result.status, "ok", "{:?}", result.error);
+    assert!(
+        result.stats[0]
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("es-ES"),
+        "provider_stats reports the market: {:?}",
+        result.stats[0].error
+    );
+    let seen = seen.lock().unwrap();
+    let parsed = Url::parse(&format!("http://x{}", seen[0].0)).unwrap();
+    let params: HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+    assert_eq!(params.get("mkt").map(String::as_str), Some("es-ES"));
+    assert_eq!(params.get("setlang").map(String::as_str), Some("es"));
+    assert_eq!(seen[0].1, "es-ES,es;q=0.9,en;q=0.7");
 }
 
 #[tokio::test]
@@ -1896,6 +1938,7 @@ async fn ssrf_refusal_of_private_image_host() {
         "Kyoto temple",
         TokioInstant::now() + Duration::from_secs(5),
         Duration::from_secs(2),
+        "en-US",
     )
     .await
     .unwrap();

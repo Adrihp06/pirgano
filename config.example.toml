@@ -19,8 +19,8 @@
 #   gemini.key         GEMINI_API_KEY          only with PIRGANO_ENABLE_GEMINI_ORACLE=1
 #
 # Other environment switches: PIRGANO_ENABLE_WEB_ENGINES=1, PIRGANO_ENABLE_WEB_IMAGES=1,
-# PIRGANO_REVERSE_GEOCODE=0, PIRGANO_CACHE_DIR, PIRGANO_PLAYWRIGHT_URL, PIRGANO_RECORD_DIR
-# (record searches for `pirgano replay`).
+# PIRGANO_WEB_IMAGES_MARKET=es-ES, PIRGANO_REVERSE_GEOCODE=0, PIRGANO_CACHE_DIR,
+# PIRGANO_PLAYWRIGHT_URL, PIRGANO_RECORD_DIR (record searches for `pirgano replay`).
 #
 # Off by default on purpose: the web engines add-on (DuckDuckGo, Bing... block or poison automated
 # clients), the web images add-on (unknown-rights links; each engine's results depend on the
@@ -147,12 +147,14 @@ min_interval_ms = 2000
 # unknown rights (license code `unknown`, commercial_ok false, attribution required). Never
 # runs with commercial_only. Each engine may refuse or serve nothing or unrelated results
 # depending on the network; a second call with the local-language name can help. See
-# docs/WEB_IMAGES.md for the pool, rotation, `subject` and failure rules.
-# Env override: PIRGANO_ENABLE_WEB_IMAGES=1.
+# docs/WEB_IMAGES.md for the pool, rotation, `subject`, market and failure rules.
+# Env override: PIRGANO_ENABLE_WEB_IMAGES=1, PIRGANO_WEB_IMAGES_MARKET=es-ES.
 [providers.web_images]
 enabled = false
 engines = ["bing", "yandex", "duckduckgo"] # pool order; request one engine by name too
 rotate = false                  # true: alternate the starting engine between searches
+market = "en-US"                # Bing market; set it to the country the requests leave from,
+                                # e.g. "es-ES"; a mismatch can produce unrelated results
 
 # Per-category engine pools: rotate mode picks only from the query category's pool (own
 # round-robin cursor per category, last engine = last fallback); all mode routes only the pool's

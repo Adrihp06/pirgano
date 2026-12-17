@@ -17,8 +17,15 @@ pub(super) async fn fetch(
     query: &str,
     deadline: TokioInstant,
     request_timeout: Duration,
+    market: &str,
 ) -> Result<Vec<RawItem>, EngineError> {
     let timeout = request_budget(deadline, request_timeout)?;
+    let language = market.split_once('-').map_or("en", |(lang, _)| lang);
+    let accept_language = if language == "en" {
+        format!("{market},{language};q=0.9")
+    } else {
+        format!("{market},{language};q=0.9,en;q=0.7")
+    };
     let request = client
         .get(endpoint)
         .query(&[
@@ -26,10 +33,10 @@ pub(super) async fn fetch(
             ("first", "0"),
             ("count", "35"),
             ("mmasync", "1"),
-            ("mkt", "en-US"),
-            ("setlang", "en"),
+            ("mkt", market),
+            ("setlang", language),
         ])
-        .header("accept-language", "en-US,en;q=0.9")
+        .header("accept-language", accept_language)
         .build()
         .map_err(|_| EngineError::Failed("request build failed".into()))?;
     let (status, body) = fetch_page(client, request, timeout, MAX_PAGE_BYTES)

@@ -126,7 +126,7 @@ impl ImageSearchEngine {
                 Some(fetcher) => fetcher,
                 None => Fetcher::new(cfg.clone(), cache.clone())?,
             };
-            WebImages::new(cache.clone(), fetcher)?
+            WebImages::new(cache.clone(), fetcher, &cfg.providers.web_images.market)?
         };
         #[cfg(not(feature = "web-images"))]
         let _ = fetcher;
@@ -546,7 +546,7 @@ fn select_sources(query: &str, explicit: &[String], web_images_default: bool) ->
 fn build_cache_key(req: &ImageSearchRequest, cfg: &PirganoConfig) -> String {
     let mut hasher = Sha256::new();
     hasher.update(format!(
-        "{}|{}|{:?}|{:?}|{:?}|{}|{:?}|{:?}|{}|{:?}|{}|{}|{:?}|{:?}",
+        "{}|{}|{:?}|{:?}|{:?}|{}|{:?}|{:?}|{}|{:?}|{}|{}|{}|{:?}|{:?}",
         req.query.trim().to_ascii_lowercase(),
         req.max_results,
         req.orientation,
@@ -558,6 +558,7 @@ fn build_cache_key(req: &ImageSearchRequest, cfg: &PirganoConfig) -> String {
         cfg.providers.web_images.enabled,
         cfg.providers.web_images.engines,
         cfg.providers.web_images.rotate,
+        cfg.providers.web_images.market,
         cfg!(feature = "web-images"),
         req.verify,
         req.subject,
@@ -1300,7 +1301,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_key_includes_subject_verify_and_web_switch() {
+    fn cache_key_includes_subject_verify_market_and_web_switch() {
         let mut cfg = PirganoConfig::default();
         let req: ImageSearchRequest = serde_json::from_value(json!({
             "query":"Roque Nublo","subject":"Roque Nublo"
@@ -1313,6 +1314,9 @@ mod tests {
         let mut other = req.clone();
         other.verify = false;
         assert_ne!(base, build_cache_key(&other, &cfg));
+        cfg.providers.web_images.market = "es-ES".into();
+        assert_ne!(base, build_cache_key(&req, &cfg));
+        cfg.providers.web_images.market = "en-US".into();
         cfg.providers.web_images.enabled = true;
         assert_ne!(base, build_cache_key(&req, &cfg));
         cfg.providers.web_images.enabled = false;
@@ -1434,6 +1438,7 @@ mod tests {
             cache: CacheStore,
             server: &TestServer,
             image_urls: &[&str],
+            market: Option<&str>,
         ) {
             let clock = Arc::new(FixedClock(Arc::new(AtomicI64::new(10_000))));
             let images = image_urls
@@ -1444,12 +1449,16 @@ mod tests {
             let yandex = server.url("/yandex");
             let ddg = server.url("/ddg");
             let ddg_json = server.url("/ddg/i.js");
-            engine.web_images = WebImages::for_test(
+            let mut web_images = WebImages::for_test(
                 cache,
                 clock,
                 Arc::new(StaticDownloader(images)),
                 (&bing, &yandex, &ddg, &ddg_json),
             );
+            if let Some(market) = market {
+                web_images = web_images.with_market(market);
+            }
+            engine.web_images = web_images;
         }
 
         #[tokio::test]
@@ -1527,7 +1536,7 @@ mod tests {
             cfg.providers.web_images.engines = vec!["bing".into()];
             let cache = CacheStore::open_in_memory().unwrap();
             let mut engine = local_search_with(&server, cfg, cache.clone());
-            set_web_images_test_endpoint(&mut engine, cache, &server, &[]);
+            set_web_images_test_endpoint(&mut engine, cache, &server, &[], None);
             let explicit: ImageSearchRequest = serde_json::from_value(json!({
                 "query":"Kyoto temples","sources":["web_images"],"commercial_only":true
             }))
@@ -1591,12 +1600,14 @@ mod tests {
             cfg.search.cache_ttl_secs = 60;
             cfg.providers.web_images.enabled = true;
             cfg.providers.web_images.engines = vec!["bing".into()];
+            cfg.providers.web_images.market = "es-ES".into();
             let mut engine = local_search_with(&server, cfg.clone(), cache.clone());
             set_web_images_test_endpoint(
                 &mut engine,
                 cache.clone(),
                 &server,
                 &["https://images.example.org/kyoto.jpg"],
+                Some("es-ES"),
             );
             let req: ImageSearchRequest =
                 serde_json::from_value(json!({"query":"Kyoto temples"})).unwrap();
@@ -1608,6 +1619,11 @@ mod tests {
                 .find(|stat| stat.provider == "bing")
                 .unwrap();
             assert_eq!(bing.status, "ok");
+            assert!(
+                bing.error.as_deref().unwrap_or_default().contains("es-ES"),
+                "bing provider_stats reports the market: {:?}",
+                bing.error
+            );
             assert!(first.images.iter().any(|hit| hit.source == "bing"));
             assert_eq!(bing_calls.load(Ordering::Relaxed), 1);
             assert_eq!(openverse_calls.load(Ordering::Relaxed), 1);
@@ -1676,7 +1692,7 @@ mod tests {
             cfg.providers.web_images.enabled = true;
             cfg.providers.web_images.engines = vec!["bing".into()];
             let mut engine = local_search_with(&server, cfg, cache.clone());
-            set_web_images_test_endpoint(&mut engine, cache, &server, &[]);
+            set_web_images_test_endpoint(&mut engine, cache, &server, &[], None);
             let req: ImageSearchRequest = serde_json::from_value(json!({
                 "query":"Kyoto temples","sources":["bing","openverse"]
             }))
@@ -1719,7 +1735,7 @@ mod tests {
             cfg.providers.web_images.enabled = true;
             cfg.providers.web_images.engines = vec!["bing".into(), "yandex".into()];
             let mut engine = local_search_with(&server, cfg, cache.clone());
-            set_web_images_test_endpoint(&mut engine, cache, &server, &[]);
+            set_web_images_test_endpoint(&mut engine, cache, &server, &[], None);
             let req: ImageSearchRequest =
                 serde_json::from_value(json!({"query":"Kyoto temples","sources":["web_images"]}))
                     .unwrap();
@@ -1728,6 +1744,13 @@ mod tests {
             assert_eq!(first.provider_stats.len(), 2, "{:?}", first.provider_stats);
             assert_eq!(first.provider_stats[0].provider, "bing");
             assert_eq!(first.provider_stats[0].status, "blocked");
+            assert!(
+                first.provider_stats[0]
+                    .error
+                    .as_deref()
+                    .unwrap()
+                    .contains("en-US")
+            );
             assert_eq!(first.provider_stats[1].provider, "yandex");
             assert_eq!(first.provider_stats[1].status, "blocked");
             assert_eq!(bing_calls.load(Ordering::Relaxed), 1);
@@ -1770,6 +1793,7 @@ mod tests {
                 cache,
                 &server,
                 &["https://images.example.org/mentoan.jpg"],
+                None,
             );
             let req: ImageSearchRequest = serde_json::from_value(json!({
                 "query":"Mentoan Nara","sources":["yandex"],"subject":"Mentoan"

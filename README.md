@@ -363,9 +363,10 @@ Every hit is a link to a third-party page with **unknown rights**: the license c
 page host. Verify the page's terms before reuse; the result never implies that reuse is allowed.
 Engine thumbnails are not returned. Each engine may refuse or answer with nothing or unrelated
 results depending on the network the request comes from; a second call with the local-language
-name can help. One request per engine per search; strikes, suspensions (5 minutes, then 30
-minutes, then 2 hours, persisted in the cache store) and fallbacks are described in
-[docs/WEB_IMAGES.md](docs/WEB_IMAGES.md).
+name can help. For Bing, set `[providers.web_images] market` (or `PIRGANO_WEB_IMAGES_MARKET`) to
+the market of the network the requests leave from (see [docs/WEB_IMAGES.md](docs/WEB_IMAGES.md)).
+One request per engine per search; strikes, suspensions (5 minutes, then 30 minutes, then 2
+hours, persisted in the cache store) and fallbacks are described in that file.
 
 ### MCP server
 

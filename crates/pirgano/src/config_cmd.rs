@@ -14,6 +14,8 @@ pub struct Status {
     pub providers: Vec<ProviderStatus>,
     /// Active providers outside the built-in list (HTTP plugins from the config).
     pub other_active: Vec<String>,
+    /// Effective Bing Images market for this process (`[providers.web_images] market` or env).
+    pub web_images_market: String,
     /// Short next steps, empty when nothing important is missing.
     pub next_steps: Vec<String>,
 }
@@ -58,6 +60,7 @@ pub fn status(
         paths: ConfigPaths::resolve(cfg, explicit),
         providers,
         other_active,
+        web_images_market: cfg.providers.web_images.market.clone(),
         next_steps,
     }
 }
@@ -80,6 +83,7 @@ pub fn print_status(s: &Status) {
         println!("Keys dir    : {}", d.display());
     }
     println!("Cache dir   : {}", s.paths.cache_dir.display());
+    println!("Bing market : {}", s.web_images_market);
     println!();
     let on: Vec<&ProviderStatus> = s.providers.iter().filter(|p| p.active).collect();
     let off: Vec<&ProviderStatus> = s.providers.iter().filter(|p| !p.active).collect();
@@ -317,7 +321,10 @@ mod tests {
         assert!(!web_images.active);
         let mut cfg = PirganoConfig::default();
         cfg.providers.web_images.enabled = true;
+        cfg.providers.web_images.market = "es-ES".into();
         let enabled = status(&cfg, None, &[]);
+        assert_eq!(enabled.web_images_market, "es-ES");
+        assert!(show(&cfg).contains("market = \"es-ES\""));
         let web_images = enabled
             .providers
             .iter()
