@@ -1,6 +1,5 @@
 //! Check the exact release set on the Linux publisher. Uses the runner's unzip and sha256sum.
 use std::{
-    collections::BTreeSet,
     env, fs,
     io::{self, Read, Seek, SeekFrom},
     os::unix::fs::PermissionsExt,
@@ -153,6 +152,22 @@ fn check_wheel(
     result?;
     require(status.success(), "unzip failed")
 }
+fn check_manifest(manifest: &str, expected: [(&str, &str); 2]) -> io::Result<()> {
+    // sha256sum uses a space for text mode and '*' for binary mode (Git Bash).
+    require(
+        manifest.lines().count() == expected.len()
+            && expected.iter().all(|&(hash, name)| {
+                manifest.lines().any(|line| {
+                    line.strip_prefix(hash)
+                        .and_then(|rest| rest.strip_prefix(' '))
+                        .and_then(|rest| rest.strip_prefix([' ', '*']))
+                        == Some(name)
+                })
+            }),
+        "invalid manifest",
+    )
+}
+
 fn main() -> io::Result<()> {
     let version = env::args()
         .nth(1)
@@ -186,15 +201,7 @@ fn main() -> io::Result<()> {
         )?;
         let hash = digest(&binary)?;
         let manifest = fs::read_to_string(dir.join("SHA256SUMS"))?;
-        let expected = BTreeSet::from([
-            format!("{hash}  {raw}"),
-            format!("{}  {}", digest(&wheel)?, wheels[0]),
-        ]);
-        require(
-            manifest.lines().count() == 2
-                && manifest.lines().map(String::from).collect::<BTreeSet<_>>() == expected,
-            "invalid manifest",
-        )?;
+        check_manifest(&manifest, [(&hash, &raw), (&digest(&wheel)?, &wheels[0])])?;
         let name = if platform.starts_with("win32") {
             "pirgano.exe"
         } else {
@@ -222,6 +229,24 @@ fn main() -> io::Result<()> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn manifest_accepts_both_checksum_modes_and_requires_exact_entries() {
+        let expected = [("ab", "pirgano-win32-x64"), ("cd", "package.whl")];
+        for marker in [" ", "*"] {
+            let valid = format!("cd {marker}package.whl\r\nab {marker}pirgano-win32-x64\r\n");
+            check_manifest(&valid, expected).unwrap();
+        }
+        for invalid in [
+            "cd *package.whl\nab *other",
+            "cd *package.whl\nef *pirgano-win32-x64",
+            "cd *package.whl\nab ?pirgano-win32-x64",
+            "cd *package.whl\ncd  package.whl",
+            "cd *package.whl\nab  pirgano-win32-x64\ncd *package.whl",
+        ] {
+            assert!(check_manifest(invalid, expected).is_err());
+        }
+    }
 
     #[test]
     fn wheel_names_must_match_exactly_one_target_and_version() {
