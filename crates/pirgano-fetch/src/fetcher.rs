@@ -1655,14 +1655,7 @@ impl Fetcher {
         etag: Option<&str>,
         last_modified: Option<&str>,
     ) -> Result<SafeHttpResponse> {
-        self.http_get_inner(
-            initial_url,
-            etag,
-            last_modified,
-            None,
-            None,
-            Gate::Fetch,
-        )
+        self.http_get_inner(initial_url, etag, last_modified, None, None, Gate::Fetch)
             .await
     }
 
@@ -1687,9 +1680,7 @@ impl Fetcher {
             SafeHttpResponse::Body { status_code, .. } => {
                 Err(PirganoError::Http(format!("HTTP {status_code}")))
             }
-            SafeHttpResponse::NotModified => {
-                Err(PirganoError::Http("unexpected 304".into()))
-            }
+            SafeHttpResponse::NotModified => Err(PirganoError::Http("unexpected 304".into())),
         }
     }
 

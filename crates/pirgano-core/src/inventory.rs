@@ -324,15 +324,15 @@ pub fn providers(cfg: &PirganoConfig) -> Vec<ProviderStatus> {
             },
         },
         ProviderStatus {
-            name: "bing_images",
-            what: "Add-on: Bing Images results as links to third-party pages with unknown rights",
-            active: p.bing_images.enabled,
+            name: "web_images",
+            what: "Add-on: DuckDuckGo and Bing image results as links to third-party pages with unknown rights",
+            active: p.web_images.enabled,
             key: KeyNeed::None,
             key_set: false,
-            how_to_enable: if p.bing_images.enabled {
+            how_to_enable: if p.web_images.enabled {
                 String::new()
             } else {
-                "off by default (images link to third-party pages with unknown rights and results depend on the network); turn on with `pirgano config enable bing_images` or PIRGANO_ENABLE_BING_IMAGES=1".into()
+                "off by default (images link to third-party pages with unknown rights and each engine's results depend on the network); turn on with `pirgano config enable web_images` or PIRGANO_ENABLE_WEB_IMAGES=1".into()
             },
         },
     ]
@@ -354,14 +354,11 @@ mod tests {
                 .how_to_enable
                 .contains("PIRGANO_ENABLE_WEB_ENGINES")
         );
+        assert!(!get("web_images").active, "web images are off by default");
         assert!(
-            !get("bing_images").active,
-            "Bing Images is off by default"
-        );
-        assert!(
-            get("bing_images")
+            get("web_images")
                 .how_to_enable
-                .contains("PIRGANO_ENABLE_BING_IMAGES")
+                .contains("PIRGANO_ENABLE_WEB_IMAGES")
         );
         assert!(!get("gemini_search").active);
     }

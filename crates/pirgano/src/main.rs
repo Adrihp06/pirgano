@@ -220,7 +220,8 @@ enum Command {
     },
 
     /// Find images and source-reported license metadata from Openverse, Wikimedia Commons and
-    /// NASA, plus the opt-in Bing Images add-on (off by default; unknown-rights links)
+    /// NASA, plus the opt-in web image engines (Bing, Yandex, DuckDuckGo; off by default,
+    /// unknown-rights links). See docs/WEB_IMAGES.md.
     Images {
         query: String,
         #[arg(long, default_value_t = 10)]
@@ -237,13 +238,24 @@ enum Command {
         commercial_only: bool,
         #[arg(long)]
         mime: Vec<String>,
-        /// Source to query ("openverse", "wikimedia_commons", "nasa", "bing"); repeat for several.
-        /// "bing" is an opt-in add-on, off by default: enable with `pirgano config enable
-        /// bing_images` or PIRGANO_ENABLE_BING_IMAGES=1. It returns links to third-party pages
-        /// with unknown rights, is skipped with --commercial-only, and may serve nothing or
-        /// unrelated results depending on the network.
+        /// Source to query ("openverse", "wikimedia_commons", "nasa", "web_images",
+        /// "duckduckgo", "bing", "yandex"); repeat for several. "web_images" is the opt-in
+        /// pool of Bing, Yandex and DuckDuckGo; an engine name queries only that engine. Off by
+        /// default: enable with `pirgano config enable web_images` or
+        /// PIRGANO_ENABLE_WEB_IMAGES=1. Their hits link to third-party pages with unknown
+        /// rights, are skipped with --commercial-only, and each engine may serve nothing or
+        /// unrelated results depending on the network. See docs/WEB_IMAGES.md.
         #[arg(long)]
         source: Vec<String>,
+        /// Skip downloading and checking web image candidates (web_images, duckduckgo, bing);
+        /// returns engine-reported data. Decoy and block detection still run.
+        #[arg(long)]
+        no_verify: bool,
+        /// Exact name that must appear in web image hits (title, alt or decoded URL).
+        /// Yandex drops hits without it; Bing and DuckDuckGo keep all hits, set name_match and
+        /// rank matching hits first.
+        #[arg(long)]
+        subject: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -829,6 +841,8 @@ async fn run(args: Args) -> Result<()> {
             commercial_only,
             mime,
             source,
+            no_verify,
+            subject,
             json,
         } => {
             let req = ImageSearchRequest {
@@ -840,6 +854,8 @@ async fn run(args: Args) -> Result<()> {
                 commercial_only,
                 mime_types: mime,
                 sources: source,
+                verify: !no_verify,
+                subject,
             };
             cli::run_images_cli(&engine, req, json).await;
         }

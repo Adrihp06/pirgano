@@ -251,7 +251,7 @@ and point `PIRGANO_CONFIG` at that file.
 - For English and Spanish health topics, opt in with `[providers.medlineplus]`
   and `enabled = true`. Matching queries go to the NLM service. Avoid personal
   details. Results can remain in the local cache for 12 hours.
-- **Sources** include (`OURRS / European Open Web Index 1.4B+ pages`, `OURRS Conversations`, `Wikidata P856`, `OSM Photon + OSM 0.6 tags`, `Wikipedia`, `Wikivoyage`, `Wikinews`, `Stack Exchange (SO + Travel)`, `MDN Web Docs`, `GitHub`, `Hacker News`, `OpenAlex`, `GDELT`, `RSS`, `Mwmbl` (open non-profit index), plus optional `Marginalia` with personal free key, and an opt-in web engines add-on (`DuckDuckGo`, `Bing`, `Seznam`, `RightDAO`) fetched directly, disabled by default; see `[providers.web_engines]` in `config.example.toml`), image search with license metadata (`Openverse`, `Wikimedia Commons`, `NASA`), plus the optional opt-in Bing Images add-on (`bing`, off by default; links to third-party pages with unknown rights; see `[providers.bing_images]` in `config.example.toml`), plus direct site mapping (`llms.txt`, `sitemap.xml`, optional Common Crawl CDX).
+- **Sources** include (`OURRS / European Open Web Index 1.4B+ pages`, `OURRS Conversations`, `Wikidata P856`, `OSM Photon + OSM 0.6 tags`, `Wikipedia`, `Wikivoyage`, `Wikinews`, `Stack Exchange (SO + Travel)`, `MDN Web Docs`, `GitHub`, `Hacker News`, `OpenAlex`, `GDELT`, `RSS`, `Mwmbl` (open non-profit index), plus optional `Marginalia` with personal free key, and an opt-in web engines add-on (`DuckDuckGo`, `Bing`, `Seznam`, `RightDAO`) fetched directly, disabled by default; see `[providers.web_engines]` in `config.example.toml`), image search with license metadata (`Openverse`, `Wikimedia Commons`, `NASA`), plus the optional opt-in web image engines add-on (`web_images` pool: `Bing`, `Yandex`, `DuckDuckGo`; off by default, links to third-party pages with unknown rights; see `[providers.web_images]` in `config.example.toml` and [docs/WEB_IMAGES.md](docs/WEB_IMAGES.md)), plus direct site mapping (`llms.txt`, `sitemap.xml`, optional Common Crawl CDX).
 - **AI-first control:** Exposes `web_capabilities` (`/v1/capabilities`, `pirgano capabilities`) for live provider health & routing guidance, explicit `category` (`places`, `travel`, `tech`, `academic`, `news`, `general`, `auto`), `providers` / `exclude_providers`, multi-query fan-out, and structured `agent_hints` on full search responses.
 - **Single Rust binary** with rustls and optional BoringSSL for web engines, embedded L1 (`moka`) + L2 (`SQLite` WAL) cache with `ETag`/`304` revalidation, pure-Rust PDF extraction, and query-focused `web_fetch`.
 - **Extraction and reranking:**
@@ -335,27 +335,37 @@ Check the original item and the applicable
 or [NASA media guidelines](https://www.nasa.gov/nasa-brand-center/images-and-media/)
 before reuse.
 
-### Add-on: Bing Images (opt-in)
+### Add-on: web image engines (opt-in)
 
 An **optional** source for the existing image search, independent of the web engines add-on and
-**off by default**. Enable it with `pirgano config enable bing_images` (or
-`[providers.bing_images] enabled = true`, or `PIRGANO_ENABLE_BING_IMAGES=1`); disable it with
-`pirgano config disable bing_images`. It is compiled behind the `bing-images` Cargo feature,
-which is in the default features; `--no-default-features` leaves it out.
+**off by default**. Enable it with `pirgano config enable web_images` (or
+`[providers.web_images] enabled = true`, or `PIRGANO_ENABLE_WEB_IMAGES=1`); disable it with
+`pirgano config disable web_images`. It is compiled behind the `web-images` Cargo feature,
+which is in the default features; `--no-default-features` leaves it out. Full details:
+[docs/WEB_IMAGES.md](docs/WEB_IMAGES.md).
 
-Request it with `--source bing` (or `"sources": ["bing"]`). When enabled and no source is named,
-it joins the default image sources. It never runs with `--commercial-only`; naming it explicitly
-while disabled, compiled out, or with `commercial_only` returns a `provider_stats` entry that
-explains why instead of a silent empty result.
+The pool contains Bing, Yandex and DuckDuckGo Images in the configurable `engines` order
+(default `["bing", "yandex", "duckduckgo"]`). Request the pool with `--source web_images`, or
+one engine only with `--source bing`, `--source yandex` or `--source duckduckgo` (no fallback
+for a single engine). When enabled and no source is named, the pool joins the default image
+sources, never with `--commercial-only`; naming a web source while disabled, compiled out, or
+with `commercial_only` returns a `provider_stats` entry that explains why. `rotate = true`
+alternates the starting engine between searches, persisted in the cache store.
 
-Every Bing result is a link to a third-party page with **unknown rights**: the license code is
+Yandex suits landmarks and local-language names better than small shops under a romanised name.
+Use `--subject` / `subject` to require the exact name: Yandex drops non-matching hits (falling
+back to the next engine if none remain); Bing and DuckDuckGo keep all hits, set `name_match`,
+and rank matching hits first. `--no-verify` / `verify = false` skips the candidate download
+check for web engines; decoy and block detection still run.
+
+Every hit is a link to a third-party page with **unknown rights**: the license code is
 `unknown`, `commercial_ok` is false, attribution is required, and the attribution text names the
 page host. Verify the page's terms before reuse; the result never implies that reuse is allowed.
-Bing's own thumbnails are not returned. Results depend on the network the request comes from:
-Bing may answer with nothing or with unrelated pages from some networks. A second call with the
-local-language name can help. One request is sent per search; blocks and repeated unrelated
-answers suspend the source for 5 minutes, then 30 minutes, then 2 hours, persisted in the cache
-store.
+Engine thumbnails are not returned. Each engine may refuse or answer with nothing or unrelated
+results depending on the network the request comes from; a second call with the local-language
+name can help. One request per engine per search; strikes, suspensions (5 minutes, then 30
+minutes, then 2 hours, persisted in the cache store) and fallbacks are described in
+[docs/WEB_IMAGES.md](docs/WEB_IMAGES.md).
 
 ### MCP server
 

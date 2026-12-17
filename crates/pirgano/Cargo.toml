@@ -12,10 +12,10 @@ path = "src/main.rs"
 
 [features]
 social-extract = ["dep:pirgano-social", "web-engines", "pirgano-providers/social-extract"]
-default = ["web-engines", "impersonate", "bing-images", "scrape"]
+default = ["web-engines", "impersonate", "web-images", "scrape"]
 scrape = ["dep:pirgano-scrape", "dep:pirgano-doc"]
-# Opt-in Bing Images source for the existing image search (disabled at runtime until enabled).
-bing-images = ["pirgano-providers/bing-images"]
+# Opt-in web image engines for the existing image search (disabled at runtime until enabled).
+web-images = ["pirgano-providers/web-images"]
 # Secondary web engines add-on (still disabled at runtime until `[providers.web_engines] enabled = true`).
 web-engines = ["pirgano-providers/web-engines"]
 # Chrome TLS/HTTP2 fingerprint for the scraped engines. Needs cmake and libclang to build.

@@ -29,7 +29,9 @@ pub fn active() -> bool {
 pub(crate) enum LimitedSendError {
     /// The body grew past the caller's byte cap.
     Oversized,
-    /// Connection, TLS, timeout or body read failure.
+    /// The request or body read timed out.
+    Timeout,
+    /// Connection, TLS or body read failure.
     Failed(String),
 }
 
@@ -116,10 +118,13 @@ mod imp {
         if let Some(bytes) = req.body().and_then(|b| b.as_bytes()) {
             rb = rb.body(bytes.to_vec());
         }
-        let resp = rb
-            .send()
-            .await
-            .map_err(|e| LimitedSendError::Failed(format!("request failed: {e}")))?;
+        let resp = rb.send().await.map_err(|e| {
+            if e.is_timeout() {
+                LimitedSendError::Timeout
+            } else {
+                LimitedSendError::Failed(format!("request failed: {e}"))
+            }
+        })?;
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
             return Ok((status, Vec::new()));
@@ -134,7 +139,11 @@ mod imp {
         let mut body = Vec::with_capacity(32 * 1024);
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|e| {
-                LimitedSendError::Failed(format!("read body failed: {e}"))
+                if e.is_timeout() {
+                    LimitedSendError::Timeout
+                } else {
+                    LimitedSendError::Failed(format!("read body failed: {e}"))
+                }
             })?;
             if body.len().saturating_add(chunk.len()) > max_bytes {
                 return Err(LimitedSendError::Oversized);

@@ -353,9 +353,10 @@ pub struct ProvidersConfig {
     /// Opt-in "web engines" add-on: secondary public web search engines (DuckDuckGo HTML, Bing,
     /// Mwmbl, Seznam, RightDAO) queried directly from the binary. Disabled by default.
     pub web_engines: WebEnginesConfig,
-    /// Opt-in Bing Images source for image searches: links to third-party pages with unknown
-    /// rights. Independent of `web_engines` and disabled by default.
-    pub bing_images: BingImagesConfig,
+    /// Opt-in web image engines (DuckDuckGo Images and Bing Images) for image searches:
+    /// links to third-party pages with unknown rights. Independent of `web_engines` and
+    /// disabled by default.
+    pub web_images: WebImagesConfig,
     /// Declarative local or remote HTTP plugin providers (e.g. Travel Ruter Places API, DuckDB Plane 1).
     pub http_plugins: Vec<HttpPluginConfig>,
 }
@@ -524,19 +525,32 @@ pub const SEARCH_CATEGORIES: [SearchCategory; 8] = [
     SearchCategory::All,
 ];
 
-/// Opt-in Bing Images source for the existing image search. Results are links to third-party
-/// pages with unknown rights; Bing may answer with nothing or with unrelated pages depending on
-/// the network the request comes from.
+/// Opt-in pool of web image engines for the existing image search. Results are links to
+/// third-party pages with unknown rights; each engine may refuse or answer with unrelated
+/// results depending on the network the request comes from.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct BingImagesConfig {
-    /// Off by default. Env override: `PIRGANO_ENABLE_BING_IMAGES=1`.
+pub struct WebImagesConfig {
+    /// Off by default. Env override: `PIRGANO_ENABLE_WEB_IMAGES=1`.
     pub enabled: bool,
+    /// Engines in pool order (`bing`, `yandex`, `duckduckgo`).
+    pub engines: Vec<String>,
+    /// Alternate the starting engine between searches. Off by default: always try `engines`
+    /// in order and fall back to the next one.
+    pub rotate: bool,
 }
 
-impl Default for BingImagesConfig {
+impl Default for WebImagesConfig {
     fn default() -> Self {
-        Self { enabled: false }
+        Self {
+            enabled: false,
+            engines: vec![
+                "bing".to_string(),
+                "yandex".to_string(),
+                "duckduckgo".to_string(),
+            ],
+            rotate: false,
+        }
     }
 }
 
@@ -1372,13 +1386,13 @@ impl PirganoConfig {
             _ => {}
         }
 
-        // Opt-in Bing Images source, disabled by default and independent of web engines.
-        match std::env::var("PIRGANO_ENABLE_BING_IMAGES")
+        // Opt-in web image engines, disabled by default and independent of web engines.
+        match std::env::var("PIRGANO_ENABLE_WEB_IMAGES")
             .as_deref()
             .map(str::trim)
         {
-            Ok("1" | "true" | "TRUE" | "yes") => cfg.providers.bing_images.enabled = true,
-            Ok("0" | "false" | "FALSE" | "no") => cfg.providers.bing_images.enabled = false,
+            Ok("1" | "true" | "TRUE" | "yes") => cfg.providers.web_images.enabled = true,
+            Ok("0" | "false" | "FALSE" | "no") => cfg.providers.web_images.enabled = false,
             _ => {}
         }
 
@@ -1459,13 +1473,28 @@ mod web_engines_tests {
     }
 
     #[test]
-    fn bing_images_is_off_by_default_and_independent_of_web_engines() {
+    fn web_images_is_off_by_default_and_independent_of_web_engines() {
         let cfg = PirganoConfig::default();
-        assert!(!cfg.providers.bing_images.enabled);
+        assert!(!cfg.providers.web_images.enabled);
+        assert_eq!(
+            cfg.providers.web_images.engines,
+            ["bing", "yandex", "duckduckgo"]
+        );
+        assert!(!cfg.providers.web_images.rotate);
         let cfg: PirganoConfig =
-            toml::from_str("[providers.bing_images]\nenabled = true\n").unwrap();
-        assert!(cfg.providers.bing_images.enabled);
+            toml::from_str("[providers.web_images]\nenabled = true\n").unwrap();
+        assert!(cfg.providers.web_images.enabled);
+        assert_eq!(
+            cfg.providers.web_images.engines,
+            ["bing", "yandex", "duckduckgo"]
+        );
         assert!(!cfg.providers.web_engines.enabled);
+        let cfg: PirganoConfig = toml::from_str(
+            "[providers.web_images]\nenabled = true\nengines = [\"bing\"]\nrotate = true\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.providers.web_images.engines, ["bing"]);
+        assert!(cfg.providers.web_images.rotate);
     }
 
     #[test]

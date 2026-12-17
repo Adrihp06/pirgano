@@ -888,13 +888,29 @@ pub struct ImageSearchRequest {
     /// Optional MIME filter (e.g. ["image/jpeg", "image/png", "image/webp"]).
     #[serde(default)]
     pub mime_types: Vec<String>,
-    /// Optional explicit source list ("openverse", "wikimedia_commons", "nasa", "bing").
-    /// "bing" is an opt-in add-on, off by default: enable it with `pirgano config enable
-    /// bing_images` or PIRGANO_ENABLE_BING_IMAGES=1. It returns links to third-party pages
-    /// with unknown rights, is skipped with commercial_only, and may answer with nothing or
-    /// with unrelated results depending on the network.
+    /// Optional explicit source list ("openverse", "wikimedia_commons", "nasa",
+    /// "web_images", "duckduckgo", "bing"). "web_images" is the opt-in pool of DuckDuckGo
+    /// and Bing image engines; "duckduckgo" and "bing" query only that engine with no
+    /// fallback. The add-on is off by default: enable it with `pirgano config enable
+    /// web_images` or PIRGANO_ENABLE_WEB_IMAGES=1. Its hits link to third-party pages with
+    /// unknown rights, are skipped with commercial_only, and each engine may refuse or
+    /// answer with nothing or unrelated results depending on the network.
     #[serde(default)]
     pub sources: Vec<String>,
+    /// Download and check each web image candidate's real format and dimensions (default
+    /// true). False skips the download check for web image engines and returns their own
+    /// data; decoy and block detection still run.
+    #[serde(default = "default_verify")]
+    pub verify: bool,
+    /// Optional exact subject name that must appear in a web engine hit's title, alt or
+    /// percent-decoded URL. Yandex drops hits without it; Bing and DuckDuckGo keep all hits,
+    /// set `name_match`, and rank matching hits first.
+    #[serde(default)]
+    pub subject: Option<String>,
+}
+
+fn default_verify() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -926,6 +942,9 @@ pub struct ImageHit {
     pub license: ImageLicense,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Web image engines only: whether the request's `subject` matched this hit's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_match: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

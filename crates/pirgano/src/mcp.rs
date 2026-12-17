@@ -100,7 +100,7 @@ impl PirganoMcp {
 
     #[tool(
         name = "web_images",
-        description = "Find image candidates with attribution and licensing metadata. Sources: openverse, wikimedia_commons, nasa, plus opt-in bing (off by default; enable with `pirgano config enable bing_images` or PIRGANO_ENABLE_BING_IMAGES=1). Bing returns links to third-party pages with unknown rights (license code unknown, commercial_ok false, attribution required), is skipped with commercial_only, and results depend on the network, so it may serve nothing or unrelated results; a second call with the local-language name can help. Verify terms at the source before reuse."
+        description = "Find image candidates with attribution and licensing metadata. Sources: openverse, wikimedia_commons, nasa, plus the opt-in web image engines: web_images (pool), duckduckgo, bing and yandex (single engine, no fallback). Off by default; enable with `pirgano config enable web_images` or PIRGANO_ENABLE_WEB_IMAGES=1. Their hits link to third-party pages with unknown rights (license code unknown, commercial_ok false, attribution required), are skipped with commercial_only, and each engine may refuse or serve nothing or unrelated results depending on the network; a second call with the local-language name can help. subject requires an exact name (Yandex drops non-matches; Bing and DuckDuckGo set name_match and rank matches first). verify=false skips the download check for web engines; decoy and block detection still run. Verify terms at the source before reuse."
     )]
     async fn web_images(
         &self,

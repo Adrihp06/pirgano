@@ -6,9 +6,9 @@ license.workspace = true
 
 [features]
 social-extract = ["web-engines"]
-default = ["web-engines", "impersonate", "bing-images"]
-# Opt-in (config-gated) Bing Images source for the existing image search.
-bing-images = []
+default = ["web-engines", "impersonate", "web-images"]
+# Opt-in (config-gated) web image engines (DuckDuckGo Images, Bing Images) for the existing image search.
+web-images = []
 # Opt-in (config-gated) secondary web engines add-on: DuckDuckGo HTML, Bing, Mwmbl, Seznam, RightDAO.
 web-engines = ["dep:rusqlite", "quick-xml/serialize"]
 # Scraped engines connect with Chrome's TLS and HTTP/2 fingerprint (wreq). Without it DuckDuckGo

@@ -136,7 +136,7 @@ fn is_latin(c: char) -> bool {
 }
 
 /// Lowercase and strip the common Latin diacritics.
-fn fold(s: &str) -> String {
+pub(crate) fn fold(s: &str) -> String {
     s.chars()
         .flat_map(char::to_lowercase)
         .map(|c| match c {
