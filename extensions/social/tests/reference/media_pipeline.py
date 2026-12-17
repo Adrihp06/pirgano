@@ -384,6 +384,12 @@ def decode(url, link, commands, work, mode="direct", *, prefix=b""):
 
     with ThreadPoolExecutor(max_workers=3) as readers, ExitStack() as stack:
 
+        def close_input(stream):
+            # A buffered flush after killing the decoder must not mask the
+            # transport error that caused ExitStack to unwind (Python 3.14).
+            with suppress(BrokenPipeError):
+                stream.close()
+
         def spawn(command, **opts):
             process = stack.enter_context(
                 subprocess.Popen(command, stdin=subprocess.PIPE, stderr=subprocess.PIPE, **opts)
@@ -392,6 +398,7 @@ def decode(url, link, commands, work, mode="direct", *, prefix=b""):
             timer = Timer(1080 if mode in ("browser", "stdin") else 120, process.kill)
             timer.start()
             stack.callback(timer.cancel)
+            stack.callback(close_input, process.stdin)
             stack.callback(process.kill)
             return process, readers.submit(diagnostic, process.stderr)
 
@@ -412,8 +419,7 @@ def decode(url, link, commands, work, mode="direct", *, prefix=b""):
                     pipe.write(chunk)
                 except BrokenPipeError:
                     active.remove(pipe)
-                    with suppress(BrokenPipeError):
-                        pipe.close()
+                    close_input(pipe)
             return bool(active)
 
         if mode == "stdin":
@@ -457,8 +463,7 @@ def decode(url, link, commands, work, mode="direct", *, prefix=b""):
                 if active or b"decoder closed the media pipe" not in detail:
                     raise SourceFailure(adapters.source_error(detail))
         for pipe in active:
-            with suppress(BrokenPipeError):
-                pipe.close()
+            close_input(pipe)
         for track, (proc, err) in children.items():
             if proc.wait():
                 failures[track] = "empty" if b"matches no streams" in err.result() else "failed"
