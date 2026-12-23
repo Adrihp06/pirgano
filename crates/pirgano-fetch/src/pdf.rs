@@ -40,8 +40,6 @@ static READERS: Semaphore = Semaphore::const_new(2);
 /// Downloaded PDFs that may wait for a reader without a permit of their caller. They are in
 /// memory, so the ones after them keep that permit and slow the downloads down.
 static QUEUE: Semaphore = Semaphore::const_new(32);
-/// Never has permits. It is closed by [`stop_all`].
-static RUNNING: Semaphore = Semaphore::const_new(0);
 static READER: OnceLock<PathBuf> = OnceLock::new();
 
 thread_local! {
@@ -335,17 +333,6 @@ pub async fn blocking<T: Send + 'static>(
     permit: Option<OwnedSemaphorePermit>,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Failure> {
-    tokio::select! {
-        biased;
-        _ = RUNNING.acquire() => Err(Failure::Stopped),
-        done = in_turn(permit, work) => done,
-    }
-}
-
-async fn in_turn<T: Send + 'static>(
-    permit: Option<OwnedSemaphorePermit>,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, Failure> {
     let limit = Instant::now() + TOTAL_TIME;
     let reader = {
         let place = QUEUE.try_acquire();
@@ -371,11 +358,6 @@ async fn in_turn<T: Send + 'static>(
         (Ok(done), None) => Ok(done),
         (Err(_), None) => Err(Failure::Broken),
     }
-}
-
-/// Stop every reader inside [`blocking`], now and from now on: the process is about to end.
-pub fn stop_all() {
-    RUNNING.close();
 }
 
 /// Text of a PDF, or `None` when it cannot be read. Blocks until the reader ends.

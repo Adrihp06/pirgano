@@ -1,7 +1,7 @@
 //! Public document reads, isolated from legacy fetch cache and behavior.
 use crate::Fetcher;
 use crate::extract::{
-    ExtractedDocument, extract_jsonld_by_schema, extract_public_html, extract_public_pdf,
+    ExtractedDocument, extract_jsonld_by_schema, extract_public_html, extract_public_pdf, is_pdf,
 };
 use crate::fetcher::{SafeHttpResponse, decode_text, extract_response_bytes};
 use crate::robots::RobotsRules;
@@ -325,8 +325,7 @@ impl Fetcher {
                 return;
             }
         };
-        let is_pdf =
-            ct.to_ascii_lowercase().contains("application/pdf") || bytes.starts_with(b"%PDF-");
+        let is_pdf = is_pdf(&bytes, &ct, &final_url);
         let is_html = !is_pdf && (ct.is_empty() || ct.to_ascii_lowercase().contains("html"));
         let schema = req.schema_types.clone();
         let address_scope = req.query.clone().zip(req.locality.clone());
@@ -1613,5 +1612,54 @@ mod tests {
                 "/busy"
             ]
         );
+    }
+
+    /// The test process reads PDFs itself, so this looks at what stops an endless one: it waits
+    /// its turn without the general permit, which only `pdf::blocking` returns.
+    #[test]
+    fn a_pdf_takes_its_own_limits_wherever_its_header_is() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let mut buffer = [0; 4096];
+                let size = stream.read(&mut buffer).unwrap_or(0);
+                let (status, body) = match buffer[..size].starts_with(b"GET /robots.txt") {
+                    true => ("404 Not Found", ""),
+                    false => ("200 OK", "\n\n%PDF-1.4\nbroken"),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut cfg = pirgano_core::PirganoConfig::default();
+        cfg.fetch.max_concurrency = 1;
+        let cache = crate::CacheStore::open_in_memory().unwrap();
+        let mut fetcher = Fetcher::new(std::sync::Arc::new(cfg), cache).unwrap();
+        fetcher.document_ssrf = crate::SsrfGuard::new(true).unwrap(); // loopback fixture only
+        // The only blocking thread is busy, so the extraction cannot finish.
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        runtime.spawn_blocking(move || blocked.recv());
+        runtime.block_on(async {
+            let request = DocumentRequest::default();
+            let url = format!("{origin}/shifted.pdf");
+            let time = Duration::from_millis(1500);
+            let page = fetcher.read_document(&url, &request, 128, time).await;
+            assert_eq!(page.http.final_status, Some(200));
+            assert_eq!(page.reason, Some(DocumentReason::Timeout));
+            assert_eq!(fetcher.semaphore.available_permits(), 1);
+        });
+        release.send(()).unwrap();
     }
 }

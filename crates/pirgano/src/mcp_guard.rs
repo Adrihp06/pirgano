@@ -10,11 +10,7 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
-use std::io;
 use std::panic::AssertUnwindSafe;
-use std::pin::Pin;
-use std::task::{Context, Poll};
-use tokio::io::{AsyncRead, ReadBuf, Stdin, Stdout};
 
 /// A server that only offers tools, which are the part that reads foreign content.
 pub struct Guarded<S>(pub S);
@@ -33,7 +29,8 @@ impl<S: ServerHandler> ServerHandler for Guarded<S> {
                     error("internal error, the call was abandoned; the server is still running")
                 })
             }
-            // rmcp only sets this token. Leaving here drops the call, its downloads and its PDFs.
+            // rmcp only sets this token, also 5 s after the input ends. Leaving here drops the
+            // call, its downloads and its PDFs.
             () = cancelled.cancelled() => error("the call was cancelled"),
         }
     }
@@ -52,29 +49,6 @@ impl<S: ServerHandler> ServerHandler for Guarded<S> {
 
     fn get_info(&self) -> ServerConfig {
         self.0.get_info()
-    }
-}
-
-/// Standard streams for a server. When the client closes the input it is leaving, and a PDF
-/// still being read would only delay the exit.
-pub fn stdio() -> (Input, Stdout) {
-    (Input(tokio::io::stdin()), tokio::io::stdout())
-}
-
-pub struct Input(Stdin);
-
-impl AsyncRead for Input {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let room = buf.remaining();
-        let read = Pin::new(&mut self.0).poll_read(cx, buf);
-        if read.is_ready() && room > 0 && buf.remaining() == room {
-            pirgano_fetch::pdf::stop_all();
-        }
-        read
     }
 }
 

@@ -4,7 +4,7 @@ mod adaptive;
 use crate::cache::{CacheStore, CachedPageEntry};
 use crate::extract::{
     extract_html_full, extract_jsonld_by_schema, extract_links_from_html, extract_pdf_bytes,
-    extract_plain_or_json, rank_outgoing_links, rank_place_subpage_links,
+    extract_plain_or_json, is_pdf, pdf_start, rank_outgoing_links, rank_place_subpage_links,
 };
 use crate::pdf;
 use crate::robots::{RobotsCache, RobotsRules};
@@ -280,7 +280,7 @@ impl Fetcher {
         Option<String>,
     ) {
         let url = final_url.to_owned();
-        if is_pdf(&body, &content_type.to_ascii_lowercase(), final_url) {
+        if is_pdf(&body, content_type, final_url) {
             let read = pdf::blocking(Some(permit), move || (extract_pdf_bytes(&body, &url), body));
             let (doc, body, error) = match read.await {
                 Ok((doc, body)) => (doc, body, None),
@@ -919,7 +919,7 @@ impl Fetcher {
             } => {
                 let base = Url::parse(&final_url)
                     .map_err(|err| PirganoError::InvalidUrl(err.to_string()))?;
-                let text = String::from_utf8(text_to_utf8(body_bytes, &content_type))
+                let text = String::from_utf8(text_to_utf8(body_bytes, &content_type, &final_url))
                     .map_err(|_| PirganoError::Http("invalid documentation index".into()))?;
                 Ok((base, text))
             }
@@ -1794,8 +1794,8 @@ impl Fetcher {
                     Url::parse(&final_url).map_err(|e| PirganoError::InvalidUrl(e.to_string()))?;
                 let direct = &final_url == url;
                 Ok(Some(ScrapeBody {
+                    bytes: text_to_utf8(body_bytes, &content_type, final_url.as_str()),
                     url: final_url,
-                    bytes: text_to_utf8(body_bytes, &content_type),
                     etag: etag.filter(|_| direct),
                     last_modified: last_modified.filter(|_| direct),
                 }))
@@ -2160,11 +2160,16 @@ pub(crate) fn decode_text<'a>(body: &'a [u8], content_type: &str) -> Cow<'a, str
     utf8
 }
 
-/// Transcode textual scrape inputs. PDFs and binary types keep their bytes.
-fn text_to_utf8(body: Vec<u8>, content_type: &str) -> Vec<u8> {
+/// Transcode textual scrape inputs. Binary types keep their bytes, and so do PDFs from their
+/// header on, which is what the scraper looks for.
+fn text_to_utf8(mut body: Vec<u8>, content_type: &str, url: &str) -> Vec<u8> {
+    if is_pdf(&body, content_type, url) {
+        body.drain(..pdf_start(&body).unwrap_or(0));
+        return body;
+    }
     let ct = content_type.to_ascii_lowercase();
     let textual = ct.is_empty() || ["html", "text/", "xml"].iter().any(|t| ct.contains(t));
-    if !textual || body.starts_with(b"%PDF-") {
+    if !textual {
         return body;
     }
     decode_text(&body, content_type).into_owned().into_bytes()
@@ -2276,12 +2281,6 @@ fn links_are_known(entry: &CachedPageEntry) -> bool {
         )
 }
 
-fn is_pdf(body_bytes: &[u8], ct_lower: &str, final_url: &str) -> bool {
-    ct_lower.contains("application/pdf")
-        || body_bytes.starts_with(b"%PDF-")
-        || final_url.to_ascii_lowercase().ends_with(".pdf")
-}
-
 /// For callers that already run on a blocking thread and hold their own permit.
 pub(crate) async fn extract_response_bytes(
     body_bytes: &[u8],
@@ -2313,7 +2312,7 @@ fn extract_bytes(
     selector: Option<&str>,
 ) -> crate::extract::ExtractedDocument {
     let ct_lower = content_type.to_ascii_lowercase();
-    if is_pdf(body_bytes, &ct_lower, final_url) {
+    if is_pdf(body_bytes, content_type, final_url) {
         return extract_pdf_bytes(body_bytes, final_url);
     }
 
@@ -2954,10 +2953,17 @@ mod tests {
         // One stray byte does not demote undeclared UTF-8.
         assert!(decode_text(b"a\xc3\xb1o c\xc3\xb3mo \xff", "text/html").starts_with("año cómo"));
         assert_eq!(
-            text_to_utf8(b"%PDF-\xff".to_vec(), "text/html"),
+            text_to_utf8(b"%PDF-\xff".to_vec(), "text/html", ""),
             b"%PDF-\xff"
         );
-        assert_eq!(text_to_utf8(vec![0xff], "application/octet-stream"), [0xff]);
+        assert_eq!(
+            text_to_utf8(b"\n%PDF-\xff".to_vec(), "", "http://e.org/a.pdf"),
+            b"%PDF-\xff"
+        );
+        assert_eq!(
+            text_to_utf8(vec![0xff], "application/octet-stream", ""),
+            [0xff]
+        );
     }
 
     #[test]

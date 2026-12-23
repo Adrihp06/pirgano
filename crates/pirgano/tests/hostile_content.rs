@@ -140,6 +140,11 @@ fn site() -> TestServer {
         match name {
             "good" => HttpResponse::new(200, sample_pdf("12345 and enough words to be a page"))
                 .header("Content-Type", "application/pdf"),
+            "shifted.pdf" => {
+                let pdf = sample_pdf("12345 and enough words to be a page");
+                HttpResponse::new(200, [b"\n\n".to_vec(), pdf].concat())
+                    .header("Content-Type", "application/octet-stream")
+            }
             "endless" => {
                 HttpResponse::new(200, endless()).header("Content-Type", "application/pdf")
             }
@@ -314,6 +319,46 @@ fn endless_pdfs_stop_with_the_mcp_call_and_with_its_client() {
     assert!(client.close(PROMPT).is_some(), "still reading for nobody");
 }
 
+/// A script that sends its requests and closes the input still gets the answers.
+#[test]
+fn piped_mcp_requests_are_answered_after_the_input_ends() {
+    let (site, tmp) = (site(), TempDir::new("hostile-pipe"));
+    let call = |id: u64, name: &str| {
+        let arguments = json!({"url": site.url(&format!("/{name}"))});
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "web_fetch", "arguments": arguments}})
+    };
+    let hello = json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "pipe", "version": "1"}});
+    let requests = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": hello}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        call(2, "endless"),
+        call(3, "good"),
+    ];
+    let mut process = pirgano(tmp.path())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let mut stdin = process.stdin.take().unwrap();
+    for request in requests {
+        writeln!(stdin, "{request}").unwrap();
+    }
+    drop(stdin);
+    // This waits for the end of stderr too, which the readers inherit.
+    let output = process.wait_with_output().unwrap();
+    assert!(start.elapsed() < PROMPT, "{:?}", start.elapsed());
+    let answers = String::from_utf8_lossy(&output.stdout);
+    let good = answers
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|answer| answer["id"] == 3)
+        .unwrap_or_else(|| panic!("no answer: {answers}"));
+    assert!(good.to_string().contains("12345"), "{good}");
+}
+
 #[test]
 fn no_reader_outlives_a_killed_process() {
     let (site, tmp) = (site(), TempDir::new("hostile-kill"));
@@ -420,7 +465,10 @@ fn scraping_reports_the_document() {
             assert!(text.contains("no readable PDF text"), "{name}: {text}");
         }
     }
-    let (code, text) = run("good", &recipe);
-    assert_eq!(code, Some(0), "{text}");
-    assert!(text.contains("\"total\":\"12345\""), "{text}");
+    // The second one has other bytes before its header.
+    for name in ["good", "shifted.pdf"] {
+        let (code, text) = run(name, &recipe);
+        assert_eq!(code, Some(0), "{name}: {text}");
+        assert!(text.contains("\"total\":\"12345\""), "{name}: {text}");
+    }
 }

@@ -13,5 +13,3 @@ pub async fn blocking<T: Send + 'static>(
     })
     .await
 }
-
-pub fn stop_all() {}

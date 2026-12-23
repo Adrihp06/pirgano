@@ -89,7 +89,7 @@ A file that breaks its parser is one failed read. HTML nested deeper than 512 le
 | Memory | 512 MB of address space | yes | **no** | **no** |
 | Core dumps | none | yes | yes | not applicable |
 
-* Closing the connection, cancelling the MCP call, reaching the deadline of `documents`, closing the input of `pirgano mcp` or ending the process stops the child at once. A client that pipes its requests must keep the input open until it has the answers about PDFs.
+* Closing the connection, cancelling the MCP call, reaching the deadline of `documents` or ending the process stops the child at once. When the input of `pirgano mcp` ends, pending calls have 5 more seconds to answer.
 * On macOS and Windows a small PDF can take gigabytes for up to 20 seconds, twice at once. Set a memory limit for the whole service if it reads untrusted PDFs.
 * On Linux, very large documents can need more than 512 MB. The 25 MB Intel architecture manual needs between 1 and 1.5 GB and is not read. It is also above the default `max_body_bytes` of 5 MB.
 * If the system forbids new processes, the PDF is read in the main one with a warning. Only parser panics are contained there, and none of the limits above but the number of PDFs applies.

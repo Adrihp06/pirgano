@@ -553,7 +553,7 @@ pub fn extract_plain_or_json(body: &str, content_type: &str, final_url: &str) ->
 /// copies the PDF bytes. Parser failures and panics yield an empty string.
 #[cfg(feature = "pdf")]
 pub fn extract_pdf_text(bytes: &[u8]) -> String {
-    if !pdf_header_present(bytes) {
+    if pdf_start(bytes).is_none() {
         return String::new();
     }
     let pages = crate::pdf::read(bytes, crate::pdf::Mode::Text);
@@ -567,10 +567,20 @@ pub fn extract_pdf_text(_bytes: &[u8]) -> String {
     String::new()
 }
 
-#[cfg(feature = "pdf")]
-fn pdf_header_present(bytes: &[u8]) -> bool {
+/// Where a PDF starts. Some have a few other bytes first, and the parser skips them.
+pub(crate) fn pdf_start(bytes: &[u8]) -> Option<usize> {
     let head = &bytes[..bytes.len().min(1024)];
-    head.windows(5).any(|window| window == b"%PDF-")
+    head.windows(5).position(|window| window == b"%PDF-")
+}
+
+/// The only test of whether a download is read as a PDF. A page that talks about the format can
+/// have its header near the start, so a later one only counts at an address that ends in `.pdf`.
+pub(crate) fn is_pdf(bytes: &[u8], content_type: &str, url: &str) -> bool {
+    content_type
+        .to_ascii_lowercase()
+        .contains("application/pdf")
+        || pdf_start(bytes)
+            .is_some_and(|start| start == 0 || url.to_ascii_lowercase().ends_with(".pdf"))
 }
 
 /// Extract clean text from a PDF byte buffer (pure Rust, panic-guarded).
@@ -583,7 +593,7 @@ pub fn extract_pdf_bytes(bytes: &[u8], final_url: &str) -> ExtractedDocument {
 #[cfg(feature = "pdf")]
 pub(crate) fn extract_public_pdf(bytes: &[u8], final_url: &str) -> ExtractedDocument {
     let mut pages = Vec::new();
-    if pdf_header_present(bytes)
+    if pdf_start(bytes).is_some()
         && let Some(text) = crate::pdf::read(bytes, crate::pdf::Mode::Pages)
     {
         pages = text
@@ -2444,6 +2454,18 @@ mod tests {
         assert!(flat.contains("Pirgano PDF fast path"));
         assert!(doc.token_count > 0);
         assert!(doc.language.is_some());
+    }
+
+    #[test]
+    fn pdfs_are_told_from_pages_about_them() {
+        let shifted = b"\n\n%PDF-1.4";
+        assert!(is_pdf(b"%PDF-1.4", "text/html", "https://example.org/a"));
+        assert!(is_pdf(b"", "Application/PDF", "https://example.org/a"));
+        assert!(is_pdf(shifted, "", "https://example.org/a.PDF"));
+        assert!(!is_pdf(shifted, "", "https://example.org/a"));
+        // An error page at the address of a missing file is still a page.
+        let page = b"<p>Not found</p>";
+        assert!(!is_pdf(page, "text/html", "https://example.org/a.pdf"));
     }
 
     #[cfg(feature = "pdf")]
