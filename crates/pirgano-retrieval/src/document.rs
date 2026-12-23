@@ -81,9 +81,13 @@ impl ResearchEngine {
             });
         };
         let start = Instant::now();
-        let requested_ms = req.time_budget_ms.unwrap_or(7000);
-        let total = Duration::from_millis(if public {
-            // Leave room for CLI startup, serialization and timer delivery.
+        let requested_ms = req
+            .time_budget_ms
+            .unwrap_or(if public { 3000 } else { 7000 });
+        let extended = public && requested_ms > 3000;
+        let total = Duration::from_millis(if extended {
+            requested_ms.min(15_000) - 200
+        } else if public {
             requested_ms.min(2800)
         } else {
             requested_ms
@@ -92,13 +96,19 @@ impl ResearchEngine {
         // A slow first result can borrow time from reading. Fast results
         // still hand back all unused time. Keep a substantial read reserve
         // even at short deadlines and when catalog work runs in parallel.
-        let index_limit = if public {
+        let index_limit = if extended {
+            // Reserve at least half the clock for reading, including a possible second hop.
+            (total / 2).min(Duration::from_secs(4))
+        } else if public {
             total - (total * 2 / 3).min(Duration::from_millis(1300))
         } else {
             discovery
         };
         let max_documents = req.max_documents.unwrap_or(2);
         let mut warnings = Vec::new();
+        if extended {
+            warnings.push("extended_public_place_reads".into());
+        }
         if public {
             warnings.push("public_place_reads_enabled".into());
         }
@@ -178,7 +188,8 @@ impl ResearchEngine {
         } else {
             None
         };
-        let tokens = req.max_tokens.unwrap_or(2400) / max_documents.max(1);
+        let tokens =
+            req.max_tokens.unwrap_or(if extended { 6000 } else { 2400 }) / max_documents.max(1);
         // Explicit and operator-registered sources can start immediately, in parallel
         // with index discovery and public search. They retain their reserved read slots.
         let known: Vec<_> = rank(
@@ -323,7 +334,11 @@ impl ResearchEngine {
         // its shared rate limiter and any cooldown.
         let ambiguous =
             public && ambiguous_results(&candidates, query.unwrap_or_default(), locality, true);
-        let alternate_until = total - discovery;
+        let alternate_until = if extended {
+            total / 2
+        } else {
+            total - discovery
+        };
         let interval = Duration::from_millis(cfg.providers.web_engines.mwmbl.min_interval_ms);
         if public
             && use_web
@@ -459,7 +474,15 @@ impl ResearchEngine {
                     .flatten()
                     .any(|s| entity_match(s, &city))
             };
-            if (local(&picks[0]) && !local(&picks[1]))
+            if (extended
+                && !known
+                    .iter()
+                    .any(|k| k.normalized_url == picks[1].normalized_url)
+                && !entity_match(
+                    picks[1].title.as_deref().unwrap_or_default(),
+                    &focus_terms(query.unwrap_or_default(), req.locality.as_deref()),
+                ))
+                || (local(&picks[0]) && !local(&picks[1]))
                 || indirect(&picks[1])
                 || (req.facets.is_empty()
                     && named_origin(&picks[0], query.unwrap_or_default())
@@ -502,7 +525,23 @@ impl ResearchEngine {
         let failed = reads
             .iter()
             .position(|(page, _, _)| unused_policy_slot(page));
-        if public
+        // Only cancel pending work. A locality mention or an unverified
+        // table cannot satisfy a requested facet.
+        let satisfied = extended
+            && !req.facets.is_empty()
+            && req.facets.keys().all(|key| {
+                reads.iter().any(|(page, _, _)| {
+                    page.reason.is_none() && page.evidence.iter().any(|e| &e.facet == key)
+                })
+            });
+        if satisfied {
+            if let Some(weak) = deferred
+                && let Some(c) = candidates.iter_mut().find(|c| c.rank == weak.rank)
+            {
+                c.selected = false;
+                c.skipped_reason = Some("facets_satisfied".into());
+            }
+        } else if public
             && max_documents == 2
             && (selected == 1 || failed.is_some())
             && let Some((page, _, _)) = reads
@@ -552,6 +591,7 @@ impl ResearchEngine {
         // Never replace a completed read, even when its text is irrelevant.
         if public
             && max_documents == 2
+            && !satisfied
             && reads.len() == 2
             && !candidates.iter().any(|c| c.policy_observation.is_some())
             && let Some(i) = reads
@@ -598,6 +638,9 @@ impl ResearchEngine {
             {
                 candidate.unverified_reason = Some(reason);
             }
+        }
+        if extended {
+            compare_observations(&documents, &mut warnings);
         }
         // Do not return copied passages twice across publishers; preserve first-ranked attribution.
         let mut seen = HashSet::new();
@@ -1659,6 +1702,38 @@ fn complement<'a>(
         })
 }
 
+// Diagnostics reference literal observations instead of copying untrusted
+// values into warnings. Matching strings do not imply independent sources.
+// Only compare identically labelled fields inside already scoped tables.
+fn compare_observations(documents: &[DocumentResult], warnings: &mut Vec<String>) {
+    use pirgano_core::document_geography::normalize;
+    let [a, b] = documents else { return };
+    let (Some(left), Some(right)) = (&a.page.unverified_table, &b.page.unverified_table) else {
+        return;
+    };
+    if normalize(&left.heading) != normalize(&right.heading)
+        || document_url_key(&left.url) == document_url_key(&right.url)
+    {
+        return;
+    }
+    for x in &left.rows {
+        let label = normalize(&x.label);
+        if let Some(y) = right.rows.iter().find(|row| normalize(&row.label) == label) {
+            // Preserve punctuation and units. A difference may be formatting
+            // or a changed value and always requires inspection.
+            let state = if x.value == y.value {
+                "match"
+            } else {
+                "possible_conflict"
+            };
+            warnings.push(format!(
+                "unverified_table_{state}:{}:{}:{}:{}:{}:{}",
+                a.candidate_rank, left.table, x.row, b.candidate_rank, right.table, y.row
+            ));
+        }
+    }
+}
+
 fn is_disambiguation(page: &pirgano_core::DocumentPage, query: &str) -> bool {
     use pirgano_core::document_geography::normalize;
     let title = normalize(page.metadata.title.as_deref().unwrap_or_default());
@@ -1821,7 +1896,33 @@ fn useful_link(
         if !page.evidence.is_empty() {
             return None;
         }
-        visitor_intent()
+        let mut intent = visitor_intent();
+        if req.time_budget_ms.is_some_and(|ms| ms > 3000) {
+            // Prefer a missing subject area over another copy of a lead.
+            if page
+                .unverified_excerpts
+                .iter()
+                .any(|h| h.excerpt.facet == "history")
+            {
+                intent.facets.remove("identity");
+            }
+            intent.facets.insert(
+                "location".into(),
+                [
+                    "contact",
+                    "contacto",
+                    "location",
+                    "ubicación",
+                    "find us",
+                    "dirección",
+                    "accès",
+                ]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            );
+        }
+        intent
     } else {
         req.clone()
     };

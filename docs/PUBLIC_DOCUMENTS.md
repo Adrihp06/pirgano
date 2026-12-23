@@ -86,7 +86,7 @@ This can put the locality first for ambiguous names, use the name alone, or add 
 already includes it. The original locality remains mandatory for verification.
 When at least three hosts repeat an unsupported name, weak leads can show
 `ambiguous_locality` even if one different candidate has local support.
-Public discovery gives the first web query up to one third of the workflow
+Default public discovery gives the first web query up to one third of the workflow
 time or the time remaining after reserving 1300 ms, whichever is greater.
 For a 3000 ms request the workflow has 2800 ms, so the first query can take
 1500 ms. Early completion leaves the unused time for later stages. Catalogs
@@ -127,9 +127,43 @@ independent eligible publisher may take that slot. Look for
 `alternate_public_publisher`. The replacement goes through all access checks.
 A rejected content GET or an irrelevant body still consumes its slot.
 See the [comparison](../examples/places-documents/complement-replay.md).
-Public mode still has two content slots, one link hop
-and a three-second ceiling. The workflow reserves 200 ms of that ceiling
-for startup and output. The one-shot CLI can exit after returning a deadline
+Both public modes have two content slots and at most one internal hop.
+Omitting `time_budget_ms` in public Places mode keeps the three-second
+default. Set it to `15000` to opt into extended reading. Values above 3000
+activate the extended policy, including previously capped requests.
+The existing validation range is unchanged. The public workflow caps the
+requested time at 15 seconds and reserves 200 ms at both ceilings for
+startup and output. Other workflows retain their previous defaults.
+
+```json
+{"query":"Example Centre","locality":"Example City","language":"en","time_budget_ms":15000,"max_documents":2}
+```
+
+Look for `extended_public_place_reads` in warnings. The first index call
+gets at most four seconds and half the available time, subject to shorter
+provider limits. Alternate search must end within the first half. Reading
+uses the remaining time. No stage waits for a minimum duration. With
+no explicit token budget the extended mode retains up to 6000 estimated
+tokens across pages instead of 2400. Explicit limits take precedence.
+
+A weak secondary title can wait for an internal link. Without requested
+facets the extended mode also looks for contact and location anchors,
+prioritizing access after an unverified historical lead. A deferred source
+can be skipped as `facets_satisfied` when verified excerpts already cover
+every requested facet. Concurrent reads already started can finish.
+Extra time never opts the caller into JavaScript or grants access.
+
+When both pages contain scoped tables with the same normalized heading,
+the extended response compares values under matching normalized labels.
+Warnings use `unverified_table_match:R:T:N:R:T:N` or
+`unverified_table_possible_conflict:R:T:N:R:T:N`. Each triple locates the
+candidate rank, table number and row number. Follow each reference to
+`documents[].page.unverified_table` for the URL, heading, label and value.
+These are literal comparisons. Differences can be formatting or units,
+and agreement between URLs does not establish source independence.
+Neither produces evidence. See [measurements](../examples/places-documents/clock-replay.md).
+
+The workflow shares one deadline across search and reading. The one-shot CLI can exit after returning a deadline
 while the server continues to account for blocking parser workers. There is no recursive crawl or retry of
 blocked pages. `http.content_attempts` counts static HTTP sends including
 redirect hops, excluding robots, cache hits and browser traffic. A send does

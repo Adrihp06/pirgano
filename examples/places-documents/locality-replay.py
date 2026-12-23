@@ -86,6 +86,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if case.startswith('public-pair-') and host in denied:
                     body='User-agent: *\nDisallow: /'
                 if case=='public-pair-media' and host=='archive.test': ct='text/html'
+                if case=='public-clock-denied': body='User-agent: *\nDisallow: /restricted/'
                 if case=='public-title-deny' and host=='source.test':
                     body='User-agent: *\nDisallow: /'
                 if case=='public-redirect-policy':
@@ -119,6 +120,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if case in ('public-default','public-es','public-limit-default','public-expand') and url.path=='/':
                     caption='Cómo llegar' if case=='public-es' else 'Plan a visit'
                     body=body.replace('Manuscripts</a>',caption+'</a>').replace('Orchid Library in Kenton','Orchid Library')
+                if case.startswith('public-clock-'):
+                    body=clock_body
+                    if url.path=='/details': body=clock_profile
+                    if host=='archive.test': body=clock_other
+                    if case=='public-clock-chain':
+                        time.sleep(7.5 if url.path=='/' else 7.95)
+                    if case=='public-clock-cap': time.sleep(16)
+                    if case=='public-clock-slow': time.sleep(3.25)
                 if case.startswith('public-table-'):
                     body=table_page
                     if host=='archive.test' or url.path=='/local':
@@ -247,7 +256,7 @@ def run(case_,query,locality,scoped=False,extra=None):
     if scoped: opts['publisher_hosts']=['publisher.test']
     if extra: opts.update(extra)
     start=time.monotonic()
-    result=subprocess.run(['setpriv','--ambient-caps=-all','--inh-caps=-all','--',bin_path,'--config',str(config),'documents'],env={**env,'PIRGANO_CACHE_DIR':str(base/f'cache-{len(rows)}')},input=json.dumps(opts),capture_output=True,text=True,timeout=8)
+    result=subprocess.run(['setpriv','--ambient-caps=-all','--inh-caps=-all','--',bin_path,'--config',str(config),'documents'],env={**env,'PIRGANO_CACHE_DIR':str(base/f'cache-{len(rows)}')},input=json.dumps(opts),capture_output=True,text=True,timeout=18 if case.startswith("public-clock-") else 8)
     ms=round((time.monotonic()-start)*1000)
     try: result.check_returncode(); out=json.loads(result.stdout)
     except Exception:
@@ -260,6 +269,60 @@ def run(case_,query,locality,scoped=False,extra=None):
     print(case,ms,'ms',out['outcome'],out['warnings'],out['provider_stats'],pub,out.get('structured_places',[]),[(v['host'],v['path']) for v in visits],flush=True)
     assert all(v['host'] in ('source.test','archive.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test') and v['cookie'] is None and v['auth'] is None for v in visits), visits
     return out,visits
+
+if os.environ.get('PIRGANO_FIXTURE_CLOCK')=='1':
+    config.write_text(config.read_text()+'\n[documents]\npublic_place_reads=true\n')
+    def article(content):
+        return ('<html><title>Orchid Library</title><article>'+content+
+            '<p>The reading room welcomes researchers by appointment. Its holdings include books and maps donated by members of the local community.</p></article></html>')
+    def clock_table(town,year):
+        return article('<table><caption>Orchid Library</caption><tr><th>City</th><td>'+town+'</td></tr><tr><th>Opened</th><td>'+year+'</td></tr></table>')
+    clock_profile=article('<p>Orchid Library is located in Kenton, United Kingdom.</p>')
+    first=('http://publisher.test/','Orchid Library in Kenton','Kenton')
+    second=('http://archive.test/','Orchid Library Kenton','Kenton')
+    for key in ('contact','denied','match','different','other','slow','sufficient','missing-facet'):
+        choices=[first]
+        clock_other=clock_profile
+        clock_body=clock_profile
+        facets={}
+        if key in ('contact','denied'):
+            path='/restricted/details' if key=='denied' else '/details'
+            clock_body=article('<p>Orchid Library</p><a href="'+path+'">Contact</a>')
+        if key in ('match','different','other'):
+            choices.append(second)
+            clock_body=clock_table('Kenton','1887')
+            clock_other=clock_table('Dover' if key=='other' else 'Kenton','1887' if key=='match' else '1920')
+        if key in ('sufficient','missing-facet'):
+            facets={'locality':['Kenton']} if key=='sufficient' else {'history':['founded']}
+            choices.append(('http://archive.test/','Orchid Library','Official website'))
+        for budget in ([None,3000,15000] if key=='slow' else [3000,15000]):
+            o,visits=run('public-clock-'+key,'Orchid Library','Kenton',extra={'facets':facets,'time_budget_ms':budget})
+            gets=[v['path'] for v in visits if v['host'].endswith('.test') and v['path']!='/robots.txt']
+            assert len(gets)<=2 and '/restricted/details' not in gets
+            pages=[d['page'] for d in o['documents']]
+            if build=='beforeclock': continue
+            deep=budget==15000
+            assert ('extended_public_place_reads' in o['warnings'])==deep
+            assert rows[-1]['elapsed_ms']<=(budget or 3000)
+            citations=[e for page in pages for e in page['evidence']]
+            if key in ('contact','slow'): assert bool(citations)==deep,(key,budget,gets,pages[0]['reason'])
+            if key in ('match','different','other','denied'): assert not citations
+            flags=[w for w in o['warnings'] if w.startswith('unverified_table_')]
+            if deep and key in ('match','different'):
+                assert len(flags)==2 and any('possible_conflict' in f for f in flags)==(key=='different'),flags
+            else: assert not flags
+            if key=='missing-facet' and deep: assert len(gets)==2 and o['facets_without_evidence']==['history']
+            if key=='sufficient' and deep: assert citations and len(gets)==1,(gets,citations)
+    choices=[first]
+    o,visits=run('public-clock-cap','Orchid Library','Kenton',extra={'facets':{},'time_budget_ms':20000})
+    assert rows[-1]['elapsed_ms']<=15000 and o['documents'][0]['page']['reason']=='timeout'
+    clock_body=article('<p>Orchid Library</p><a href="/details">Contact</a>')
+    o,visits=run('public-clock-chain','Orchid Library','Kenton',extra={'facets':{},'time_budget_ms':20000})
+    if build!='beforeclock':
+        assert len(o['documents'])==2 and o['documents'][1]['page']['reason']=='timeout'
+        assert 14000 < rows[-1]['elapsed_ms'] <= 15000
+    print('CLOCK CHECKS PASSED',len(rows))
+    raise SystemExit
 
 if os.environ.get('PIRGANO_FIXTURE_TABLE')=='1':
     cfg=config.read_text()+'\n[documents]\npublic_place_reads=true\n[documents.public_title_bases]\nen="https://source.test/pages/"\n'
