@@ -6,6 +6,7 @@ use governor::clock::DefaultClock;
 use governor::state::{InMemoryState, NotKeyed};
 use governor::{Quota, RateLimiter};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
+use pirgano_core::document_geography::{Locality, LocalityMatch};
 use pirgano_core::{
     DocumentPlace, DocumentPlaceLookup, GeoNear, PirganoError, PlaceMetadata,
     PlaceVerificationReason, Result, UnverifiedDocumentPlace,
@@ -490,8 +491,10 @@ fn matched_document_place(
             .join(" ")
     };
     let entity = normalized(entity);
-    let locality = normalized(locality);
-    if entity.is_empty() || locality.is_empty() {
+    let Some(locality) = Locality::parse(locality) else {
+        return DocumentPlaceLookup::default();
+    };
+    if entity.is_empty() {
         return DocumentPlaceLookup::default();
     }
     let clean = |value: &str| {
@@ -530,6 +533,7 @@ fn matched_document_place(
         let city = p.city.filter(|v| clean(v));
         let district = p.district.filter(|v| clean(v));
         let reported_locality = p.locality.filter(|v| clean(v));
+        let country = p.country.filter(|v| clean(v));
         let source = format!("https://www.openstreetmap.org/{kind}/{id}");
         let attribution = "© OpenStreetMap contributors (via Photon)";
         let position = feature.geometry.as_ref().and_then(|geo| {
@@ -538,13 +542,25 @@ fn matched_document_place(
             };
             ((-90.0..=90.0).contains(lat) && (-180.0..=180.0).contains(lon)).then_some((*lat, *lon))
         });
-        let (reason, place) = match (&city, position) {
-            (None, _) => (PlaceVerificationReason::CityUnconfirmed, None),
-            (Some(city), _) if normalized(city) != locality => {
+        let location = city.as_ref().and_then(|city| {
+            let label = country
+                .as_ref()
+                .map_or_else(|| city.clone(), |country| format!("{city}, {country}"));
+            Locality::parse(&label)
+        });
+        let (reason, place) = match (&city, location.as_ref(), position) {
+            (_, None, _) => (PlaceVerificationReason::CityUnconfirmed, None),
+            (_, Some(place), _) if place.municipality() != locality.municipality() => {
                 (PlaceVerificationReason::CityConflict, None)
             }
-            (Some(_), None) => (PlaceVerificationReason::InvalidCoordinates, None),
-            (Some(city), Some((lat, lon))) => {
+            (_, Some(place), _) if locality.compare(place) == LocalityMatch::Conflict => {
+                (PlaceVerificationReason::CountryConflict, None)
+            }
+            (_, Some(place), _) if locality.compare(place) == LocalityMatch::Unconfirmed => {
+                (PlaceVerificationReason::CountryUnconfirmed, None)
+            }
+            (_, _, None) => (PlaceVerificationReason::InvalidCoordinates, None),
+            (Some(city), Some(_), Some((lat, lon))) => {
                 let street_address = p.street.filter(|v| clean(v)).map(|street| {
                     let mut fields = vec![street];
                     if let Some(number) = p.housenumber.filter(|v| clean(v) && v.len() <= 32) {
@@ -558,6 +574,7 @@ fn matched_document_place(
                         name: name.clone(),
                         locality: city.clone(),
                         district: district.clone(),
+                        country: country.clone(),
                         osm_source_url: source.clone(),
                         attribution: attribution.into(),
                         lat,
@@ -567,6 +584,7 @@ fn matched_document_place(
                     }),
                 )
             }
+            (None, _, _) => (PlaceVerificationReason::CityUnconfirmed, None),
         };
         let candidate = UnverifiedDocumentPlace {
             name,
@@ -575,6 +593,7 @@ fn matched_document_place(
             reported_city: city,
             reported_district: district,
             reported_locality,
+            reported_country: country,
             reason,
         };
         match objects.entry(source) {
@@ -587,6 +606,7 @@ fn matched_document_place(
                     || previous.reported_city != candidate.reported_city
                     || previous.reported_district != candidate.reported_district
                     || previous.reported_locality != candidate.reported_locality
+                    || previous.reported_country != candidate.reported_country
                     || previous.reason != candidate.reason
                 {
                     previous.reason = PlaceVerificationReason::ConflictingObject;
@@ -599,7 +619,12 @@ fn matched_document_place(
     // homonym. An unresolved municipality can still be the requested venue.
     let plausible = objects
         .values()
-        .filter(|(candidate, _)| candidate.reason != PlaceVerificationReason::CityConflict)
+        .filter(|(candidate, _)| {
+            !matches!(
+                candidate.reason,
+                PlaceVerificationReason::CityConflict | PlaceVerificationReason::CountryConflict
+            )
+        })
         .count();
     let mut result = DocumentPlaceLookup::default();
     for (candidate, place) in objects.into_values() {

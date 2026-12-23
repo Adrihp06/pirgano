@@ -567,6 +567,7 @@ struct HtmlInfo {
     structured: Vec<serde_json::Value>,
     address_excerpt: Option<String>,
     address_conflict: bool,
+    local_blocks: Vec<pirgano_core::DocumentLocalBlock>,
     truncated: bool,
 }
 
@@ -580,7 +581,9 @@ fn inspect_scoped_html(
     if !info.restricted
         && let Some((entity, locality)) = address_scope
     {
-        match crate::document_address::html_address_excerpt(html, entity, locality) {
+        let dom = crate::extract::visible_dom(html);
+        info.local_blocks = crate::document_context::local_blocks(&dom);
+        match crate::document_address::address_excerpt(&dom, entity, locality) {
             Ok(excerpt) => info.address_excerpt = excerpt,
             Err(()) => info.address_conflict = true,
         }
@@ -716,6 +719,7 @@ fn apply_extraction(
         })
         .collect();
     page.structured_data = info.structured;
+    page.local_blocks = info.local_blocks;
     if info.address_conflict && page.reason.is_none() {
         page.reason = Some(DocumentReason::LocalityConflict);
         page.structured_data.clear();
@@ -732,7 +736,7 @@ fn apply_extraction(
         }
         _ => Some(DocumentReason::ExtractionFailed),
     });
-    if page.reason.is_none() {
+    if page.reason.is_none() || page.reason == Some(DocumentReason::LocalityConflict) {
         let pdf = page.metadata.media_type.as_deref() == Some("pdf");
         let address = info
             .address_excerpt
@@ -752,13 +756,21 @@ fn apply_extraction(
                 excerpt,
                 heading: None,
                 contact_block: true,
+                scope_anchor: None,
                 page: None,
             });
         }
         page.truncated |= content.len() < doc.content.len();
         page.content_format = Some(if pdf { "text" } else { "markdown" }.into());
         page.content = Some(content.replace('\u{c}', ""));
-        page.evidence = evidence;
+        if let Some(reason) = page.reason {
+            page.unverified_excerpts = evidence
+                .into_iter()
+                .map(|excerpt| pirgano_core::UnverifiedDocumentExcerpt { excerpt, reason })
+                .collect();
+        } else {
+            page.evidence = evidence;
+        }
     }
 }
 
@@ -918,6 +930,7 @@ fn retain_evidence(
                 excerpt,
                 heading: heading.clone(),
                 contact_block: false,
+                scope_anchor: None,
                 page: *page,
             });
         }

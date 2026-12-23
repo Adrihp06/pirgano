@@ -665,11 +665,13 @@ async fn read_selected(
         .filter(|s| !s.is_empty());
     let mut scoped = req.clone();
     if let Some(locality) = locality {
-        scoped
-            .facets
-            .entry("locality".into())
-            .or_default()
-            .push(locality.to_owned());
+        let municipality = pirgano_core::document_geography::Locality::parse(locality);
+        scoped.facets.entry("locality".into()).or_default().push(
+            municipality
+                .as_ref()
+                .map_or(locality, |place| place.municipality())
+                .to_owned(),
+        );
     }
     let mut page = fetcher
         .read_document(&picked.url, &scoped, tokens, remaining)
@@ -692,10 +694,10 @@ async fn read_selected(
                 .iter()
                 .any(|evidence| entity_match(&evidence.excerpt, &identity))
         {
-            page.reason = Some(pirgano_core::DocumentReason::EntityUnconfirmed);
-            page.content = None;
-            page.evidence.clear();
-            page.structured_data.clear();
+            crate::document_locality::preserve_unverified(
+                &mut page,
+                pirgano_core::DocumentReason::EntityUnconfirmed,
+            );
         }
     }
     if let Some(locality) = locality
@@ -704,6 +706,7 @@ async fn read_selected(
         let entity = focus_terms(req.query.as_deref().unwrap_or_default(), Some(locality));
         crate::document_locality::require_local_evidence(&mut page, &entity, locality);
     }
+    page.local_blocks.clear();
     let ready = page.reason.is_none()
         && if scoped.facets.is_empty() {
             page.content.as_ref().is_some_and(|s| !s.is_empty())

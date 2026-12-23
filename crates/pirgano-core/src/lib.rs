@@ -1,5 +1,6 @@
 pub mod config;
 pub mod document;
+pub mod document_geography;
 pub mod error;
 pub mod inventory;
 mod page;

@@ -1,33 +1,40 @@
-//! Conservative place grounding. A locality keyword, a page title, and the
-//! venue somewhere else in the page do not establish where the venue is.
+//! Bind quotes to the requested venue and municipality, keeping unproved
+//! passages separate. Flattened headings and bare place mentions are not proof.
 use crate::lexical::tokenize;
-use pirgano_core::{DocumentPage, DocumentReason, tokens::fold_letter};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Placement {
-    None,
-    Requested,
-    Other,
-}
+use pirgano_core::document_geography::{Locality, LocalityMatch, normalize};
+use pirgano_core::{DocumentPage, DocumentReason, UnverifiedDocumentExcerpt, tokens::fold_letter};
 
 fn named_subject(subject: &str, entity: &[String]) -> bool {
     let words = tokenize(subject);
     words == entity
-        || words.split_first().is_some_and(|(prefix, rest)| {
-            matches!(
-                prefix.as_str(),
-                "museum" | "museo" | "musee" | "library" | "biblioteca" | "bibliotheque"
-            ) && rest == entity
-        })
+        || words
+            .split_first()
+            .is_some_and(|(prefix, rest)| venue_kind(prefix) && rest == entity)
 }
 
-fn placement(clause: &str, entity: &[String], locality: &[String]) -> Placement {
-    if entity.is_empty() || locality.is_empty() {
-        return Placement::None;
+fn venue_kind(word: &str) -> bool {
+    matches!(
+        word,
+        "museum"
+            | "museo"
+            | "musee"
+            | "library"
+            | "biblioteca"
+            | "bibliotheque"
+            | "gallery"
+            | "galeria"
+            | "theatre"
+            | "teatro"
+    )
+}
+
+fn placement(clause: &str, entity: &[String]) -> Option<Locality> {
+    if entity.is_empty() {
+        return None;
     }
     let folded: String = clause.chars().map(fold_letter).collect();
-    // These are physical-location predicates attached to the venue as subject.
-    // Do not infer this relation from invitations, visitors, event locations, or travel directions.
+    // A physical-location predicate attached to the venue as subject, not a
+    // travel direction, an event's location or an audience's residence.
     for predicate in [
         " is located in ",
         " is situated in ",
@@ -41,65 +48,277 @@ fn placement(clause: &str, entity: &[String], locality: &[String]) -> Placement 
         " esta localizado em ",
         " esta localizada em ",
     ] {
-        let Some((subject, tail)) = folded.split_once(predicate) else {
-            continue;
-        };
-        if !named_subject(subject, entity) {
-            continue;
+        if let Some((subject, tail)) = folded.split_once(predicate)
+            && named_subject(subject, entity)
+        {
+            return Locality::parse(tail);
         }
-        // Keep geographic qualifiers: a bare homonym is not equivalent to a
-        // qualified place in an explicitly different region or country.
-        let city = tokenize(tail);
-        if city.is_empty() || city.len() > 8 {
-            return Placement::None;
-        }
-        return if city == locality {
-            Placement::Requested
-        } else {
-            Placement::Other
-        };
     }
-    Placement::None
+    None
 }
 
-fn placements(text: &str, entity: &[String], locality: &[String]) -> (bool, bool) {
-    let mut matched = false;
-    let mut conflict = false;
-    for clause in text.split(['\n', '.', ';', '!', '?']).take(1024) {
-        match placement(clause, entity, locality) {
-            Placement::Requested => matched = true,
-            Placement::Other => conflict = true,
-            Placement::None => {}
+fn assertions<'a>(
+    text: &'a str,
+    entity: &'a [String],
+) -> impl Iterator<Item = (Locality, &'a str)> + 'a {
+    text.split(['\n', '.', ';', '!', '?'])
+        .take(1024)
+        .map(str::trim)
+        .filter_map(move |clause| placement(clause, entity).map(|locality| (locality, clause)))
+}
+
+fn heading_locality(heading: &str, entity: &[String]) -> Option<Locality> {
+    if entity.is_empty() {
+        return None;
+    }
+    if let Some((locality, _)) = assertions(heading, entity).next() {
+        return Some(locality);
+    }
+    let folded: String = heading.chars().map(fold_letter).collect();
+    for connector in [" in ", " en ", " em "] {
+        if let Some((name, town)) = folded.split_once(connector)
+            && named_subject(name, entity)
+        {
+            return Locality::parse(town);
         }
     }
-    (matched, conflict)
+    // A narrowly shaped, entity-named heading, e.g. "Welcome to X's historic Y".
+    for possessive in ["'s ", "’s "] {
+        if let Some((town, name)) = folded.split_once(possessive) {
+            let town = town
+                .trim()
+                .strip_prefix("welcome to ")
+                .unwrap_or(town.trim());
+            let name = name
+                .strip_prefix("historic ")
+                .or_else(|| name.strip_prefix("historical "))
+                .unwrap_or(name);
+            if named_subject(name, entity) {
+                return Locality::parse(town);
+            }
+        }
+    }
+    None
+}
+
+fn matching_passage(excerpt: &str, paragraph: &str) -> bool {
+    let quote = normalize(excerpt);
+    !quote.is_empty() && format!(" {} ", normalize(paragraph)).contains(&format!(" {quote} "))
+}
+
+const VENUE_VERBS: &[&str] = &[
+    " is ", " was ", " has ", " opens ", " holds ", " esta ", " es ", " abre ", " est ",
+];
+
+fn subject_end(text: &str) -> Option<usize> {
+    VENUE_VERBS.iter().filter_map(|verb| text.find(verb)).min()
+}
+
+fn para_subject(paragraph: &str, entity: &[String], target: &Locality) -> bool {
+    if entity.is_empty() {
+        return false;
+    }
+    let folded: String = paragraph.chars().map(fold_letter).collect();
+    let Some(end) = subject_end(&folded) else {
+        return folded
+            .split_once(',')
+            .is_some_and(|(subject, _)| named_subject(subject, entity));
+    };
+    let (subject, predicate) = folded.split_at(end);
+    if let Some((name, _)) = subject.split_once(',')
+        && named_subject(name, entity)
+    {
+        return true;
+    }
+    let mut name = subject;
+    for connector in [" in ", " en ", " em "] {
+        if let Some((prefix, place)) = name.split_once(connector) {
+            if !Locality::parse(place)
+                .is_some_and(|place| target.compare(&place) == LocalityMatch::Match)
+            {
+                return false;
+            }
+            name = prefix;
+            break;
+        }
+    }
+    let words = tokenize(name);
+    let same_venue = named_subject(name, entity)
+        || (words.len() == 1 && venue_kind(&words[0]) && entity.contains(&words[0]));
+    same_venue
+        && !assertions(&format!("{name}{predicate}"), &words)
+            .any(|(place, _)| target.compare(&place) != LocalityMatch::Match)
+}
+
+fn scope_switch(text: &str, entity: &[String], target: &Locality) -> bool {
+    let boundary = format!(" {} ", normalize(text));
+    [
+        " branch ",
+        " affiliate ",
+        " campus ",
+        " sister venue ",
+        " other location ",
+        " filial ",
+        " sucursal ",
+        " otra sede ",
+        " venue in ",
+        " visitors from ",
+        " readers from ",
+        " audience ",
+        " readers ",
+        " seguidores ",
+        " audiencia ",
+        " nos siguen ",
+        " nuestras instalaciones en ",
+    ]
+    .iter()
+    .any(|marker| boundary.contains(marker))
+        || text.split(['\n', '.', ';', '!', '?']).any(|clause| {
+            let folded: String = clause.trim().chars().map(fold_letter).collect();
+            // A new venue subject (also in a later sentence) may not borrow the anchor.
+            subject_end(&folded).is_some_and(|end| {
+                tokenize(&folded[..end]).iter().any(|word| venue_kind(word))
+                    && !para_subject(clause, entity, target)
+            })
+        })
+}
+
+pub(crate) fn preserve_unverified(page: &mut DocumentPage, reason: DocumentReason) {
+    page.unverified_excerpts.extend(
+        page.evidence
+            .drain(..)
+            .map(|excerpt| UnverifiedDocumentExcerpt { excerpt, reason }),
+    );
+    page.structured_data.clear();
+    page.reason = Some(reason);
 }
 
 pub(crate) fn require_local_evidence(page: &mut DocumentPage, entity: &[String], locality: &str) {
-    let town = tokenize(locality);
-    let conflict = [&page.content, &page.metadata.title]
-        .into_iter()
-        .flatten()
-        .any(|text| placements(text, entity, &town).1)
-        || page
-            .evidence
-            .iter()
-            .any(|e| placements(&e.excerpt, entity, &town).1);
+    let Some(target) = Locality::parse(locality) else {
+        preserve_unverified(page, DocumentReason::LocalityUnconfirmed);
+        return;
+    };
+    let mut observed = Vec::<Locality>::new();
+    for text in page
+        .content
+        .iter()
+        .chain(page.metadata.title.iter())
+        .map(String::as_str)
+        .chain(page.evidence.iter().map(|e| e.excerpt.as_str()))
+        .chain(
+            page.local_blocks
+                .iter()
+                .flat_map(|b| b.paragraphs.iter().map(String::as_str)),
+        )
+    {
+        for (claim, _) in assertions(text, entity) {
+            if !observed.contains(&claim) {
+                observed.push(claim);
+            }
+        }
+    }
+    for heading in page
+        .local_blocks
+        .iter()
+        .filter_map(|block| block.heading.as_deref())
+    {
+        if let Some(claim) = heading_locality(heading, entity)
+            && !observed.contains(&claim)
+        {
+            observed.push(claim);
+        }
+    }
+    for quote in page.evidence.iter().filter(|quote| quote.contact_block) {
+        if let Some(claim) = quote
+            .excerpt
+            .lines()
+            .last()
+            .and_then(|line| line.split_once(char::is_whitespace))
+            .and_then(|(_, town)| Locality::parse(town.trim()))
+            && !observed.contains(&claim)
+        {
+            observed.push(claim);
+        }
+    }
+    let conflict = observed.iter().enumerate().any(|(i, claim)| {
+        target.compare(claim) == LocalityMatch::Conflict
+            || observed[..i]
+                .iter()
+                .any(|other| other.conflicts_with(claim))
+    });
     if conflict {
-        page.evidence.clear();
-        page.structured_data.clear();
-        page.reason = Some(DocumentReason::LocalityConflict);
+        preserve_unverified(page, DocumentReason::LocalityConflict);
         return;
     }
-    page.evidence.retain(|evidence| {
-        // The fetcher alone sets this marker, after matching name, street and municipality
-        // inside one visible contact block. Named headings do not confer this trust.
-        (evidence.contact_block && !entity.is_empty() && !town.is_empty())
-            || placements(&evidence.excerpt, entity, &town).0
-    });
+    if observed.iter().enumerate().any(|(i, claim)| {
+        observed[..i]
+            .iter()
+            .any(|other| other.ambiguous_with(claim))
+    }) {
+        preserve_unverified(page, DocumentReason::LocalityUnconfirmed);
+        return;
+    }
+    let mut evidence = Vec::new();
+    for mut quote in std::mem::take(&mut page.evidence) {
+        if quote.contact_block && !entity.is_empty() {
+            evidence.push(quote);
+            continue;
+        }
+        let direct = assertions(&quote.excerpt, entity)
+            .find(|(claim, _)| target.compare(claim) == LocalityMatch::Match)
+            .filter(|(claim, _)| !scope_switch(&quote.excerpt, entity, claim))
+            .map(|(_, anchor)| anchor.to_owned());
+        let contextual = || {
+            let mut found = None;
+            for block in &page.local_blocks {
+                let mut heading = block.heading.as_deref().and_then(|heading| {
+                    let place = heading_locality(heading, entity)?;
+                    (target.compare(&place) == LocalityMatch::Match).then_some((heading, place))
+                });
+                for para in &block.paragraphs {
+                    let scope = heading.as_ref().map_or(&target, |(_, place)| place);
+                    let switched = scope_switch(para, entity, scope);
+                    if switched
+                        || heading
+                            .as_ref()
+                            .is_some_and(|(_, place)| !para_subject(para, entity, place))
+                    {
+                        heading = None;
+                    }
+                    if !matching_passage(&quote.excerpt, para) {
+                        continue;
+                    }
+                    // A second occurrence outside the confirmed scope makes a
+                    // flattened excerpt ambiguous; don't pick the favorable one.
+                    let anchor = (!switched)
+                        .then(|| {
+                            assertions(para, entity)
+                                .find(|(claim, _)| target.compare(claim) == LocalityMatch::Match)
+                                .map(|(_, anchor)| anchor)
+                                .or(heading.as_ref().map(|(text, _)| *text))
+                        })
+                        .flatten()?;
+                    if found.is_some_and(|previous| previous != anchor) {
+                        return None;
+                    }
+                    found = Some(anchor);
+                }
+            }
+            found.map(str::to_owned)
+        };
+        if let Some(anchor) = direct.or_else(contextual) {
+            quote.scope_anchor = Some(anchor);
+            evidence.push(quote);
+        } else {
+            page.unverified_excerpts.push(UnverifiedDocumentExcerpt {
+                excerpt: quote,
+                reason: DocumentReason::LocalityUnconfirmed,
+            });
+        }
+    }
+    page.evidence = evidence;
     if page.evidence.is_empty() {
         page.structured_data.clear();
-        // The page can still be inspected as a candidate, but it is not local evidence.
         page.reason = Some(DocumentReason::LocalityUnconfirmed);
     }
 }
@@ -107,7 +326,7 @@ pub(crate) fn require_local_evidence(page: &mut DocumentPage, entity: &[String],
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pirgano_core::DocumentEvidence;
+    use pirgano_core::{DocumentEvidence, DocumentLocalBlock};
 
     fn page(excerpt: &str, heading: Option<&str>, contact_block: bool) -> DocumentPage {
         let mut page = DocumentPage::empty("https://museum.example/");
@@ -118,57 +337,120 @@ mod tests {
             excerpt: excerpt.into(),
             heading: heading.map(str::to_owned),
             contact_block,
+            scope_anchor: None,
             page: None,
         });
         page
     }
 
     #[test]
-    fn audience_mentions_and_bare_headings_are_not_venue_evidence() {
+    fn audience_and_flattened_heading_do_not_create_local_evidence() {
         for (text, heading) in [
             (
                 "Quienes nos siguen desde Madrid pueden leer la nota completa en nuestra revista digital.",
-                Some("Programa en Ecuador"),
+                "Programa en Ecuador",
             ),
             (
                 "The Example Museum invites visitors from Madrid to join a talk.",
-                Some("Madrid supporters"),
+                "Example Museum in Madrid",
             ),
             (
-                "The collection is available digitally to everyone who requests it.",
-                Some("Example Museum in Madrid"),
+                "The Example Museum collection opens at nine.",
+                "Example Museum in Madrid",
             ),
         ] {
-            let mut item = page(text, heading, false);
+            let mut item = page(text, Some(heading), false);
             require_local_evidence(&mut item, &tokenize("Example Museum"), "Madrid");
             assert_eq!(item.reason, Some(DocumentReason::LocalityUnconfirmed));
             assert!(item.evidence.is_empty());
+            assert_eq!(item.unverified_excerpts[0].excerpt.excerpt, text);
         }
     }
 
     #[test]
-    fn geographic_qualifiers_are_not_discarded() {
-        let mut item = page(
+    fn bounded_context_attributes_facts_but_not_sibling_branches_or_audiences() {
+        for (text, should_verify) in [
+            (
+                "The Example Museum is open Monday to Saturday from nine in the morning.",
+                true,
+            ),
+            (
+                "The museum was founded on a collection of books and manuscripts.",
+                true,
+            ),
+            (
+                "The museum is located in Quito and contains an archive.",
+                false,
+            ),
+            ("The museum in Madrid, Colombia is open this week.", false),
+            (
+                "The Example Museum is open daily. The Quito Museum opens at noon.",
+                false,
+            ),
+            ("The Example Museum Annex is open this week.", false),
+            (
+                "The Example Museum branch in Quito holds exhibitions for the community.",
+                false,
+            ),
+            (
+                "The museum in Quito holds exhibitions for the community.",
+                false,
+            ),
+            (
+                "The Example Museum invites readers from Madrid to join us.",
+                false,
+            ),
+        ] {
+            let mut item = page(text, None, false);
+            item.local_blocks.push(DocumentLocalBlock {
+                heading: Some("Example Museum in Madrid, Spain".into()),
+                paragraphs: vec![text.into()],
+            });
+            require_local_evidence(&mut item, &tokenize("Example Museum"), "Madrid");
+            assert_eq!(item.evidence.len(), usize::from(should_verify), "{text}");
+            assert_eq!(item.unverified_excerpts.len(), usize::from(!should_verify));
+        }
+    }
+
+    #[test]
+    fn compatible_country_is_not_conflict_but_incompatible_and_competing_countries_are() {
+        let mut correct = page(
+            "The Example Museum is located in Madrid, España.",
+            None,
+            false,
+        );
+        require_local_evidence(&mut correct, &tokenize("Example Museum"), "Madrid, Spain");
+        assert_eq!(correct.evidence.len(), 1);
+        assert!(
+            correct.evidence[0]
+                .scope_anchor
+                .as_ref()
+                .unwrap()
+                .ends_with("España")
+        );
+        let mut wrong = page(
             "The Example Museum is located in Madrid, Colombia.",
             None,
             false,
         );
-        require_local_evidence(&mut item, &tokenize("Example Museum"), "Madrid");
-        assert_eq!(item.reason, Some(DocumentReason::LocalityConflict));
-        assert!(item.evidence.is_empty());
+        require_local_evidence(&mut wrong, &tokenize("Example Museum"), "Madrid, Spain");
+        assert_eq!(wrong.reason, Some(DocumentReason::LocalityConflict));
+        assert!(wrong.evidence.is_empty());
+        let mut both = page(
+            "The Example Museum is located in Madrid, Colombia.",
+            None,
+            false,
+        );
+        both.content = Some("The Example Museum is located in Madrid, Spain.".into());
+        require_local_evidence(&mut both, &tokenize("Example Museum"), "Madrid");
+        assert_eq!(both.reason, Some(DocumentReason::LocalityConflict));
     }
 
     #[test]
-    fn accepts_one_explicit_placement_or_validated_contact_and_rejects_competing_placements() {
-        for (text, marked) in [
-            ("The Example Museum is located in Madrid.", false),
-            ("Example Museum\nCalle Mayor 3\n28007 Madrid", true),
-        ] {
-            let mut item = page(text, None, marked);
-            require_local_evidence(&mut item, &tokenize("Example Museum"), "Madrid");
-            assert!(item.reason.is_none());
-            assert_eq!(item.evidence.len(), 1);
-        }
+    fn preserves_contact_and_rejects_competing_municipalities() {
+        let mut contact = page("Example Museum\nCalle Mayor 3\n28007 Madrid", None, true);
+        require_local_evidence(&mut contact, &tokenize("Example Museum"), "Madrid");
+        assert_eq!(contact.evidence.len(), 1);
         let mut item = page("The Example Museum is located in Madrid.", None, false);
         item.content = Some(
             "The Example Museum is located in Quito. The Example Museum is located in Madrid."
@@ -177,5 +459,6 @@ mod tests {
         require_local_evidence(&mut item, &tokenize("Example Museum"), "Madrid");
         assert_eq!(item.reason, Some(DocumentReason::LocalityConflict));
         assert!(item.evidence.is_empty());
+        assert_eq!(item.unverified_excerpts.len(), 1);
     }
 }

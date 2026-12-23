@@ -1,7 +1,9 @@
 //! A bounded contact-block extractor. Do not recover addresses from flattened HTML text:
 //! the renderer/extractor may have discarded the boundaries between different venues.
+#[cfg(test)]
 use crate::extract::visible_dom;
-use scraper::{ElementRef, Selector};
+use pirgano_core::document_geography::{Locality, LocalityMatch};
+use scraper::{ElementRef, Html, Selector};
 use std::sync::OnceLock;
 
 fn words(text: &str) -> Vec<String> {
@@ -31,8 +33,8 @@ fn street(line: &str) -> bool {
 fn match_block(
     lines: &[String],
     name: &[String],
-    town: &[String],
-    found: &mut Option<(String, Vec<String>, String)>,
+    town: &Locality,
+    found: &mut Option<(String, Vec<String>, String, Locality)>,
 ) -> Result<(), ()> {
     for (i, title) in lines.iter().enumerate() {
         let title_words = words(title);
@@ -63,30 +65,44 @@ fn match_block(
             .next()
             .unwrap_or_default()
             .trim_end_matches([',', ';']);
-        let reported = words(&pieces.collect::<Vec<_>>().join(" "));
         if !street(street_line)
             || !(4..=6).contains(&post.len())
             || !post.bytes().all(|b| b.is_ascii_digit())
-            || reported.is_empty()
         {
             continue;
         }
-        if reported != town {
+        let Some(reported) = Locality::parse(&pieces.collect::<Vec<_>>().join(" ")) else {
+            continue;
+        };
+        if town.compare(&reported) == LocalityMatch::Conflict {
             return Err(());
         }
         let address = words(street_line);
-        if let Some((_, previous_address, previous_post)) = found {
-            if *previous_address != address || previous_post != post {
+        if let Some((previous_excerpt, previous_address, previous_post, previous_town)) = found {
+            if *previous_address != address
+                || previous_post != post
+                || previous_town.conflicts_with(&reported)
+                || previous_town.ambiguous_with(&reported)
+            {
                 return Err(());
             }
+            if reported.compare(previous_town) == LocalityMatch::Unconfirmed {
+                *previous_town = reported;
+                *previous_excerpt = lines[i..=next + 1].join("\n");
+            }
         } else {
-            *found = Some((lines[i..=next + 1].join("\n"), address, post.to_owned()));
+            *found = Some((
+                lines[i..=next + 1].join("\n"),
+                address,
+                post.to_owned(),
+                reported,
+            ));
         }
     }
     Ok(())
 }
 
-fn inline_lines(node: ElementRef<'_>) -> Option<Vec<String>> {
+pub(crate) fn inline_lines(node: ElementRef<'_>) -> Option<Vec<String>> {
     let mut raw = String::new();
     for (i, child) in node.descendants().skip(1).take(129).enumerate() {
         if i == 128 {
@@ -115,20 +131,26 @@ fn inline_lines(node: ElementRef<'_>) -> Option<Vec<String>> {
     )
 }
 
-pub(crate) fn html_address_excerpt(
-    html: &str,
+#[cfg(test)]
+fn html_address_excerpt(html: &str, entity: &str, locality: &str) -> Result<Option<String>, ()> {
+    address_excerpt(&visible_dom(html), entity, locality)
+}
+
+pub(crate) fn address_excerpt(
+    dom: &Html,
     entity: &str,
     locality: &str,
 ) -> Result<Option<String>, ()> {
     let name = words(entity);
-    let town = words(locality);
-    if name.is_empty() || town.is_empty() {
+    let Some(town) = Locality::parse(locality) else {
+        return Ok(None);
+    };
+    if name.is_empty() {
         return Ok(None);
     }
     static CONTAINERS: OnceLock<Selector> = OnceLock::new();
     let selector = CONTAINERS
         .get_or_init(|| Selector::parse("address, article, section, main, div, p").unwrap());
-    let dom = visible_dom(html);
     let mut found = None;
     for group in dom.select(selector).take(1024) {
         let mut blocks = Vec::new();
@@ -152,7 +174,9 @@ pub(crate) fn html_address_excerpt(
             match_block(&lines, &name, &town, &mut found)?;
         }
     }
-    Ok(found.map(|(excerpt, _, _)| excerpt))
+    Ok(found.and_then(|(excerpt, _, _, place)| {
+        (town.compare(&place) == LocalityMatch::Match).then_some(excerpt)
+    }))
 }
 
 #[cfg(test)]

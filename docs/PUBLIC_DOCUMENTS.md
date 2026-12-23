@@ -32,8 +32,9 @@ controls, not on the public Internet.
   opt-in Wikidata `P856` website leads) but does not open them. `structured_places`
   may instead contain one attributed OSM record via Photon, independent of page
   permissions. It requires the catalog name and **city** to match. A district or
-  sublocality does not replace a missing or incompatible municipality. Exact-name
-  leads with conflicts, ambiguous objects or missing city appear separately in
+  sublocality does not replace a missing or incompatible municipality. When a
+  country is requested, the catalog must also confirm it. Exact-name leads with
+  conflicts, ambiguous objects or missing geographic qualifiers appear separately in
   `unverified_places` with the reported hierarchy and reason, not coordinates or
   street claims. The record URL identifies the source object; Pírgano did not
   open that URL or any website described in the record. These community-maintained
@@ -43,14 +44,19 @@ controls, not on the public Internet.
   consider its HTTPS homepage without a preloaded URL. An entity-specific host
   with multiple name terms can begin its read during discovery. The workflow
   favors stable entity pages and locality-aware previews over news listings.
-  When a locality is requested, qualifying excerpts must explicitly connect
-  the named venue to its physical locality, or come from a visible contact block
-  containing the venue, street and postal locality together. A heading or an
-  audience mentioning that city does not establish a venue's location. Unrelated
-  cards, hidden text and separate sections cannot be joined. Unconfirmed or
-  conflicting locality results carry `unverified_reason` on the candidate and
-  do not provide evidence. This conservative check can miss valid pages
-  with implicit or differently formatted location evidence. Add an independent
+  With `locality`, supply the venue name in `query` even if you already have its
+  URL. A qualifying excerpt can state the venue's physical location, come from
+  one visible contact block with venue, street and postal locality, or be
+  attributed to the same venue within a bounded visible section. In the last
+  case, `scope_anchor` shows the heading or statement that ties venue to place.
+  A bare city mention or an audience's residence is not such an anchor. Context
+  does not carry across cards or sections. Use comma-separated qualifiers such
+  as `Madrid, España` to distinguish homonyms: common country aliases are
+  normalized, but a conflicting or unconfirmed country does not verify a
+  qualified request. A city-only request cannot resolve all global homonyms.
+  Unconfirmed or conflicting pages carry `unverified_reason` on the candidate;
+  retained passages are separate from evidence. This conservative check can miss
+  valid pages with differently formatted location evidence. Add an independent
   authorized publisher after an empty result; do not broaden access to get
   around a block.
 - An operator can add `[[documents.sources]]` entries with `entity`, `locality`,
@@ -94,9 +100,12 @@ reads use embedded text; evidence carries a one-based PDF page where available.
 No OCR or hidden article extraction runs in this workflow. Nav items, cookie
 banners, boilerplate and irrelevant information can still survive extraction.
 
-A `facets` object maps your own labels to words or phrases. A returned excerpt is
-**candidate evidence**, not a verified fact or a replacement for reading the
-source. It includes a source URL, and a heading/PDF page when available. Check
+A `facets` object maps your own labels to words or phrases. `evidence` contains
+citations that passed the workflow's checks, not independently verified facts.
+`unverified_excerpts` contains inspectable candidate passages and reasons; they
+never satisfy a facet or set the evidence timer. Raw `content` can also include
+unverified material. A citation includes a URL and, when available, a heading
+or PDF page. Check
 entity, locality, scope, date and context manually before making a claim; a
 keyword hit alone is not proof. `facets_without_evidence` means the workflow saw
 no matching excerpt within its inputs and limits, not that the source has no such
@@ -116,8 +125,8 @@ upstream rejection with no known cause, pacing/rate limits and unavailability;
 raw URLs and error bodies are not emitted.
 
 `timings.first_evidence_ready_ms` is the internal time from request start to the
-first page with a candidate excerpt (or nonempty text when no facets were
-requested). REST, MCP and CLI deliver the object **at completion**, not at that
+first page with a qualifying excerpt (or nonempty text when neither facets nor
+locality were requested). REST, MCP and CLI deliver the object **at completion**, not at that
 internal time. `search_ms`, `search_cached`, index timing, and per-page queueing,
 HTTP/robots, extraction and render timing help separate empty coverage, waits, and
 slow publishers. Phases can overlap. Provider latency attached to a cached

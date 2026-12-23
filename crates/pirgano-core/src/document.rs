@@ -100,6 +100,8 @@ pub struct DocumentPlace {
     pub locality: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub district: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
     pub osm_source_url: String,
     pub attribution: String,
     pub lat: f64,
@@ -122,6 +124,8 @@ pub struct UnverifiedDocumentPlace {
     pub reported_city: Option<String>,
     pub reported_district: Option<String>,
     pub reported_locality: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_country: Option<String>,
     pub reason: PlaceVerificationReason,
 }
 
@@ -130,6 +134,8 @@ pub struct UnverifiedDocumentPlace {
 pub enum PlaceVerificationReason {
     CityConflict,
     CityUnconfirmed,
+    CountryConflict,
+    CountryUnconfirmed,
     InvalidCoordinates,
     ConflictingObject,
     AmbiguousMatch,
@@ -256,6 +262,13 @@ pub struct DocumentPage {
     pub links: Vec<ExtractedLink>,
     pub structured_data: Vec<serde_json::Value>,
     pub evidence: Vec<DocumentEvidence>,
+    /// Visible passages that did not establish the requested venue and locality.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverified_excerpts: Vec<UnverifiedDocumentExcerpt>,
+    /// In-process only. Never reconstructed from a flattened output or external JSON.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub local_blocks: Vec<DocumentLocalBlock>,
     pub reason: Option<DocumentReason>,
     pub render: DocumentRender,
     pub cached: bool,
@@ -278,6 +291,8 @@ impl DocumentPage {
             links: Vec::new(),
             structured_data: Vec::new(),
             evidence: Vec::new(),
+            unverified_excerpts: Vec::new(),
+            local_blocks: Vec::new(),
             reason: None,
             render: DocumentRender::NotUsed,
             cached: false,
@@ -318,6 +333,18 @@ pub struct DocumentPageTimings {
     pub render_ms: Option<u64>,
 }
 
+#[derive(Debug, Clone)]
+pub struct DocumentLocalBlock {
+    pub heading: Option<String>,
+    pub paragraphs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct UnverifiedDocumentExcerpt {
+    pub excerpt: DocumentEvidence,
+    pub reason: DocumentReason,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DocumentEvidence {
     pub facet: String,
@@ -328,6 +355,9 @@ pub struct DocumentEvidence {
     /// Extracted a venue, street and municipality together from one visible HTML contact block.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub contact_block: bool,
+    /// Explicit placement or a bounded visible heading used to attribute this excerpt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_anchor: Option<String>,
     /// One-based PDF page when embedded text was decoded page by page.
     pub page: Option<u32>,
 }

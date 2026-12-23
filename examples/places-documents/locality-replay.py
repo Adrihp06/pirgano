@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Compare document CLI behavior against isolated loopback fixtures, never live providers."""
+import html, http.server, json, os, pathlib, ssl, subprocess, tempfile, threading, time, urllib.parse
+
+build=os.environ.get('PIRGANO_FIXTURE_BUILD','current')
+bin_path=os.environ.get('PIRGANO_FIXTURE_BIN','target/debug/pirgano')
+base = pathlib.Path(tempfile.mkdtemp(prefix='petrel-pr1-reval-'+build+'-'))
+print('artifact', base, flush=True)
+link=json.loads(subprocess.check_output(['ip','-j','link','show'],text=True))
+if {row['ifname'] for row in link} != {'lo'}:
+    raise SystemExit('Refuse to run unless namespace has only loopback')
+r = subprocess.run(['ip','route','show'],check=True,capture_output=True,text=True)
+if r.stdout.strip() or subprocess.check_output(['ip','-6','route','show','default']).strip():
+    raise SystemExit('Refuse to run with any external route')
+ip='93.184.215.14'
+subprocess.run(['ip','addr','add',ip+'/32','dev','lo'],check=True)
+mock_hosts=['api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test','www.openstreetmap.org','website-tag.test','nominatim.openstreetmap.org','api.openstreetmap.org']
+hosts=base/'hosts'; hosts.write_text('127.0.0.1 localhost\n'+ip+' '+' '.join(mock_hosts)+'\n')
+subprocess.run(['mount','--bind',str(hosts),'/etc/hosts'],check=True)
+# Create a test-only trust root for a fully isolated mocked HTTPS server.
+def ssl_run(*args):
+    subprocess.run(['openssl',*args],cwd=base,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+ssl_run('req','-x509','-newkey','rsa:2048','-nodes','-days','1','-keyout','ca.key','-out','ca.pem','-subj','/CN=Offline Fixture CA','-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign')
+ssl_run('req','-new','-newkey','rsa:2048','-nodes','-keyout','server.key','-out','server.csr','-subj','/CN=publisher.test')
+(base/'server.ext').write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName='+','.join('DNS:'+name for name in mock_hosts)+'\n')
+ssl_run('x509','-req','-in','server.csr','-CA','ca.pem','-CAkey','ca.key','-CAcreateserial','-out','server.pem','-days','1','-extfile','server.ext')
+fixture=json.loads(pathlib.Path(__file__).with_name('fixtures').joinpath('locality-replay.json').read_text())
+old={d['query']:d for d in fixture['previews']}
+leighton=fixture['leighton']
+neo_lines=['LA NEOMUDÉJAR','C/ Antonio Nebrija, s/n','28007 Madrid']
+contacts='<section>'+''.join('<p>'+html.escape(x)+'</p>' for x in neo_lines)+'</section>'
+split='<section>'+''.join('<p>'+html.escape(x)+'</p>' for x in neo_lines[:2])+'</section><section><p>'+html.escape(neo_lines[2])+'</p></section>'
+log=[]
+case=''
+subject=''
+
+def hits(choices):
+    return [{'url':url,'title':[{'value':title}],'extract':[{'value':snippet}]} for url,title,snippet in choices]
+
+def point(id=29989787, city='Amsterdam', district=None, country='Netherlands'):
+    return {'type':'Feature','geometry':{'type':'Point','coordinates':[4.8852,52.3599]},'properties':{'osm_type':'W','osm_id':id,'osm_key':'tourism','osm_value':'museum','name':'Rijksmuseum','city':city,'district':district,'street':'Museumstraat','postcode':'1071 XX','website':'https://website-tag.test/private-lead','phone':'PRIVATE_TAG','country':country}}
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads=True
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*a): pass
+    def do_GET(self):
+        host=self.headers.get('Host','').split(':')[0]; url=urllib.parse.urlsplit(self.path); kw=urllib.parse.parse_qs(url.query)
+        log.append({'host':host,'path':url.path,'args':kw,'cookie':self.headers.get('Cookie'),'auth':self.headers.get('Authorization')})
+        status, body, ct, headers=200,'','application/json',{}
+        if host=='api.mwmbl.org' and url.path=='/api/v1/search/':
+            if case=='mwmbl-invalid': body='not JSON'
+            elif case=='mwmbl-late': time.sleep(1.3); body='[]'
+            else:
+                if case.startswith(('contact','locality-false-positive','historical','explicit')) or case in ('van-gogh-redirect','robots-deny','robots-unavailable','site-403','site-429'):
+                    body=json.dumps(hits([('http://publisher.test/contact',subject+' visitor information',subject+' details')]))
+                else:
+                    rows=old.get(subject,{}).get('candidates',[])
+                    body=json.dumps(hits([(c['url'],c['title'] or '',c['snippet'] or '') for c in rows]),ensure_ascii=False)
+        elif host=='photon.komoot.io' and url.path=='/api/':
+            if case=='photon-403': status=403
+            elif case=='photon-429': status=429; headers={'Retry-After':'60'}
+            elif case=='photon-redirect': status=302; headers={'Location':'https://website-tag.test/blocked-redirect'}
+            else:
+                features={'osm-exact':[point()], 'osm-ambiguous':[point(),point(7)], 'osm-wrong-city':[point(city='Rotterdam')], 'osm-district-collision':[point(city='Rotterdam',district='Amsterdam')], 'osm-duplicate':[point(),point()], 'osm-country-alias':[point(),point(7,country='Belgium')], 'osm-country-conflict':[point(country='Belgium')], 'osm-country-missing':[point(country=None)]}.get(case,[])
+                body=json.dumps({'features':features})
+        elif host=='www.wikidata.org' and url.path=='/w/api.php':
+            code='permissiondenied' if case=='wikidata-explicit-block' else 'badvalue'
+            body=json.dumps({'error':{'code':code,'info':'PRIVATE_DIAGNOSTIC_URL https://website-tag.test/secret'}})
+        elif host=='publisher.test':
+            if url.path=='/robots.txt':
+                ct='text/plain'; body='User-agent: *\nDisallow: /contact\n' if case=='robots-deny' else 'User-agent: *\nDisallow:\n'
+                if case=='robots-unavailable': ct,body='application/json','{"error":"unavailable"}'
+            elif url.path=='/contact':
+                ct='text/html'
+                if case=='van-gogh-redirect': status,headers=301,{'Location':'/other'}
+                elif case=='site-403': status=403
+                elif case=='site-429': status,headers=429,{'Retry-After':'60'}
+                elif case.startswith('locality-false-positive'):
+                    body='<html><title>La Neomudéjar</title><article><h2>Programa en Ecuador</h2><p>El proyecto de Quito presenta varias instalaciones durante la temporada.</p><p>Quienes nos siguen desde Madrid pueden leer la nota completa en nuestra revista digital.</p></article></html>'
+                elif case=='historical-leighton':
+                    # Exact stored heading and substantive paragraphs; DOM reconstructed.
+                    body='<html><title>Leighton Library</title><article><h1>'+html.escape(leighton['heading'])+'</h1>'+''.join('<p>'+html.escape(p)+'</p>' for p in leighton['paragraphs'])+'</article></html>'
+                elif case=='historical-wanlockhead':
+                    # Synthetic heading-based form of the release table, not a verbatim body capture.
+                    body='<html><title>Museum of Lead Mining</title><article><h1>Museum of Lead Mining in Wanlockhead</h1><p>The Museum of Lead Mining in Wanlockhead is temporarily closed during site improvements. Staff will publish a reopening date when the work is finished.</p></article></html>'
+                elif case=='historical-competing-venue':
+                    body='<html><title>Leighton Library</title><article><h1>Leighton Library in Dunblane</h1><p>Leighton Library Annex is open until noon and houses its own special manuscript collection.</p><p>The library is open daily and has separate displays.</p></article></html>'
+                elif case=='historical-nested-venue':
+                    body='<html><title>Leighton Library</title><article><h1>Leighton Library in Dunblane</h1><section><p>The library is open daily and has separate displays of manuscript collections.</p></section></article></html>'
+                elif case.startswith('explicit'):
+                    content={
+                      'explicit-location':'La Neomudéjar se encuentra en Madrid.',
+                      'explicit-location-long':'El museo La Neomudéjar se encuentra en Madrid.',
+                      'explicit-qualified':'La Neomudéjar se encuentra en Madrid, España.',
+                      'explicit-qualified-wrong':'La Neomudéjar se encuentra en Madrid, Colombia.',
+                      'explicit-competing-countries':'La Neomudéjar se encuentra en Madrid, España. La Neomudéjar se encuentra en Madrid, Colombia.',
+                      'explicit-conflict':'La Neomudéjar se encuentra en Madrid. La Neomudéjar se encuentra en Quito.',
+                      'explicit-leighton':'Leighton Library is located in Dunblane. The Leighton Library was founded on the collection of Robert Leighton, Bishop of Dunblane.',
+                    }[case]
+                    body='<html><title>'+html.escape(subject)+'</title><article><p>'+html.escape(content)+'</p></article></html>'
+                else:
+                    article=split if case=='contact-split' else contacts
+                    if case=='contact-country': article=article.replace('28007 Madrid','28007 Madrid, España')
+                    body='<html><title>Museo La Neomudéjar</title><main>'+article+'</main></html>'
+            else:
+                status=404
+        else:
+            status=418; body='fixture forbids this request'; ct='text/plain'
+        data=body.encode(); self.send_response(status);self.send_header('Content-Type',ct);self.send_header('Content-Length',str(len(data))); self.send_header('Connection','close')
+        for k,v in headers.items(): self.send_header(k,v)
+        self.end_headers()
+        try: self.wfile.write(data)
+        except (BrokenPipeError,ConnectionResetError,ssl.SSLError): pass
+
+http=Server((ip,80),Handler); https=Server((ip,443),Handler)
+context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.load_cert_chain(base/'server.pem',base/'server.key');https.socket=context.wrap_socket(https.socket,server_side=True)
+for svr in (http,https): threading.Thread(target=svr.serve_forever,daemon=True).start()
+config=base/'keyless.toml'; config.write_text('[general]\nkeyless=true\n[providers.web_engines]\nenabled=false\nimpersonate=false\n[providers.osm]\nenabled=true\n[providers.wikidata]\nenabled=true\n')
+env={'PATH':os.environ['PATH'],'HOME':str(base),'SSL_CERT_FILE':str(base/'ca.pem'),'PIRGANO_KEYLESS':'1','PIRGANO_ENABLE_WEB_ENGINES':'0'}
+
+rows=[]
+def run(case_,query,locality,scoped=False,extra=None):
+    global case,subject
+    case=case_; subject=query; seen=len(log)
+    opts=dict(query=query,locality=locality,language='es',time_budget_ms=3000,max_documents=2,facets={'description':['historia','museo']})
+    if scoped: opts['publisher_hosts']=['publisher.test']
+    if extra: opts.update(extra)
+    start=time.monotonic()
+    result=subprocess.run(['setpriv','--ambient-caps=-all','--inh-caps=-all','--',bin_path,'--config',str(config),'documents'],env={**env,'PIRGANO_CACHE_DIR':str(base/f'cache-{len(rows)}')},input=json.dumps(opts),capture_output=True,text=True,timeout=8)
+    ms=round((time.monotonic()-start)*1000)
+    try: result.check_returncode(); out=json.loads(result.stdout)
+    except Exception:
+        print(result.stdout,result.stderr);raise
+    visits=log[seen:]
+    row={'case':case,'elapsed_ms':ms,'request':opts,'response':out,'http_observed':visits}
+    rows.append(row)
+    (base/'rows.json').write_text(json.dumps(rows,ensure_ascii=False,indent=2))
+    pub=[(d['page']['reason'],len(d['page']['evidence']),len(d['page'].get('unverified_excerpts',[]))) for d in out['documents']]
+    print(case,ms,'ms',out['outcome'],out['warnings'],out['provider_stats'],pub,out.get('structured_places',[]),[(v['host'],v['path']) for v in visits],flush=True)
+    assert all(v['host'] in ('api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test') and v['cookie'] is None and v['auth'] is None for v in visits), visits
+    return out,visits
+
+for q,d in old.items():
+    o,v=run('recorded-zero',q,d['locality'])
+    assert o['documents']==[] and 'publisher_read_permission_required' in o['warnings'] and all(not c['selected'] for c in o['candidates'])
+    assert not o.get('structured_places') and o['timings']['first_evidence_ready_ms'] is None
+    assert len(o['candidates'])==len(d['candidates']), q
+for label in ['contact-together','contact-split','locality-false-positive','robots-deny','robots-unavailable','site-403','site-429']:
+    o,v=run(label,'La Neomudéjar','Madrid',True)
+    assert o['documents'], (label,o,v)
+    page=o['documents'][0]['page']
+    if label=='contact-together': assert any(e['url']=='http://publisher.test/contact' and e['excerpt']=='\n'.join(neo_lines) for e in page['evidence'])
+    if label=='contact-split': assert not page['evidence'] and page['reason']=='locality_unconfirmed'
+    if label in ('robots-deny','robots-unavailable','site-403','site-429'):
+        assert page['reason']=={'robots-deny':'robots_denied','robots-unavailable':'robots_unavailable','site-403':'access_denied','site-429':'rate_limited'}[label] and not page['evidence']
+        assert sum(x['path']=='/contact' for x in v)==(0 if label.startswith('robots') else 1)
+o,v=run('locality-false-positive-no-facets','La Neomudéjar','Madrid',True,{'facets':{}})
+if build=='b3':
+    assert o['outcome']=='evidence_found' and 'Quienes nos siguen desde Madrid' in o['documents'][0]['page']['evidence'][0]['excerpt']
+else:
+    assert o['documents'][0]['page']['reason']=='locality_unconfirmed' and not o['documents'][0]['page']['evidence'] and o['timings']['first_evidence_ready_ms'] is None
+    assert o['candidates'][0]['unverified_reason']=='locality_unconfirmed'
+leighton_result,_=run('historical-leighton','Leighton Library','Dunblane',True,{'facets':leighton['facets'],'language':'en'})
+no_entity,_=run('historical-leighton',None,'Dunblane',False,{'urls':['http://publisher.test/contact'],'search_web':False,'facets':leighton['facets'],'language':'en'})
+run('historical-wanlockhead','Museum of Lead Mining','Wanlockhead',True,{'facets':{'practical':['temporarily','closed']},'language':'en'})
+for label in ['explicit-location','explicit-location-long','explicit-qualified','explicit-conflict']:
+    o,_=run(label,'La Neomudéjar','Madrid',True,{'facets':{}})
+    if build=='current':
+        p=o['documents'][0]['page']
+        if label in ('explicit-location-long','explicit-qualified'):
+            assert len(p['evidence'])==1 and p['evidence'][0]['scope_anchor']
+        elif label=='explicit-conflict':
+            assert not p['evidence'] and p['unverified_excerpts'][0]['reason']=='locality_conflict'
+run('explicit-leighton','Leighton Library','Dunblane',True,{'facets':leighton['facets'],'language':'en'})
+for extra in ({'search_web':False},{'max_documents':0}):
+    o,v=run('catalog-suppression','Rijksmuseum','Amsterdam',extra=extra)
+    assert not any(x['host']=='photon.komoot.io' for x in v)
+o,v=run('van-gogh-redirect','Van Gogh Museum','Amsterdam',True)
+assert o['documents'][0]['page']['reason']=='redirect_policy' and not any(x['path']=='/other' for x in v)
+for label in ['osm-exact','osm-ambiguous','osm-wrong-city','osm-district-collision','osm-duplicate','photon-403','photon-429','photon-redirect','mwmbl-invalid','mwmbl-late','wikidata-explicit-block','wikidata-unknown']:
+    o,v=run(label,'Rijksmuseum','Amsterdam',extra={'include_wikidata':True} if label.startswith('wikidata-') else None)
+    assert o['documents']==[]
+    assert all(x['host'] in ('api.mwmbl.org','photon.komoot.io','www.wikidata.org') for x in v)
+    assert all(x['cookie'] is None and x['auth'] is None for x in v)
+    path=[x for x in v if x['host']=='photon.komoot.io']
+    assert len(path)==1 and path[0]['args']=={'q':['Rijksmuseum Amsterdam'],'limit':['10']}
+    if label in ('osm-exact','osm-duplicate') or build=='b3' and label=='osm-district-collision':
+        assert o['outcome']=='structured_evidence_only' and o['facets_without_evidence']==['description'] and o['timings']['first_evidence_ready_ms'] is None
+        p=o['structured_places'][0]; assert p['street_address']=='Museumstraat' and p['postal_code']=='1071 XX' and p['attribution']=='© OpenStreetMap contributors (via Photon)' and p['osm_source_url']=='https://www.openstreetmap.org/way/29989787'
+        assert 'website' not in p and 'PRIVATE' not in json.dumps(o)
+    else: assert not o.get('structured_places')
+    if build!='b3' and label=='osm-district-collision':
+        p=o['unverified_places'][0]
+        assert o['outcome']=='unverified_place' and p['reason']=='city_conflict' and p['reported_city']=='Rotterdam' and p['reported_district']=='Amsterdam'
+        assert not any(key in p for key in ('lat','lon','street_address','postal_code'))
+    if label.startswith('photon-'):
+        expected={'photon-403':'access_restricted','photon-429':'rate_limited','photon-redirect':'provider_unavailable'}[label]
+        assert any(x['provider']=='osm_photon' and x.get('error')==expected for x in o['provider_stats']), o
+    if label=='mwmbl-invalid': assert any(x['provider']=='mwmbl' and x.get('error')=='invalid_public_index_json' for x in o['provider_stats'])
+    if label=='mwmbl-late': assert any(x['provider']=='mwmbl' and x.get('error')=='deadline' for x in o['provider_stats']) or 'mwmbl: deadline' in o['warnings']
+    if label.startswith('wikidata-'):
+        expected='access_restricted' if label=='wikidata-explicit-block' else 'upstream_rejected'
+        assert any(x['provider']=='wikidata' and x.get('error')==expected for x in o['provider_stats']), o
+        assert 'PRIVATE' not in json.dumps(o)
+assert len(rows)==36
+if build=='current':
+    page=leighton_result['documents'][0]['page']
+    assert len(page['evidence'])==3 and {e['facet'] for e in page['evidence']}=={'details','identity','locality'}
+    assert all(e['scope_anchor']==leighton['heading'] for e in page['evidence'])
+    page=no_entity['documents'][0]['page']
+    assert not page['evidence'] and len(page['unverified_excerpts'])==3
+    assert no_entity['timings']['first_evidence_ready_ms'] is None
+print('ALL INDEPENDENT SCENARIOS PASSED',len(rows))
+if build=='current':
+    for label,locality,count,reason in [
+        ('explicit-qualified','Madrid, Spain',1,None),
+        ('explicit-qualified','Madrid, Colombia',0,'locality_conflict'),
+        ('explicit-qualified-wrong','Madrid, España',0,'locality_conflict'),
+        ('explicit-competing-countries','Madrid',0,'locality_conflict'),
+        ('contact-country','Madrid, Spain',1,None),
+        ('contact-country','Madrid, Colombia',0,'locality_conflict'),
+        ('historical-competing-venue','Dunblane',0,'locality_unconfirmed'),
+        ('historical-nested-venue','Dunblane',0,'locality_unconfirmed'),
+    ]:
+        query='Leighton Library' if label.startswith('historical-') else 'La Neomudéjar'
+        o,_=run(label,query,locality,True,{'facets':{'details':['open','collections']} if query=='Leighton Library' else {}})
+        p=o['documents'][0]['page']
+        assert len(p['evidence'])==count and p['reason']==reason, p
+        if not count:
+            assert o['candidates'][0]['unverified_reason']==reason and o['timings']['first_evidence_ready_ms'] is None
+    for label,verified,reason in [
+        ('osm-country-alias',1,'country_conflict'),
+        ('osm-country-conflict',0,'country_conflict'),
+        ('osm-country-missing',0,'country_unconfirmed'),
+    ]:
+        o,_=run(label,'Rijksmuseum','Amsterdam, Países Bajos')
+        assert len(o.get('structured_places',[]))==verified and not o['documents'], o
+        p=o['unverified_places'][0]
+        assert p['reason']==reason and not any(k in p for k in ('lat','lon','street_address','postal_code'))
+    print('ALL OFFLINE ASSERTIONS PASSED',len(rows))
