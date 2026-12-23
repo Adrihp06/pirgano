@@ -268,6 +268,11 @@ pub struct DocumentMetadata {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DocumentPage {
+    /// One explicitly scoped table, retained separately from verified evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unverified_table: Option<DocumentTable>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disambiguation: bool,
     /// Visible label/value pairs from this page, never verified by the label alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unverified_fields: Vec<DocumentField>,
@@ -306,6 +311,26 @@ pub struct DocumentPage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DocumentTable {
+    pub url: String,
+    pub table: usize,
+    pub heading: String,
+    /// Row zero denotes the table caption.
+    pub heading_row: usize,
+    /// Optional geography subsection represented by its label and visible row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<(usize, String)>,
+    pub rows: Vec<DocumentTableRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DocumentTableRow {
+    pub row: usize,
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DocumentField {
     pub url: String,
     pub label: String,
@@ -324,6 +349,8 @@ pub struct PlaceMentions {
 impl DocumentPage {
     pub fn empty(original_url: &str) -> Self {
         Self {
+            unverified_table: None,
+            disambiguation: false,
             unverified_fields: Vec::new(),
             original_url: original_url.to_owned(),
             final_url: None,

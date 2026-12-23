@@ -611,6 +611,7 @@ fn error_reason(err: PirganoError) -> DocumentReason {
 
 #[derive(Default)]
 struct HtmlInfo {
+    table: Option<pirgano_core::DocumentTable>,
     captioned_rows: Vec<(String, String, String)>,
     fields: Vec<pirgano_core::DocumentField>,
     restricted: bool,
@@ -662,63 +663,337 @@ fn visible_fields(dom: &Html, url: &str) -> Vec<pirgano_core::DocumentField> {
         .collect()
 }
 
-// Keep the table's own subject. A document title cannot identify the
-// subject of a comparison table, sidebar or neighboring section.
-fn captioned_rows(dom: &Html) -> Vec<(String, String, String)> {
+// A single literal year under its own caption can still be a subject
+// hint when rich unrelated rows prevent extracting a complete table.
+// Never borrow locality from another row or use a hint as evidence.
+fn caption_hint(dom: &Html, entity: &str, locality: &str) -> Option<(String, String, String)> {
     use crate::document_address::inline_lines;
-    use scraper::ElementRef;
-    static TABLES: OnceLock<Selector> = OnceLock::new();
-    static ROWS: OnceLock<Selector> = OnceLock::new();
-    let mut out = Vec::new();
-    for table in dom
-        .select(TABLES.get_or_init(|| Selector::parse("table").unwrap()))
-        .take(12)
-    {
-        let Some(caption) = table
+    use pirgano_core::document_geography::{Locality, normalize};
+    let target = Locality::parse(locality)?;
+    let tables = Selector::parse("table").ok()?;
+    let rows = Selector::parse("tr").ok()?;
+    let mut hint = None;
+    let mut matched = false;
+    for (i, table) in dom.select(&tables).take(13).enumerate() {
+        if i == 12 {
+            return None;
+        }
+        let mut captions = table
             .child_elements()
-            .find(|e| e.value().name() == "caption")
-            .and_then(inline_lines)
-            .map(|s| s.join(" "))
-            .filter(|s| !s.is_empty() && s.len() <= 160)
-        else {
+            .filter(|e| e.value().name() == "caption");
+        let Some(caption) = captions.next().and_then(inline_lines).map(|v| v.join(" ")) else {
             continue;
         };
-        for row in table
-            .select(ROWS.get_or_init(|| Selector::parse("tr").unwrap()))
-            .take(48)
-        {
-            if row
+        if normalize(&caption) != normalize(entity) {
+            continue;
+        }
+        if matched
+            || caption.len() > 160
+            || captions.next().is_some()
+            || table.select(&tables).next().is_some()
+            || table
                 .ancestors()
-                .filter_map(ElementRef::wrap)
-                .find(|e| e.value().name() == "table")
-                != Some(table)
+                .filter_map(scraper::ElementRef::wrap)
+                .any(|p| p.value().name() == "table")
+        {
+            return None;
+        }
+        matched = true;
+        let mut located = false;
+        for (r, row) in table.select(&rows).take(49).enumerate() {
+            let mut cells = row.child_elements();
+            let k = cells.next()?;
+            if r >= 48 || k.value().attr("rowspan").is_some() {
+                return None;
+            }
+            let Some(v) = cells.next() else {
+                if k.value().name() == "td" && hint.is_none() {
+                    continue;
+                }
+                return None;
+            };
+            if cells.next().is_some()
+                || k.value().name() != "th"
+                || v.value().name() != "td"
+                || k.value().attr("colspan").is_some()
+                || v.value().attr("colspan").is_some()
+                || v.value().attr("rowspan").is_some()
             {
-                continue;
+                return None;
+            }
+            let label = inline_lines(k)?.join(" ");
+            let key = normalize(&label);
+            let text = v.text().collect::<Vec<_>>().join(" ");
+            match key.as_str() {
+                "name" | "nombre" | "nom" if normalize(&text) != normalize(entity) => return None,
+                "city" | "location" | "localidad" | "ubicacion" | "ciudad" | "ville" | "stadt" => {
+                    let place = Locality::parse(&text)?;
+                    if located
+                        || text.contains([';', '/', '&'])
+                        || place.municipality() != target.municipality()
+                        || (text.contains(',') && place.country_code().is_none())
+                    {
+                        return None;
+                    }
+                    located = true;
+                }
+                "country" | "pais" | "pays" | "land" | "address" | "direccion" | "adresse" => {
+                    return None;
+                }
+                "established" | "founded" | "opened" | "built" | "fundacion" | "inauguracion"
+                | "apertura" => {
+                    if hint.is_some() {
+                        return None;
+                    }
+                    let value = inline_lines(v)?.join(" ");
+                    if label.len() > 48
+                        || value.len() != 4
+                        || !value.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        return None;
+                    }
+                    hint = Some((caption.clone(), label, value));
+                }
+                _ => {}
+            }
+        }
+    }
+    hint
+}
+
+// A page title cannot identify the subject of a comparison table.
+// Keep row numbers relative to the visible table and fail closed on a
+// change of subject, section, merged cell or a second matching table.
+fn scoped_table(dom: &Html, url: &str, entity: &str, locality: &str, info: &mut HtmlInfo) {
+    use crate::document_address::inline_lines;
+    use pirgano_core::document_geography::{Locality, LocalityMatch, normalize};
+    use pirgano_core::{DocumentTable, DocumentTableRow};
+    static TABLES: OnceLock<Selector> = OnceLock::new();
+    static ROWS: OnceLock<Selector> = OnceLock::new();
+    let tables = TABLES.get_or_init(|| Selector::parse("table").unwrap());
+    let rows = ROWS.get_or_init(|| Selector::parse("tr").unwrap());
+    let Some(target) = Locality::parse(locality) else {
+        return;
+    };
+    let name = normalize(entity);
+    let mut found = None;
+    for (i, table) in dom.select(tables).take(13).enumerate() {
+        if i == 12 {
+            return;
+        }
+        let mut captions = table
+            .child_elements()
+            .filter(|e| e.value().name() == "caption");
+        let caption = captions.next();
+        let first = table.select(rows).next();
+        let heading = caption.or_else(|| {
+            let mut cells = first?.child_elements();
+            let cell = cells.next()?;
+            (cell.value().name() == "th" && cells.next().is_none()).then_some(cell)
+        });
+        let Some(node) = heading else { continue };
+        if node.value().attr("rowspan").is_some() {
+            continue;
+        }
+        let heading = node
+            .text()
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+            .join(" ");
+        if name.is_empty() || normalize(&heading) != name {
+            continue;
+        }
+        if found.is_some()
+            || captions.next().is_some()
+            || heading.len() > 160
+            || table.select(tables).next().is_some()
+            || table
+                .ancestors()
+                .filter_map(scraper::ElementRef::wrap)
+                .any(|p| p.value().name() == "table")
+        {
+            return;
+        }
+        let heading_row = usize::from(caption.is_none());
+        let mut result = DocumentTable {
+            url: url.into(),
+            table: i + 1,
+            heading,
+            heading_row,
+            section: None,
+            rows: Vec::new(),
+        };
+        let mut city = None;
+        let mut country = None;
+        let mut labels = std::collections::HashSet::new();
+        let mut closed = false;
+        for (r, row) in table.select(rows).enumerate().skip(heading_row).take(49) {
+            if r >= 48 {
+                return;
             }
             let mut cells = row.child_elements();
-            let (Some(k), Some(v), None) = (cells.next(), cells.next(), cells.next()) else {
-                continue;
+            let Some(k) = cells.next() else { return };
+            let Some(v) = cells.next() else {
+                // A location subsection is self-contained. Keep scanning
+                // for contradictory anchors after its boundary, but never
+                // append fields from a different subsection.
+                if k.value().name() == "th" && k.value().attr("rowspan").is_none() {
+                    let text = k
+                        .text()
+                        .flat_map(str::split_whitespace)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if matches!(
+                        normalize(&text).as_str(),
+                        "location" | "ubicacion" | "localisation" | "localizacion" | "standort"
+                    ) {
+                        if !result.rows.is_empty() || result.section.is_some() || text.len() > 80 {
+                            return;
+                        }
+                        result.section = Some((r + 1, text));
+                        continue;
+                    }
+                    if result.section.is_some() && city.is_some() {
+                        closed = true;
+                        continue;
+                    }
+                }
+                // A leading illustration has no bearing on the subject.
+                if result.rows.is_empty()
+                    && k.value().name() == "td"
+                    && k.value().attr("rowspan").is_none()
+                    && k.text().all(|t| t.trim().is_empty())
+                {
+                    continue;
+                }
+                return;
             };
+            if cells.next().is_some() {
+                return;
+            }
+            if closed {
+                let key = normalize(&k.text().collect::<String>());
+                if !matches!(
+                    key.as_str(),
+                    "established"
+                        | "founded"
+                        | "area"
+                        | "superficie"
+                        | "type"
+                        | "tipo"
+                        | "capacity"
+                        | "capacidad"
+                        | "opened"
+                        | "apertura"
+                        | "inauguracion"
+                        | "fundacion"
+                        | "built"
+                        | "architect"
+                        | "arquitecto"
+                ) {
+                    return;
+                }
+                continue;
+            }
             if k.value().name() != "th"
                 || v.value().name() != "td"
                 || [k, v].iter().any(|e| {
                     e.value().attr("rowspan").is_some() || e.value().attr("colspan").is_some()
                 })
             {
+                return;
+            }
+            let Some(k) = inline_lines(k) else { return };
+            if k.len() != 1 {
+                return;
+            }
+            let label = k.join(" ");
+            let key = normalize(&label);
+            if matches!(
+                key.as_str(),
+                "website"
+                    | "site web"
+                    | "visitors"
+                    | "visitantes"
+                    | "director"
+                    | "curators"
+                    | "coordinates"
+                    | "coordenadas"
+            ) {
                 continue;
             }
-            if let (Some(label), Some(value)) = (inline_lines(k), inline_lines(v)) {
-                let (label, value) = (label.join(" "), value.join(" "));
-                if label.len() <= 48 && value.len() <= 80 {
-                    out.push((caption.clone(), label, value));
-                    if out.len() == 32 {
-                        return out;
+            let Some(v) = inline_lines(v) else { return };
+            if v.len() != 1 {
+                return;
+            }
+            let value = v.join(" ");
+            if label.len() > 80 || value.len() > 192 || !labels.insert(key.clone()) {
+                return;
+            }
+            match key.as_str() {
+                "name" | "nombre" | "nom" | "nome" if normalize(&value) == name => {}
+                "city" | "municipality" | "location" | "localidad" | "municipio" | "ciudad"
+                | "ubicacion" | "ville" | "commune" | "cidade" | "citta" | "stadt" => {
+                    if city.replace(value.clone()).is_some() || value.contains(['/', ';', '&']) {
+                        return;
                     }
                 }
+                "country" | "pais" | "pays" | "land" | "paese" => {
+                    if country.replace(value.clone()).is_some() {
+                        return;
+                    }
+                }
+                // Do not assume a street belongs to the city in another
+                // row. Require the address itself to end in that city.
+                "address" | "direccion" | "adresse" => {
+                    let Some((street, town)) = value.split_once(',') else {
+                        return;
+                    };
+                    if street.is_empty() || normalize(town) != target.municipality() {
+                        return;
+                    }
+                }
+                "established" | "founded" | "opened" | "built" | "fundacion" | "inauguracion"
+                | "creacion" | "creation" | "ouverture" | "apertura" | "grundung" | "type"
+                | "tipo" | "area" | "superficie" | "capacity" | "capacidad" | "capacite"
+                | "architect" | "arquitecto" | "architecte" | "architekt"
+                    if result.section.is_none() => {}
+                _ => return,
             }
+            result.rows.push(DocumentTableRow {
+                row: r + 1,
+                label,
+                value,
+            });
         }
+        found = Some((result, city, country));
     }
-    out
+    let Some((table, city, country)) = found else {
+        return;
+    };
+    if let Some(mut location) = city {
+        if let Some(country) = country {
+            if location.contains(',') || country.contains(',') {
+                return;
+            }
+            location.push_str(", ");
+            location.push_str(&country);
+        }
+        if location.contains(',')
+            && !locality.contains(',')
+            && (location.matches(',').count() != 1
+                || Locality::parse(&location).is_none_or(|p| p.country_code().is_none()))
+        {
+            return;
+        }
+        let Some(place) = Locality::parse(&location) else {
+            return;
+        };
+        if target.compare(&place) != LocalityMatch::Match || table.rows.len() > 8 {
+            return;
+        }
+        info.table = Some(table);
+    }
 }
 
 fn inspect_scoped_html(
@@ -733,7 +1008,11 @@ fn inspect_scoped_html(
     {
         let dom = crate::extract::visible_dom(html);
         info.fields = visible_fields(&dom, base);
-        info.captioned_rows = captioned_rows(&dom);
+        scoped_table(&dom, base, entity, locality, &mut info);
+        if info.table.is_none() && !locality.contains(',') {
+            info.captioned_rows
+                .extend(caption_hint(&dom, entity, locality));
+        }
         info.local_blocks = crate::document_context::local_blocks(&dom);
         match crate::document_address::address_excerpt(&dom, entity, locality) {
             Ok(excerpt) => info.address_excerpt = excerpt,
@@ -891,6 +1170,7 @@ fn apply_extraction(
     page.structured_data = info.structured;
     page.local_blocks = info.local_blocks;
     page.captioned_rows = info.captioned_rows;
+    page.unverified_table = info.table;
     if info.address_conflict && page.reason.is_none() {
         page.reason = Some(DocumentReason::LocalityConflict);
         page.structured_data.clear();

@@ -971,6 +971,16 @@ async fn read_selected(
     let mut page = fetcher
         .read_document(&picked.url, &scoped, tokens, remaining)
         .await;
+    if locality.is_some()
+        && page.reason.is_none()
+        && is_disambiguation(&page, req.query.as_deref().unwrap_or_default())
+    {
+        page.disambiguation = true;
+        page.reason = Some(pirgano_core::DocumentReason::EntityUnconfirmed);
+        page.structured_data.clear();
+        page.unverified_fields.clear();
+        page.evidence.clear();
+    }
     if !known
         && page.reason.is_none()
         && let Some(query) = req.query.as_deref()
@@ -1017,6 +1027,12 @@ async fn read_selected(
         if req.facets.is_empty() && !known {
             crate::document_locality::retain_subject_lead(&mut page, query, tokens);
         }
+    }
+    if !matches!(
+        page.reason,
+        None | Some(pirgano_core::DocumentReason::LocalityUnconfirmed)
+    ) {
+        page.unverified_table = None;
     }
     page.captioned_rows.clear();
     page.local_blocks.clear();
@@ -1643,10 +1659,130 @@ fn complement<'a>(
         })
 }
 
+fn is_disambiguation(page: &pirgano_core::DocumentPage, query: &str) -> bool {
+    use pirgano_core::document_geography::normalize;
+    let title = normalize(page.metadata.title.as_deref().unwrap_or_default());
+    if [
+        "disambiguation",
+        "desambiguacion",
+        "homonymie",
+        "begriffsklarung",
+        "disambiguazione",
+    ]
+    .iter()
+    .any(|marker| title.split_whitespace().any(|w| w == *marker))
+    {
+        return true;
+    }
+    let intro = normalize(
+        &page
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .chars()
+            .take(900)
+            .collect::<String>(),
+    );
+    if [
+        "pagina de desambiguacion",
+        "page d homonymie",
+        "disambiguation page",
+    ]
+    .iter()
+    .any(|marker| intro.contains(marker))
+    {
+        return true;
+    }
+    let name = normalize(query);
+    !name.is_empty()
+        && [
+            "may refer to",
+            "may also refer to",
+            "puede referirse a",
+            "puede hacer referencia a",
+            "peut designer",
+            "pode referir se a",
+        ]
+        .iter()
+        .any(|marker| intro.contains(&format!("{name} {marker}")))
+}
+
+// A list of names is only navigation. Insist on a single same-origin
+// target whose visible label names both the place and requested locality.
+fn qualified_link(
+    page: &pirgano_core::DocumentPage,
+    req: &DocumentRequest,
+    candidates: &[DocumentCandidate],
+) -> Option<DocumentCandidate> {
+    use pirgano_core::document_geography::normalize;
+    let base = Url::parse(page.final_url.as_deref()?).ok()?;
+    let label = format!(
+        "{} {}",
+        normalize(req.query.as_deref()?),
+        normalize(req.locality.as_deref()?)
+    );
+    let mut found: Option<DocumentCandidate> = None;
+    for link in &page.links {
+        if normalize(&link.text) != label {
+            continue;
+        }
+        let url = Url::parse(&link.url).ok()?;
+        if !public_url(&url) || url.origin() != base.origin() {
+            continue;
+        }
+        let mut row = candidate(
+            url.as_str(),
+            Some(link.text.clone()),
+            None,
+            vec!["same_origin_link".into()],
+            &[],
+            0,
+        )?
+        .candidate;
+        if candidates
+            .iter()
+            .any(|c| c.selected && c.normalized_url == row.normalized_url)
+        {
+            continue;
+        }
+        if found
+            .as_ref()
+            .is_some_and(|c| c.normalized_url != row.normalized_url)
+        {
+            return None;
+        }
+        row.discovered_from = Some(base.to_string());
+        row.selected = true;
+        row.rank = (candidates.len() + 1).min(MAX_CANDIDATES);
+        found = Some(row);
+    }
+    found
+}
+
 fn prefer_complement(rows: &mut [DocumentCandidate], req: &DocumentRequest) {
     let Some(old) = rows.iter().filter(|c| c.selected).nth(1) else {
         return;
     };
+    // A speculative title can resolve to a list. Preserve a local
+    // indexed alternative instead of displacing it for a preview hint.
+    if rows
+        .iter()
+        .any(|c| c.selected && c.discovery_sources.iter().any(|s| s == TITLE_SOURCE))
+        && geographic_signal(
+            old,
+            &crate::lexical::tokenize(req.locality.as_deref().unwrap_or_default()),
+        )
+        && entity_match(
+            old.title.as_deref().unwrap_or_default(),
+            &focus_terms(
+                req.query.as_deref().unwrap_or_default(),
+                req.locality.as_deref(),
+            ),
+        )
+        && !indirect(old)
+    {
+        return;
+    }
     let Some(next) = complement(rows, req, true) else {
         return;
     };
@@ -1666,6 +1802,12 @@ fn useful_link(
     candidates: &[DocumentCandidate],
 ) -> Option<DocumentCandidate> {
     use pirgano_core::DocumentReason;
+    if page.disambiguation {
+        if page.truncated {
+            return None;
+        }
+        return qualified_link(page, req, candidates);
+    }
     if !matches!(
         page.reason,
         None | Some(DocumentReason::LocalityUnconfirmed)

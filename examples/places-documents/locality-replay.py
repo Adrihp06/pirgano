@@ -119,6 +119,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if case in ('public-default','public-es','public-limit-default','public-expand') and url.path=='/':
                     caption='Cómo llegar' if case=='public-es' else 'Plan a visit'
                     body=body.replace('Manuscripts</a>',caption+'</a>').replace('Orchid Library in Kenton','Orchid Library')
+                if case.startswith('public-table-'):
+                    body=table_page
+                    if host=='archive.test' or url.path=='/local':
+                        body=profile
+                    if host=='publisher.test':
+                        body='<html><title>History</title><p>Unrelated news</p></html>'
                 if case.startswith('public-title-'):
                     location='Dover' if case=='public-title-wrong' else 'Kenton'
                     entity='Other Institute' if case=='public-title-foreign' else 'Orchid Library'
@@ -254,6 +260,81 @@ def run(case_,query,locality,scoped=False,extra=None):
     print(case,ms,'ms',out['outcome'],out['warnings'],out['provider_stats'],pub,out.get('structured_places',[]),[(v['host'],v['path']) for v in visits],flush=True)
     assert all(v['host'] in ('source.test','archive.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test') and v['cookie'] is None and v['auth'] is None for v in visits), visits
     return out,visits
+
+if os.environ.get('PIRGANO_FIXTURE_TABLE')=='1':
+    cfg=config.read_text()+'\n[documents]\npublic_place_reads=true\n[documents.public_title_bases]\nen="https://source.test/pages/"\n'
+    config.write_text(cfg)
+    def pair(label,value):
+        return '<tr><th>'+label+'</th><td>'+value+'</td></tr>'
+    def table(rows,title='Orchid Library'):
+        return '<table><caption>'+title+'</caption>'+rows+'</table>'
+    place=pair('City','Kenton')
+    year=pair('Established','1874')
+    direct=table(place+year)
+    prose='<p>The reading room welcomes researchers by appointment. Its holdings include books and maps donated by members of the local community.</p>'
+    profile=('<html><title>Orchid Library</title><article><p>Orchid Library is located in Kenton, United Kingdom.</p>'+prose+'</article></html>')
+    option='<a href="/local">Orchid Library (Kenton)</a>'
+    for key,markup,expected in [
+        ('caption',direct,'1874'),
+        ('rich-hint',table(year+pair('Location','Kenton, Yorkshire, UK')+pair('Collection','Prints')),None),
+        ('rich-away',table(year+pair('Location','Dover, Kent, UK')+pair('Collection','Prints')),None),
+        ('incidental','<p>Visitors may refer to the online catalogue.</p>'+direct,'1874'),
+        ('address',table(place+pair('Address','7 Lake Road, Kenton')),'7 Lake Road, Kenton'),
+        ('address-away',table(place+pair('Address','7 Lake Road, Dover')),None),
+        ('subsection',table('<tr><th colspan="2">Location</th></tr>'+place+pair('Address','7 Lake Road, Kenton')+'<tr><th colspan="2">Other Institute</th></tr>'+year),'7 Lake Road, Kenton'),
+        ('ambiguous-country',table(pair('City','Kenton, Dover')+year),None),
+        ('header','<table><tr><th colspan="2">Orchid Library</th></tr>'+place+pair('Opened','14 July 1910')+'</table>','14 July 1910'),
+        ('es',table(pair('Ciudad','Kenton')+pair('País','Reino Unido')+pair('Inauguración','1910')),'1910'),
+        ('fr',table(pair('Ville','Kenton')+pair('Ouverture','1965')),'1965'),
+        ('de',table(pair('Stadt','Kenton')+pair('Gründung','1852')),'1852'),
+        ('other',table(place+year,'Other Library'),None),
+        ('different',table(pair('City','Dover')+year),None),
+        ('split',table(place)+table(year,'Other Library'),None),
+        ('duplicate',direct+direct,None),
+        ('country',table(place+pair('Country','Canada')+year),None),
+        ('branches',table(place+pair('Location','Dover')+year),None),
+        ('span',direct.replace('<td>1874','<td colspan="2">1874'),None),
+        ('section',table(place+'<tr><th colspan="2">Other Library</th></tr>'+year),None),
+        ('nested',table(place+pair('Opened',table(year,'Other Library'))),None),
+        ('hidden',direct.replace('<td>1874','<td hidden>1874'),None),
+        ('identity',table(place+pair('Name','Other Library')+year),None),
+        ('conflict',direct+'<p>Orchid Library is located in Dover.</p>',None),
+        ('list','<p>Orchid Library may refer to:</p>'+option+direct,None),
+        ('multiple','<p>Orchid Library puede referirse a:</p>'+option+option.replace('/local','/second')+direct,None),
+        ('indexed','<p>Orchid Library may refer to:</p>'+option,None),
+        ('foreign-link','<p>Orchid Library may refer to:</p>'+option.replace('/local','https://archive.test/local'),None),
+    ]:
+        table_page='<html><title>Orchid Library</title><article>'+markup+prose+'</article></html>'
+        choices=[('https://source.test/pages/Orchid_Library','Orchid Library','Kenton')]
+        if key=='indexed':
+            choices.extend([('http://archive.test/','Orchid Library Kenton','Kenton'),
+                            ('http://publisher.test/','Orchid Library | History','Orchid Library in Kenton opened in 1874')])
+        o,visits=run('public-table-'+key,'Orchid Library','Kenton, GB' if key in ('country','es') else 'Kenton',extra={'facets':{},'language':'en'})
+        pages=[d['page'] for d in o['documents']]
+        gets=[v['path'] for v in visits if v['host'].endswith('.test') and v['path']!='/robots.txt']
+        assert len(gets)<=2
+        if build=='beforetable': continue
+        page=pages[0]
+        t=page.get('unverified_table')
+        hints=[h['excerpt'] for h in page.get('unverified_excerpts',[]) if h['excerpt']['facet']=='history']
+        if key=='rich-hint':
+            assert len(hints)==1 and hints[0]['heading']=='Orchid Library' and '1874' in hints[0]['excerpt']
+        if key in ('rich-away','address-away','duplicate','branches','conflict','section','list','multiple','different','ambiguous-country'):
+            assert not hints,(key,hints)
+        assert not page['evidence']
+        if expected:
+            assert t and t['rows'][-1]['value']==expected and t['url']==page['final_url'],(key,t,page['reason'])
+            assert t['heading']=='Orchid Library' and t['rows'][-1]['row']==t['heading_row']+len(t['rows'])+int(key=='subsection')
+            if key=='subsection': assert t['section']==[1,'Location'] and len(t['rows'])==2
+        else: assert not t or key=='split' and len(t['rows'])==1,(key,t)
+        if key in ('list','multiple','indexed','foreign-link'):
+            assert page['disambiguation'] and not page['evidence']
+            if key in ('list','indexed'):
+                assert len(pages)==2 and pages[1]['evidence'],(key,gets)
+                assert pages[1]['final_url']==('https://source.test/local' if key=='list' else 'http://archive.test/')
+            else: assert len(gets)==1
+    print('TABLE CHECKS PASSED',len(rows))
+    raise SystemExit
 
 if os.environ.get('PIRGANO_FIXTURE_TITLE')=='1':
     baseline=build=='beforetitle'

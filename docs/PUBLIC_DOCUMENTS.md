@@ -138,6 +138,21 @@ The page's final URL identifies the source of its text, metadata and links.
 When scoped to a place, `unverified_fields` can contain up to eight visible
 definition-list or two-cell table pairs matching facet labels, each with
 source URL and element kind. These declarations do not satisfy facets.
+For a place identified by both name and locality, `unverified_table` can
+preserve up to eight labelled rows from one visible table. Its `url` is the
+final URL. Table and row numbers start at one in the filtered DOM.
+`heading_row` is zero for a caption or one for a single heading cell.
+An optional `section` holds the row number and text of a location heading.
+Each item in `rows` preserves its row number, label and value. These
+are unverified observations. A captioned year can remain a standalone
+unverified excerpt even when the complete table cannot be scoped.
+
+A page flagged `disambiguation` is a navigation source. A title lookup
+preserves a highly ranked local alternative. With a free slot, a complete
+list can supply one same-origin link whose label exactly matches name
+and locality after normalization. The target needs its own permissions,
+robots decision and evidence. See [controls and limits](../examples/places-documents/table-replay.md).
+
 Only verified `evidence` carries editorial attribution. See the
 [measured example](../examples/places-documents/public-replay.md).
 
