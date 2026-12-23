@@ -21,7 +21,7 @@ own exact publisher list. This does **not** make an unknown place discoverable
 without source coverage, and **Wikipedia is not presented as an official source**.
 
 ```sh
-python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("publisher_hosts",None); d["search_web"]=False; print(json.dumps(d))' \
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("publisher_hosts",None); d.update(search_web=False,max_documents=1); print(json.dumps(d))' \
   examples/places-documents/aves-portugal.json | target/release/pirgano \
   --config examples/places-documents/config-with-alternatives.toml documents
 ```
@@ -66,6 +66,24 @@ with explicit public cache headers, including policy checks and a warm hit.
   the context of a local pilgrimage and the surrounding landscape. Its village
   history does not count as history of the rock. Access, safety and route details
   remain unverified. This is a lead with citable context, not a complete record.
+
+## Final registry-only run, one long-lived release MCP process
+
+These calls used name and locality, no input URLs, the reviewed alternative
+registry, and no external search. A warm repeat was allowed only after a normal
+public response. They are still individual observations, not percentiles.
+
+| Place | First / final (ms), first call | First / final (ms), same-process repeat | HTTP/robots first → repeat | Extraction first → repeat | Document cache |
+|---|---:|---:|---:|---:|---|
+| Estádio das Aves | 370 / 387 | 255 / 256 | 343 → 232 | 26 → 22 | miss → miss |
+| Úbeda | 2,333 / 2,334 | 77 / 79 | 2,301 → 45 | 31 → 31 | miss → miss |
+| Peña Bajenza | 366 / 367 | 252 / 253 | 342 → 228 | 22 → 23 | miss → miss |
+
+Peak RSS was 32,204 KiB for the shared process; it cannot be attributed to an
+individual request. Repeat timings include a warm process, robots and eligible
+HTTP connection reuse, **not** proven document cache hits. With a reviewed
+registry, 3/3 returned manually useful context in ≤3 s. Only Úbeda had an official
+source; Aves and Peña remained partial and are not complete fichas.
 
 **Name/locality with official sources configured:** 1/3 useful in ≤3 s (Úbeda),
 not 3/3. Without the registry there was no admitted useful search result in this
