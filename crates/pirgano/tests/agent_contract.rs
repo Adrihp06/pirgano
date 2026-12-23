@@ -90,6 +90,12 @@ fn lite_contract_and_argument_errors() {
         .map(str::to_owned)
         .collect();
     assert_eq!(tool_names(&tools), expected);
+    // Every connected agent carries this list in its context.
+    for name in &expected {
+        assert!(tool_schema(&tools, name).get("outputSchema").is_none());
+    }
+    let size = serde_json::to_string(&tools).unwrap().len();
+    assert!(size < 8_000, "lite tool list grew to {size} bytes");
 
     let search = tool_schema(&tools, "web_search");
     assert_eq!(search["inputSchema"]["required"], json!(["query"]));
