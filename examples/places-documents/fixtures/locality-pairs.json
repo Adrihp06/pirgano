@@ -82,5 +82,41 @@
     "key": "never",
     "valid": "La Neomudéjar abre los domingos y nunca cobra entrada a los menores de edad.",
     "invalid": "La Neomudéjar nunca ha estado en Madrid y abre los domingos para las familias."
+  },
+  {
+    "language": "en",
+    "key": "transfer",
+    "valid": "The library is open daily after moving its books to the second floor.",
+    "invalid": "The library is open daily after moving its operations to Stirling."
+  },
+  {
+    "language": "es",
+    "key": "transfer",
+    "valid": "La Neomudéjar abre los domingos tras trasladar las obras a la segunda planta.",
+    "invalid": "La Neomudéjar abre los domingos tras trasladar su sede a Sevilla."
+  },
+  {
+    "language": "en",
+    "key": "shift",
+    "valid": "The library is open daily after shifting its books to the main reading room.",
+    "invalid": "The library is open daily after shifting its headquarters to Perth."
+  },
+  {
+    "language": "es",
+    "key": "shift",
+    "valid": "La Neomudéjar abre los domingos tras cambiar las obras de sala.",
+    "invalid": "La Neomudéjar abre los domingos tras cambiar su sede a Toledo."
+  },
+  {
+    "language": "en",
+    "key": "summer",
+    "valid": "The library is open daily in summer for guided tours and family workshops.",
+    "invalid": "The library is open daily at Summer Road Glasgow for guided tours."
+  },
+  {
+    "language": "es",
+    "key": "summer",
+    "valid": "La Neomudéjar abre los domingos en primavera para visitas guiadas.",
+    "invalid": "La Neomudéjar abre los domingos en Primavera 14 Sevilla para visitas guiadas."
   }
 ]

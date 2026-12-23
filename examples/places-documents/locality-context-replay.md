@@ -1,7 +1,7 @@
 # PR #1: contexto de sede y país
 
 Reproducción de los **36 escenarios** de la revisión independiente de
-`d5e6d89` sobre tres binarios, más **45 controles nuevos** sobre la corrección.
+`d5e6d89` sobre tres binarios, más **58 controles nuevos** sobre la corrección.
 El fixture reconstruye el DOM a partir del encabezado y párrafos públicos
 conservados para Leighton Library, y del contacto de La Neomudéjar. Wanlockhead
 es sintético; no reproduce el cuerpo de la visita histórica.
@@ -41,7 +41,7 @@ Se repitieron los 73 casos anteriores y 14 pares de controles en inglés y
 español con el binario real. Las tres rondas de la corrección coincidieron.
 Los primeros 73 mantuvieron resultados, citas, extractos sin verificar y
 registros de lugares. Los pares están en `fixtures/locality-pairs.json`.
-El replay incluido ejecuta 81 solicitudes y su numeración difiere de la
+El replay incluido ejecuta 94 solicitudes y su numeración difiere de la
 evaluación independiente de 101.
 
 | Casos de la evaluación independiente | Cambio en citas por caso | Contexto |
@@ -59,6 +59,43 @@ Las direcciones numeradas necesitan un municipio explícito tras la coma.
 El filtro usa vocabulario limitado para identificar idiomas, horarios,
 negaciones y traslados. Puede perder citas o atribuirlas mal ante expresiones
 no previstas. Los pares sintéticos no estiman la frecuencia de esos errores.
+
+## Comparación de 121 solicitudes frente a `87bc70f`
+
+Con los dos binarios locales y la red limitada a loopback se conservaron los
+101 resultados anteriores, incluidas las citas, las abstenciones, los
+extractos sin verificar y los registros de lugares. En los diez pares
+adicionales se conservaron ocho positivos y las citas falsas bajaron de
+cinco a cero.
+
+| Casos independientes | Citas por caso | Motivo |
+|---|---|---|
+| 113, 115, 117 | 1 → 0 | El objeto identifica una sede y el destino es otra ciudad |
+| 119, 121 | 1 → 0 | La frase completa describe una dirección, aunque empiece por una estación |
+| 102–105 | 0 → 0 | Sin coma que delimite la ciudad, se pierden también los positivos 102 y 104 |
+| 106, 108, 110, 112, 114, 116, 118, 120 | 1 → 1 | Dirección compatible, movimiento interno o temporada |
+| 107, 109, 111 | 0 → 0 | Dirección o traslado incompatibles |
+
+En Leighton, el texto de un aviso o una línea de metadatos puede quedar
+entre el encabezado y la cita. Cada párrafo que hereda la localidad debe
+identificar a la entidad. Una sede competidora o una negación de ubicación
+interrumpe la atribución para los párrafos siguientes del bloque.
+
+| Reconstrucción del texto capturado | Citas antes → después |
+|---|---|
+| Mínima | 3 → 3 |
+| Con patrono | 0 → 3 |
+| Con aviso de visitas | 1 → 3 |
+| Con ambos | 0 → 3 |
+| Todos los bloques de texto capturados | 0 → 3 |
+
+Se verificó la igualdad de faceta, texto y encabezado con las tres citas
+de la versión mínima. Se reconstruyó HTML a partir del texto extraído, sin
+reproducir el DOM original ni consultar otra vez al publicador. El replay
+del repositorio incluye la variante con ambos avisos y seis pares nuevos.
+La clasificación de sujetos y destinos sigue siendo heurística. Un aviso
+ambiguo puede ocultar un cambio de sede y una referencia incidental a otra
+localidad puede impedir una cita válida.
 
 ## Reproducción sin proveedores
 
@@ -127,7 +164,7 @@ opt-in, diagnósticos y ausencia de lecturas no autorizadas por separado.
 | 35 | wikidata-explicit-block | — | — | — |
 | 36 | wikidata-unknown | — | — | — |
 
-Validación local adicional: **524 pruebas Rust pasaron, una ignorada**, en
+Validación local adicional: **526 pruebas Rust pasaron, una ignorada**, en
 `pirgano`, `pirgano-core`, `pirgano-eval`, `pirgano-fetch`,
 `pirgano-providers` y `pirgano-retrieval`, incluidos los contratos de CLI,
 MCP y REST. Los **54 controles legacy congelados** no cambiaron.

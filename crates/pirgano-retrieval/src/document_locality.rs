@@ -163,31 +163,47 @@ fn para_subject(paragraph: &str, entity: &[String], target: &Locality) -> bool {
 
 // A bare street number is not a time. Require a clock, a meridiem or a
 // bounded hour followed by the end of the phrase.
-fn temporal(after: &str) -> bool {
-    let mut words = after.split_whitespace();
-    let first = words.next().unwrap_or_default().trim_end_matches(',');
-    let next = words.next();
-    match first {
-        "summer" | "winter" | "spring" | "autumn" | "fall" | "verano" | "invierno"
-        | "primavera" | "otono" | "noon" | "midnight" => return true,
-        "the" => return matches!(next, Some("morning" | "afternoon" | "evening")),
-        _ => {}
+fn temporal(connector: &str, phrase: &str) -> bool {
+    // Match the complete complement. A season or a clock prefix can also
+    // be part of an address.
+    if matches!(connector, " in " | " en " | " em ")
+        && matches!(
+            phrase,
+            "summer"
+                | "winter"
+                | "spring"
+                | "autumn"
+                | "fall"
+                | "verano"
+                | "invierno"
+                | "primavera"
+                | "otono"
+                | "the morning"
+                | "the afternoon"
+                | "the evening"
+        )
+    {
+        return true;
     }
-    let time = first
+    if connector != " at " {
+        return false;
+    }
+    if matches!(phrase, "noon" | "midnight") {
+        return true;
+    }
+    let time = phrase
         .strip_suffix("am")
-        .or_else(|| first.strip_suffix("pm"))
-        .unwrap_or(first);
+        .or_else(|| phrase.strip_suffix("pm"))
+        .unwrap_or(phrase)
+        .trim_end();
     let (hour, minutes) = time.split_once(':').unwrap_or((time, "00"));
     hour.parse::<u8>().is_ok_and(|h| h < 24)
         && minutes.len() == 2
         && minutes.parse::<u8>().is_ok_and(|m| m < 60)
-        && (time != first
-            || time.contains(':')
-            || matches!(next, None | Some("am" | "pm" | "and" | "for" | "to" | "y")))
 }
 
 fn non_geographic_usage(before: &str, connector: &str, after: &str) -> bool {
-    if temporal(after) {
+    if temporal(connector, after) {
         return true;
     }
     const LANGUAGES: &[&str] = &[
@@ -208,10 +224,7 @@ fn non_geographic_usage(before: &str, connector: &str, after: &str) -> bool {
         "tour", "tours", "visits", "guides", "talks", "visitas", "visita", "guias", "charlas",
     ];
     if matches!(connector, " in " | " en ")
-        && after
-            .split_whitespace()
-            .next()
-            .is_some_and(|word| LANGUAGES.contains(&word))
+        && LANGUAGES.contains(&after)
         && before
             .split_whitespace()
             .rev()
@@ -290,10 +303,26 @@ fn venue_move(clause: &str, target: &Locality) -> bool {
     const INTERIOR: &[&str] = &[
         "shelf", "shelves", "floor", "room", "piso", "planta", "sala", "estante",
     ];
+    // A site as the object of a destination phrase identifies a move
+    // independently of the verb used to describe it.
+    const SITES: &[&str] = &[
+        "site",
+        "headquarters",
+        "premises",
+        "operations",
+        "operation",
+        "offices",
+        "base",
+        "sede",
+        "instalaciones",
+        "oficinas",
+        "operaciones",
+    ];
     let mut previous = "";
     let mut words = clause.split_whitespace();
     while let Some(word) = words.next() {
-        if MOVEMENT.contains(&word) {
+        let site = SITES.contains(&word);
+        if MOVEMENT.contains(&word) || site {
             // Require both an exhibit as the object and an internal destination.
             let object = OBJECTS.contains(&previous)
                 || words
@@ -301,13 +330,14 @@ fn venue_move(clause: &str, target: &Locality) -> bool {
                     .find(|w| !matches!(*w, "the" | "its" | "de" | "la" | "los" | "su"))
                     .is_some_and(|w| OBJECTS.contains(&w));
             let mut destination = words.clone();
-            if destination
-                .find(|w| matches!(*w, "to" | "a" | "al"))
-                .is_none()
-            {
+            if !destination.any(|w| matches!(w, "to" | "a" | "al")) {
+                if site {
+                    previous = word;
+                    continue;
+                }
                 return true;
             }
-            if object && destination.clone().any(|w| INTERIOR.contains(&w)) {
+            if !site && object && destination.clone().any(|w| INTERIOR.contains(&w)) {
                 previous = word;
                 continue;
             }
@@ -326,7 +356,7 @@ fn venue_move(clause: &str, target: &Locality) -> bool {
 // A heading cannot resolve a competing place in an appositive, opening
 // hours or a later sentence. Check these independently of subject parsing:
 // even a pronoun or a verbless clause can change the scope.
-fn incompatible_context(clause: &str, target: &Locality) -> bool {
+fn incompatible_context(clause: &str, target: &Locality, check_phrases: bool) -> bool {
     if clause
         .split(" and ")
         .flat_map(|part| part.split(" y "))
@@ -350,12 +380,6 @@ fn incompatible_context(clause: &str, target: &Locality) -> bool {
         for (index, _) in folded.match_indices(connector) {
             let before = &folded[..index];
             let after = folded[index + connector.len()..].trim();
-            if non_geographic_usage(before, connector, after) {
-                continue;
-            }
-            if denies_place(before) {
-                return true;
-            }
             let end = [
                 " and ", " is ", " was ", " opens ", " holds ", " y ", " esta ", " abre ",
                 " from ", " to ", " for ", " para ",
@@ -365,6 +389,38 @@ fn incompatible_context(clause: &str, target: &Locality) -> bool {
             .min()
             .unwrap_or(after.len());
             let place = after[..end].trim_end_matches([',', ' ']);
+            if non_geographic_usage(before, connector, place) {
+                continue;
+            }
+            if denies_place(before) {
+                return true;
+            }
+            // An incidental preposition in a notice cannot establish a
+            // location. Only let it end the section for a venue claim.
+            let placement = before.split_whitespace().next_back().is_some_and(|word| {
+                matches!(
+                    word,
+                    "located"
+                        | "based"
+                        | "situated"
+                        | "now"
+                        | "currently"
+                        | "ahora"
+                        | "ubicado"
+                        | "ubicada"
+                        | "situada"
+                        | "situado"
+                        | "sede"
+                        | "headquarters"
+                ) || venue_kind(word)
+            });
+            if !check_phrases
+                && !placement
+                && !before.is_empty()
+                && !place.chars().any(|c| c.is_ascii_digit())
+            {
+                continue;
+            }
             // A numbered address needs an explicit municipality after the street.
             let town = if place.starts_with(|c: char| c.is_ascii_digit()) {
                 place.split_once(',').map(|(_, town)| town)
@@ -382,7 +438,7 @@ fn incompatible_context(clause: &str, target: &Locality) -> bool {
     false
 }
 
-fn scope_switch(text: &str, entity: &[String], target: &Locality) -> bool {
+fn scope_switch(text: &str, entity: &[String], target: &Locality, attributed: bool) -> bool {
     let boundary = format!(" {} ", normalize(text));
     [
         " annex ",
@@ -413,8 +469,9 @@ fn scope_switch(text: &str, entity: &[String], target: &Locality) -> bool {
         || text.split(['\n', '.', ';', '!', '?']).any(|clause| {
             let folded: String = clause.trim().chars().map(fold_letter).collect();
             // A new venue subject (also in a later sentence) may not borrow the anchor.
-            incompatible_context(&folded, target)
-                || subject_end(&folded).is_some_and(|end| {
+            let predicate = subject_end(&folded);
+            incompatible_context(&folded, target, attributed || predicate.is_some())
+                || predicate.is_some_and(|end| {
                     tokenize(&folded[..end]).iter().any(|word| venue_kind(word))
                         && !para_subject(clause, entity, target)
                 })
@@ -504,7 +561,7 @@ pub(crate) fn require_local_evidence(page: &mut DocumentPage, entity: &[String],
         }
         let direct = assertions(&quote.excerpt, entity)
             .find(|(claim, _)| target.compare(claim) == LocalityMatch::Match)
-            .filter(|(claim, _)| !scope_switch(&quote.excerpt, entity, claim))
+            .filter(|(claim, _)| !scope_switch(&quote.excerpt, entity, claim, true))
             .map(|(_, anchor)| anchor.to_owned());
         let contextual = || {
             let mut found = None;
@@ -515,12 +572,11 @@ pub(crate) fn require_local_evidence(page: &mut DocumentPage, entity: &[String],
                 });
                 for para in &block.paragraphs {
                     let scope = heading.as_ref().map_or(&target, |(_, place)| place);
-                    let switched = scope_switch(para, entity, scope);
-                    if switched
-                        || heading
-                            .as_ref()
-                            .is_some_and(|(_, place)| !para_subject(para, entity, place))
-                    {
+                    // Eligibility belongs to this paragraph. Only evidence
+                    // of a different scope invalidates the section heading.
+                    let subject = para_subject(para, entity, scope);
+                    let switched = scope_switch(para, entity, scope, subject);
+                    if switched {
                         heading = None;
                     }
                     if !matching_passage(&quote.excerpt, para) {
@@ -533,7 +589,9 @@ pub(crate) fn require_local_evidence(page: &mut DocumentPage, entity: &[String],
                             assertions(para, entity)
                                 .find(|(claim, _)| target.compare(claim) == LocalityMatch::Match)
                                 .map(|(_, anchor)| anchor)
-                                .or(heading.as_ref().map(|(text, _)| *text))
+                                .or_else(|| {
+                                    heading.as_ref().filter(|_| subject).map(|(text, _)| *text)
+                                })
                         })
                         .flatten()?;
                     if found.is_some_and(|previous| previous != anchor) {
@@ -714,6 +772,71 @@ mod tests {
             require_local_evidence(&mut item, &tokenize("Example Museum"), "Madrid");
             assert_eq!(item.evidence.len(), usize::from(should_verify), "{text}");
             assert_eq!(item.unverified_excerpts.len(), usize::from(!should_verify));
+        }
+    }
+
+    #[test]
+    fn intermediate_text_is_neither_a_quote_subject_nor_necessarily_a_new_venue() {
+        let quote = "The library is open every day and holds an archive of rare books.";
+        for (middle, same_section) in [
+            ("Honorary president: Dr Jane Smith.", true),
+            (
+                "For private groups at other times, please get in touch.",
+                true,
+            ),
+            ("Información de contacto para grupos y visitas.", true),
+            ("Now based in Durham.", false),
+            ("The city museum is open every morning.", false),
+            ("The library has moved its offices to Durham.", false),
+            ("La biblioteca abre tras llevar su sede a Valencia.", false),
+        ] {
+            let mut item = page(quote, None, false);
+            item.local_blocks.push(DocumentLocalBlock {
+                heading: Some("Example Library in York".into()),
+                paragraphs: vec![middle.into(), quote.into()],
+            });
+            require_local_evidence(&mut item, &tokenize("Example Library"), "York");
+            assert_eq!(item.evidence.len(), usize::from(same_section), "{middle}");
+        }
+        let notice = "For private groups at other times, please get in touch.";
+        let mut item = page(notice, None, false);
+        item.local_blocks.push(DocumentLocalBlock {
+            heading: Some("Example Library in York".into()),
+            paragraphs: vec![notice.into()],
+        });
+        require_local_evidence(&mut item, &tokenize("Example Library"), "York");
+        assert!(item.evidence.is_empty());
+    }
+
+    #[test]
+    fn destination_and_complete_time_phrases_bound_the_claim() {
+        let town = Locality::parse("York").unwrap();
+        for (text, conflict) in [
+            (
+                "The library is open after establishing its base in York.",
+                false,
+            ),
+            (
+                "The library is open after shifting its headquarters to York.",
+                false,
+            ),
+            (
+                "The library is open after taking its headquarters to Leeds.",
+                true,
+            ),
+            ("The library is open in winter for local groups.", false),
+            ("The library is open in Winter Gardens Leeds.", true),
+            ("The library is open at Noon Lane Leeds.", true),
+            ("La biblioteca abre en otoño para grupos.", false),
+            ("La biblioteca abre en Otoño 8 Salamanca.", true),
+            ("La biblioteca abre tras llevar su sede a Salamanca.", true),
+        ] {
+            let folded = text.chars().map(fold_letter).collect::<String>();
+            assert_eq!(
+                incompatible_context(&folded, &town, true),
+                conflict,
+                "{text}"
+            );
         }
     }
 
