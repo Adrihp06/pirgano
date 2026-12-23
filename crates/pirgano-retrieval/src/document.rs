@@ -309,25 +309,7 @@ impl ResearchEngine {
             && !incomplete
             && let Some(name) = query
             && let Some(city) = locality
-            && (ambiguous
-                || candidates.iter().all(|r| {
-                    let c = &r.candidate;
-                    let terms = focus_terms(name, locality);
-                    !named_origin(c, name)
-                        && !entity_match(c.title.as_deref().unwrap_or_default(), &terms)
-                        && !entity_match(c.snippet.as_deref().unwrap_or_default(), &terms)
-                        && !entity_match(&c.url, &terms)
-                })
-                || (candidates.len() >= 3
-                    && candidates.iter().all(|r| {
-                        r.host == candidates[0].host
-                            && !named_origin(&r.candidate, name)
-                            && (indirect(&r.candidate)
-                                || !entity_match(
-                                    r.candidate.title.as_deref().unwrap_or_default(),
-                                    &focus_terms(name, locality),
-                                ))
-                    })))
+            && (ambiguous || lacks_subject_page(&candidates, name, city, req))
             && alternate_until.saturating_sub(interval.max(start.elapsed()))
                 >= Duration::from_millis(350)
         {
@@ -1001,7 +983,7 @@ async fn read_selected(
             locality_in_body: entity_match(body, &city),
         });
         if req.facets.is_empty() && !known {
-            crate::document_locality::retain_history_lead(&mut page, query, tokens);
+            crate::document_locality::retain_subject_lead(&mut page, query, tokens);
         }
     }
     page.captioned_rows.clear();
@@ -1445,6 +1427,56 @@ fn indirect(row: &DocumentCandidate) -> bool {
         })
 }
 
+// A page can mention the name without being about the place. Only
+// broaden on weak signals with several results, or no match at all.
+fn lacks_subject_page(rows: &[Rankable], name: &str, city: &str, req: &DocumentRequest) -> bool {
+    let terms = focus_terms(name, Some(city));
+    let locality = crate::lexical::tokenize(city);
+    let hints = visitor_intent();
+    let intent = if req.facets.is_empty() { &hints } else { req };
+    rows.iter().all(|row| {
+        let c = &row.candidate;
+        if named_origin(c, name) {
+            return false;
+        }
+        let title = c.title.as_deref().unwrap_or_default();
+        if rows.len() < 3 {
+            return !entity_match(title, &terms)
+                && !entity_match(c.snippet.as_deref().unwrap_or_default(), &terms)
+                && !entity_match(&c.url, &terms);
+        }
+        !subject_page(c, &terms, &locality)
+            && (indirect(c) || !entity_match(title, &terms) || utility(title, intent) == 0)
+    })
+}
+
+// A standalone title segment or resource slug is stronger than an
+// incidental substring in a headline. This is only a discovery signal.
+fn subject_page(c: &DocumentCandidate, name: &[String], city: &[String]) -> bool {
+    if name.is_empty() || indirect(c) || missing_page(c) {
+        return false;
+    }
+    let matches = |s: &str| {
+        let terms = crate::lexical::tokenize(s);
+        terms == name
+            || terms.strip_prefix(name) == Some(city)
+            || terms.strip_suffix(name) == Some(city)
+    };
+    let title = c.title.as_deref().unwrap_or_default();
+    title
+        .replace(" - ", "|")
+        .split(['|', '—', '–', ':', ','])
+        .any(matches)
+        || Url::parse(&c.url).is_ok_and(|url| {
+            let path = url.path().trim_end_matches('/');
+            let slug = path.rsplit('/').next().unwrap_or_default();
+            matches(
+                &percent_encoding::percent_decode_str(slug.split('.').next().unwrap_or_default())
+                    .decode_utf8_lossy(),
+            )
+        })
+}
+
 fn utility(text: &str, req: &DocumentRequest) -> usize {
     // Facets are caller-supplied phrases. Preserve function words and
     // order so unrelated terms across a long headline cannot form a hit.
@@ -1538,7 +1570,13 @@ fn useful_link(
             {
                 return None;
             }
-            Some(((names_entity, score), row.candidate))
+            // Prefer dedicated sections over incidentally named news and
+            // long headlines in the same navigation menu.
+            let concise = crate::lexical::tokenize(&link.text).len() <= entity.len() + 3;
+            Some((
+                (!indirect(&row.candidate), names_entity, score, concise),
+                row.candidate,
+            ))
         })
         .max_by_key(|(score, _)| *score)?
         .1;
@@ -1656,9 +1694,19 @@ fn rank(
         // Prefer a focused page or visitor information on a matching host.
         if indirect(c) || missing_page(c) {
             5
-        } else if named && (root || intent) {
+        } else if named
+            && (intent
+                || subject_page(c, &query_terms, &locality_terms)
+                || root
+                    && Url::parse(&c.url).is_ok_and(|u| {
+                        u.host_str().is_some_and(|h| {
+                            brand_label(h) == h.trim_start_matches("www.").split('.').next()
+                        })
+                    }))
+        {
             0
-        } else if named && title_focus(row) < 2 {
+        } else if (named || subject_page(c, &query_terms, &locality_terms)) && title_focus(row) < 2
+        {
             1
         } else if title_focus(row) < 2 && (short || intent) {
             2

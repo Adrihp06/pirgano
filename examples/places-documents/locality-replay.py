@@ -52,7 +52,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if host=='api.mwmbl.org' and url.path=='/api/v1/search/':
             if case.startswith('public-'):
                 if case.startswith('public-budget-'): time.sleep(index_delay)
-                if case=='public-expand' and sum(v['host']==host for v in log[case_start:])==1:
+                if case=='public-topic-expand' and sum(v['host']==host for v in log[case_start:])==1:
+                    body=json.dumps(hits(incidental))
+                elif case=='public-expand' and sum(v['host']==host for v in log[case_start:])==1:
                     body=json.dumps(hits([('http://archive.test/news/'+str(n),'Orchid Library Kenton news '+str(n),'Kenton') for n in range(3)]))
                 else: body=json.dumps(hits(choices))
             elif case.startswith('grant-'):
@@ -112,6 +114,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if case in ('public-default','public-es','public-limit-default','public-expand') and url.path=='/':
                     caption='Cómo llegar' if case=='public-es' else 'Plan a visit'
                     body=body.replace('Manuscripts</a>',caption+'</a>').replace('Orchid Library in Kenton','Orchid Library')
+                if case.startswith('public-topic-'):
+                    body=topic_page
+                    if case=='public-topic-links' and url.path=='/':
+                        body=body.replace('</article>', '<p><a href="/past">History</a> <a href="/news/event">Orchid Library history festival</a></p></article>')
+                    if url.path.startswith('/news/') or host=='archive.test':
+                        body='<html><title>Orchid Library news</title><article><p>Tickets for the festival are available at other venues around the city of Kenton.</p></article></html>'
                 if case.startswith('public-budget-'):
                     body=budget_article
                     time.sleep(body_delay)
@@ -227,6 +235,53 @@ def run(case_,query,locality,scoped=False,extra=None):
     print(case,ms,'ms',out['outcome'],out['warnings'],out['provider_stats'],pub,out.get('structured_places',[]),[(v['host'],v['path']) for v in visits],flush=True)
     assert all(v['host'] in ('archive.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test') and v['cookie'] is None and v['auth'] is None for v in visits), visits
     return out,visits
+
+if os.environ.get('PIRGANO_FIXTURE_TOPIC')=='1':
+    config.write_text(config.read_text()+'\n[documents]\npublic_place_reads=true\n')
+    profile=('http://publisher.test/','Orchid Library | Museum guide and visitor information','Kenton')
+    incidental=[('http://'+host+'/festival-'+str(i),'Orchid Library festival Kenton','Kenton') for i,host in enumerate(['archive.test','directory.test','publisher.test'])]
+    for key,detail,expected in [
+        ('adverb','Orchid Library was officially established in 1825.','history'),
+        ('adverb-es','La Orchid Library se inauguró oficialmente en 1850.','history'),
+        ('adjunct','Orchid Library opened to the public in 1910.','history'),
+        ('agent','Orchid Library was built by local artisans in 1908.','history'),
+        ('capacity','Orchid Library opened 1900 seats to visitors.',None),
+        ('count','Orchid Library built 1800 reading rooms.',None),
+        ('units','Orchid Library was built in 1500 days.',None),
+        ('object','Orchid Library officially opened a new wing in 1975.',None),
+        ('negative','Orchid Library was never officially founded in 1825.',None),
+        ('other','Other Library was established in 1932.',None),
+        ('identity','Orchid Library is a public collection of rare maps.','identity'),
+        ('identity-es','Orchid Library es una biblioteca de investigación.','identity'),
+        ('duplicate','Orchid Library is a public collection of rare maps based in Kenton that\u00a0welcomes visitors.',None),
+        ('neighbor','Orchid Library Annex is a gallery for children.',None),
+        ('profile','Orchid Library was established in 1825.','history'),
+        ('expand','Orchid Library was established in 1825.','history'),
+        ('links','Orchid Library was established in 1825.','history'),
+    ]:
+        choices=[incidental[0],profile] if key=='profile' else [profile]
+        case_start=len(log)
+        topic_page=('<html><title>Orchid Library</title><article><h1>Orchid Library</h1>'
+            '<p>Visitors from Kenton often ask about the collections and plan their journeys well in advance.</p>'
+            '<p>The reading room welcomes students and provides reference materials on weekdays.</p>'
+            '<p>'+detail+'</p></article></html>')
+        if key=='duplicate':
+            topic_page=topic_page.replace('Visitors from Kenton','Visitors')
+        o,visits=run('public-topic-'+key,'Orchid Library','Kenton',extra={'facets':{},'max_documents':2 if key=='links' else 1})
+        if build=='beforetopic': continue
+        paths=[(v['host'],v['path']) for v in visits if v['host'] in ('archive.test','publisher.test') and v['path']!='/robots.txt']
+        assert paths==[('publisher.test','/')]+([('publisher.test','/past')] if key=='links' else []),(key,paths)
+        if key=='expand': assert 'alternate_place_search' in o['warnings']
+        for d in o['documents']:
+            page=d['page']
+            assert not page['evidence']
+            if key=='duplicate':
+                assert len(page['unverified_excerpts'])==1
+            leads=[e['excerpt'] for e in page.get('unverified_excerpts',[]) if e['excerpt']['facet'] in ('history','identity')]
+            assert [e['facet'] for e in leads]==([expected] if expected else []),(key,leads)
+            if leads: assert leads[0]['excerpt']==detail and leads[0]['url']==page['final_url']
+    print('TOPIC CHECKS PASSED',len(rows))
+    raise SystemExit
 
 if os.environ.get('PIRGANO_FIXTURE_BUDGET')=='1':
     config.write_text(config.read_text()+'\n[documents]\npublic_place_reads=true\n')

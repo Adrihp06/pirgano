@@ -676,9 +676,9 @@ pub(crate) fn require_local_evidence(page: &mut DocumentPage, entity: &[String],
     }
 }
 
-// Run only after verification. Retain one historical lead with its own
+// Run only after verification. Retain one descriptive or historical lead with its own
 // named subject, never a date inferred from adjacent text or a page title.
-pub(crate) fn retain_history_lead(page: &mut DocumentPage, query: &str, budget: usize) {
+pub(crate) fn retain_subject_lead(page: &mut DocumentPage, query: &str, budget: usize) {
     use pirgano_core::tokens::{estimate_tokens, truncate_to_tokens};
     // Search tokenization drops negations and particles. Keep those here.
     let words = |s: &str| {
@@ -726,7 +726,7 @@ pub(crate) fn retain_history_lead(page: &mut DocumentPage, query: &str, budget: 
                 | "fundo"
         )
     };
-    let paragraph = page
+    let sentences = page
         .local_blocks
         .iter()
         .flat_map(|b| &b.paragraphs)
@@ -734,7 +734,9 @@ pub(crate) fn retain_history_lead(page: &mut DocumentPage, query: &str, budget: 
         .flat_map(|p| p.split_inclusive(['.', '!', '?', ';', '\n']))
         .take(1024)
         .map(str::trim)
-        .filter(|s| s.len() <= 360 && !s.contains(['|', '[', ']']))
+        .filter(|s| s.len() <= 360 && !s.contains(['|', '[', ']', '?']));
+    let paragraph = sentences
+        .clone()
         .find(|s| {
             let sentence = words(s);
             if sentence.iter().any(|w| {
@@ -754,20 +756,39 @@ pub(crate) fn retain_history_lead(page: &mut DocumentPage, query: &str, budget: 
             let Some(tail) = subject(body).strip_prefix(name) else {
                 return false;
             };
-            let tail = match tail {
-                [aux, rest @ ..] if matches!(aux.as_str(), "was" | "fue" | "se") => rest,
-                _ => tail,
-            };
-            // Only admit a direct event/date predicate. A year after
-            // another noun may describe an exhibition or a different venue.
-            match tail {
-                [verb] if prefix => event(verb),
-                [verb, prep, date, ..] if matches!(prep.as_str(), "in" | "en") => {
-                    event(verb) && year(date)
-                }
-                [verb, date, ..] => event(verb) && year(date),
-                _ => false,
+            // Keep the predicate attached to its subject. Allow short
+            // adverbial modifiers, never arbitrary intervening nouns.
+            let modifier = |word: &str| word.ends_with("ly") || word.ends_with("mente");
+            let mut predicate = tail.iter().map(String::as_str).peekable();
+            predicate.next_if(|w| modifier(w));
+            predicate.next_if(|w| matches!(*w, "was" | "fue" | "se"));
+            predicate.next_if(|w| modifier(w));
+            if !predicate.next().is_some_and(event) {
+                return false;
             }
+            predicate.next_if(|w| modifier(w));
+            if prefix {
+                return predicate.next().is_none();
+            }
+            // A bare number can count seats or objects. Require a temporal
+            // preposition and a closed date phrase, including for ranges
+            // that could otherwise be truncated to their first number.
+            let rest: Vec<_> = predicate.collect();
+            let [adjunct @ .., "in" | "en", date] = rest.as_slice() else {
+                return false;
+            };
+            // A short prepositional complement can separate the event
+            // from its date. Reject another predicate or numeric phrase.
+            let attached = adjunct.is_empty()
+                || matches!(adjunct,
+                ["by" | "to" | "por" | "al" | "para", _, ..] if adjunct.len() <= 5
+                    && adjunct.iter().all(|w| w.chars().all(char::is_alphabetic)
+                        && !event(w) && !matches!(*w, "and" | "y" | "was" | "fue" | "se")));
+            attached
+                && year(date)
+                && s.trim_end_matches(['.', '!', ';'])
+                    .trim_end()
+                    .ends_with(date)
         })
         .map(|s| (None, s.to_owned()));
     let row = || {
@@ -796,12 +817,25 @@ pub(crate) fn retain_history_lead(page: &mut DocumentPage, query: &str, budget: 
                 .then(|| (Some(caption.clone()), format!("{label}\n{value}")))
             })
     };
-    let Some((heading, excerpt)) = paragraph.or_else(row) else {
-        return;
+    // A definition must name its own subject. Never inherit a heading
+    // from an adjacent block or the query's municipality.
+    let (facet, heading, excerpt) = if let Some((heading, excerpt)) = paragraph.or_else(row) {
+        ("history", heading, excerpt)
+    } else {
+        let mut sentences = sentences;
+        let Some(definition) = sentences.find(|s| {
+            let tokens = words(s);
+            matches!(subject(&tokens).strip_prefix(name),
+                Some([verb, article, _, ..]) if matches!(verb.as_str(), "is" | "es")
+                && matches!(article.as_str(), "a" | "an" | "un" | "una"))
+        }) else {
+            return;
+        };
+        ("identity", None, definition.to_owned())
     };
     let mut left = budget;
     for prior in &page.unverified_excerpts {
-        if prior.excerpt.excerpt.contains(&excerpt) {
+        if matching_passage(&excerpt, &prior.excerpt.excerpt) {
             return;
         }
         left = left.saturating_sub(estimate_tokens(&prior.excerpt.excerpt));
@@ -818,7 +852,7 @@ pub(crate) fn retain_history_lead(page: &mut DocumentPage, query: &str, budget: 
     }
     page.unverified_excerpts.push(UnverifiedDocumentExcerpt {
         excerpt: pirgano_core::DocumentEvidence {
-            facet: "history".into(),
+            facet: facet.into(),
             url,
             excerpt,
             heading,

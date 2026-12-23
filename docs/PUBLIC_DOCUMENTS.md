@@ -48,8 +48,10 @@ robots, redirect, access and pacing checks still apply.
 Selection weighs focused titles, locality, visitor intent, publisher names and
 page purpose. It discounts news, listings and shops, and groups matching
 regional resources. These hints establish neither identity nor authority.
-After a successful search with ambiguous names, no entity signal or concentrated low-value
-results, the public workflow may send one alternate query to the same index.
+A standalone title segment or a final URL slug matching the entity, optionally
+with the municipality, favors a dedicated profile. Internal navigation prefers
+direct sections over news and listings. After a successful search with ambiguous
+names, no entity signal or at least three weak results across any hosts, the public workflow may send one alternate query to the same index.
 This can put the locality first for ambiguous names, use the name alone, or add visitor intent if the name
 already includes it. The original locality remains mandatory for verification.
 When at least three hosts repeat an unsupported name, weak leads can show
@@ -249,10 +251,14 @@ unverified material. When both query and locality are available, optional
 in the title and extracted body separately, before final output trimming.
 A hotel near a stadium can match all four checks. For discovered pages
 without requested facets and with unconfirmed locality, the workflow may
-retain one extra unverified `history` passage after verification. It requires
+retain one extra unverified passage after verification. A `history` lead requires
 a named subject and a direct dated event in English or Spanish, or a matching
 table caption with a simple label and year. The caption appears in `heading`.
-This does not establish a location or generate a citation.
+Prose dates require a temporal preposition. A bare count of seats or a
+duration with units cannot serve as a year. If no history lead is found, a
+short self-contained definition with an explicit subject can supply an
+`identity` lead. Neither establishes a location or generates a citation.
+See the [subject and page selection replay](../examples/places-documents/topic-replay.md).
 
 A citation includes a URL and, when available, a heading
 or PDF page. Check
