@@ -30,9 +30,12 @@ controls, not on the public Internet.
   Without a list or registered sources, search can return previews (including
   Wikidata `P856` website leads) but does not read them. When an explicitly
   approved host closely matches the entity name, Pírgano can consider its HTTPS
-  homepage without a preloaded URL. It prefers stable entity pages to news
-  listings and requires the entity to appear in the fetched title or text for
-  automatic candidates. Add an independent authorized publisher or a known source after an
+  homepage without a preloaded URL. An entity-specific host with multiple name
+  terms can begin its read while independent discovery runs. The workflow favors
+  stable entity pages and locality-aware previews over news listings. Automatic
+  reads must confirm the entity in the fetched title or text; when a locality was
+  supplied, the excerpt or its heading must also anchor that locality. An otherwise
+  readable but unanchored page is `locality_unconfirmed`, not local evidence. Add an independent authorized publisher or a known source after an
   empty or restricted result; do not broaden access to work around a block.
 - An operator can add `[[documents.sources]]` entries with `entity`, `locality`,
   optional `aliases`, `authority` (`official`, `independent` or `unspecified`), and

@@ -98,11 +98,25 @@ impl ResearchEngine {
             }
         }
         let query = req.query.as_deref().map(str::trim);
+        if req.search_web != Some(false)
+            && let Some(query) = query
+        {
+            candidates.extend(approved_homepages(
+                query,
+                req.locality.as_deref(),
+                &req.publisher_hosts,
+                &publishers,
+            ));
+        }
         let tokens = req.max_tokens.unwrap_or(2400) / max_documents.max(1);
         // Explicit and operator-registered sources can start immediately, in parallel
         // with index discovery and public search. They retain their reserved read slots.
         let known: Vec<_> = rank(
-            candidates.clone(),
+            candidates
+                .iter()
+                .filter(|row| row.priority >= 2)
+                .cloned()
+                .collect(),
             query,
             req.locality.as_deref(),
             !publishers.is_empty(),
@@ -128,10 +142,15 @@ impl ResearchEngine {
                 .await
             });
         }
-        let use_web = req
-            .search_web
-            .unwrap_or(known.len() < max_documents || known.is_empty())
-            && query.is_some();
+        let use_web = req.search_web.unwrap_or(
+            known.len() < max_documents
+                || known.is_empty()
+                || known.iter().any(|row| {
+                    row.discovery_sources
+                        .iter()
+                        .any(|s| s == "approved_host_homepage")
+                }),
+        ) && query.is_some();
         let use_catalog = use_web && req.locality.as_ref().is_some_and(|s| !s.trim().is_empty());
         let search = discover(
             self,
@@ -250,14 +269,6 @@ impl ResearchEngine {
                     }));
                 }
             }
-        }
-        if use_web && let Some(query) = query {
-            candidates.extend(approved_homepages(
-                query,
-                req.locality.as_deref(),
-                &req.publisher_hosts,
-                &publishers,
-            ));
         }
         let mut candidates = rank(
             candidates,
@@ -549,13 +560,26 @@ async fn read_selected(
     remaining: Duration,
     start: Instant,
 ) -> (pirgano_core::DocumentPage, Option<u64>, String) {
-    let mut page = fetcher
-        .read_document(&picked.url, req, tokens, remaining)
-        .await;
     let known = picked
         .discovery_sources
         .iter()
         .any(|source| source == "supplied_url" || source.starts_with("operator_source_registry:"));
+    let locality = (!known)
+        .then_some(req.locality.as_deref())
+        .flatten()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut scoped = req.clone();
+    if let Some(locality) = locality {
+        scoped
+            .facets
+            .entry("locality".into())
+            .or_default()
+            .push(locality.to_owned());
+    }
+    let mut page = fetcher
+        .read_document(&picked.url, &scoped, tokens, remaining)
+        .await;
     if !known
         && page.reason.is_none()
         && let Some(query) = req.query.as_deref()
@@ -574,14 +598,34 @@ async fn read_selected(
             page.structured_data.clear();
         }
     }
+    if let Some(locality) = locality
+        && page.reason.is_none()
+    {
+        require_local_evidence(&mut page, locality);
+    }
     let ready = page.reason.is_none()
-        && if req.facets.is_empty() {
+        && if scoped.facets.is_empty() {
             page.content.as_ref().is_some_and(|s| !s.is_empty())
         } else {
             !page.evidence.is_empty()
         };
     let ready_ms = ready.then(|| start.elapsed().as_millis() as u64);
     (page, ready_ms, picked.normalized_url)
+}
+
+fn require_local_evidence(page: &mut pirgano_core::DocumentPage, locality: &str) {
+    let terms = crate::lexical::tokenize(locality);
+    page.evidence.retain(|evidence| {
+        entity_match(&evidence.excerpt, &terms)
+            || evidence
+                .heading
+                .as_ref()
+                .is_some_and(|heading| entity_match(heading, &terms))
+    });
+    if page.evidence.is_empty() {
+        // Static text may still be inspected, but is not evidence for the requested locality.
+        page.reason = Some(pirgano_core::DocumentReason::LocalityUnconfirmed);
+    }
 }
 
 async fn timed<T>(
@@ -815,7 +859,9 @@ fn approved_homepages(
                 None,
                 vec!["approved_host_homepage".into()],
                 allowed,
-                0,
+                // A sole brand word commonly identifies a publisher with multiple venues.
+                // Wait for locality-aware discovery before choosing its root page.
+                if entity.len() > 1 { 2 } else { 0 },
             )
         })
         .collect()
@@ -894,13 +940,31 @@ fn rank(
         };
         2 * count(&query_terms) + count(&locality_terms)
     };
+    let locality_anchor = |c: &Rankable| {
+        c.candidate
+            .title
+            .as_ref()
+            .is_some_and(|s| entity_match(s, &locality_terms))
+            || c.candidate
+                .snippet
+                .as_ref()
+                .is_some_and(|s| entity_match(s, &locality_terms))
+    };
     candidates.sort_by_cached_key(|c| {
         (
             requires_publisher && c.publisher_order == usize::MAX,
             c.priority < 2,
             std::cmp::Reverse(c.priority >= 4),
+            std::cmp::Reverse(
+                c.candidate
+                    .discovery_sources
+                    .iter()
+                    .any(|s| s == "supplied_url"),
+            ),
             !identity(c),
             news_or_listing(&c.candidate.url),
+            !locality_anchor(c),
+            c.publisher_order,
             std::cmp::Reverse(
                 c.candidate
                     .discovery_sources
@@ -909,7 +973,6 @@ fn rank(
             ),
             std::cmp::Reverse(score(c)),
             std::cmp::Reverse(c.priority),
-            c.publisher_order,
         )
     });
     let mut selected = HashSet::new();
@@ -1048,6 +1111,36 @@ mod tests {
             "Museum: souvenirs in town. Lead levels were recorded after sampling local reservoirs; mining is a regional concern.",
             &focus_terms(query.unwrap(), locality)
         ));
+    }
+
+    #[test]
+    fn a_matching_venue_name_is_not_evidence_for_another_locality() {
+        let mut page = pirgano_core::DocumentPage::empty("https://museum.example/");
+        page.evidence.push(pirgano_core::DocumentEvidence {
+            facet: "identity".into(),
+            url: page.original_url.clone(),
+            page: None,
+            heading: None,
+            excerpt: "The Example Museum's Ecuador branch runs a residency program in Cuenca."
+                .into(),
+        });
+        require_local_evidence(&mut page, "Madrid");
+        assert_eq!(
+            page.reason,
+            Some(pirgano_core::DocumentReason::LocalityUnconfirmed)
+        );
+        assert!(page.evidence.is_empty());
+        page.reason = None;
+        page.evidence.push(pirgano_core::DocumentEvidence {
+            facet: "locality".into(),
+            url: page.original_url.clone(),
+            page: None,
+            heading: None,
+            excerpt: "The Madrid museum is located in Calle Antonio Nebrija.".into(),
+        });
+        require_local_evidence(&mut page, "Madrid");
+        assert!(page.reason.is_none());
+        assert_eq!(page.evidence.len(), 1);
     }
 
     #[test]

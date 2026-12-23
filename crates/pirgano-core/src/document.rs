@@ -129,6 +129,7 @@ pub enum DocumentReason {
     TooLarge,
     EmptyText,
     EntityUnconfirmed,
+    LocalityUnconfirmed,
     JsRequired,
     RendererUnavailable,
     RendererFailed,
