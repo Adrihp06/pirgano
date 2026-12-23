@@ -240,6 +240,7 @@ impl Fetcher {
                 return;
             }
             cached.cached = true;
+            cached.http.content_attempts = 0;
             cached.timings = page.timings.clone();
             cached.original_url = raw_url.to_owned();
             *page = cached;
@@ -607,6 +608,8 @@ fn inspect_html(html: &str, base: &str, schemas: &[String]) -> HtmlInfo {
                     "access denied",
                     "request blocked",
                     "verify you are human",
+                    "verifying that you are not a robot",
+                    "verify that you are not a robot",
                     "checking your browser",
                     "captcha",
                     "acceso denegado",
@@ -679,6 +682,8 @@ fn blocked_excerpt(content: &str) -> bool {
         "please log in to continue",
         "sign in to continue reading",
         "verify you are human",
+        "verifying that you are not a robot",
+        "verify that you are not a robot",
         "antes de continuar, inicia sesión",
         "inicie sessão para continuar",
     ]

@@ -24,7 +24,7 @@ impl ResearchEngine {
         let registered = registered_sources(&cfg.documents.sources, req);
         // Never widen explicit caller scope or repurpose a source registered
         // for one entity as blanket permission for another.
-        let operator_hosts = req.publisher_hosts.is_empty()
+        let unscoped_place = req.publisher_hosts.is_empty()
             && req.urls.is_empty()
             && req.indexes.is_empty()
             && registered.is_empty()
@@ -35,8 +35,9 @@ impl ResearchEngine {
                 .and_then(pirgano_core::document_geography::Locality::parse)
                 .is_some_and(|place| !place.conflicts_with(&place))
             && req.search_web != Some(false)
-            && req.max_documents != Some(0)
-            && !cfg.documents.publisher_hosts.is_empty();
+            && req.max_documents != Some(0);
+        let operator_hosts = unscoped_place && !cfg.documents.publisher_hosts.is_empty();
+        let public = unscoped_place && !operator_hosts && cfg.documents.public_place_reads;
         if operator_hosts {
             effective
                 .publisher_hosts
@@ -75,10 +76,18 @@ impl ResearchEngine {
             });
         };
         let start = Instant::now();
-        let total = Duration::from_millis(req.time_budget_ms.unwrap_or(7000));
+        let requested_ms = req.time_budget_ms.unwrap_or(7000);
+        let total = Duration::from_millis(if public {
+            requested_ms.min(3000)
+        } else {
+            requested_ms
+        });
         let discovery = total / 3;
         let max_documents = req.max_documents.unwrap_or(2);
         let mut warnings = Vec::new();
+        if public {
+            warnings.push("public_place_reads_enabled".into());
+        }
         if operator_hosts {
             warnings.push("operator_publisher_hosts_applied".into());
         }
@@ -149,6 +158,7 @@ impl ResearchEngine {
             req.locality.as_deref(),
             !publishers.is_empty(),
             max_documents,
+            public.then_some(req),
         )
         .into_iter()
         .filter(|c| c.selected)
@@ -320,10 +330,11 @@ impl ResearchEngine {
             req.locality.as_deref(),
             !publishers.is_empty(),
             max_documents,
+            public.then_some(req),
         );
         let remaining = total.saturating_sub(start.elapsed());
         let picks: Vec<_> = candidates.iter().filter(|c| c.selected).cloned().collect();
-        let selected = picks.len();
+        let mut selected = picks.len();
         let done_early = async {
             let mut rows = Vec::new();
             while let Some(result) = early.join_next().await {
@@ -347,6 +358,34 @@ impl ResearchEngine {
             .collect::<Vec<_>>();
         let (mut reads, late) = tokio::join!(done_early, done_late);
         reads.extend(late);
+        // Only spend a spare slot. Never retry a denied or failed origin.
+        if public
+            && selected == 1
+            && selected < max_documents
+            && let [(page, _, _)] = reads.as_slice()
+            && (candidates.len() < MAX_CANDIDATES || candidates.last().is_some_and(|c| !c.selected))
+            && let Some(link) = useful_link(page, req, &candidates)
+            && let Some(remaining) = total.checked_sub(start.elapsed())
+            && remaining >= Duration::from_millis(100)
+        {
+            let read =
+                read_selected(self.fetcher(), link.clone(), req, tokens, remaining, start).await;
+            reads.push(read);
+            if let Some(existing) = candidates
+                .iter_mut()
+                .find(|c| c.normalized_url == link.normalized_url)
+            {
+                existing.selected = true;
+                existing.skipped_reason = None;
+                existing.discovery_sources.extend(link.discovery_sources);
+            } else {
+                if candidates.len() == MAX_CANDIDATES {
+                    candidates.pop();
+                }
+                candidates.push(link);
+            }
+            selected += 1;
+        }
         let first_evidence_ready_ms = reads.iter().filter_map(|(_, ready, _)| *ready).min();
         let mut documents: Vec<_> = reads
             .into_iter()
@@ -386,6 +425,7 @@ impl ResearchEngine {
             warnings.push("search_coverage_incomplete".into());
         }
         if use_web
+            && !public
             && publishers.is_empty()
             && selected == 0
             && req.urls.is_empty()
@@ -448,6 +488,8 @@ impl ResearchEngine {
         if max_documents > 0 {
             if candidates.is_empty() {
                 warnings.push("discovery_no_document_candidates".into());
+            } else if selected == 0 && public {
+                warnings.push("selection_no_public_place_match".into());
             } else if selected == 0 && !publishers.is_empty() {
                 warnings.push(
                     if candidates.iter().any(|c| c.publisher.is_some()) {
@@ -937,6 +979,7 @@ fn candidate(
         publisher_order: order.unwrap_or(usize::MAX),
         priority,
         candidate: DocumentCandidate {
+            skipped_reason: None,
             url: raw.into(),
             normalized_url,
             title: title
@@ -1048,12 +1091,99 @@ fn news_or_listing(raw: &str) -> bool {
     })
 }
 
+// Public mode only reads ordinary query-free web pages from the public
+// index. The fetcher still enforces the DNS, robots and redirect gates.
+fn public_url(url: &Url) -> bool {
+    matches!(url.host(), Some(url::Host::Domain(host)) if host.contains('.'))
+        && url.query().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(url.scheme(), "http" | "https")
+        && url.port().is_none()
+}
+
+fn utility(text: &str, req: &DocumentRequest) -> usize {
+    let words = crate::lexical::tokenize(text);
+    req.facets
+        .values()
+        .filter(|terms| {
+            terms.iter().any(|term| {
+                let term = crate::lexical::tokenize(term);
+                !term.is_empty() && term.iter().all(|w| words.contains(w))
+            })
+        })
+        .count()
+}
+
+fn useful_link(
+    page: &pirgano_core::DocumentPage,
+    req: &DocumentRequest,
+    candidates: &[DocumentCandidate],
+) -> Option<DocumentCandidate> {
+    use pirgano_core::DocumentReason;
+    if !matches!(
+        page.reason,
+        None | Some(DocumentReason::LocalityUnconfirmed)
+    ) || page.http.final_status != Some(200)
+        || page.content.as_deref().is_none_or(str::is_empty)
+    {
+        return None;
+    }
+    let base = Url::parse(page.final_url.as_deref()?).ok()?;
+    let mut missing = req.clone();
+    missing
+        .facets
+        .retain(|facet, _| !page.evidence.iter().any(|e| &e.facet == facet));
+    if missing.facets.is_empty() {
+        return None;
+    }
+    let entity = focus_terms(req.query.as_deref()?, req.locality.as_deref());
+    let base_key = document_url_key(base.as_str())?;
+    let mut link = page
+        .links
+        .iter()
+        .filter_map(|link| {
+            let mut url = Url::parse(&link.url).ok()?;
+            if !public_url(&url) || url.origin() != base.origin() {
+                return None;
+            }
+            url.set_fragment(None);
+            let text = format!("{} {}", link.text, url.path());
+            let score = utility(&text, &missing);
+            if score == 0 {
+                return None;
+            }
+            let row = candidate(
+                url.as_str(),
+                Some(link.text.clone()),
+                None,
+                vec!["same_origin_link".into()],
+                &[],
+                0,
+            )?;
+            if row.candidate.normalized_url == base_key
+                || candidates
+                    .iter()
+                    .any(|c| c.selected && c.normalized_url == row.candidate.normalized_url)
+            {
+                return None;
+            }
+            Some(((score, entity_match(&text, &entity)), row.candidate))
+        })
+        .max_by_key(|(score, _)| *score)?
+        .1;
+    link.selected = true;
+    link.rank = (candidates.len() + 1).min(MAX_CANDIDATES);
+    Some(link)
+}
+
 fn rank(
     mut candidates: Vec<Rankable>,
     query: Option<&str>,
     locality: Option<&str>,
     requires_publisher: bool,
     max: usize,
+    public: Option<&DocumentRequest>,
 ) -> Vec<DocumentCandidate> {
     let query_terms = focus_terms(query.unwrap_or_default(), locality);
     let locality_terms = crate::lexical::tokenize(locality.unwrap_or_default());
@@ -1096,7 +1226,11 @@ fn rank(
                 })
                 .sum::<usize>()
         };
-        2 * count(&query_terms) + count(&locality_terms)
+        2 * count(&query_terms)
+            + count(&locality_terms)
+            + public.map_or(0, |req| {
+                4 * utility(&format!("{title} {href} {snippet}"), req)
+            })
     };
     let locality_anchor = |c: &Rankable| {
         c.candidate
@@ -1108,9 +1242,35 @@ fn rank(
                 .as_ref()
                 .is_some_and(|s| entity_match(s, &locality_terms))
     };
+    // Give pages about the entity priority over pages merely mentioning it.
+    // These are retrieval hints only, never evidence.
+    let title_focus = |row: &Rankable| {
+        if public.is_none() {
+            return 0;
+        }
+        let title = crate::lexical::tokenize(row.candidate.title.as_deref().unwrap_or_default());
+        if title.starts_with(&query_terms) {
+            0
+        } else if title
+            .windows(query_terms.len().max(1))
+            .any(|w| w == query_terms)
+        {
+            1
+        } else {
+            2
+        }
+    };
+    let public_index = |c: &Rankable| {
+        c.candidate
+            .discovery_sources
+            .iter()
+            .any(|s| s == SEARCH_PROVIDER)
+            && Url::parse(&c.candidate.url).is_ok_and(|url| public_url(&url))
+    };
     candidates.sort_by_cached_key(|c| {
         (
-            requires_publisher && c.publisher_order == usize::MAX,
+            requires_publisher && c.publisher_order == usize::MAX
+                || public.is_some() && !public_index(c),
             c.priority < 2,
             std::cmp::Reverse(c.priority >= 4),
             std::cmp::Reverse(
@@ -1120,6 +1280,11 @@ fn rank(
                     .any(|s| s == "supplied_url"),
             ),
             !identity(c),
+            (
+                public.is_some() && title_focus(c) == 2,
+                public.is_some() && !locality_anchor(c),
+                title_focus(c),
+            ),
             news_or_listing(&c.candidate.url),
             !locality_anchor(c),
             c.publisher_order,
@@ -1155,10 +1320,12 @@ fn rank(
             unique.push(row);
         }
     }
+    let mut templates = HashSet::new();
     unique
         .into_iter()
         .map(|mut row| {
-            let eligible = row.candidate.publisher.is_some()
+            let eligible = public.is_some() && public_index(&row)
+                || row.candidate.publisher.is_some()
                 || !requires_publisher
                     && (row.priority >= 2
                         || row
@@ -1167,10 +1334,39 @@ fn rank(
                             .iter()
                             .any(|s| s.starts_with("publisher_index:")));
             let topical = row.priority >= 2 || query.is_none() || identity(&row);
-            row.candidate.selected = eligible
-                && topical
-                && selected.len() < max
-                && selected.insert(row.host.trim_start_matches("www.").to_owned());
+            // Mirrored listings can differ only in a price and hostname.
+            // Never merge independent short titles such as the entity name.
+            let template = public.and_then(|_| {
+                let mut title = crate::lexical::tokenize(row.candidate.title.as_deref()?);
+                title.retain(|w| !w.chars().all(|c| c.is_numeric()));
+                (title.len() >= query_terms.len() + 3).then(|| {
+                    (
+                        title,
+                        Url::parse(&row.candidate.url)
+                            .ok()
+                            .map(|u| u.path().to_owned()),
+                    )
+                })
+            });
+            let host = row.host.trim_start_matches("www.");
+            let skip = if !eligible {
+                Some("source_policy")
+            } else if !topical {
+                Some("entity_mismatch")
+            } else if selected.len() >= max {
+                Some("read_limit")
+            } else if selected.contains(host) {
+                Some("duplicate_host")
+            } else if template.is_some_and(|key| !templates.insert(key)) {
+                Some("duplicate_listing")
+            } else {
+                selected.insert(host.to_owned());
+                None
+            };
+            row.candidate.selected = skip.is_none();
+            if public.is_some() {
+                row.candidate.skipped_reason = skip.map(str::to_owned);
+            }
             row.candidate
         })
         .take(MAX_CANDIDATES)
@@ -1276,7 +1472,7 @@ mod tests {
                 .unwrap(),
             );
         }
-        let selected = rank(rows, query, locality, true, 2);
+        let selected = rank(rows, query, locality, true, 2, None);
         assert_eq!(
             selected
                 .iter()
@@ -1294,7 +1490,7 @@ mod tests {
             1,
         )
         .unwrap();
-        assert!(!rank(vec![lead], query, locality, false, 1)[0].selected);
+        assert!(!rank(vec![lead], query, locality, false, 1, None)[0].selected);
         assert!(!entity_match(
             "Museum: souvenirs in town. Lead levels were recorded after sampling local reservoirs; mining is a regional concern.",
             &focus_terms(query.unwrap(), locality)
@@ -1318,7 +1514,7 @@ mod tests {
             .into_iter()
             .filter_map(|(url, title)| candidate(url, Some(title.into()), None, vec![], &allow, 0))
             .collect();
-        let output = rank(candidates, Some("Valley"), None, true, 2);
+        let output = rank(candidates, Some("Valley"), None, true, 2, None);
         assert_eq!(
             output
                 .iter()

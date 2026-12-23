@@ -1912,6 +1912,9 @@ impl Fetcher {
                 }
             }
 
+            if let Some(obs) = observation.as_deref_mut() {
+                obs.content_attempts += 1;
+            }
             let resp = req.send().await.map_err(|e| {
                 if e.is_timeout() {
                     PirganoError::Timeout(e.to_string())

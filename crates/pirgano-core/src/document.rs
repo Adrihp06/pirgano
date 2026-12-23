@@ -146,6 +146,9 @@ pub enum PlaceVerificationReason {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DocumentCandidate {
+    /// Selection-stage diagnostic, distinct from subsequent page verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_reason: Option<String>,
     pub url: String,
     pub normalized_url: String,
     pub title: Option<String>,
@@ -204,6 +207,9 @@ pub enum DocumentReason {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct DocumentHttp {
+    /// Static document GET attempts, excluding DNS, robots, cache hits and rendering.
+    #[serde(default)]
+    pub content_attempts: usize,
     pub initial_status: Option<u16>,
     /// Untrusted header value, not authorization to access the target.
     pub location: Option<String>,

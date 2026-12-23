@@ -23,6 +23,41 @@ expose only their existing tools; omit `--profile` for this workflow. The legacy
 unchanged. HTTP and MCP servers belong on loopback or behind your own access
 controls, not on the public Internet.
 
+## Start Places with a name and locality
+
+By default the workflow stops before publisher HTTP when no grant applies.
+This is a local selection policy. It says nothing about a particular site's
+terms, robots rules or reachability. An operator authorized to read public
+pages across publishers can enable `[documents]` with `public_place_reads = true`
+in a dedicated configuration. This applies to every client of that instance.
+Keep it disabled if you need individual approval. The request cannot enable it.
+
+```sh
+printf '%s\n' '{"query":"National Railway Museum","locality":"York","language":"en","facets":{"identity":["museum","railway"],"details":["collection","opened","history"]},"time_budget_ms":3000,"max_documents":2}' \
+  | pirgano --config examples/places-documents/public.toml documents
+```
+
+This example sends the name and locality to Mwmbl. Use public inputs only.
+The example disables catalog lookups. A supplied URL, index, explicit host
+list, matching registry or operator host list takes precedence. A valid locality,
+web discovery and a read slot are required. No publisher approval is learned
+from search results. The operator policy covers ordinary HTTP(S) domain URLs
+from Mwmbl without credentials, queries or nonstandard ports. The same DNS,
+robots, redirect, access and pacing checks still apply.
+
+Selection ranks entity and title matches, locality and requested facet terms,
+collapses equivalent URLs and limits repeated hosts and mirrored listings.
+Inspect `selected`, `skipped_reason` and `candidate_rank` in the response.
+Two independent reads can overlap. If only one page was selected and a facet
+is still missing after a successful read, one spare slot can follow a relevant
+same-origin link (`same_origin_link`) within the same three-second ceiling.
+This requires explicit facet terms. There is no recursive crawl or retry of
+blocked pages. `http.content_attempts` counts static HTTP sends including
+redirect hops, excluding robots, cache hits and browser traffic. A send does
+not establish receipt. Check HTTP status, page reason and render metadata.
+Only verified `evidence` carries editorial attribution. See the
+[measured example](../examples/places-documents/public-replay.md).
+
 ## Reuse an existing publisher grant
 
 Reading a publisher requires an authorization distinct from discovering its URL.
@@ -108,8 +143,8 @@ deadline, access checks and opt-in rendering policy.
 - `search_web: false` ranks supplied URLs and indexes without sending a query to
   an external index. Pírgano never adds supplied URLs to a search query. `locality`
   is used for discovery and ranking, not proof of location. `max_documents: 0`
-  previews candidates only; `1` or `2` sets read slots. At most one page per host
-  (including its `www` alias) is opened. Search snippets stay in `candidates`, not
+  previews candidates only; `1` or `2` sets read slots. Initial selection opens at most one page per host
+  (including its `www` alias). Search snippets stay in `candidates`, not
   in page text or citations. A publisher missing from an index is not evidence
   that the subject, or an official page for it, does not exist.
 

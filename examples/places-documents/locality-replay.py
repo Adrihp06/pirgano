@@ -14,7 +14,7 @@ if r.stdout.strip() or subprocess.check_output(['ip','-6','route','show','defaul
     raise SystemExit('Refuse to run with any external route')
 ip='93.184.215.14'
 subprocess.run(['ip','addr','add',ip+'/32','dev','lo'],check=True)
-mock_hosts=['api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test','www.openstreetmap.org','website-tag.test','nominatim.openstreetmap.org','api.openstreetmap.org']
+mock_hosts=['archive.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test','www.openstreetmap.org','website-tag.test','nominatim.openstreetmap.org','api.openstreetmap.org']
 hosts=base/'hosts'; hosts.write_text('127.0.0.1 localhost\n'+ip+' '+' '.join(mock_hosts)+'\n')
 subprocess.run(['mount','--bind',str(hosts),'/etc/hosts'],check=True)
 # Create a test-only trust root for a fully isolated mocked HTTPS server.
@@ -50,7 +50,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         log.append({'host':host,'path':url.path,'args':kw,'cookie':self.headers.get('Cookie'),'auth':self.headers.get('Authorization')})
         status, body, ct, headers=200,'','application/json',{}
         if host=='api.mwmbl.org' and url.path=='/api/v1/search/':
-            if case.startswith('grant-'):
+            if case.startswith('public-'):
+                body=json.dumps(hits(choices))
+            elif case.startswith('grant-'):
                 body=json.dumps(hits([('http://publisher.test/contact',subject+' visitor guide',subject+' overview')]))
             elif case=='mwmbl-invalid': body='not JSON'
             elif case=='mwmbl-late': time.sleep(1.3); body='[]'
@@ -72,6 +74,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif host=='www.wikidata.org' and url.path=='/w/api.php':
             code='permissiondenied' if case=='wikidata-explicit-block' else 'badvalue'
             body=json.dumps({'error':{'code':code,'info':'PRIVATE_DIAGNOSTIC_URL https://website-tag.test/secret'}})
+        elif case.startswith('public-') and host in ('archive.test','publisher.test'):
+            if url.path=='/robots.txt':
+                ct='text/plain'
+                body='User-agent: *\nDisallow: /blocked\n'
+            else:
+                ct='text/html'
+                if case=='public-parallel':
+                    parallel.wait(timeout=1.5)
+                if case=='public-redirect':
+                    status,headers=302,{'Location':'https://website-tag.test/other'}
+                if case=='public-challenge':
+                    body='<html><title>Bot Verification</title><p>Verifying that you are not a robot...</p></html>'
+                elif url.path=='/':
+                    body=('<html><title>Orchid Library</title><article><h1>Orchid Library in Kenton</h1>'
+                          '<p>The library is a public research centre for students and schools.</p>'
+                          '<p><a href="/collections">Manuscripts</a> <a href="/collections?tracking=1">Manuscripts</a>'
+                          '<a href="https://website-tag.test/collections">Manuscripts</a></p>'
+                          '<p>Visitors are welcome to use the catalogue and arrange an appointment with the librarian. Access to study rooms and general reference services is free of charge.</p></article></html>')
+                else:
+                    body=('<html><title>Orchid Library</title><article><h1>Orchid Library in Kenton</h1>'
+                          '<p>The library holds medieval manuscripts and rare books donated by local families.</p>'
+                          '<p>The library is a public research centre for students and schools.</p>'
+                          '<p>Visitors are welcome to use the catalogue and arrange an appointment with the librarian. Access to study rooms and general reference services is free of charge.</p></article></html>')
         elif host=='publisher.test':
             if url.path=='/robots.txt':
                 ct='text/plain'; body='User-agent: *\nDisallow: /contact\n' if case in ('robots-deny','grant-robots') else 'User-agent: *\nDisallow:\n'
@@ -171,8 +196,57 @@ def run(case_,query,locality,scoped=False,extra=None):
     (base/'rows.json').write_text(json.dumps(rows,ensure_ascii=False,indent=2))
     pub=[(d['page']['reason'],len(d['page']['evidence']),len(d['page'].get('unverified_excerpts',[]))) for d in out['documents']]
     print(case,ms,'ms',out['outcome'],out['warnings'],out['provider_stats'],pub,out.get('structured_places',[]),[(v['host'],v['path']) for v in visits],flush=True)
-    assert all(v['host'] in ('api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test') and v['cookie'] is None and v['auth'] is None for v in visits), visits
+    assert all(v['host'] in ('archive.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test') and v['cookie'] is None and v['auth'] is None for v in visits), visits
     return out,visits
+
+if os.environ.get('PIRGANO_FIXTURE_PUBLIC')=='1':
+    baseline=build=='before'
+    original=config.read_text()
+    if not baseline:
+        config.write_text(original+'\n[documents]\npublic_place_reads=true\n')
+    parallel=threading.Barrier(2)
+    root=('http://publisher.test/','Orchid Library','Kenton')
+    archive=('http://archive.test/guide','Orchid Library in Kenton','Research and manuscripts')
+    best=('http://publisher.test/catalogue','Orchid Library in Kenton','Research and manuscripts')
+    for key,choices,extra in [
+        ('parallel',[root,archive,best,(best[0]+'#part',*best[1:]),('http://publisher.test/events/','Orchid Library festival','Kenton')],{}),
+        ('homonym',[('http://publisher.test/','Orchid Library in Lowton','Research and manuscripts'),
+                    ('http://archive.test/guide','Visit Orchid Library in Kenton','Reading rooms')],{'max_documents':1}),
+        ('follow',[root],{}),
+        ('limit',[root],{'max_documents':1}),
+        ('narrow',[root,archive],{'publisher_hosts':['archive.test']}),
+        ('blocked',[('http://publisher.test/blocked',*root[1:])],{}),
+        ('redirect',[root],{'follow_same_origin':True}),
+        ('challenge',[root],{}),
+        ('query',[('http://publisher.test/path?private=1',*root[1:])],{}),
+        ('mismatch',[('http://publisher.test/','Other Academy','Kenton')],{}),
+        ('preview',[root],{'max_documents':0}),
+    ]:
+        o,visits=run('public-'+key,'Orchid Library','Kenton',extra={'facets':{'identity':['research'],'details':['manuscripts']},**extra})
+        actual=[(v['host'],v['path']) for v in visits if v['host'] in ('publisher.test','archive.test') and v['path']!='/robots.txt']
+        docs=[d['page'] for d in o['documents']]
+        if baseline and key!='narrow':
+            assert not actual and not docs
+            continue
+        if not baseline:
+            assert sum(p['http']['content_attempts'] for p in docs)==len(actual)
+        if key=='parallel':
+            assert set(actual)=={('publisher.test','/catalogue'),('archive.test','/guide')} and len(actual)==2,actual
+            assert not parallel.broken and len(o['candidates'])==4 and not o['facets_without_evidence']
+        elif key=='follow':
+            assert actual==[('publisher.test','/'),('publisher.test','/collections')],(actual,o)
+            assert any(e['facet']=='details' and e['url'].endswith('/collections') for e in docs[1]['evidence'])
+        elif key in ('narrow','homonym'):
+            assert actual==[('archive.test','/guide')]
+        elif key in ('query','mismatch','preview','blocked'):
+            assert not actual
+            if key=='blocked': assert docs[0]['reason']=='robots_denied'
+        else:
+            assert actual==[('publisher.test','/')]
+            if key=='redirect': assert docs[0]['reason']=='redirect_policy'
+            if key=='challenge': assert docs[0]['reason']=='access_denied'
+    print('PUBLIC CHECKS PASSED',len(rows))
+    raise SystemExit
 
 # Standalone, synthetic comparison. The older binary lacks operator host defaults.
 if os.environ.get('PIRGANO_FIXTURE_PERMISSIONS')=='1':

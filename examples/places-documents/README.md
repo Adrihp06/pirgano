@@ -8,6 +8,8 @@ The [locality verification follow-up](locality-verification-followup.md) records
 the stricter evidence gate. The [context and country replay](locality-context-replay.md)
 tracks 103 offline scenarios. The [permission replay](permissions-replay.md)
 adds 25 synthetic controls for reusable grants, source attribution and country conflicts.
+See the [public Places replay](public-replay.md) for per-URL HTTP results and
+11 offline controls with the optional [public configuration](public.toml).
 Positive means a source contains evidence about the named
 entity, not just an HTTP 200, a preview, or similar words. No AI writing, browser
 rendering, paid search, proxy changes or TravelRuter changes were involved.
