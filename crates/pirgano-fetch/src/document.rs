@@ -1,7 +1,7 @@
 //! Public document reads, isolated from legacy fetch cache and behavior.
 use crate::Fetcher;
 use crate::extract::{
-    ExtractedDocument, extract_jsonld_by_schema, extract_public_html, extract_public_pdf,
+    ExtractedDocument, extract_jsonld_by_schema, extract_public_dom, extract_public_pdf,
 };
 use crate::fetcher::{SafeHttpResponse, decode_text, extract_response_bytes};
 use crate::robots::RobotsRules;
@@ -344,8 +344,10 @@ impl Fetcher {
             let mut aux = HtmlInfo::default();
             let doc = if is_html {
                 let html = decode_text(&bytes, &extract_ct);
-                aux = inspect_scoped_html(&html, &extract_url, &schema, address_scope.as_ref());
-                extract_public_html(&html, &extract_url)
+                let (doc, info) =
+                    read_public_html(&html, &extract_url, &schema, address_scope.as_ref());
+                aux = info;
+                doc
             } else if is_pdf {
                 extract_public_pdf(&bytes, &extract_url)
             } else {
@@ -389,15 +391,7 @@ impl Fetcher {
                         let address_scope = req.query.clone().zip(req.locality.clone());
                         let parsed = tokio::task::spawn_blocking(move || {
                             let _permit = permit;
-                            (
-                                extract_public_html(&html, &rendered_url),
-                                inspect_scoped_html(
-                                    &html,
-                                    &rendered_url,
-                                    &schema,
-                                    address_scope.as_ref(),
-                                ),
-                            )
+                            read_public_html(&html, &rendered_url, &schema, address_scope.as_ref())
                         })
                         .await;
                         *page.timings.extraction_ms.get_or_insert(0) +=
@@ -996,8 +990,21 @@ fn scoped_table(dom: &Html, url: &str, entity: &str, locality: &str, info: &mut 
     }
 }
 
+/// Build the visible DOM once for the scoped fields, the links and the text.
+fn read_public_html(
+    html: &str,
+    url: &str,
+    schemas: &[String],
+    address_scope: Option<&(String, String)>,
+) -> (ExtractedDocument, HtmlInfo) {
+    let dom = crate::extract::visible_dom(html);
+    let info = inspect_scoped_html(html, &dom, url, schemas, address_scope);
+    (extract_public_dom(html, dom, url), info)
+}
+
 fn inspect_scoped_html(
     html: &str,
+    dom: &Html,
     base: &str,
     schemas: &[String],
     address_scope: Option<&(String, String)>,
@@ -1006,15 +1013,14 @@ fn inspect_scoped_html(
     if !info.restricted
         && let Some((entity, locality)) = address_scope
     {
-        let dom = crate::extract::visible_dom(html);
-        info.fields = visible_fields(&dom, base);
-        scoped_table(&dom, base, entity, locality, &mut info);
+        info.fields = visible_fields(dom, base);
+        scoped_table(dom, base, entity, locality, &mut info);
         if info.table.is_none() && !locality.contains(',') {
             info.captioned_rows
-                .extend(caption_hint(&dom, entity, locality));
+                .extend(caption_hint(dom, entity, locality));
         }
-        info.local_blocks = crate::document_context::local_blocks(&dom);
-        match crate::document_address::address_excerpt(&dom, entity, locality) {
+        info.local_blocks = crate::document_context::local_blocks(dom);
+        match crate::document_address::address_excerpt(dom, entity, locality) {
             Ok(excerpt) => info.address_excerpt = excerpt,
             Err(()) => info.address_conflict = true,
         }
@@ -1312,7 +1318,11 @@ fn retain_evidence(
     let mut used = HashSet::new();
     let mut left = tokens;
     let allocation = ((tokens / 2) / facets.len().max(1)).clamp(12, 72);
-    for (facet, terms) in facets {
+    // The verifier adds `locality` itself. Let requested facets choose first
+    // so that it cannot take the only passage another facet needs.
+    let (automatic, requested): (Vec<_>, Vec<_>) =
+        facets.iter().partition(|(facet, _)| *facet == "locality");
+    for (facet, terms) in requested.into_iter().chain(automatic) {
         if left < 12 {
             break;
         }
@@ -1416,15 +1426,8 @@ mod tests {
             ..Default::default()
         };
         let mut page = DocumentPage::empty(url);
-        apply_extraction(
-            &mut page,
-            extract_public_html(html, url),
-            inspect_scoped_html(html, url, &[], Some(&scope)),
-            "text/html",
-            url,
-            &req,
-            100,
-        );
+        let (doc, info) = read_public_html(html, url, &[], Some(&scope));
+        apply_extraction(&mut page, doc, info, "text/html", url, &req, 100);
         assert_eq!(page.evidence[0].facet, "locality");
         assert_eq!(
             page.evidence[0].excerpt,
@@ -1445,6 +1448,19 @@ mod tests {
         assert_eq!(evidence.len(), 1);
         assert_eq!(evidence[0].facet, "access");
         assert!(evidence[0].excerpt.contains("Antonio Nebrija"));
+    }
+
+    #[test]
+    fn automatic_locality_does_not_take_the_passage_of_a_requested_facet() {
+        let facets = BTreeMap::from([
+            ("locality".into(), vec!["kenton".into()]),
+            ("place".into(), vec!["located".into()]),
+        ]);
+        let content = "Orchid Library is located in Kenton, United Kingdom.";
+        let (_, evidence) =
+            retain_evidence(content, "https://library.example/", &facets, 200, false);
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(evidence[0].facet, "place");
     }
 
     #[test]

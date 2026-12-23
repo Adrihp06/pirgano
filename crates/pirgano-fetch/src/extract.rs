@@ -52,6 +52,61 @@ pub fn sanitize_hidden_html(html: &str) -> String {
     visible_dom(html).html()
 }
 
+/// Minified pages close one block and open the next with no whitespace in
+/// between ("…Kingdom.</p><p>The…"). The text extractor then glues the two
+/// paragraphs into one sentence. A line break after a closing block tag
+/// keeps their boundary. The input is serializer output: lowercase tags.
+fn separate_blocks(html: &str) -> String {
+    const BLOCKS: &[&str] = &[
+        "</p>",
+        "</li>",
+        "</h1>",
+        "</h2>",
+        "</h3>",
+        "</h4>",
+        "</h5>",
+        "</h6>",
+        "</div>",
+        "</td>",
+        "</th>",
+        "</tr>",
+        "</dd>",
+        "</dt>",
+        "</blockquote>",
+        "</section>",
+        "</article>",
+        "</header>",
+        "</footer>",
+        "</figcaption>",
+        "</ul>",
+        "</ol>",
+        "</table>",
+        "</caption>",
+    ];
+    let mut out = String::with_capacity(html.len() + html.len() / 64);
+    let mut rest = html;
+    while let Some(at) = rest.find("</") {
+        let tail = &rest[at..];
+        let close = BLOCKS.iter().find(|tag| tail.starts_with(**tag));
+        match close {
+            Some(tag) => {
+                let end = at + tag.len();
+                out.push_str(&rest[..end]);
+                rest = &rest[end..];
+                if rest.starts_with('<') {
+                    out.push('\n');
+                }
+            }
+            None => {
+                out.push_str(&rest[..at + 2]);
+                rest = &rest[at + 2..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Parse once for downstream CSS extraction without exposing hidden descendants.
 pub fn visible_dom(html: &str) -> Html {
     let mut doc = Html::parse_document(html);
@@ -306,12 +361,13 @@ pub fn extract_html_full(
         want_links,
         want_images,
         css_selector,
-        true,
+        None,
     )
 }
 
 /// Public document mode never promotes hidden hydration or JSON-LD bodies to visible evidence.
-pub(crate) fn extract_public_html(raw_html: &str, final_url: &str) -> ExtractedDocument {
+/// `dom` is the visible DOM of `raw_html`; it is released before the main extraction.
+pub(crate) fn extract_public_dom(raw_html: &str, dom: Html, final_url: &str) -> ExtractedDocument {
     extract_html_policy(
         raw_html,
         final_url,
@@ -319,7 +375,7 @@ pub(crate) fn extract_public_html(raw_html: &str, final_url: &str) -> ExtractedD
         true,
         false,
         None,
-        false,
+        Some(dom),
     )
 }
 
@@ -330,24 +386,31 @@ fn extract_html_policy(
     want_links: bool,
     want_images: bool,
     css_selector: Option<&str>,
-    use_data_island: bool,
+    public_dom: Option<Html>,
 ) -> ExtractedDocument {
+    let use_data_island = public_dom.is_none();
     // Extract data islands, images, and links BEFORE sanitization strips tags.
     let data_island = use_data_island
         .then(|| extract_data_island(raw_html))
         .flatten();
-    let cleaned_html = sanitize_hidden_html(raw_html);
-    let links = if want_links {
-        extract_links_from_html(
-            if use_data_island {
-                raw_html
+    let (cleaned_html, links) = match public_dom {
+        // Only quoted public documents depend on paragraph boundaries.
+        Some(dom) => (
+            separate_blocks(&dom.html()),
+            if want_links {
+                links_from_dom(&dom, final_url)
             } else {
-                &cleaned_html
+                Vec::new()
             },
-            final_url,
-        )
-    } else {
-        Vec::new()
+        ),
+        None => (
+            sanitize_hidden_html(raw_html),
+            if want_links {
+                extract_links_from_html(raw_html, final_url)
+            } else {
+                Vec::new()
+            },
+        ),
     };
     let images = if want_images {
         extract_images_from_html(raw_html, final_url, data_island.as_ref())
@@ -1067,8 +1130,17 @@ pub fn extract_links_from_html(raw_html: &str, base_url: &str) -> Vec<ExtractedL
     let Ok(base) = Url::parse(base_url) else {
         return Vec::new();
     };
+    links_from(&Html::parse_document(raw_html), &base, base_url)
+}
+
+fn links_from_dom(doc: &Html, base_url: &str) -> Vec<ExtractedLink> {
+    Url::parse(base_url)
+        .map(|base| links_from(doc, &base, base_url))
+        .unwrap_or_default()
+}
+
+fn links_from(doc: &Html, base: &Url, base_url: &str) -> Vec<ExtractedLink> {
     let base_domain = extract_domain(base_url);
-    let doc = Html::parse_document(raw_html);
     let Ok(a_sel) = Selector::parse("a[href]") else {
         return Vec::new();
     };
@@ -2399,5 +2471,24 @@ mod tests {
         assert!(extract_pdf_text(b"").is_empty());
         assert!(extract_pdf_text(b"<html><body>not a pdf</body></html>").is_empty());
         assert!(extract_pdf_text(b"%PDF-1.4\nthis is truncated").is_empty());
+    }
+
+    #[test]
+    fn minified_paragraphs_stay_apart() {
+        let html = "<html><title>T</title><article><p>Orchid Library is located in Kenton, United Kingdom.</p><p>The reading room welcomes researchers by appointment. Its holdings include books and maps donated by members of the local community.</p></article></html>";
+        let doc = extract_public_dom(html, visible_dom(html), "https://x.test/");
+        assert!(
+            doc.content.contains("Kingdom.\nThe reading room"),
+            "{:?}",
+            doc.content
+        );
+        assert_eq!(
+            super::separate_blocks("<p>a</p><p>b</p></span><b>c</b>"),
+            "<p>a</p>\n<p>b</p>\n</span><b>c</b>"
+        );
+        assert_eq!(
+            super::separate_blocks("<td>x</td> <td>y</td>"),
+            "<td>x</td> <td>y</td>"
+        );
     }
 }
