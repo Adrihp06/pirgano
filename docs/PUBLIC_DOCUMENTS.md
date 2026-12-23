@@ -74,6 +74,12 @@ URLs. They have priority over grants. A filtered candidate shows
 `skipped_reason = "domain_policy"`. Restrictions held only by an external
 runner must be passed into this configuration to affect selection.
 
+For two public reads, the first ranked source stays in place. The second
+can give way to a dedicated local profile from a different domain brand,
+especially one suggesting an additional facet or date. Long identical
+snippets are discounted. Candidate ranks remain stable, so inspect
+`selected` and `candidate_rank` when matching results.
+
 Two independent reads can overlap. A weaker second lead may wait when
 the first has stronger geographic or domain support or the second is a listing. When a facet is
 missing, an anchor matching a requested phrase can take that slot. A single
@@ -85,7 +91,13 @@ The link must stay on the same origin and match a phrase in visible text.
 From a deep page, require a descendant path, the entity in the link or a
 host containing its name. The candidate carries `discovered_from` and
 `same_origin_link`. A displaced robots check stays on the candidate as
-`policy_observation`. Public mode still has two content slots, one link hop
+`policy_observation`. When no internal link has reclaimed a slot and one
+of two reads stopped at robots before sending any content request, one
+independent eligible publisher may take that slot. Look for
+`alternate_public_publisher`. The replacement goes through all access checks.
+A rejected content GET or an irrelevant body still consumes its slot.
+See the [comparison](../examples/places-documents/complement-replay.md).
+Public mode still has two content slots, one link hop
 and a three-second ceiling. The workflow reserves 200 ms of that ceiling
 for startup and output. The one-shot CLI can exit after returning a deadline
 while the server continues to account for blocking parser workers. There is no recursive crawl or retry of
@@ -254,7 +266,8 @@ without requested facets and with unconfirmed locality, the workflow may
 retain one extra unverified passage after verification. A `history` lead requires
 a named subject and a direct dated event in English or Spanish, or a matching
 table caption with a simple label and year. The caption appears in `heading`.
-Prose dates require a temporal preposition. A bare count of seats or a
+Prose dates require a temporal construction. Some complete dates with a
+month name in English or Spanish are checked against the calendar. A bare count of seats or a
 duration with units cannot serve as a year. If no history lead is found, a
 short self-contained definition with an explicit subject can supply an
 `identity` lead. Neither establishes a location or generates a citation.

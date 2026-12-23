@@ -14,7 +14,7 @@ if r.stdout.strip() or subprocess.check_output(['ip','-6','route','show','defaul
     raise SystemExit('Refuse to run with any external route')
 ip='93.184.215.14'
 subprocess.run(['ip','addr','add',ip+'/32','dev','lo'],check=True)
-mock_hosts=['archive.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test','www.openstreetmap.org','website-tag.test','nominatim.openstreetmap.org','api.openstreetmap.org']
+mock_hosts=['source.test','archive.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test','www.openstreetmap.org','website-tag.test','nominatim.openstreetmap.org','api.openstreetmap.org']
 hosts=base/'hosts'; hosts.write_text('127.0.0.1 localhost\n'+ip+' '+' '.join(mock_hosts)+'\n')
 subprocess.run(['mount','--bind',str(hosts),'/etc/hosts'],check=True)
 # Create a test-only trust root for a fully isolated mocked HTTPS server.
@@ -79,10 +79,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif host=='www.wikidata.org' and url.path=='/w/api.php':
             code='permissiondenied' if case=='wikidata-explicit-block' else 'badvalue'
             body=json.dumps({'error':{'code':code,'info':'PRIVATE_DIAGNOSTIC_URL https://website-tag.test/secret'}})
-        elif case.startswith('public-') and host in ('archive.test','publisher.test'):
+        elif case.startswith('public-') and host in ('archive.test','publisher.test','source.test'):
             if url.path=='/robots.txt':
                 ct='text/plain'
                 body='User-agent: *\nDisallow: /blocked\n'
+                if case.startswith('public-pair-') and host in denied:
+                    body='User-agent: *\nDisallow: /'
+                if case=='public-pair-media' and host=='archive.test': ct='text/html'
                 if case=='public-redirect-policy':
                     status,headers=301,{'Location':'/other'}
                 if case=='public-deny-policy': status=403
@@ -114,6 +117,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if case in ('public-default','public-es','public-limit-default','public-expand') and url.path=='/':
                     caption='Cómo llegar' if case=='public-es' else 'Plan a visit'
                     body=body.replace('Manuscripts</a>',caption+'</a>').replace('Orchid Library in Kenton','Orchid Library')
+                if case.startswith('public-pair-'):
+                    if case=='public-pair-http' and host=='archive.test': status=403
+                    detail=pair_detail if host=='source.test' or single else 'There will be further announcements later this year.'
+                    body=('<html><title>'+subject+'</title><article><h1>'+subject+'</h1>'
+                        '<p>Visitors from '+town+' are welcome to request more information about the project.</p>'
+                        '<p>Background materials are available by appointment at the reference desk. Contact the team for further information about access and services for visiting researchers.</p>'
+                        '<p>'+detail+'</p></article></html>')
                 if case.startswith('public-topic-'):
                     body=topic_page
                     if case=='public-topic-links' and url.path=='/':
@@ -233,8 +243,54 @@ def run(case_,query,locality,scoped=False,extra=None):
     (base/'rows.json').write_text(json.dumps(rows,ensure_ascii=False,indent=2))
     pub=[(d['page']['reason'],len(d['page']['evidence']),len(d['page'].get('unverified_excerpts',[]))) for d in out['documents']]
     print(case,ms,'ms',out['outcome'],out['warnings'],out['provider_stats'],pub,out.get('structured_places',[]),[(v['host'],v['path']) for v in visits],flush=True)
-    assert all(v['host'] in ('archive.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test') and v['cookie'] is None and v['auth'] is None for v in visits), visits
+    assert all(v['host'] in ('source.test','archive.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test') and v['cookie'] is None and v['auth'] is None for v in visits), visits
     return out,visits
+
+if os.environ.get('PIRGANO_FIXTURE_PAIR')=='1':
+    cfg=config.read_text()+'\n[documents]\npublic_place_reads=true\n'
+    dates=[
+        ('Garden Pavilion','Truro','Garden Pavilion opened on 29 February 1924.',True),
+        ('Teatro Coral','Puebla','El Teatro Coral se inauguró el 7 de mayo de 1910.',True),
+        ('Copper Gallery','Leeds','Copper Gallery was established on July 2, 1982.',True),
+        ('City Hall','Hull','City Hall opened on 29 February 1911.',False),
+        ('Parque del Este','Rosario','Parque del Este abrió el 31 de junio de 1991.',False),
+        ('Oak Stadium','Cork','Oak Stadium opened 1910 seats to visitors.',False),
+        ('Elm School','York','Other School opened on 13 August 1980.',False),
+        ('Hill Museum','Derby','Hill Museum opened an exhibit on 2 March 1985.',False),
+    ]
+    for key in ['date','deny','media','both','http','excluded','mirror','repeat','limit']+list(range(len(dates))):
+        single=isinstance(key,int)
+        name,town,pair_detail,positive=dates[key if single else 0]
+        if not single and key!='date': pair_detail=name+' opened in 1924.'
+        config.write_text(cfg+('excluded_publisher_hosts=["source.test"]\n' if key=='excluded' else ''))
+        denied={'archive.test'} if key in ('deny','both','excluded','mirror','repeat') else set()
+        if key=='both': denied.add('publisher.test')
+        intro=town+' public information about admission and the collection for visitors.'
+        first=('http://publisher.test/',name,intro)
+        second=('http://archive.test/',name,town)
+        if key=='date':
+            first=(first[0],name+' '+town,intro)
+            second=(second[0],name+' '+town,town)
+        extra=(('http://archive.test/other' if key=='mirror' else 'http://source.test/'),name+' | Reference',
+               intro if key=='repeat' else town+' '+pair_detail if key=='date' else town)
+        choices=[extra] if single else [first,second,extra]
+        o,visits=run('public-pair-'+str(key),name,town,extra={'facets':{},'max_documents':1 if key=='limit' else 2})
+        gets=[v['host'] for v in visits if v['host'].endswith('.test') and v['path']!='/robots.txt']
+        policies=[v['host'] for v in visits if v['path']=='/robots.txt']
+        assert len(gets)<=2 and len(set(policies))==len(policies) and not denied.intersection(gets)
+        assert not any(d['page']['evidence'] for d in o['documents'])
+        if build=='beforepair': continue
+        found=[e['excerpt'] for d in o['documents'] for e in d['page'].get('unverified_excerpts',[]) if e['excerpt']['facet']=='history']
+        wanted=positive if single else key in ('date','deny','media','both')
+        assert bool(found)==wanted,(key,found,gets,policies)
+        if wanted: assert found[0]['url']==extra[0] and found[0]['excerpt']==pair_detail
+        if key in ('deny','media','both'):
+            assert 'alternate_public_publisher' in o['warnings']
+            assert sum('policy_observation' in c for c in o['candidates'])==1
+        if key in ('http','excluded','repeat','limit'): assert 'source.test' not in policies
+        if key=='limit': assert len(gets)==1
+    print('PAIR CHECKS PASSED',len(rows))
+    raise SystemExit
 
 if os.environ.get('PIRGANO_FIXTURE_TOPIC')=='1':
     config.write_text(config.read_text()+'\n[documents]\npublic_place_reads=true\n')

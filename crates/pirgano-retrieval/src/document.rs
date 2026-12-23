@@ -420,6 +420,9 @@ impl ResearchEngine {
             public.then_some(req),
             Some(fetcher),
         );
+        if public && max_documents == 2 {
+            prefer_complement(&mut candidates, req);
+        }
         let remaining = total.saturating_sub(start.elapsed());
         let mut picks: Vec<_> = candidates.iter().filter(|c| c.selected).cloned().collect();
         // When the second result lacks any geographic support and the
@@ -473,16 +476,9 @@ impl ResearchEngine {
         // A robots refusal consumes a policy check but no content GET.
         // Reuse at most one such slot for an internal page on the successful
         // origin, retaining the failed policy observation on its candidate.
-        let failed = reads.iter().position(|(p, _, _)| {
-            p.http.content_attempts == 0
-                && matches!(
-                    p.reason,
-                    Some(
-                        pirgano_core::DocumentReason::RobotsDenied
-                            | pirgano_core::DocumentReason::RobotsUnavailable
-                    )
-                )
-        });
+        let failed = reads
+            .iter()
+            .position(|(page, _, _)| unused_policy_slot(page));
         if public
             && max_documents == 2
             && (selected == 1 || failed.is_some())
@@ -498,18 +494,7 @@ impl ResearchEngine {
             let read = read_selected(fetcher, link.clone(), req, tokens, remaining, start).await;
             if let Some(i) = failed {
                 let (failed_page, _, key) = reads.remove(i);
-                if let Some(c) = candidates.iter_mut().find(|c| c.normalized_url == key) {
-                    c.selected = false;
-                    c.skipped_reason = Some(
-                        if failed_page.reason == Some(pirgano_core::DocumentReason::RobotsDenied) {
-                            "robots_denied"
-                        } else {
-                            "robots_unavailable"
-                        }
-                        .into(),
-                    );
-                    c.policy_observation = Some(failed_page.http);
-                }
+                record_policy(&mut candidates, failed_page, &key);
                 selected -= 1;
             }
             if let Some(weak) = deferred
@@ -538,6 +523,30 @@ impl ResearchEngine {
             let remaining = total.saturating_sub(start.elapsed());
             reads.push(read_selected(fetcher, weak, req, tokens, remaining, start).await);
             selected += 1;
+        }
+        // A refusal before a content GET leaves a slot. If an internal
+        // link has not already reclaimed it, try one independent publisher.
+        // Never replace a completed read, even when its text is irrelevant.
+        if public
+            && max_documents == 2
+            && reads.len() == 2
+            && !candidates.iter().any(|c| c.policy_observation.is_some())
+            && let Some(i) = reads
+                .iter()
+                .position(|(page, _, _)| unused_policy_slot(page))
+            && let Some(next) = complement(&candidates, req, false)
+            && fetcher.allows_url(&next.url)
+            && let Some(remaining) = total.checked_sub(start.elapsed())
+            && remaining >= Duration::from_millis(100)
+        {
+            let next = next.clone();
+            let read = read_selected(fetcher, next.clone(), req, tokens, remaining, start).await;
+            let (page, _, key) = std::mem::replace(&mut reads[i], read);
+            record_policy(&mut candidates, page, &key);
+            let promoted = &mut candidates[next.rank - 1];
+            promoted.selected = true;
+            promoted.skipped_reason = None;
+            warnings.push("alternate_public_publisher".into());
         }
         let first_evidence_ready_ms = reads.iter().filter_map(|(_, ready, _)| *ready).min();
         let mut documents: Vec<_> = reads
@@ -1498,6 +1507,118 @@ fn utility(text: &str, req: &DocumentRequest) -> usize {
         .count()
 }
 
+fn unused_policy_slot(page: &pirgano_core::DocumentPage) -> bool {
+    use pirgano_core::DocumentReason::{RobotsDenied, RobotsUnavailable};
+    page.http.content_attempts == 0 && matches!(page.reason, Some(RobotsDenied | RobotsUnavailable))
+}
+
+fn record_policy(rows: &mut [DocumentCandidate], page: pirgano_core::DocumentPage, key: &str) {
+    if let Some(c) = rows.iter_mut().find(|c| c.normalized_url == key) {
+        c.selected = false;
+        c.skipped_reason = Some(
+            if page.reason == Some(pirgano_core::DocumentReason::RobotsDenied) {
+                "robots_denied"
+            } else {
+                "robots_unavailable"
+            }
+            .into(),
+        );
+        c.policy_observation = Some(page.http);
+    }
+}
+
+// Compare only eligible leads. Prefer independent profiles offering a
+// new facet or dated context, never use a snippet as document evidence.
+fn complement<'a>(
+    rows: &'a [DocumentCandidate],
+    req: &DocumentRequest,
+    include_second: bool,
+) -> Option<&'a DocumentCandidate> {
+    let first = rows.iter().find(|c| c.selected)?;
+    let name = focus_terms(req.query.as_deref()?, req.locality.as_deref());
+    let city = crate::lexical::tokenize(req.locality.as_deref()?);
+    let brand = |c: &DocumentCandidate| {
+        let url = Url::parse(&c.url).ok()?;
+        brand_label(url.host_str()?).map(str::to_owned)
+    };
+    let occupied: HashSet<_> = rows
+        .iter()
+        .filter(|c| c.selected && (!include_second || c.rank == first.rank))
+        .filter_map(brand)
+        .collect();
+    let hints = visitor_intent();
+    let intent = if req.facets.is_empty() { &hints } else { req };
+    let preview = |c: &DocumentCandidate| {
+        format!(
+            "{} {}",
+            c.title.as_deref().unwrap_or_default(),
+            c.snippet.as_deref().unwrap_or_default()
+        )
+    };
+    let primary = preview(first).to_lowercase();
+    let mut missing = intent.clone();
+    missing
+        .facets
+        .retain(|_, terms| !terms.iter().any(|t| primary.contains(&t.to_lowercase())));
+    rows.iter()
+        .filter(|c| {
+            (c.skipped_reason.as_deref() == Some("read_limit")
+                || include_second && c.selected && c.rank != first.rank)
+                && brand(c).is_some_and(|b| !occupied.contains(&b))
+                && !indirect(c)
+                && !rows.iter().any(|other| {
+                    other.selected
+                        && other.rank != c.rank
+                        && c.snippet
+                            .as_deref()
+                            .is_some_and(|s| s.len() >= 48 && other.snippet.as_deref() == Some(s))
+                })
+                && entity_match(c.title.as_deref().unwrap_or_default(), &name)
+        })
+        .max_by_key(|c| {
+            let text = preview(c);
+            let text = text.to_lowercase();
+            let parts: Vec<_> = text
+                .split(|ch: char| !ch.is_alphanumeric())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let dated = req.facets.is_empty()
+                && [2, 4, 6].into_iter().any(|len| {
+                    parts
+                        .windows(len)
+                        .filter_map(crate::document_locality::event_year)
+                        .any(|year| !primary.contains(year))
+                });
+            let snippet = c.snippet.as_deref().unwrap_or_default();
+            let adds = utility(c.title.as_deref().unwrap_or_default(), &missing) > 0
+                || entity_match(snippet, &name) && (utility(snippet, &missing) > 0 || dated);
+            let local = geographic_signal(c, &city);
+            let focused = subject_page(c, &name, &city);
+            (
+                local && focused && adds,
+                local && focused,
+                std::cmp::Reverse(c.rank),
+            )
+        })
+}
+
+fn prefer_complement(rows: &mut [DocumentCandidate], req: &DocumentRequest) {
+    let Some(old) = rows.iter().filter(|c| c.selected).nth(1) else {
+        return;
+    };
+    let Some(next) = complement(rows, req, true) else {
+        return;
+    };
+    if next.selected {
+        return;
+    }
+    let (old, next) = (old.rank - 1, next.rank - 1);
+    rows[old].selected = false;
+    rows[old].skipped_reason = Some("read_limit".into());
+    rows[next].selected = true;
+    rows[next].skipped_reason = None;
+}
+
 fn useful_link(
     page: &pirgano_core::DocumentPage,
     req: &DocumentRequest,
@@ -1839,14 +1960,14 @@ fn rank(
                 })
             {
                 Some("ambiguous_locality")
-            } else if selected.len() >= max {
-                Some("read_limit")
             } else if selected.contains(host) {
                 Some("duplicate_host")
             } else if template.as_ref().is_some_and(|key| templates.contains(key))
                 || mirror.as_ref().is_some_and(|key| regional.contains(key))
             {
                 Some("duplicate_listing")
+            } else if selected.len() >= max {
+                Some("read_limit")
             } else {
                 templates.extend(template);
                 regional.extend(mirror);

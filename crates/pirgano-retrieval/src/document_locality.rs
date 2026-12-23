@@ -676,6 +676,42 @@ pub(crate) fn require_local_evidence(page: &mut DocumentPage, entity: &[String],
     }
 }
 
+// Require a temporal construction and validate complete calendar dates.
+// A standalone four-digit quantity may count seats or objects.
+pub(crate) fn event_year<'a>(phrase: &[&'a str]) -> Option<&'a str> {
+    let (year, calendar) = match *phrase {
+        ["in" | "en", year] => (year, None),
+        ["on", day, month, year] if day.parse::<u32>().is_ok() => (year, Some((day, month))),
+        ["on", month, day, year] => (year, Some((day, month))),
+        ["el", day, "de", month, "de", year] => (year, Some((day, month))),
+        _ => return None,
+    };
+    let y: i32 = year.parse().ok()?;
+    if year.len() != 4 || !(1000..=2099).contains(&y) {
+        return None;
+    }
+    if let Some((day, month)) = calendar {
+        let m = [
+            ["january", "enero"],
+            ["february", "febrero"],
+            ["march", "marzo"],
+            ["april", "abril"],
+            ["may", "mayo"],
+            ["june", "junio"],
+            ["july", "julio"],
+            ["august", "agosto"],
+            ["september", "septiembre"],
+            ["october", "octubre"],
+            ["november", "noviembre"],
+            ["december", "diciembre"],
+        ]
+        .iter()
+        .position(|names| names.contains(&month))?;
+        chrono::NaiveDate::from_ymd_opt(y, m as u32 + 1, day.parse().ok()?)?;
+    }
+    Some(year)
+}
+
 // Run only after verification. Retain one descriptive or historical lead with its own
 // named subject, never a date inferred from adjacent text or a page title.
 pub(crate) fn retain_subject_lead(page: &mut DocumentPage, query: &str, budget: usize) {
@@ -774,7 +810,9 @@ pub(crate) fn retain_subject_lead(page: &mut DocumentPage, query: &str, budget: 
             // preposition and a closed date phrase, including for ranges
             // that could otherwise be truncated to their first number.
             let rest: Vec<_> = predicate.collect();
-            let [adjunct @ .., "in" | "en", date] = rest.as_slice() else {
+            let Some((adjunct, date)) = (0..rest.len().min(6))
+                .find_map(|i| event_year(&rest[i..]).map(|year| (&rest[..i], year)))
+            else {
                 return false;
             };
             // A short prepositional complement can separate the event
@@ -785,7 +823,6 @@ pub(crate) fn retain_subject_lead(page: &mut DocumentPage, query: &str, budget: 
                     && adjunct.iter().all(|w| w.chars().all(char::is_alphabetic)
                         && !event(w) && !matches!(*w, "and" | "y" | "was" | "fue" | "se")));
             attached
-                && year(date)
                 && s.trim_end_matches(['.', '!', ';'])
                     .trim_end()
                     .ends_with(date)
