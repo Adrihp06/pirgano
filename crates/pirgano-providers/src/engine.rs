@@ -2142,6 +2142,9 @@ pub fn fuse_rrf_with_town(
     let mut map: HashMap<String, SearchHit> = HashMap::new();
 
     for (provider, hits) in batches.as_ref() {
+        // One list is one opinion of its provider. A page it repeats counts once, at its best
+        // position.
+        let mut counted = HashSet::new();
         for (rank, hit) in hits.iter().enumerate() {
             // Reject a known geographic contradiction before canonical URL merging.
             if is_places
@@ -2166,8 +2169,13 @@ pub fn fuse_rrf_with_town(
             }
 
             // Per-category provider weight (`gemini_search` 2.2 unless configured).
-            let rrf_delta = fusion.weight(provider) / (k + (rank as f64) + 1.0);
-            match map.entry(page_key(&canonical).to_owned()) {
+            let key = page_key(&canonical).to_owned();
+            let rrf_delta = if counted.insert(key.clone()) {
+                fusion.weight(provider) / (k + (rank as f64) + 1.0)
+            } else {
+                0.0
+            };
+            match map.entry(key) {
                 Entry::Occupied(mut entry) => {
                     let existing = entry.get_mut();
                     if prefer_address(&canonical, &existing.canonical_url) {
@@ -4238,6 +4246,38 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].url, "http://nginx.org/doc");
         assert_eq!(hits[0].sources, ["p2"]);
+    }
+
+    #[test]
+    fn a_page_repeated_by_one_provider_counts_once() {
+        let hit = |url: &str| web_hit(url, "WebSocket proxying", "nginx websocket");
+        let fuse = |lists: Vec<Vec<RawHit>>| {
+            let batches = lists
+                .into_iter()
+                .map(|hits| ("web".to_string(), hits))
+                .collect();
+            fuse_rrf(
+                batches,
+                &["nginx websocket".to_string()],
+                pirgano_core::SearchCategory::General,
+                None,
+                &[],
+                &[],
+                10,
+            )
+        };
+        let page = "https://nginx.org/doc";
+        let once = fuse(vec![vec![hit(page)]])[0].score;
+        let repeated = fuse(vec![vec![
+            hit(page),
+            hit("http://nginx.org/doc"),
+            hit("https://www.nginx.org/doc"),
+            hit(page),
+        ]]);
+        assert_eq!(repeated.len(), 1);
+        assert_eq!(repeated[0].score, once, "the best position counts");
+        // A second query of the same request is separate evidence.
+        assert!(fuse(vec![vec![hit(page)], vec![hit(page)]])[0].score > once);
     }
 
     #[test]
