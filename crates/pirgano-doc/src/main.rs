@@ -22,8 +22,17 @@ enum Command {
     /// Serve web_auto and web_scrape over stdio
     Mcp,
 }
-#[tokio::main(worker_threads = 2)]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        // Nested pages are parsed by recursion on these threads.
+        .thread_stack_size(8 << 20)
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<()> {
     let args = Args::parse();
     let mut cfg: PirganoConfig = match args.config {
         Some(path) => toml::from_str(&std::fs::read_to_string(path)?)?,

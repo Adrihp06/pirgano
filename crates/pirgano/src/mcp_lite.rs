@@ -470,11 +470,17 @@ pub(crate) fn result_limit(value: Option<usize>) -> Result<usize, ErrorData> {
 #[tool_router]
 impl PirganoMcpLite {
     pub fn new(engine: LazyEngine, cfg: Arc<PirganoConfig>, config_path: Option<PathBuf>) -> Self {
+        let mut tool_router = Self::tool_router();
+        // Answers keep their structured content. Only the schema that describes them is left
+        // out: clients that forward it to the model would pay for it in every conversation.
+        for route in tool_router.map.values_mut() {
+            route.attr.output_schema = None;
+        }
         Self {
             engine,
             cfg,
             config_path,
-            tool_router: Self::tool_router(),
+            tool_router,
         }
     }
 

@@ -90,6 +90,12 @@ fn lite_contract_and_argument_errors() {
         .map(str::to_owned)
         .collect();
     assert_eq!(tool_names(&tools), expected);
+    // Every connected agent carries this list in its context.
+    for name in &expected {
+        assert!(tool_schema(&tools, name).get("outputSchema").is_none());
+    }
+    let size = serde_json::to_string(&tools).unwrap().len();
+    assert!(size < 8_000, "lite tool list grew to {size} bytes");
 
     let search = tool_schema(&tools, "web_search");
     assert_eq!(search["inputSchema"]["required"], json!(["query"]));
@@ -139,6 +145,41 @@ fn lite_contract_and_argument_errors() {
         mcp.call_tool("web_scrape", json!({})).is_err(),
         "lite server must not expose scrape tools"
     );
+}
+
+/// Parsing recurses into the page. Overflowing the stack would end the whole process.
+#[test]
+fn deeply_nested_pages_do_not_end_the_process() {
+    const DEPTH: usize = 1_200;
+    let server = TestServer::start(|request| match request.path.as_str() {
+        "/robots.txt" => HttpResponse::new(404, Vec::new()),
+        _ => HttpResponse::new(
+            200,
+            format!(
+                "<main><p>{}deepest words{}</main>",
+                "<b><i>".repeat(DEPTH),
+                "</i></b>".repeat(DEPTH)
+            ),
+        ),
+    });
+    let tmp = TempDir::new("nested-page");
+    let root = tmp.path();
+    let config = root.join("nested.toml");
+    std::fs::write(&config, "[fetch]\nallow_private_ips=true\n").unwrap();
+    let config = config.to_str().unwrap();
+    let url = server.url("/nested");
+
+    let output = agent_command(root, &["-c", config, "fetch", &url, "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.status);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("deepest words"));
+
+    let mut mcp = start_mcp(root, &["-c", config, "mcp"]);
+    let page = mcp
+        .call_tool("web_fetch", json!({"url": server.url("/other")}))
+        .unwrap();
+    assert!(page.contains("deepest words"));
 }
 
 #[test]
