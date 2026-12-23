@@ -691,14 +691,16 @@ impl Fetcher {
                     && (extracted.status == FetchStatus::JsRequired && status_code == 200)
                 {
                     if let Some(pw_html) = self.try_playwright_render(&final_url).await {
-                        let pw_doc = extract_html_full(
-                            &pw_html,
-                            &final_url,
-                            opts.format,
-                            opts.extract_links,
-                            opts.extract_images,
-                            opts.selector.as_deref(),
-                        );
+                        let pw_doc = contained(&final_url, || {
+                            extract_html_full(
+                                &pw_html,
+                                &final_url,
+                                opts.format,
+                                opts.extract_links,
+                                opts.extract_images,
+                                opts.selector.as_deref(),
+                            )
+                        });
                         if pw_doc.content.len() > extracted.content.len() {
                             extracted = pw_doc;
                             render_engine = "playwright".to_string();
@@ -2219,15 +2221,17 @@ async fn extract_body(
 ) {
     let (content_type, url, opts) = (content_type.to_owned(), final_url.to_owned(), opts.clone());
     tokio::task::spawn_blocking(move || {
-        let doc = extract_bytes(
-            &body,
-            &content_type,
-            &url,
-            opts.format,
-            opts.extract_links,
-            opts.extract_images,
-            opts.selector.as_deref(),
-        );
+        let doc = contained(&url, || {
+            extract_bytes(
+                &body,
+                &content_type,
+                &url,
+                opts.format,
+                opts.extract_links,
+                opts.extract_images,
+                opts.selector.as_deref(),
+            )
+        });
         (doc, body, permit)
     })
     .await
@@ -2287,8 +2291,23 @@ fn extract_bytes(
         return extract_plain_or_json(&body, &ct_lower, final_url);
     }
 
+    empty_document(FetchStatus::UnsupportedContentType)
+}
+
+/// A page that makes an extractor panic is one unreadable page, not the end of its batch.
+fn contained(
+    url: &str,
+    extract: impl FnOnce() -> crate::extract::ExtractedDocument,
+) -> crate::extract::ExtractedDocument {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(extract)).unwrap_or_else(|_| {
+        warn!("the extraction of {url} panicked");
+        empty_document(FetchStatus::Error)
+    })
+}
+
+fn empty_document(status: FetchStatus) -> crate::extract::ExtractedDocument {
     crate::extract::ExtractedDocument {
-        status: FetchStatus::UnsupportedContentType,
+        status,
         title: None,
         author: None,
         published_at: None,
@@ -2747,6 +2766,13 @@ mod tests {
                 drop(returned.await.expect("permit returned").unwrap());
             });
         }
+    }
+
+    #[test]
+    fn a_panicking_extraction_is_one_unreadable_page() {
+        let doc = contained("https://example.org/", || panic!("unexpected markup"));
+        assert_eq!(doc.status, FetchStatus::Error);
+        assert!(doc.content.is_empty());
     }
 
     #[tokio::test]

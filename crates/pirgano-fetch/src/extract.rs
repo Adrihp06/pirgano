@@ -52,9 +52,50 @@ pub fn sanitize_hidden_html(html: &str) -> String {
     visible_dom(html).html()
 }
 
+/// Deepest element kept in place. The extractors recurse once or more per level, and a stack
+/// overflow ends the process. Chromium stops at the same depth.
+const MAX_DEPTH: usize = 512;
+
+/// Parse a page, making the nodes below [`MAX_DEPTH`] siblings in document order.
+fn parse_page(html: &str) -> Html {
+    let mut doc = Html::parse_document(html);
+    let mut node = doc.tree.root();
+    let (mut depth, mut last, mut below) = (0, node.id(), Vec::new());
+    let mut nested = false;
+    'walk: loop {
+        if depth == MAX_DEPTH {
+            last = node.id();
+        } else if depth > MAX_DEPTH {
+            nested |= depth > MAX_DEPTH + 1;
+            below.push((last, node.id()));
+        }
+        if let Some(child) = node.first_child() {
+            node = child;
+            depth += 1;
+            continue;
+        }
+        while node.next_sibling().is_none() {
+            let Some(parent) = node.parent() else {
+                break 'walk;
+            };
+            node = parent;
+            depth -= 1;
+        }
+        node = node.next_sibling().expect("checked above");
+    }
+    if nested {
+        for (parent, id) in below {
+            if let Some(mut parent) = doc.tree.get_mut(parent) {
+                parent.append_id(id);
+            }
+        }
+    }
+    doc
+}
+
 /// Parse once for downstream CSS extraction without exposing hidden descendants.
 pub fn visible_dom(html: &str) -> Html {
-    let mut doc = Html::parse_document(html);
+    let mut doc = parse_page(html);
     remove_hidden(&mut doc);
     doc
 }
@@ -337,7 +378,7 @@ fn extract_html_policy(
     use_data_island: bool,
 ) -> ExtractedDocument {
     // Extract data islands, images, and links from one parse BEFORE sanitization strips tags.
-    let mut doc = Html::parse_document(raw_html);
+    let mut doc = parse_page(raw_html);
     let data_island = use_data_island.then(|| extract_data_island(&doc)).flatten();
     let images = if want_images {
         extract_images(&doc, final_url, data_island.as_ref())
@@ -515,13 +556,8 @@ pub fn extract_pdf_text(bytes: &[u8]) -> String {
     if !pdf_header_present(bytes) {
         return String::new();
     }
-    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        pdf_extract::extract_text_from_mem(bytes)
-    }));
-    let mut text = match parsed {
-        Ok(Ok(text)) => text,
-        _ => return String::new(),
-    };
+    let pages = crate::pdf::read(bytes, crate::pdf::Mode::Text);
+    let mut text = pages.unwrap_or_default().concat();
     text.retain(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'));
     text
 }
@@ -548,8 +584,7 @@ pub fn extract_pdf_bytes(bytes: &[u8], final_url: &str) -> ExtractedDocument {
 pub(crate) fn extract_public_pdf(bytes: &[u8], final_url: &str) -> ExtractedDocument {
     let mut pages = Vec::new();
     if pdf_header_present(bytes)
-        && let Ok(Ok(text)) =
-            std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem_by_pages(bytes))
+        && let Some(text) = crate::pdf::read(bytes, crate::pdf::Mode::Pages)
     {
         pages = text
             .into_iter()
@@ -2057,6 +2092,26 @@ mod tests {
         ] {
             assert!(cleaned.contains(kept), "missing {kept:?} in {cleaned}");
         }
+    }
+
+    #[test]
+    fn deep_nodes_become_siblings_in_document_order() {
+        let depth = |doc: &Html| {
+            let nodes = doc.tree.root().descendants();
+            nodes.map(|node| node.ancestors().count()).max().unwrap()
+        };
+        let text = |doc: &Html| doc.root_element().text().collect::<String>();
+        let nested = |n: usize| {
+            let open: String = (0..n).map(|i| format!("<div>{i} ")).collect();
+            format!("{open}<p>end</p>{}<p>after</p>", "</div>tail ".repeat(n))
+        };
+        let page = nested(MAX_DEPTH - 10);
+        assert_eq!(parse_page(&page).html(), Html::parse_document(&page).html());
+        let page = nested(3 * MAX_DEPTH);
+        let (cut, whole) = (parse_page(&page), Html::parse_document(&page));
+        assert_eq!(depth(&cut), MAX_DEPTH + 1);
+        assert_eq!(text(&cut), text(&whole));
+        assert!(depth(&Html::parse_document(&cut.html())) <= MAX_DEPTH + 1);
     }
 
     #[test]

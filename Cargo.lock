@@ -2886,6 +2886,7 @@ version = "0.2.3"
 dependencies = [
  "anyhow",
  "clap",
+ "futures",
  "pirgano-core",
  "pirgano-fetch",
  "pirgano-scrape",
@@ -2922,6 +2923,7 @@ dependencies = [
  "governor",
  "hickory-resolver",
  "htmd",
+ "libc",
  "metrics",
  "moka",
  "pdf-extract",
@@ -2998,7 +3000,6 @@ version = "0.2.3"
 dependencies = [
  "anyhow",
  "futures",
- "lopdf",
  "pirgano-core",
  "pirgano-fetch",
  "regex",

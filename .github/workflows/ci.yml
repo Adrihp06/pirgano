@@ -196,6 +196,25 @@ jobs:
           cargo test --locked -p pirgano-retrieval --features static-embed,neural
           cargo check --locked -p pirgano --features full,social-extract
 
+  # `panic` is a setting of the release profile, which no other job builds. The profile is the
+  # real one, except for the optimizations that make it slow to compile.
+  hostile-content:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-15, windows-2025]
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Read broken pages and PDFs with the release panic strategy
+        run: cargo test --release --locked -p pirgano --no-default-features --features scrape --test hostile_content
+
   # Run the frozen pre-migration readers only when comparing implementations.
   reference-parity:
     if: github.event_name == 'workflow_dispatch'

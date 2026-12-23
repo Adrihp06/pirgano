@@ -2041,6 +2041,7 @@ dependencies = [
  "governor",
  "hickory-resolver",
  "htmd",
+ "libc",
  "metrics",
  "moka",
  "pdf-extract",

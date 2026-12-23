@@ -1,4 +1,5 @@
 use crate::mcp::PirganoMcp;
+use crate::mcp_guard::Guarded;
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
@@ -18,6 +19,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::ReceiverStream;
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
 use tracing::info;
@@ -37,7 +39,7 @@ pub fn build_router(engine: ResearchEngine, enable_metrics: bool) -> Router {
 
     let mcp_engine = crate::lazy::LazyEngine::ready(engine.config(), engine.clone());
     let mcp_service = StreamableHttpService::new(
-        move || Ok(PirganoMcp::new(mcp_engine.clone())),
+        move || Ok(Guarded(PirganoMcp::new(mcp_engine.clone()))),
         Arc::new(LocalSessionManager::default()),
         StreamableHttpServerConfig::default(),
     );
@@ -62,6 +64,7 @@ pub fn build_router(engine: ResearchEngine, enable_metrics: bool) -> Router {
         .route("/v1/map", post(api_map))
         .route("/v1/images", post(api_images))
         .nest_service("/mcp", mcp_service)
+        .layer(CatchPanicLayer::new())
         .layer(CompressionLayer::new())
         .layer(CorsLayer::permissive())
         .with_state(state)

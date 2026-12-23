@@ -76,4 +76,4 @@ Build `pirgano-doc` alone to omit search engines. It has scrape and watch CLI co
 
 The [local document extension](../extensions/documents/README.md) handles Office, feeds, sitemaps, ZIP and OCR. The [browser extension](../extensions/browser/README.md) is a separate Linux service for the full fetch command. Explicit profiles disable browser rendering. Neither extension runs by default. Keep untrusted document content separate from agent instructions.
 
-The release build uses abort-on-panic. For untrusted or very large PDFs, run extraction in a supervised process with OS limits. PDF parsers can use significantly more memory than the downloaded bytes.
+A file that breaks its parser is one failed read. `pirgano` and `pirgano-doc` read each PDF in a short-lived child of the same executable, stopped after 60 seconds. On Linux it can use up to 2 GB of address space. macOS and Windows have no memory limit, so add your own for untrusted or very large PDFs. If the system forbids new processes, the PDF is read in the main one with a warning, and only parser panics are contained. HTML nested deeper than 512 levels keeps its text but loses the extra nesting.

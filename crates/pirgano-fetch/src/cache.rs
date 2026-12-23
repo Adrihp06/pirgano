@@ -3,7 +3,7 @@ use moka::future::Cache;
 use pirgano_core::{FetchedPage, PirganoError, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// Expired pages stay this long, because their ETag can still save a download.
@@ -24,6 +24,11 @@ pub struct CacheStore {
     page_l1: Cache<String, CachedPageEntry>,
     kv_l1: Cache<String, (String, i64)>,
     db: Arc<Mutex<Connection>>,
+}
+
+/// SQLite keeps its own state consistent, so a panic elsewhere must not disable the cache.
+fn lock(db: &Mutex<Connection>) -> MutexGuard<'_, Connection> {
+    db.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl CacheStore {
@@ -145,7 +150,7 @@ impl CacheStore {
         let db = self.db.clone();
         let key = canonical_url.to_string();
         let res = tokio::task::spawn_blocking(move || -> Option<CachedPageEntry> {
-            let conn = db.lock().ok()?;
+            let conn = lock(&db);
             let row: Option<(String, Option<String>, Option<String>, i64)> = conn
                 .query_row(
                     "SELECT page_json, etag, last_modified, expires_at FROM page_cache WHERE url = ?1",
@@ -198,7 +203,8 @@ impl CacheStore {
         let db = self.db.clone();
         let key = canonical_url.to_string();
         let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(conn) = db.lock() {
+            {
+                let conn = lock(&db);
                 let _ = conn.execute(
                     "INSERT OR REPLACE INTO page_cache (url, page_json, etag, last_modified, expires_at, updated_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -221,7 +227,7 @@ impl CacheStore {
         let db = self.db.clone();
         let k = key.to_string();
         let val = tokio::task::spawn_blocking(move || -> Option<(String, i64)> {
-            let conn = db.lock().ok()?;
+            let conn = lock(&db);
             conn.query_row(
                 "SELECT value, expires_at FROM kv_cache WHERE key = ?1 AND expires_at > ?2",
                 params![k, now],
@@ -250,15 +256,14 @@ impl CacheStore {
         let k = key.to_string();
         let v = value.to_string();
         let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(conn) = db.lock() {
-                if let Err(error) = conn.execute(
-                    "INSERT OR REPLACE INTO kv_cache (key, value, expires_at) VALUES (?1, ?2, ?3)",
-                    params![k, v, expires_at],
-                ) {
-                    tracing::warn!(%error, "Could not persist cache entry");
-                }
-                let _ = Self::prune(&conn, Utc::now().timestamp());
+            let conn = lock(&db);
+            if let Err(error) = conn.execute(
+                "INSERT OR REPLACE INTO kv_cache (key, value, expires_at) VALUES (?1, ?2, ?3)",
+                params![k, v, expires_at],
+            ) {
+                tracing::warn!(%error, "Could not persist cache entry");
             }
+            let _ = Self::prune(&conn, Utc::now().timestamp());
         })
         .await;
     }
@@ -274,6 +279,20 @@ mod tests {
         assert_eq!(cache.get_kv("a").await.as_deref(), Some("valid"));
         cache.put_kv("a", "expired", 0).await;
         assert!(cache.get_kv("a").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_panic_elsewhere_does_not_disable_the_cache() {
+        let cache = CacheStore::open_in_memory().unwrap();
+        let db = cache.db.clone();
+        let broken = std::thread::spawn(move || {
+            let _conn = db.lock().unwrap();
+            panic!("while holding the lock")
+        });
+        assert!(broken.join().is_err() && cache.db.is_poisoned());
+        cache.put_kv("a", "kept", 60).await;
+        cache.kv_l1.invalidate_all();
+        assert_eq!(cache.get_kv("a").await.as_deref(), Some("kept"));
     }
 
     #[test]

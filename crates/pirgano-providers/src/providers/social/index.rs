@@ -6,7 +6,7 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 const INDEXED_RETENTION: i64 = 7 * 86400;
 const RETENTION: i64 = 30 * 86400;
@@ -111,7 +111,7 @@ impl Index {
         let this = self.clone();
         let err = |e: String| PirganoError::Cache(format!("social index: {e}"));
         tokio::task::spawn_blocking(move || {
-            let mut slot = this.db.lock().map_err(|e| err(e.to_string()))?;
+            let mut slot = this.db.lock().unwrap_or_else(PoisonError::into_inner);
             if slot.is_none() {
                 *slot = Some(open(this.path.as_ref()).map_err(|e| err(e.to_string()))?);
             }
