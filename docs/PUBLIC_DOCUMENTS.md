@@ -3,8 +3,9 @@
 Use `documents` when you need evidence from one or two public publishers, not a
 large list of results. It is an opt-in workflow inspired by URL-to-JSON document
 readers. It does not call Microlink, ask an LLM, or use a paid API. The only
-external search in this workflow is the public Mwmbl JSON index if enabled;
-local source records and supplied publisher URLs work without an index.
+external search in this workflow uses two existing public APIs: the Mwmbl JSON
+index, and Wikidata entity lookup when a locality is supplied. Local source
+records and supplied publisher URLs work without these indexes.
 
 ## Start with a link
 
@@ -26,8 +27,12 @@ controls, not on the public Internet.
 - Configure `publisher_hosts` with exact hosts you have checked. Inclusion means
   *caller-approved publisher*, not that every page establishes the entity's
   identity or is official. Results from other hosts cannot be read automatically.
-  Without a list or registered sources, search can return previews but does not
-  read them. Add an independent authorized publisher or a known source after an
+  Without a list or registered sources, search can return previews (including
+  Wikidata `P856` website leads) but does not read them. When an explicitly
+  approved host closely matches the entity name, Pírgano can consider its HTTPS
+  homepage without a preloaded URL. It prefers stable entity pages to news
+  listings and requires the entity to appear in the fetched title or text for
+  automatic candidates. Add an independent authorized publisher or a known source after an
   empty or restricted result; do not broaden access to work around a block.
 - An operator can add `[[documents.sources]]` entries with `entity`, `locality`,
   optional `aliases`, `authority` (`official`, `independent` or `unspecified`), and
@@ -96,8 +101,9 @@ search is from the original provider call, not the current lookup.
   HTTP proxies, automatic redirect policy, browser disguise or retries for
   document requests. Existing per-host pacing and `Retry-After` remain in force.
 - Robots is mandatory. A `404`/`410` for `/robots.txt` means no published rules;
-  denial, other responses, malformed HTML bodies or unavailability do not allow
-  the document read. Hard blocks, CAPTCHA, paywalls, auth walls and throttling are
+  denial, other responses, malformed or non-UTF-8 data, and non-plain media types
+  do not allow the document read. A correctly served empty/comment-only policy
+  remains valid. Hard blocks, CAPTCHA, paywalls, auth walls and throttling are
   not invitations to render or try again. Detection of restrictions in public
   `200` HTML is heuristic, so opt in to JS only for publishers you have reviewed.
 - At most two document reads, two explicit indexes, eight concurrent workflow
@@ -135,7 +141,7 @@ PIRGANO_CACHE_DIR="$PWD/target/public-documents-cache" target/release/pirgano \
 ```
 
 This selects the workspace binary and cache, not the shared installation. The
-build omits browser impersonation; the document workflow uses only an identified
-public JSON API for external search regardless of the binary's other features.
+build omits browser impersonation; the document workflow uses known public
+JSON APIs for external search regardless of the binary's other features.
 See the [Places validation notes](../examples/places-documents/README.md) for what
 worked, what did not, and which timings represent a useful result.

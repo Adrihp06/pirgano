@@ -54,17 +54,8 @@ impl Fetcher {
                 content_type,
                 body_bytes,
                 ..
-            })) if !content_type.to_ascii_lowercase().contains("html") => {
-                let body = decode_text(&body_bytes, &content_type);
-                if body
-                    .trim_start_matches('\u{feff}')
-                    .trim_start()
-                    .starts_with('<')
-                {
-                    return Err(PirganoError::Http("document robots unavailable".into()));
-                }
-                RobotsRules::parse(body.trim_start_matches('\u{feff}'), "pirgano")
-            }
+            })) => RobotsRules::from_http_200(&content_type, &body_bytes, "pirgano")
+                .ok_or_else(|| PirganoError::Http("document robots unavailable".into()))?,
             Ok(Ok(SafeHttpResponse::Body {
                 status_code: 404 | 410,
                 ..
@@ -724,6 +715,32 @@ fn term_present(text: &str, term: &str) -> bool {
     })
 }
 
+/// Do not turn a venue name, breadcrumb or heading into an asserted datum.
+fn substantive_excerpt(excerpt: &str) -> bool {
+    let words = excerpt
+        .split_whitespace()
+        .filter(|w| w.chars().any(char::is_alphabetic))
+        .count();
+    let lower = excerpt.to_lowercase();
+    words >= 7
+        || words >= 3
+            && (excerpt.chars().any(|c| c.is_ascii_digit())
+                || [
+                    "calle ",
+                    "c/ ",
+                    " rua ",
+                    " street",
+                    " road",
+                    " avenue",
+                    " ausgang",
+                    "entrada gratuita",
+                    "entrada libre",
+                    "free admission",
+                ]
+                .iter()
+                .any(|marker| lower.contains(marker)))
+}
+
 fn retain_evidence(
     content: &str,
     url: &str,
@@ -793,8 +810,32 @@ fn retain_evidence(
                             .char_indices()
                             .nth(600)
                             .map_or(tail, |(j, _)| &tail[..j]);
-                        let excerpt = truncate_to_tokens(tail, allocation.min(left));
-                        if excerpt.is_empty() || used.contains(&excerpt) {
+                        let cap = allocation.min(left);
+                        let separator = |label: &str| label.trim_end_matches(':').to_lowercase();
+                        let mut excerpt = truncate_to_tokens(tail, cap);
+                        if !substantive_excerpt(&excerpt)
+                            && offset == 0
+                            && [
+                                "location",
+                                "address",
+                                "dirección",
+                                "localização",
+                                "transporte",
+                                "contact",
+                                "contacto",
+                                "opening hours",
+                                "horario",
+                                "acceso",
+                            ]
+                            .contains(&separator(tail).as_str())
+                            && let Some((next_heading, next, next_page)) = passages.get(i + 1)
+                            && next_page == page
+                            && next_heading == heading
+                            && substantive_excerpt(next)
+                        {
+                            excerpt = truncate_to_tokens(&format!("{tail}\n{next}"), cap);
+                        }
+                        if !substantive_excerpt(&excerpt) || used.contains(&excerpt) {
                             return None;
                         }
                         let lower = excerpt.to_lowercase();
@@ -826,6 +867,20 @@ fn retain_evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identity_heading_is_not_evidence_but_a_real_address_is() {
+        let facets = BTreeMap::from([
+            ("identity".into(), vec!["Example Museum".into()]),
+            ("access".into(), vec!["dirección".into()]),
+        ]);
+        let content = "EXAMPLE MUSEUM\nDirección:\nC/ Antonio Nebrija, s/n, Madrid";
+        let (_, evidence) =
+            retain_evidence(content, "https://museum.example/", &facets, 200, false);
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(evidence[0].facet, "access");
+        assert!(evidence[0].excerpt.contains("Antonio Nebrija"));
+    }
 
     #[test]
     fn challenge_and_paywall_are_not_evidence() {

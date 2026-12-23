@@ -13,6 +13,59 @@ struct Rule {
 }
 
 impl RobotsRules {
+    /// A strict 200 response check for callers that must fail closed on an unavailable policy.
+    /// An actual empty or comment-only text file is valid; JSON, HTML, and malformed bytes are not.
+    pub fn from_http_200(content_type: &str, body: &[u8], agent: &str) -> Option<Self> {
+        let mime = content_type.split(';').next()?.trim();
+        if !mime.is_empty() && !mime.eq_ignore_ascii_case("text/plain") {
+            return None;
+        }
+        let text = std::str::from_utf8(body)
+            .ok()?
+            .trim_start_matches('\u{feff}');
+        if text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
+        {
+            return None;
+        }
+        let mut group = false;
+        let mut recognized = false;
+        let mut nonempty = false;
+        for raw in text.lines() {
+            let line = raw.split('#').next()?.trim();
+            if line.is_empty() {
+                continue;
+            }
+            nonempty = true;
+            let (key, value) = line.split_once(':')?;
+            let key = key.trim();
+            if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                return None;
+            }
+            let value = value.trim();
+            match key.to_ascii_lowercase().as_str() {
+                "user-agent"
+                    if value == "*"
+                        || (!value.is_empty()
+                            && value.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')
+                            })) =>
+                {
+                    group = true;
+                    recognized = true;
+                }
+                "allow" | "disallow" if group && (value.is_empty() || value.starts_with('/')) => {}
+                "user-agent" | "allow" | "disallow" => return None,
+                "sitemap" if value.starts_with("https://") || value.starts_with("http://") => {
+                    recognized = true
+                }
+                _ => {}
+            }
+        }
+        (!nonempty || recognized).then(|| Self::parse(text, agent))
+    }
+
     /// Parse robots.txt selecting rules matching `agent_token` (e.g. "pirgano") or fallback "*".
     pub fn parse(body: &str, agent_token: &str) -> Self {
         let agent_lc = agent_token.to_ascii_lowercase();
@@ -114,6 +167,38 @@ impl RobotsRules {
             }
         }
         best_allow
+    }
+}
+
+#[cfg(test)]
+mod strict_tests {
+    use super::RobotsRules;
+
+    #[test]
+    fn invalid_bodies_do_not_imply_permission() {
+        for (media, body) in [
+            ("application/json", &b"{}"[..]),
+            ("text/plain", b"{\"error\":\"down\"}"),
+            ("text/plain", b"Service unavailable"),
+            ("text/plain", b"Allow: /"),
+            ("text/plain", b"User-agent: *\nDisallow: /\xff"),
+        ] {
+            assert!(RobotsRules::from_http_200(media, body, "pirgano").is_none());
+        }
+        assert!(
+            RobotsRules::from_http_200("text/plain", b"\n# intentionally empty", "pirgano")
+                .unwrap()
+                .is_allowed("/")
+        );
+        assert!(
+            !RobotsRules::from_http_200(
+                "text/plain; charset=utf-8",
+                b"User-agent: *\nDisallow: /closed\n",
+                "pirgano"
+            )
+            .unwrap()
+            .is_allowed("/closed/page")
+        );
     }
 }
 

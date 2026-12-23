@@ -159,4 +159,35 @@ For the real Chromium check, run
 `cargo test --locked --manifest-path extensions/browser/rust/Cargo.toml --test render -- --ignored`.
 This requires Linux user and network namespaces and a local Chromium executable.
 It verifies that the allowed script runs and a second origin receives no requests.
+To validate the strict route from the Pírgano CLI down to real Chromium, run the
+following inside a temporary user scope. The additional network namespace has
+only loopback and no default route; the two addresses are local fixture aliases
+inside that namespace, never external requests. The Pírgano and broker subprocesses
+drop the setup capabilities, and Chromium runs in its own sandbox and nested
+network namespace. The fixture checks that the allowed script generates citable
+text while a robots-denied script and an unapproved origin receive zero requests.
+
+```sh
+export PIRGANO_BIN="$PWD/target/release/pirgano"
+export PIRGANO_BROWSER_BIN="$PWD/extensions/browser/rust/target/release/pirgano-browser"
+export PIRGANO_BROWSER_CHROMIUM=/absolute/path/to/chromium-or-debian-headless-shell
+systemd-run --user --scope -p MemoryMax=1G -p TasksMax=128 -p CPUQuota=100% \
+  unshare --user --map-current-user --net --keep-caps sh -ec '
+    ip link set lo up
+    ip address add 93.184.215.14/32 dev lo
+    ip address add 93.184.215.15/32 dev lo
+    exec python3 extensions/browser/tests/public_document_offline.py
+  '
+```
+
+This also works with a workspace-only Debian Chromium runtime. On Debian 13
+amd64 we used `chromium-headless-shell` 156.0.8078.149 and its runtime closure,
+checking each `.deb` byte count and SHA-256 from the authenticated APT indexes
+before `dpkg-deb -x`. The wrapper set `LD_LIBRARY_PATH` to the extracted library
+paths for the executable only. The original host browser could not load GLib,
+NSS/NSPR, ATK, Cairo, Pango and other UI/runtime libraries; no system packages or
+sandbox flags were changed. The strict replay executed the allowed script and
+captured an authored fixture passage in 2.64 s of renderer time, not an external
+page latency estimate.
+
 The earlier Playwright implementation is under `tests/reference` for comparison.

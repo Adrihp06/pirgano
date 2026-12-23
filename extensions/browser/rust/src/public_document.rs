@@ -65,25 +65,13 @@ impl PublicResources {
                 budget,
             );
             let rules = match response {
-                Ok(resource)
-                    if resource.status == 200
-                        && resource.body.len() <= 512 * 1024
-                        && !resource
-                            .header("content-type")
-                            .unwrap_or("")
-                            .to_ascii_lowercase()
-                            .contains("html") =>
-                {
-                    let text = std::str::from_utf8(&resource.body)
-                        .map_err(|_| Blocked("robots unavailable"))?;
-                    if text
-                        .trim_start_matches('\u{feff}')
-                        .trim_start()
-                        .starts_with('<')
-                    {
-                        return Err(Blocked("robots unavailable"));
-                    }
-                    RobotsRules::parse(text.trim_start_matches('\u{feff}'), "pirgano")
+                Ok(resource) if resource.status == 200 && resource.body.len() <= 512 * 1024 => {
+                    RobotsRules::from_http_200(
+                        resource.header("content-type").unwrap_or(""),
+                        &resource.body,
+                        "pirgano",
+                    )
+                    .ok_or(Blocked("robots unavailable"))?
                 }
                 Ok(resource) if matches!(resource.status, 404 | 410) => RobotsRules::default(),
                 Ok(resource) => {

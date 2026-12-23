@@ -15,6 +15,7 @@ use url::Url;
 
 const MAX_CANDIDATES: usize = 32;
 const SEARCH_PROVIDER: &str = "mwmbl";
+const ENTITY_CATALOG: &str = "wikidata";
 
 impl ResearchEngine {
     pub async fn documents(&self, req: &DocumentRequest) -> pirgano_core::Result<DocumentResponse> {
@@ -131,54 +132,23 @@ impl ResearchEngine {
             .search_web
             .unwrap_or(known.len() < max_documents || known.is_empty())
             && query.is_some();
-        let search = async {
-            let query = query.filter(|_| use_web)?;
-            if !self
-                .search_engine()
-                .available_providers()
-                .contains(&SEARCH_PROVIDER)
-            {
-                return None;
-            }
-            let locality = req.locality.as_deref().map(str::trim).unwrap_or_default();
-            let q = if !locality.is_empty()
-                && !query.to_lowercase().contains(&locality.to_lowercase())
-            {
-                format!("{query} {locality}")
-            } else {
-                query.to_owned()
-            };
-            let request = SearchRequest {
-                time_budget_ms: Some(discovery.as_millis() as u64),
-                queries: vec![q],
-                // The public Mwmbl API alone, not the HTML-engine pool, paid plugins or geocoders.
-                category: SearchCategory::General,
-                lang: req.language.clone(),
-                max_results: MAX_CANDIDATES,
-                freshness: Freshness::Any,
-                allow_domains: publishers.clone(),
-                deny_domains: Vec::new(),
-                providers: vec![SEARCH_PROVIDER.into()],
-                exclude_providers: Vec::new(),
-                near: None,
-                locality: None,
-                place_type: None,
-                batch: false,
-                fetch_top: 0,
-                follow_place_links: false,
-                follow_links: 0,
-                max_per_domain: Some(5),
-                min_entity_match: None,
-                require_dated: false,
-                output_format: OutputFormat::Json,
-                verbosity: OutputVerbosity::Standard,
-            };
-            Some(
-                self.search_engine()
-                    .search_with_cache_status(&request)
-                    .await,
-            )
-        };
+        let use_catalog = use_web && req.locality.as_ref().is_some_and(|s| !s.trim().is_empty());
+        let search = discover(
+            self,
+            query.filter(|_| use_web),
+            req,
+            discovery,
+            &publishers,
+            SEARCH_PROVIDER,
+        );
+        let catalog = discover(
+            self,
+            query.filter(|_| use_catalog),
+            req,
+            discovery,
+            &publishers,
+            ENTITY_CATALOG,
+        );
         let indexes = async {
             stream::iter(effective.indexes.clone())
                 .map(|url| async move {
@@ -189,44 +159,55 @@ impl ResearchEngine {
                 .collect::<Vec<_>>()
                 .await
         };
-        let (search, indexes) = tokio::join!(timed(discovery, search), timed(discovery, indexes));
-        let search_ms = use_web.then_some(search.1);
+        let (search, catalog, indexes) = tokio::join!(
+            timed(discovery, search),
+            timed(discovery, catalog),
+            timed(discovery, indexes)
+        );
+        let search_ms = use_web.then_some(search.1.max(catalog.1));
         let indexes_ms = (!effective.indexes.is_empty()).then_some(indexes.1);
-        let search = search.0;
         let indexes = indexes.0;
         let mut provider_stats = Vec::new();
         let mut incomplete = false;
         let mut search_cached = None;
-        match search {
-            Ok(Some((result, cached))) => {
-                search_cached = Some(cached);
-                incomplete = result.provider_stats.is_empty()
-                    || result.provider_stats.iter().any(|p| p.status != "ok");
-                provider_stats = result.provider_stats;
-                // Transport messages can contain URLs. Keep provider class/status but not raw errors.
-                for p in &mut provider_stats {
-                    p.error = None;
+        for (provider, requested, result) in [
+            (SEARCH_PROVIDER, use_web, search.0),
+            (ENTITY_CATALOG, use_catalog, catalog.0),
+        ] {
+            if !requested {
+                continue;
+            }
+            match result {
+                Ok(Some((result, cached))) => {
+                    search_cached = Some(search_cached.unwrap_or(true) && cached);
+                    incomplete |= result.provider_stats.is_empty()
+                        || result.provider_stats.iter().any(|p| p.status != "ok");
+                    provider_stats.extend(result.provider_stats.into_iter().map(classify_provider));
+                    for hit in result.results {
+                        if provider == ENTITY_CATALOG {
+                            add_catalog_candidates(&mut candidates, hit, &publishers, query);
+                        } else if let Some(row) = candidate(
+                            &hit.url,
+                            Some(hit.title),
+                            Some(hit.snippet),
+                            hit.sources,
+                            &publishers,
+                            0,
+                        ) {
+                            candidates.push(row);
+                        }
+                    }
                 }
-                candidates.extend(result.results.into_iter().filter_map(|hit| {
-                    candidate(
-                        &hit.url,
-                        Some(hit.title),
-                        Some(hit.snippet),
-                        hit.sources,
-                        &publishers,
-                        0,
-                    )
-                }));
+                Ok(None) => {
+                    incomplete = true;
+                    warnings.push(format!("{provider}: disabled"));
+                }
+                Err(_) => {
+                    incomplete = true;
+                    search_cached = Some(false);
+                    warnings.push(format!("{provider}: deadline"));
+                }
             }
-            Ok(None) if use_web => {
-                incomplete = true;
-                warnings.push("public_search_provider_disabled".into());
-            }
-            Err(_) => {
-                incomplete = true;
-                warnings.push("search_deadline".into());
-            }
-            _ => {}
         }
         let mut index_reports = Vec::new();
         if !effective.indexes.is_empty() {
@@ -269,6 +250,14 @@ impl ResearchEngine {
                     }));
                 }
             }
+        }
+        if use_web && let Some(query) = query {
+            candidates.extend(approved_homepages(
+                query,
+                req.locality.as_deref(),
+                &req.publisher_hosts,
+                &publishers,
+            ));
         }
         let mut candidates = rank(
             candidates,
@@ -395,6 +384,135 @@ impl ResearchEngine {
     }
 }
 
+async fn discover(
+    engine: &ResearchEngine,
+    query: Option<&str>,
+    req: &DocumentRequest,
+    budget: Duration,
+    publishers: &[String],
+    provider: &str,
+) -> Option<(pirgano_core::SearchResponse, bool)> {
+    let query = query?;
+    if !engine
+        .search_engine()
+        .available_providers()
+        .contains(&provider)
+    {
+        return None;
+    }
+    let catalog = provider == ENTITY_CATALOG;
+    let locality = req.locality.as_deref().map(str::trim).unwrap_or_default();
+    let q = if !catalog
+        && !locality.is_empty()
+        && !query.to_lowercase().contains(&locality.to_lowercase())
+    {
+        format!("{query} {locality}")
+    } else {
+        query.to_owned()
+    };
+    let request = SearchRequest {
+        time_budget_ms: Some(budget.as_millis() as u64),
+        queries: vec![q],
+        category: if catalog {
+            SearchCategory::Places
+        } else {
+            SearchCategory::General
+        },
+        lang: req.language.clone(),
+        max_results: MAX_CANDIDATES,
+        freshness: Freshness::Any,
+        // The entity index can report out-of-scope URLs as leads, never as permission to visit.
+        allow_domains: if catalog {
+            Vec::new()
+        } else {
+            publishers.to_vec()
+        },
+        deny_domains: Vec::new(),
+        providers: vec![provider.into()],
+        exclude_providers: Vec::new(),
+        near: None,
+        locality: if catalog { req.locality.clone() } else { None },
+        place_type: None,
+        batch: false,
+        fetch_top: 0,
+        follow_place_links: false,
+        follow_links: 0,
+        max_per_domain: Some(5),
+        min_entity_match: None,
+        require_dated: false,
+        output_format: OutputFormat::Json,
+        verbosity: OutputVerbosity::Standard,
+    };
+    Some(
+        engine
+            .search_engine()
+            .search_with_cache_status(&request)
+            .await,
+    )
+}
+
+fn classify_provider(mut stat: pirgano_core::ProviderStat) -> pirgano_core::ProviderStat {
+    stat.error = stat
+        .error
+        .as_deref()
+        .map(|message| {
+            if message.contains("invalid_public_index_json") {
+                "invalid_public_index_json"
+            } else if message.contains("429") || message.contains("rate_limited") {
+                "rate_limited"
+            } else if message.contains("blocked") || message.contains("403") {
+                "access_restricted"
+            } else if message.contains("timed out") || message.contains("deadline") {
+                "deadline"
+            } else {
+                "provider_unavailable"
+            }
+        })
+        .map(str::to_owned);
+    stat
+}
+
+fn add_catalog_candidates(
+    rows: &mut Vec<Rankable>,
+    hit: pirgano_core::SearchHit,
+    publishers: &[String],
+    query: Option<&str>,
+) {
+    let entity = focus_terms(query.unwrap_or_default(), None);
+    // Reject a neighboring entity before considering any attached publisher URL.
+    if !entity_match(&hit.title, &entity) {
+        return;
+    }
+    let site = hit
+        .place
+        .as_ref()
+        .and_then(|place| place.website.as_deref());
+    if let Some(site) = site
+        && let Some(row) = candidate(
+            site,
+            Some(hit.title.clone()),
+            None,
+            vec!["wikidata:P856".into()],
+            publishers,
+            1,
+        )
+    {
+        rows.push(row);
+    }
+    if site != Some(hit.url.as_str())
+        && let Some(row) = candidate(
+            &hit.url,
+            Some(hit.title),
+            Some(hit.snippet),
+            hit.sources,
+            publishers,
+            0,
+        )
+    {
+        rows.push(row);
+    }
+}
+
 fn registered_sources<'a>(
     sources: &'a [pirgano_core::config::DocumentSourceConfig],
     req: &DocumentRequest,
@@ -431,9 +549,31 @@ async fn read_selected(
     remaining: Duration,
     start: Instant,
 ) -> (pirgano_core::DocumentPage, Option<u64>, String) {
-    let page = fetcher
+    let mut page = fetcher
         .read_document(&picked.url, req, tokens, remaining)
         .await;
+    let known = picked
+        .discovery_sources
+        .iter()
+        .any(|source| source == "supplied_url" || source.starts_with("operator_source_registry:"));
+    if !known
+        && page.reason.is_none()
+        && let Some(query) = req.query.as_deref()
+    {
+        let identity = focus_terms(query, req.locality.as_deref());
+        let title = page.metadata.title.as_deref().unwrap_or_default();
+        let content = page.content.as_deref().unwrap_or_default();
+        let body = content
+            .char_indices()
+            .nth(4096)
+            .map_or(content, |(n, _)| &content[..n]);
+        if !entity_match(title, &identity) && !entity_match(body, &identity) {
+            page.reason = Some(pirgano_core::DocumentReason::EntityUnconfirmed);
+            page.content = None;
+            page.evidence.clear();
+            page.structured_data.clear();
+        }
+    }
     let ready = page.reason.is_none()
         && if req.facets.is_empty() {
             page.content.as_ref().is_some_and(|s| !s.is_empty())
@@ -612,6 +752,98 @@ fn candidate(
     })
 }
 
+fn focus_terms(query: &str, locality: Option<&str>) -> Vec<String> {
+    let locality = crate::lexical::tokenize(locality.unwrap_or_default());
+    let words: Vec<_> = crate::lexical::tokenize(query)
+        .into_iter()
+        .filter(|w| {
+            ![
+                "official", "oficial", "opening", "hours", "horarios", "schedule", "visitar",
+            ]
+            .contains(&w.as_str())
+        })
+        .take(12)
+        .collect();
+    if !locality.is_empty() && words.len() > locality.len() && words.ends_with(&locality) {
+        words[..words.len() - locality.len()].to_vec()
+    } else {
+        words
+    }
+}
+
+fn entity_match(text: &str, entity: &[String]) -> bool {
+    if entity.is_empty() {
+        return false;
+    }
+    let words = crate::lexical::tokenize(text);
+    // Match entity words in one short span, not separate mentions in a menu or article.
+    let span = words.len().min(entity.len() + 6);
+    span > 0
+        && words
+            .windows(span)
+            .any(|window| entity.iter().all(|word| window.contains(word)))
+}
+
+fn approved_homepages(
+    query: &str,
+    locality: Option<&str>,
+    caller_hosts: &[String],
+    allowed: &[String],
+) -> Vec<Rankable> {
+    let entity = focus_terms(query, locality);
+    if entity.is_empty() || entity.iter().any(|t| t.len() < 3) {
+        return Vec::new();
+    }
+    let meaningful_length = entity.iter().map(String::len).sum::<usize>();
+    if meaningful_length < 8 {
+        return Vec::new();
+    }
+    caller_hosts
+        .iter()
+        .filter_map(|host| {
+            let host = host.to_ascii_lowercase();
+            let label = host.trim_start_matches("www.").split('.').next()?;
+            let folded = crate::lexical::tokenize(label).join("");
+            if folded.len() > meaningful_length + 5
+                || !entity.iter().all(|word| folded.contains(word))
+            {
+                return None;
+            }
+            candidate(
+                &format!("https://{host}/"),
+                None,
+                None,
+                vec!["approved_host_homepage".into()],
+                allowed,
+                0,
+            )
+        })
+        .collect()
+}
+
+fn news_or_listing(raw: &str) -> bool {
+    Url::parse(raw).ok().is_some_and(|url| {
+        url.path_segments().is_some_and(|mut segments| {
+            segments.any(|segment| {
+                [
+                    "news",
+                    "blog",
+                    "press",
+                    "noticias",
+                    "actualidad",
+                    "nieuws",
+                    "events",
+                    "eventos",
+                    "presse",
+                    "agenda",
+                ]
+                .iter()
+                .any(|word| segment.eq_ignore_ascii_case(word))
+            })
+        })
+    })
+}
+
 fn rank(
     mut candidates: Vec<Rankable>,
     query: Option<&str>,
@@ -619,20 +851,21 @@ fn rank(
     requires_publisher: bool,
     max: usize,
 ) -> Vec<DocumentCandidate> {
-    let words = |v: Option<&str>| {
-        v.unwrap_or("")
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| w.chars().count() > 2)
-            .take(16)
-            .map(str::to_lowercase)
-            .collect::<Vec<_>>()
+    let query_terms = focus_terms(query.unwrap_or_default(), locality);
+    let locality_terms = crate::lexical::tokenize(locality.unwrap_or_default());
+    let identity = |row: &Rankable| {
+        let title = row.candidate.title.as_deref().unwrap_or_default();
+        let href = percent_encoding::percent_decode_str(&row.candidate.url).decode_utf8_lossy();
+        let snippet = row.candidate.snippet.as_deref().unwrap_or_default();
+        entity_match(title, &query_terms)
+            || entity_match(&href, &query_terms)
+            || entity_match(snippet, &query_terms)
+            || row
+                .candidate
+                .discovery_sources
+                .iter()
+                .any(|source| source == "approved_host_homepage")
     };
-    let query_terms = words(query);
-    let locality_terms = words(locality);
-    let topic_terms: Vec<_> = query_terms
-        .iter()
-        .filter(|q| !locality_terms.contains(q))
-        .collect();
     let score = |entry: &Rankable| {
         let title = entry
             .candidate
@@ -666,6 +899,14 @@ fn rank(
             requires_publisher && c.publisher_order == usize::MAX,
             c.priority < 2,
             std::cmp::Reverse(c.priority >= 4),
+            !identity(c),
+            news_or_listing(&c.candidate.url),
+            std::cmp::Reverse(
+                c.candidate
+                    .discovery_sources
+                    .iter()
+                    .any(|source| source == "wikidata:P856"),
+            ),
             std::cmp::Reverse(score(c)),
             std::cmp::Reverse(c.priority),
             c.publisher_order,
@@ -698,23 +939,13 @@ fn rank(
         .map(|mut row| {
             let eligible = row.candidate.publisher.is_some()
                 || !requires_publisher
-                    && (query.is_none() || row.priority >= 2 || row.priority == 1);
-            let topical = row.priority >= 2
-                || if topic_terms.is_empty() {
-                    query_terms.is_empty() || score(&row) > 0
-                } else {
-                    let visible = format!(
-                        "{} {} {}",
-                        row.candidate.title.as_deref().unwrap_or(""),
-                        row.candidate.snippet.as_deref().unwrap_or(""),
-                        percent_encoding::percent_decode_str(&row.candidate.url)
-                            .decode_utf8_lossy()
-                    )
-                    .to_lowercase();
-                    topic_terms
-                        .iter()
-                        .any(|term| visible.contains(term.as_str()))
-                };
+                    && (row.priority >= 2
+                        || row
+                            .candidate
+                            .discovery_sources
+                            .iter()
+                            .any(|s| s.starts_with("publisher_index:")));
+            let topical = row.priority >= 2 || query.is_none() || identity(&row);
             row.candidate.selected = eligible
                 && topical
                 && selected.len() < max
@@ -753,6 +984,70 @@ mod tests {
         assert_eq!(registered_sources(&sources, &req).len(), 1);
         req.locality = Some("Lisboa".into());
         assert!(registered_sources(&sources, &req).is_empty());
+    }
+
+    #[test]
+    fn discovery_prefers_stable_identity_and_cannot_authorize_catalog_leads() {
+        let allow = vec![
+            "leadminingmuseum.example".to_owned(),
+            "county.example".to_owned(),
+        ];
+        let query = Some("Museum of Lead Mining");
+        let locality = Some("Wanlockhead");
+        let mut rows = approved_homepages(query.unwrap(), locality, &allow, &allow);
+        assert_eq!(rows.len(), 1);
+        for (url, title, source) in [
+            (
+                "https://leadminingmuseum.example/news/",
+                "Museum of Lead Mining — latest news",
+                "mwmbl",
+            ),
+            (
+                "https://county.example/",
+                "Wanlockhead village visitor information",
+                "mwmbl",
+            ),
+            (
+                "https://unapproved.example/museum/",
+                "Museum of Lead Mining",
+                "wikidata:P856",
+            ),
+        ] {
+            rows.push(
+                candidate(
+                    url,
+                    Some(title.into()),
+                    None,
+                    vec![source.into()],
+                    &allow,
+                    0,
+                )
+                .unwrap(),
+            );
+        }
+        let selected = rank(rows, query, locality, true, 2);
+        assert_eq!(
+            selected
+                .iter()
+                .filter(|row| row.selected)
+                .map(|row| row.url.as_str())
+                .collect::<Vec<_>>(),
+            ["https://leadminingmuseum.example/"]
+        );
+        let lead = candidate(
+            "https://unapproved.example/museum/",
+            Some("Museum of Lead Mining".into()),
+            None,
+            vec!["wikidata:P856".into()],
+            &[],
+            1,
+        )
+        .unwrap();
+        assert!(!rank(vec![lead], query, locality, false, 1)[0].selected);
+        assert!(!entity_match(
+            "Museum: souvenirs in town. Lead levels were recorded after sampling local reservoirs; mining is a regional concern.",
+            &focus_terms(query.unwrap(), locality)
+        ));
     }
 
     #[test]
