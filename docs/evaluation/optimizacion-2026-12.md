@@ -30,12 +30,60 @@ cambios y el mismo DCG@10 (4,661).
 La memoria sube al leer varias páginas a la vez porque ahora se procesan de verdad en
 paralelo. El binario crece por compilar siete dependencias para velocidad.
 
+**Dónde se nota.** Las lecturas de varias páginas por llamada son `pirgano fetch`, HTTP, `--full`,
+`research` y `web_search` con `fetch_top`. El `web_fetch` del MCP por defecto lee una sola página, así
+que ahí solo cuenta la mejora por página.
+
+### Memoria con páginas grandes
+
+El +29 % de la tabla vale para cinco páginas normales. Con páginas de 3 MB sube mucho más. El
+tope es `max_concurrency`, ocho páginas a la vez.
+
+| Páginas de 3 MB en una llamada | Antes | Después | Cambio | Tiempo | Origen |
+|---:|---:|---:|---:|---:|---|
+| 8 | 97 MB | 312 MB | **+222 %** | −81 % | revisión independiente, 8 pares |
+| 16 | 139 MB | 489 MB | **+252 %** | −83 % | revisión independiente, 8 pares |
+| 1 | 109 MB | 104 MB | −5 % | −19 % | versión corregida, 4 pares |
+| 8 | 283 MB | 542 MB | **+92 %** | −80 % | versión corregida, 4 pares |
+| 16 | 362 MB | 611 MB | **+69 %** | −81 % | versión corregida, 4 pares |
+
+Los dos grupos usan páginas generadas distintas, por eso difieren las cifras de partida.
+
+## Correcciones tras la revisión independiente
+
+La revisión del commit `d8ab59b` encontró fallos que están corregidos. Cada uno se reprodujo antes
+y tiene una prueba que falla sin el arreglo.
+
+- **Lecturas abandonadas.** Si el cliente cortaba, el permiso de lectura se liberaba y la extracción
+  seguía. Ahora el permiso viaja con ella, también en los PDF. Lo ya empezado termina, pero nunca hay
+  más de ocho extracciones a la vez.
+
+  | Peticiones abandonadas (8 páginas de 3 MB cada una) | Base | Antes de corregir | Corregido |
+  |---:|---:|---:|---:|
+  | 3 | 120 MB, 0,8 s CPU, 13 hilos | 1 185 MB, 39,3 s, 29 hilos | 576 MB, 8,0 s, 21 hilos |
+  | 6 | 161 MB, 1,7 s CPU, 13 hilos | 2 542 MB, 82,9 s, 53 hilos | 538 MB, 15,4 s, 21 hilos |
+  | 12 | 230 MB, 4,2 s CPU, 14 hilos | 4 464 MB, 146,7 s, 90 hilos | 697 MB, 26,5 s, 21 hilos |
+
+  Medianas de tres pasadas alternadas, cortando a los 250 ms. Sigue gastando más que la base, que
+  extraía las páginas de cada petición una a una y se paraba al cortar.
+- **Páginas muy anidadas.** Los hilos tenían 2 MB de pila y el proceso moría con páginas que la base
+  leía en la línea de comandos. Ahora tienen 8 MB. Lee 14 000 niveles de `<b><i>`, donde la base moría,
+  y de `<span>` y `<blockquote>`. Un anidamiento aún mayor puede seguir tumbando el proceso.
+- **Enlaces perdidos con ETag (anterior a este trabajo).** Una página guardada sin enlaces devolvía
+  cero al pedirlos si el servidor contestaba 304. Ahora se descarga de nuevo.
+- **Puntuación repetida.** Un proveedor que lista la misma página varias veces cuenta una sola, con su
+  mejor puesto. La evaluación congelada no cambia: 54 de 54 y DCG@10 de 4,661.
+- **Limpieza de la caché.** El día se marca solo si el borrado ha ido bien.
+
+El arranque y la memoria en reposo no cambian con la pila mayor: 3,9 ms, 36,7 ms hasta la primera
+respuesta del MCP (base 35,8) y 21,4 MB (base 21,5), con 15 pares.
+
 ## Qué se ha cambiado
 
 1. **CI.** El trabajo `test` se reparte en tres que corren a la vez. Se quita la información
    de depuración (cada ejecutable de prueba pesaba unos 535 MB y ahora 147 MB), se guardan en
    caché los subproyectos que se compilaban de cero y los paquetes de apt. Una ejecución de
-   hoy estuvo 63 minutos parada en `apt-get`. Las 644 líneas de resultado de pruebas de antes
+   hoy estuvo 63 minutos parada en `apt-get`. Las 932 líneas de resultado de pruebas de antes
    siguen todas, más las nuevas. Un push nuevo cancela la ejecución anterior del mismo PR.
 2. **Contexto del agente.** El esquema de salida de `web_documents` ocupaba dos tercios de la
    lista de herramientas por defecto. Ya no se publica ahí. Las respuestas no cambian y
