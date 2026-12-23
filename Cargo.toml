@@ -101,3 +101,20 @@ lto = "thin"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# Reading a page is almost all parsing, selectors and regular expressions. These crates are
+# built for speed, the rest of the binary for size.
+[profile.release.package.rs-trafilatura]
+opt-level = 3
+[profile.release.package.dom_query]
+opt-level = 3
+[profile.release.package.selectors]
+opt-level = 3
+[profile.release.package.html5ever]
+opt-level = 3
+[profile.release.package.regex-automata]
+opt-level = 3
+[profile.release.package.aho-corasick]
+opt-level = 3
+[profile.release.package.memchr]
+opt-level = 3
