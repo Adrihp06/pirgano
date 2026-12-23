@@ -6,6 +6,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Expired pages stay this long, because their ETag can still save a download.
+const STALE_PAGE_SECS: i64 = 30 * 86_400;
+
 #[derive(Debug, Clone)]
 pub struct CachedPageEntry {
     pub page: FetchedPage,
@@ -116,6 +119,23 @@ impl CacheStore {
         self.directory.as_deref()
     }
 
+    /// Delete entries nobody can use any more, at most once a day per cache file. SQLite reuses
+    /// the freed space, so the file stops growing with every page and query ever seen.
+    fn prune(conn: &Connection, now: i64) -> rusqlite::Result<()> {
+        let today = now / 86_400;
+        let last: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if last == today {
+            return Ok(());
+        }
+        conn.execute_batch(&format!("PRAGMA user_version = {today}"))?;
+        conn.execute("DELETE FROM kv_cache WHERE expires_at <= ?1", params![now])?;
+        conn.execute(
+            "DELETE FROM page_cache WHERE expires_at <= ?1",
+            params![now - STALE_PAGE_SECS],
+        )?;
+        Ok(())
+    }
+
     /// Returns cached page entry even if expired (so callers can use ETag/If-Modified-Since).
     pub async fn get_page(&self, canonical_url: &str) -> Option<CachedPageEntry> {
         if let Some(hit) = self.page_l1.get(canonical_url).await {
@@ -184,6 +204,7 @@ impl CacheStore {
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     params![key, json, etag, last_modified, expires_at, now],
                 );
+                let _ = Self::prune(&conn, now);
             }
         })
         .await;
@@ -229,13 +250,14 @@ impl CacheStore {
         let k = key.to_string();
         let v = value.to_string();
         let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(conn) = db.lock()
-                && let Err(error) = conn.execute(
+            if let Ok(conn) = db.lock() {
+                if let Err(error) = conn.execute(
                     "INSERT OR REPLACE INTO kv_cache (key, value, expires_at) VALUES (?1, ?2, ?3)",
                     params![k, v, expires_at],
-                )
-            {
-                tracing::warn!(%error, "Could not persist cache entry");
+                ) {
+                    tracing::warn!(%error, "Could not persist cache entry");
+                }
+                let _ = Self::prune(&conn, Utc::now().timestamp());
             }
         })
         .await;
@@ -252,5 +274,39 @@ mod tests {
         assert_eq!(cache.get_kv("a").await.as_deref(), Some("valid"));
         cache.put_kv("a", "expired", 0).await;
         assert!(cache.get_kv("a").await.is_none());
+    }
+
+    #[test]
+    fn daily_pruning_keeps_live_entries_and_pages_that_can_be_revalidated() {
+        let cache = CacheStore::open_in_memory().unwrap();
+        let conn = cache.db.lock().unwrap();
+        let now = 1_000 * 86_400;
+        let fill = |tag: &str| {
+            for (name, expires) in [("live", now + 60), ("stale", now - 60), ("old", 0)] {
+                conn.execute(
+                    "INSERT INTO kv_cache VALUES (?1, '', ?2)",
+                    params![format!("{name}{tag}"), expires],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO page_cache VALUES (?1, '', NULL, NULL, ?2, 0)",
+                    params![format!("{name}{tag}"), expires],
+                )
+                .unwrap();
+            }
+        };
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        fill("1");
+        CacheStore::prune(&conn, now).unwrap();
+        assert_eq!((count("kv_cache"), count("page_cache")), (1, 2));
+        // The same day only pays for one check.
+        fill("2");
+        CacheStore::prune(&conn, now + 10).unwrap();
+        assert_eq!((count("kv_cache"), count("page_cache")), (4, 5));
+        CacheStore::prune(&conn, now + 86_400).unwrap();
+        assert_eq!((count("kv_cache"), count("page_cache")), (0, 4));
     }
 }
