@@ -1,7 +1,7 @@
 #[path = "adaptive.rs"]
 mod adaptive;
 
-use crate::cache::CacheStore;
+use crate::cache::{CacheStore, CachedPageEntry};
 use crate::extract::{
     extract_html_full, extract_jsonld_by_schema, extract_links_from_html, extract_pdf_bytes,
     extract_plain_or_json, rank_outgoing_links, rank_place_subpage_links,
@@ -337,7 +337,7 @@ impl Fetcher {
         let now = Utc::now().timestamp();
         if !opts.force_refresh {
             if let Some(entry) = &cached_entry {
-                if entry.expires_at > now && (!opts.extract_links || links_are_known(&entry.page)) {
+                if entry.expires_at > now && (!opts.extract_links || links_are_known(entry)) {
                     metrics::counter!("pirgano_fetch_cache_hits_total").increment(1);
                     let mut page = entry.page.clone();
                     page.cached = true;
@@ -419,6 +419,7 @@ impl Fetcher {
                             &wiki_page,
                             None,
                             None,
+                            opts.extract_links,
                             self.cfg.fetch.cache_ttl_secs,
                         )
                         .await;
@@ -458,6 +459,7 @@ impl Fetcher {
                             &bsky_page,
                             None,
                             None,
+                            opts.extract_links,
                             self.cfg.fetch.cache_ttl_secs,
                         )
                         .await;
@@ -523,6 +525,7 @@ impl Fetcher {
                                             &page,
                                             new_etag,
                                             new_last_mod,
+                                            opts.extract_links,
                                             self.cfg.fetch.cache_ttl_secs,
                                         )
                                         .await;
@@ -566,7 +569,7 @@ impl Fetcher {
 
         // A 304 would bring back the same copy, still without the links this request needs.
         let cached_entry =
-            cached_entry.filter(|entry| !opts.extract_links || links_are_known(&entry.page));
+            cached_entry.filter(|entry| !opts.extract_links || links_are_known(entry));
         let etag = cached_entry.as_ref().and_then(|c| c.etag.clone());
         let last_mod = cached_entry.as_ref().and_then(|c| c.last_modified.clone());
 
@@ -592,6 +595,7 @@ impl Fetcher {
                             &page,
                             entry.etag,
                             entry.last_modified,
+                            entry.links_extracted,
                             self.cfg.fetch.cache_ttl_secs,
                         )
                         .await;
@@ -795,6 +799,7 @@ impl Fetcher {
                             &page,
                             new_etag,
                             new_last_mod,
+                            opts.extract_links,
                             self.cfg.fetch.cache_ttl_secs,
                         )
                         .await;
@@ -2189,9 +2194,12 @@ fn html_attribute(mut tag: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
 }
 
 /// Whether a cached page can answer a request for its links. An HTML page without links may
-/// have been read without asking for them; the other types never depend on that option.
-fn links_are_known(page: &FetchedPage) -> bool {
-    !page.links.is_empty()
+/// have been read without asking for them, or by a version that did not record it; the other
+/// types never depend on that option.
+fn links_are_known(entry: &CachedPageEntry) -> bool {
+    let page = &entry.page;
+    entry.links_extracted
+        || !page.links.is_empty()
         || matches!(
             page.page_type.as_deref(),
             Some("pdf" | "markdown" | "json" | "text" | "wikipedia" | "social_thread")
@@ -2841,6 +2849,42 @@ mod tests {
             (page.status, page.links.len()),
             (FetchStatus::NotModified, 1)
         );
+    }
+
+    #[tokio::test]
+    async fn a_page_without_links_is_downloaded_once_to_know_it() {
+        let downloads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = downloads.clone();
+        let origin = serve_with(move |request| {
+            let request = request.to_ascii_lowercase();
+            if request.starts_with("get /robots.txt") {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
+            } else if request.contains("if-none-match") {
+                "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n".into()
+            } else {
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                html_reply("ETag: \"v1\"\r\n", "<main><p>words alone</main>")
+            }
+        });
+        let url = format!("{origin}/list");
+        let f = local_fetcher(true);
+        // (links, refresh) and the downloads made so far.
+        for (links, refresh, expected, status) in [
+            (false, false, 1, FetchStatus::Ok),
+            (true, false, 2, FetchStatus::Ok),
+            (true, false, 2, FetchStatus::Ok),
+            (true, true, 2, FetchStatus::NotModified),
+            (false, true, 2, FetchStatus::NotModified),
+            // A revalidation keeps what the first read found out.
+            (true, false, 2, FetchStatus::NotModified),
+        ] {
+            let page = f.fetch_one(&url, FetchFormat::default(), None, links, refresh);
+            let page = page.await;
+            assert_eq!(page.status, status, "{:?}", page.error);
+            assert!(page.links.is_empty());
+            let made = downloads.load(std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(made, expected, "links {links}, refresh {refresh}");
+        }
     }
 
     #[test]
