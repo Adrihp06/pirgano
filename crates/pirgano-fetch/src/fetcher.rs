@@ -337,7 +337,7 @@ impl Fetcher {
         let now = Utc::now().timestamp();
         if !opts.force_refresh {
             if let Some(entry) = &cached_entry {
-                if entry.expires_at > now && (!opts.extract_links || !entry.page.links.is_empty()) {
+                if entry.expires_at > now && (!opts.extract_links || links_are_known(&entry.page)) {
                     metrics::counter!("pirgano_fetch_cache_hits_total").increment(1);
                     let mut page = entry.page.clone();
                     page.cached = true;
@@ -2216,6 +2216,16 @@ fn html_attribute(mut tag: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
     Some((name, &value[..len], &value[len..]))
 }
 
+/// Whether a cached page can answer a request for its links. An HTML page without links may
+/// have been read without asking for them; the other types never depend on that option.
+fn links_are_known(page: &FetchedPage) -> bool {
+    !page.links.is_empty()
+        || matches!(
+            page.page_type.as_deref(),
+            Some("pdf" | "markdown" | "json" | "text" | "wikipedia" | "social_thread")
+        )
+}
+
 fn is_pdf(body_bytes: &[u8], ct_lower: &str, final_url: &str) -> bool {
     ct_lower.contains("application/pdf")
         || body_bytes.starts_with(b"%PDF-")
@@ -2642,6 +2652,24 @@ mod tests {
             .await;
         assert_eq!(page.status, FetchStatus::Blocked);
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cached_pages_that_cannot_have_links_are_not_downloaded_again() {
+        const TEXT: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nplain words";
+        const HTML: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 42\r\nConnection: close\r\n\r\n<main><p>words <a href=/x>next</a></main>\n";
+        for (reply, downloads) in [(TEXT, 1), (HTML, 2)] {
+            let (url, seen) = serve(vec![reply; 3]);
+            let f = local_fetcher(true);
+            for links in [false, true, true] {
+                let page = f
+                    .fetch_one(url.as_str(), FetchFormat::default(), None, links, false)
+                    .await;
+                assert_eq!(page.status, FetchStatus::Ok, "{:?}", page.error);
+                assert_eq!(page.links.len(), usize::from(links && downloads == 2));
+            }
+            assert_eq!(seen.lock().unwrap().len(), downloads);
+        }
     }
 
     #[test]
