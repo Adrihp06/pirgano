@@ -91,6 +91,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     body='User-agent: *\nDisallow: /'
                 if case=='public-redirect-policy':
                     status,headers=301,{'Location':'/other'}
+                if case.startswith('public-secure') and not isinstance(self.connection,ssl.SSLSocket):
+                    status,headers=301,{'Location':'https://publisher.test/robots.txt'}
+                if case=='public-secure-deny' and isinstance(self.connection,ssl.SSLSocket): body='User-agent: *\nDisallow: /'
                 if case=='public-deny-policy': status=403
                 if case=='public-bad-type': ct='text/html'
                 if case=='public-bad-parser': body='User-agent: *\nDisallow: private'
@@ -157,6 +160,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if case.startswith('public-budget-'):
                     body=budget_article
                     time.sleep(body_delay)
+                if case=='public-claim':
+                    body=('<html><title>'+html.escape(subject)+'</title><article><h1>'+html.escape(subject)+'</h1>'
+                        +''.join('<p>'+html.escape(part)+'</p>' for part in claim.split('\n'))+
+                        '<p>Visitors are welcome to use the catalogue and arrange an appointment with the staff. Access to study rooms and general reference services is free of charge.</p></article></html>')
                 if case=='public-load':
                     body='<html><title>Orchid Library</title><article>'+''.join(f'<p>Paragraph {n} of long article</p>' for n in range(38000))+'</article></html>'
                 if case=='public-child' and url.path=='/profile':
@@ -269,6 +276,21 @@ def run(case_,query,locality,scoped=False,extra=None):
     print(case,ms,'ms',out['outcome'],out['warnings'],out['provider_stats'],pub,out.get('structured_places',[]),[(v['host'],v['path']) for v in visits],flush=True)
     assert all(v['host'] in ('source.test','archive.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test') and v['cookie'] is None and v['auth'] is None for v in visits), visits
     return out,visits
+
+if os.environ.get('PIRGANO_FIXTURE_CLAIMS')=='1':
+    # Sentences written by an independent reviewer. None places the venue in the town.
+    config.write_text(config.read_text()+'\n[documents]\npublic_place_reads=true\n')
+    claims=json.loads(pathlib.Path(__file__).with_name('fixtures').joinpath('misleading-claims.json').read_text())
+    false=[]
+    for name,town,claim in claims:
+        choices=[('http://publisher.test/p',name,name)]
+        o,_=run('public-claim',name,town,extra={'max_documents':1,'facets':{'address':['address','located','situado','adresse'],'history':['founded','history','fundado','opened']}})
+        assert any(d['page']['content'] for d in o['documents']),(claim,o)
+        if any(d['page']['evidence'] for d in o['documents']): false.append(claim)
+    print('MISLEADING CITED',len(false),false)
+    assert not false or build=='base'
+    print('CLAIM CHECKS PASSED',len(rows))
+    raise SystemExit
 
 if os.environ.get('PIRGANO_FIXTURE_CLOCK')=='1':
     config.write_text(config.read_text()+'\n[documents]\npublic_place_reads=true\n')
@@ -626,7 +648,7 @@ if os.environ.get('PIRGANO_FIXTURE_ADAPT')=='1':
     root=('http://publisher.test/','Orchid Library in Kenton','Research')
     archive=('http://archive.test/guide','Orchid Library in Kenton','Research')
     weak=('http://archive.test/guide','Orchid Library','Other town')
-    for key in ('globs','deny-glob','deny-policy','redirect-policy','bad-type','bad-parser','timeout','exclude','recover','weak','fields','long-menu','irrelevant','global-nav','child'):
+    for key in ('globs','deny-glob','deny-policy','redirect-policy','bad-type','bad-parser','timeout','exclude','recover','weak','fields','long-menu','irrelevant','global-nav','child','secure','secure-deny'):
         extra={}
         choices=[root]
         settings=original
@@ -651,6 +673,11 @@ if os.environ.get('PIRGANO_FIXTURE_ADAPT')=='1':
             assert any(c.get('discovered_from')==root[0] for c in o['candidates'])
             assert any(e['facet']=='details' for e in docs[1]['evidence'])
             if key=='recover': assert any(c.get('policy_observation',{}).get('robots')=='denied' for c in o['candidates'])
+        elif key.startswith('secure'):
+            # Plain HTTP is never read: the rules come from the HTTPS origin.
+            assert actual==([] if key.endswith('deny') else [('publisher.test','/'),('publisher.test','/collections')]),actual
+            if key=='secure': assert docs[0]['final_url']=='https://publisher.test/' and docs[0]['http']['robots']=='allowed',docs[0]['http']
+            else: assert docs[0]['reason']=='robots_denied'
         elif key=='exclude':
             assert pubs==[('archive.test','/robots.txt'),('archive.test','/guide')],pubs
             assert any(c.get('skipped_reason')=='domain_policy' for c in o['candidates'])

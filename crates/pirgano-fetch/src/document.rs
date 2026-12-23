@@ -3,7 +3,7 @@ use crate::Fetcher;
 use crate::extract::{
     ExtractedDocument, extract_jsonld_by_schema, extract_public_dom, extract_public_pdf,
 };
-use crate::fetcher::{SafeHttpResponse, decode_text, extract_response_bytes};
+use crate::fetcher::{Follow, SafeHttpResponse, decode_text, extract_response_bytes};
 use crate::robots::RobotsRules;
 use pirgano_core::tokens::{estimate_tokens, truncate_to_tokens};
 use pirgano_core::{
@@ -41,6 +41,7 @@ impl Fetcher {
         if let Some(http) = obs.as_deref_mut() {
             http.robots_status = None;
             http.robots_detail = Some("pending".into());
+            http.robots_location = None;
         }
         if let Some(rules) = self.document_robots.get(&origin).await {
             if let Some(http) = obs {
@@ -56,6 +57,11 @@ impl Fetcher {
             self.document_robots_get(&robots_url),
         )
         .await;
+        let (result, location) = match result {
+            Ok(Ok((answer, location))) => (Ok(Ok(answer)), location),
+            Ok(Err(err)) => (Ok(Err(err)), None),
+            Err(late) => (Err(late), None),
+        };
         let mut status = None;
         let (detail, rules) = match result {
             Ok(Ok(SafeHttpResponse::Body {
@@ -101,6 +107,7 @@ impl Fetcher {
         if let Some(http) = obs {
             http.robots_status = status;
             http.robots_detail = Some(detail.into());
+            http.robots_location = location;
         }
         let rules =
             rules.ok_or_else(|| PirganoError::Http("document robots unavailable".into()))?;
@@ -296,9 +303,14 @@ impl Fetcher {
             *page = cached;
             return;
         }
-        let body = self
-            .document_get(&url, req.follow_same_origin, &mut page.http)
-            .await;
+        let follow = if req.follow_same_site {
+            Follow::Site
+        } else if req.follow_same_origin {
+            Follow::Origin
+        } else {
+            Follow::None
+        };
+        let body = self.document_get(&url, follow, &mut page.http).await;
         page.timings.http_ms = Some(millis(http_start));
         let extraction_start = Instant::now();
         let (bytes, ct, final_url) = match body {
@@ -449,6 +461,7 @@ impl Fetcher {
         apply_extraction(page, doc, aux, &ct, &final_url, req, tokens);
         *page.timings.extraction_ms.get_or_insert(0) += millis(evidence_start);
         if cache_allowed
+            && !page.http.redirect_followed
             && page.reason.is_none()
             && let Some(seconds) = page.http.cache_seconds
             && let Some(key) = key

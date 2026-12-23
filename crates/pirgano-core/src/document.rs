@@ -45,6 +45,10 @@ pub struct DocumentRequest {
     pub time_budget_ms: Option<u64>,
     /// Off by default. When on, still only permits same-origin redirects checked at every hop.
     pub follow_same_origin: bool,
+    /// Set by the public Places workflow, never by a request.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub follow_same_site: bool,
     /// Opt in per request; also requires a trusted local renderer configured by the operator.
     pub allow_js: bool,
     /// Extract page JSON-LD objects matching these types. Claims are not verified.
@@ -230,6 +234,10 @@ pub struct DocumentHttp {
     #[serde(skip)]
     #[schemars(skip)]
     pub cache_seconds: Option<u64>,
+    /// Where the last robots request was redirected.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub robots_location: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

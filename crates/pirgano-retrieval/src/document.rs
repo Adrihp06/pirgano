@@ -43,6 +43,11 @@ impl ResearchEngine {
             && req.max_documents != Some(0);
         let operator_hosts = unscoped_place && !cfg.documents.publisher_hosts.is_empty();
         let public = unscoped_place && !operator_hosts && cfg.documents.public_place_reads;
+        // The operator already allows reading any public publisher here. A
+        // move to HTTPS or `www.` on the same site is the same publisher.
+        let mut allowed = req.clone();
+        allowed.follow_same_site = public;
+        let req = &allowed;
         if operator_hosts {
             effective
                 .publisher_hosts
