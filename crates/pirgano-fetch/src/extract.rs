@@ -55,6 +55,11 @@ pub fn sanitize_hidden_html(html: &str) -> String {
 /// Parse once for downstream CSS extraction without exposing hidden descendants.
 pub fn visible_dom(html: &str) -> Html {
     let mut doc = Html::parse_document(html);
+    remove_hidden(&mut doc);
+    doc
+}
+
+fn remove_hidden(doc: &mut Html) {
     let mut drop_ids = Vec::new();
     for node in doc.tree.nodes() {
         let value = node.value();
@@ -77,7 +82,6 @@ pub fn visible_dom(html: &str) -> Html {
             node.detach();
         }
     }
-    doc
 }
 
 fn element_is_non_rendered(el: &Element) -> bool {
@@ -332,28 +336,25 @@ fn extract_html_policy(
     css_selector: Option<&str>,
     use_data_island: bool,
 ) -> ExtractedDocument {
-    // Extract data islands, images, and links BEFORE sanitization strips tags.
-    let data_island = use_data_island
-        .then(|| extract_data_island(raw_html))
-        .flatten();
-    let cleaned_html = sanitize_hidden_html(raw_html);
-    let links = if want_links {
-        extract_links_from_html(
-            if use_data_island {
-                raw_html
-            } else {
-                &cleaned_html
-            },
-            final_url,
-        )
-    } else {
-        Vec::new()
-    };
+    // Extract data islands, images, and links from one parse BEFORE sanitization strips tags.
+    let mut doc = Html::parse_document(raw_html);
+    let data_island = use_data_island.then(|| extract_data_island(&doc)).flatten();
     let images = if want_images {
-        extract_images_from_html(raw_html, final_url, data_island.as_ref())
+        extract_images(&doc, final_url, data_island.as_ref())
     } else {
         Vec::new()
     };
+    let mut links = if want_links && use_data_island {
+        extract_links(&doc, final_url)
+    } else {
+        Vec::new()
+    };
+    remove_hidden(&mut doc);
+    let cleaned_html = doc.html();
+    drop(doc);
+    if want_links && !use_data_island {
+        links = extract_links_from_html(&cleaned_html, final_url);
+    }
 
     // If caller asked for a specific CSS selector, extract matching DOM regions directly
     if let Some(sel_str) = css_selector.filter(|s| !s.trim().is_empty()) {
@@ -732,8 +733,7 @@ struct DataIsland {
     opening_hours: Vec<String>,
 }
 
-fn extract_data_island(raw_html: &str) -> Option<DataIsland> {
-    let doc = Html::parse_document(raw_html);
+fn extract_data_island(doc: &Html) -> Option<DataIsland> {
     let mut island = DataIsland::default();
 
     // 1. JSON-LD (NewsArticle, Article, BlogPosting, WebPage)
@@ -1064,11 +1064,14 @@ pub fn parse_date_flexible(raw: &str) -> Option<DateTime<Utc>> {
 }
 
 pub fn extract_links_from_html(raw_html: &str, base_url: &str) -> Vec<ExtractedLink> {
+    extract_links(&Html::parse_document(raw_html), base_url)
+}
+
+fn extract_links(doc: &Html, base_url: &str) -> Vec<ExtractedLink> {
     let Ok(base) = Url::parse(base_url) else {
         return Vec::new();
     };
     let base_domain = extract_domain(base_url);
-    let doc = Html::parse_document(raw_html);
     let Ok(a_sel) = Selector::parse("a[href]") else {
         return Vec::new();
     };
@@ -1130,15 +1133,10 @@ pub fn extract_links_from_html(raw_html: &str, base_url: &str) -> Vec<ExtractedL
 
 /// Extract high-signal candidate images (`og:image`, `twitter:image`, JSON-LD, `<img>`/`srcset`)
 /// with `<base href>` & protocol-relative resolution and aggressive filtering of icons/logos/pixels.
-fn extract_images_from_html(
-    raw_html: &str,
-    base_url: &str,
-    island: Option<&DataIsland>,
-) -> Vec<PageImage> {
+fn extract_images(doc: &Html, base_url: &str, island: Option<&DataIsland>) -> Vec<PageImage> {
     let Ok(parsed_base) = Url::parse(base_url) else {
         return Vec::new();
     };
-    let doc = Html::parse_document(raw_html);
     let resolution_base = Selector::parse("base[href]")
         .ok()
         .and_then(|sel| doc.select(&sel).next())

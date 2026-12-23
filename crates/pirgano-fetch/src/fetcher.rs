@@ -662,16 +662,38 @@ impl Fetcher {
                     );
                 }
 
-                let mut extracted = extract_response_bytes(
-                    &body_bytes,
-                    &content_type,
-                    &final_url,
-                    opts.format,
-                    opts.extract_links,
-                    opts.extract_images,
-                    opts.selector.as_deref(),
-                )
-                .await;
+                let ct_lower = content_type.to_ascii_lowercase();
+                let is_html =
+                    ct_lower.contains("html") || ct_lower.contains("xhtml") || ct_lower.is_empty();
+                let mut extracted = if is_html && !is_pdf(&body_bytes, &ct_lower, &final_url) {
+                    // Large pages take tens of milliseconds of CPU. Pages of the same request
+                    // share one task, so extracting them there would run one after another.
+                    let html = decode_text(&body_bytes, &content_type).into_owned();
+                    let (url, opts) = (final_url.clone(), opts.clone());
+                    tokio::task::spawn_blocking(move || {
+                        extract_html_full(
+                            &html,
+                            &url,
+                            opts.format,
+                            opts.extract_links,
+                            opts.extract_images,
+                            opts.selector.as_deref(),
+                        )
+                    })
+                    .await
+                    .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
+                } else {
+                    extract_response_bytes(
+                        &body_bytes,
+                        &content_type,
+                        &final_url,
+                        opts.format,
+                        opts.extract_links,
+                        opts.extract_images,
+                        opts.selector.as_deref(),
+                    )
+                    .await
+                };
 
                 if extracted.status == FetchStatus::UnsupportedContentType {
                     return error_page(
@@ -684,10 +706,9 @@ impl Fetcher {
                 }
 
                 let mut render_engine = "http".to_string();
-                let ct_lower = content_type.to_ascii_lowercase();
-                let is_html =
-                    ct_lower.contains("html") || ct_lower.contains("xhtml") || ct_lower.is_empty();
-                let mut html_for_subpages = if is_html {
+                // Only these options read the markup again.
+                let needs_html = has_schema || opts.follow_place_links || has_follow_links;
+                let mut html_for_subpages = if is_html && needs_html {
                     Some(decode_text(&body_bytes, &content_type).into_owned())
                 } else {
                     None
@@ -2195,6 +2216,12 @@ fn html_attribute(mut tag: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
     Some((name, &value[..len], &value[len..]))
 }
 
+fn is_pdf(body_bytes: &[u8], ct_lower: &str, final_url: &str) -> bool {
+    ct_lower.contains("application/pdf")
+        || body_bytes.starts_with(b"%PDF-")
+        || final_url.to_ascii_lowercase().ends_with(".pdf")
+}
+
 pub(crate) async fn extract_response_bytes(
     body_bytes: &[u8],
     content_type: &str,
@@ -2205,11 +2232,7 @@ pub(crate) async fn extract_response_bytes(
     selector: Option<&str>,
 ) -> crate::extract::ExtractedDocument {
     let ct_lower = content_type.to_ascii_lowercase();
-    let is_pdf = ct_lower.contains("application/pdf")
-        || body_bytes.starts_with(b"%PDF-")
-        || final_url.to_ascii_lowercase().ends_with(".pdf");
-
-    if is_pdf {
+    if is_pdf(body_bytes, &ct_lower, final_url) {
         let bytes = body_bytes.to_vec();
         let url_owned = final_url.to_string();
         return tokio::task::spawn_blocking(move || extract_pdf_bytes(&bytes, &url_owned))
