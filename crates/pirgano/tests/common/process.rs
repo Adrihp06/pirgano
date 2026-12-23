@@ -27,8 +27,11 @@ impl TempDir {
 /// Clear inherited variables so tests cannot read real credentials or user config.
 pub fn isolated_env(cmd: &mut Command, root: &Path) {
     cmd.env_clear();
-    if let Some(path) = std::env::var_os("PATH") {
-        cmd.env("PATH", path);
+    // Windows networking does not work without SystemRoot.
+    for name in ["PATH", "SystemRoot"] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
     }
     cmd.env("HOME", root)
         .env("XDG_CONFIG_HOME", root)

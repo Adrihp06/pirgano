@@ -118,7 +118,10 @@ fn pirgano(root: &Path) -> Command {
     let bin = std::env::var("PIRGANO_TEST_BIN").unwrap_or_else(|_| BIN.to_owned());
     let mut cmd = Command::new(bin);
     isolated_env(&mut cmd, root);
-    cmd.env("PIRGANO_KEYLESS", "1").arg("-c").arg(config);
+    cmd.env("PIRGANO_KEYLESS", "1")
+        .env("PIRGANO_CACHE_DIR", root.join("cache"))
+        .arg("-c")
+        .arg(config);
     cmd
 }
 
