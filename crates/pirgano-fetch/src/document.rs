@@ -613,6 +613,7 @@ struct HtmlInfo {
     language: Option<String>,
     canonical: Option<String>,
     structured: Vec<serde_json::Value>,
+    h1: Option<String>,
     address_excerpt: Option<String>,
     address_conflict: bool,
     local_blocks: Vec<pirgano_core::DocumentLocalBlock>,
@@ -1014,6 +1015,7 @@ fn inspect_scoped_html(
         && let Some((entity, locality)) = address_scope
     {
         info.fields = visible_fields(dom, base);
+        info.h1 = first_heading(dom);
         scoped_table(dom, base, entity, locality, &mut info);
         if info.table.is_none() && !locality.contains(',') {
             info.captioned_rows
@@ -1026,6 +1028,19 @@ fn inspect_scoped_html(
         }
     }
     info
+}
+
+fn first_heading(dom: &Html) -> Option<String> {
+    static H1: OnceLock<Selector> = OnceLock::new();
+    dom.select(H1.get_or_init(|| Selector::parse("h1").unwrap()))
+        .take(8)
+        .map(|node| {
+            node.text()
+                .flat_map(str::split_whitespace)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .find(|text| !text.is_empty())
 }
 
 fn inspect_html(html: &str, base: &str, schemas: &[String]) -> HtmlInfo {
@@ -1206,6 +1221,16 @@ fn apply_extraction(
             })
             .take(8)
             .collect();
+        if let (Some(query), Some(locality)) = (&req.query, &req.locality) {
+            // Observe the whole text, before the output budget cuts it.
+            page.place_signals = Some(crate::document_signals::place_signals(
+                page.metadata.title.as_deref(),
+                info.h1.as_deref(),
+                &doc.content,
+                query,
+                locality,
+            ));
+        }
         let pdf = page.metadata.media_type.as_deref() == Some("pdf");
         let address = info
             .address_excerpt

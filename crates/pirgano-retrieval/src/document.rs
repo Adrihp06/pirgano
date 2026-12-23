@@ -1300,7 +1300,7 @@ fn venue_terms(query: &str, locality: &str) -> Vec<String> {
     let terms = focus_terms(query, Some(locality));
     if terms
         .iter()
-        .all(|word| crate::document_locality::is_place_kind(word))
+        .all(|word| crate::document_locality::generic_venue(word))
     {
         focus_terms(query, None)
     } else {
@@ -2373,7 +2373,7 @@ mod tests {
             ["orchid", "library"]
         );
         let mut item = result(1, &["locality"], &[]).page;
-        let text = "El museo es un museo situado en la ciudad de Cádiz.";
+        let text = "El museo está situado en Cádiz.";
         item.content = Some(text.into());
         item.evidence[0].excerpt = text.into();
         let entity = venue_terms("Museo de Cádiz", "Cádiz");

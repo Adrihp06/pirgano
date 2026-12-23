@@ -302,6 +302,9 @@ pub struct DocumentPage {
     /// Lexical observations only. Neither implies a verified location.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place_mentions: Option<PlaceMentions>,
+    /// Present for a page read with both a name and a locality.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place_signals: Option<PlaceSignals>,
     pub reason: Option<DocumentReason>,
     pub render: DocumentRender,
     pub cached: bool,
@@ -338,6 +341,40 @@ pub struct DocumentField {
     pub element: String,
 }
 
+/// How the requested name appears in a title or heading.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NameMatch {
+    /// A whole title segment is the requested name.
+    Exact,
+    /// The name appears inside a longer title.
+    Contained,
+    #[default]
+    Absent,
+}
+
+/// Literal observations to help the caller judge the passages of this page.
+/// They are facts about its text, never conclusions, and verify nothing.
+/// Quotes are exact visible text, without link targets or emphasis.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct PlaceSignals {
+    pub name_in_title: NameMatch,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_in_h1: Option<NameMatch>,
+    /// First visible H1, only when it is not exactly the requested name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h1: Option<String>,
+    /// Text naming the requested municipality. Empty: the read text never names it.
+    pub locality_text: Vec<String>,
+    /// Text stating a place without naming the requested municipality. It can
+    /// be another town, a district or the place of something else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_place_text: Vec<String>,
+    /// Text with a word for moving, closing or ending. It can be about something else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub change_text: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PlaceMentions {
     pub entity_in_title: bool,
@@ -367,6 +404,7 @@ impl DocumentPage {
             local_blocks: Vec::new(),
             captioned_rows: Vec::new(),
             place_mentions: None,
+            place_signals: None,
             reason: None,
             render: DocumentRender::NotUsed,
             cached: false,
