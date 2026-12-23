@@ -418,11 +418,19 @@ fn main() -> Result<()> {
         .map(|n| n.get())
         .unwrap_or(4)
         .clamp(2, 4);
-    tokio::runtime::Builder::new_multi_thread()
+    let documents = matches!(&args.command, Command::Documents { .. });
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
         .enable_all()
-        .build()?
-        .block_on(run(args))
+        .build()?;
+    let result = runtime.block_on(run(args));
+    if documents {
+        // The one-shot command has emitted its response. A timed-out HTML
+        // parser may still be on a blocking worker. Do not wait for it at
+        // process exit. Servers retain the normal permit and runtime lifetime.
+        runtime.shutdown_background();
+    }
+    result
 }
 
 async fn run(args: Args) -> Result<()> {

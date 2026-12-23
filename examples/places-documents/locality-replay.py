@@ -51,7 +51,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         status, body, ct, headers=200,'','application/json',{}
         if host=='api.mwmbl.org' and url.path=='/api/v1/search/':
             if case.startswith('public-'):
-                body=json.dumps(hits(choices))
+                if case=='public-expand' and sum(v['host']==host for v in log[case_start:])==1:
+                    body=json.dumps(hits([('http://archive.test/news/'+str(n),'Orchid Library Kenton news '+str(n),'Kenton') for n in range(3)]))
+                else: body=json.dumps(hits(choices))
             elif case.startswith('grant-'):
                 body=json.dumps(hits([('http://publisher.test/contact',subject+' visitor guide',subject+' overview')]))
             elif case=='mwmbl-invalid': body='not JSON'
@@ -106,6 +108,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                           '<p>The library holds medieval manuscripts and rare books donated by local families.</p>'
                           '<p>The library is a public research centre for students and schools.</p>'
                           '<p>Visitors are welcome to use the catalogue and arrange an appointment with the librarian. Access to study rooms and general reference services is free of charge.</p></article></html>')
+                if case in ('public-default','public-es','public-limit-default','public-expand') and url.path=='/':
+                    caption='Cómo llegar' if case=='public-es' else 'Plan a visit'
+                    body=body.replace('Manuscripts</a>',caption+'</a>').replace('Orchid Library in Kenton','Orchid Library')
+                if case=='public-load':
+                    body='<html><title>Orchid Library</title><article>'+''.join(f'<p>Paragraph {n} of long article</p>' for n in range(38000))+'</article></html>'
                 if case=='public-child' and url.path=='/profile':
                     body=body.replace('href="/collections"','href="/profile/collections"')
                 if case=='public-irrelevant' and url.path=='/':
@@ -216,6 +223,46 @@ def run(case_,query,locality,scoped=False,extra=None):
     print(case,ms,'ms',out['outcome'],out['warnings'],out['provider_stats'],pub,out.get('structured_places',[]),[(v['host'],v['path']) for v in visits],flush=True)
     assert all(v['host'] in ('archive.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test') and v['cookie'] is None and v['auth'] is None for v in visits), visits
     return out,visits
+
+if os.environ.get('PIRGANO_FIXTURE_LOAD')=='1':
+    config.write_text(config.read_text()+'\n[documents]\npublic_place_reads=true\n')
+    choices=[('http://publisher.test/','Orchid Library','Kenton')]
+    o,_=run('public-load','Orchid Library','Kenton',extra={'facets':{}})
+    print('Workflow ms',o['latency_ms'],'CLI ms',rows[-1]['elapsed_ms'])
+    raise SystemExit
+
+if os.environ.get('PIRGANO_FIXTURE_SELECTION')=='1':
+    config.write_text(config.read_text()+'\n[documents]\npublic_place_reads=true\n')
+    root=('http://publisher.test/','Orchid Library','Kenton')
+    alt=('http://archive.test/guide','Orchid Library in Kenton','Visitor information')
+    for key in ('default','es','limit-default','expand','sufficient','listing','missing','regional','ambiguous','mixed'):
+        case_start=len(log)
+        choices=[root]
+        if key in ('ambiguous','mixed'):
+            choices=[('http://'+host+'/guide','Orchid Library in '+town,'Visitor information') for host,town in [('publisher.test','Bath'),('archive.test','Dover'),('directory.test','Glasgow')]]
+        if key=='mixed': choices.append(root)
+        if key=='listing': choices=[('http://archive.test/tag/news','Orchid Library Kenton','Kenton'),root]
+        if key=='missing': choices=[('http://archive.test/','Orchid Library Kenton | Page not found','Kenton'),root]
+        if key=='regional':
+            choices=[('http://directory.test/en/orchid-library','Orchid Library in Kenton','Kenton'),
+                     ('http://directory.co.uk/fr/orchid-library','Orchid Library Kenton','Kenton'),alt]
+        extra={'facets':{},'max_documents':1 if key in ('limit-default','listing','missing') else 2}
+        o,visits=run('public-'+key,'Orchid Library','Kenton',extra=extra)
+        actual=[(v['host'],v['path']) for v in visits if v['host'] in ('archive.test','publisher.test') and v['path']!='/robots.txt']
+        if build=='prior': continue
+        if key=='ambiguous':
+            assert not actual and not o['documents'] and all(c['skipped_reason']=='ambiguous_locality' for c in o['candidates'])
+            assert 'alternate_place_search' in o['warnings']
+        elif key=='regional':
+            assert any(c.get('skipped_reason')=='duplicate_listing' for c in o['candidates']),o['candidates']
+            assert actual==[('archive.test','/guide')]
+        elif key in ('default','es','expand'):
+            assert actual==[('publisher.test','/'),('publisher.test','/collections')],actual
+            assert not o['facets_without_evidence']
+            if key=='expand': assert 'alternate_place_search' in o['warnings']
+        else: assert actual==[('publisher.test','/')],actual
+    print('SELECTION CHECKS PASSED',len(rows))
+    raise SystemExit
 
 if os.environ.get('PIRGANO_FIXTURE_ADAPT')=='1':
     baseline=build=='old'

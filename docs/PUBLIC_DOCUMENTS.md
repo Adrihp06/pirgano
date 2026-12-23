@@ -45,8 +45,18 @@ from search results. The operator policy covers ordinary HTTP(S) domain URLs
 from Mwmbl without credentials, queries or nonstandard ports. The same DNS,
 robots, redirect, access and pacing checks still apply.
 
-Selection ranks entity and title matches, locality and requested facet terms,
-collapses equivalent URLs and limits repeated hosts and mirrored listings.
+Selection weighs focused titles, locality, visitor intent, publisher names and
+page purpose. It discounts news, listings and shops, and groups matching
+regional resources. These hints establish neither identity nor authority.
+After a successful search with ambiguous names, no entity signal or concentrated low-value
+results, the public workflow may send one alternate query to the same index.
+This can put the locality first for ambiguous names, use the name alone, or add visitor intent if the name
+already includes it. The original locality remains mandatory for verification.
+When at least three hosts repeat an unsupported name, weak leads can show
+`ambiguous_locality` even if one different candidate has local support.
+The provider's pacing applies and the last third of the original time budget
+is reserved for publisher reads. Look for `alternate_place_search` and the
+`alternate_query` candidate source. See [measurements](../examples/places-documents/selection-replay.md).
 Inspect `selected`, `skipped_reason` and `candidate_rank` in the response.
 An operator can set `excluded_publisher_hosts = ["blocked.example"]` under
 `[documents]`. Domain exclusions include subdomains and apply before slot
@@ -55,16 +65,21 @@ URLs. They have priority over grants. A filtered candidate shows
 `skipped_reason = "domain_policy"`. Restrictions held only by an external
 runner must be passed into this configuration to affect selection.
 
-Two independent reads can overlap. If the second lead has no locality match
-and the first has one, the second waits for the first page. When a facet is
+Two independent reads can overlap. A weaker second lead may wait when
+the first has stronger geographic or domain support or the second is a listing. When a facet is
 missing, an anchor matching a requested phrase can take that slot. A single
 result or a second origin blocked at robots can also leave room for that link.
+Without explicit facets, a page without verified evidence can lead to
+visitor information or background via a small multilingual phrase set.
+These phrases never become requested fields or verification criteria.
 The link must stay on the same origin and match a phrase in visible text.
 From a deep page, require a descendant path, the entity in the link or a
 host containing its name. The candidate carries `discovered_from` and
 `same_origin_link`. A displaced robots check stays on the candidate as
 `policy_observation`. Public mode still has two content slots, one link hop
-and a three-second ceiling. There is no recursive crawl or retry of
+and a three-second ceiling. The workflow reserves 200 ms of that ceiling
+for startup and output. The one-shot CLI can exit after returning a deadline
+while the server continues to account for blocking parser workers. There is no recursive crawl or retry of
 blocked pages. `http.content_attempts` counts static HTTP sends including
 redirect hops, excluding robots, cache hits and browser traffic. A send does
 not establish receipt. Check HTTP status, page reason and render metadata.

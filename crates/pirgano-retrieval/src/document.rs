@@ -82,7 +82,8 @@ impl ResearchEngine {
         let start = Instant::now();
         let requested_ms = req.time_budget_ms.unwrap_or(7000);
         let total = Duration::from_millis(if public {
-            requested_ms.min(3000)
+            // Leave room for CLI startup, serialization and timer delivery.
+            requested_ms.min(2800)
         } else {
             requested_ms
         });
@@ -237,7 +238,7 @@ impl ResearchEngine {
             timed(discovery, indexes),
             timed(discovery, structured)
         );
-        let search_ms = use_web.then_some(search.1.max(catalog.1));
+        let mut search_ms = use_web.then_some(search.1.max(catalog.1));
         let indexes_ms = (!effective.indexes.is_empty()).then_some(indexes.1);
         let indexes = indexes.0;
         let (lookup, stat) = structured_result(structured_query.is_some(), structured);
@@ -285,6 +286,97 @@ impl ResearchEngine {
                     search_cached = Some(false);
                     warnings.push(format!("{provider}: deadline"));
                 }
+            }
+        }
+        // A successful but empty or single-publisher index can miss the
+        // venue. Respect the index interval and reserve a third of the
+        // original deadline for publisher reads. The provider still applies
+        // its shared rate limiter and any cooldown.
+        let ambiguous =
+            public && ambiguous_results(&candidates, query.unwrap_or_default(), locality, true);
+        let alternate_until = total - discovery;
+        let interval = Duration::from_millis(cfg.providers.web_engines.mwmbl.min_interval_ms);
+        if public
+            && use_web
+            && !incomplete
+            && let Some(name) = query
+            && let Some(city) = locality
+            && (ambiguous
+                || candidates.iter().all(|r| {
+                    let c = &r.candidate;
+                    let terms = focus_terms(name, locality);
+                    !named_origin(c, name)
+                        && !entity_match(c.title.as_deref().unwrap_or_default(), &terms)
+                        && !entity_match(c.snippet.as_deref().unwrap_or_default(), &terms)
+                        && !entity_match(&c.url, &terms)
+                })
+                || (candidates.len() >= 3
+                    && candidates.iter().all(|r| {
+                        r.host == candidates[0].host
+                            && !named_origin(&r.candidate, name)
+                            && (indirect(&r.candidate)
+                                || !entity_match(
+                                    r.candidate.title.as_deref().unwrap_or_default(),
+                                    &focus_terms(name, locality),
+                                ))
+                    })))
+            && alternate_until.saturating_sub(interval.max(start.elapsed()))
+                >= Duration::from_millis(350)
+        {
+            tokio::time::sleep(interval.saturating_sub(start.elapsed())).await;
+            let left = alternate_until.saturating_sub(start.elapsed());
+            let alternative = if ambiguous {
+                format!("{city} {name}")
+            } else if name.to_lowercase().contains(&city.to_lowercase()) {
+                format!(
+                    "{name} {}",
+                    if req.language.as_deref() == Some("es") {
+                        "visita"
+                    } else {
+                        "visit"
+                    }
+                )
+            } else {
+                name.to_string()
+            };
+            let mut relaxed = req.clone();
+            relaxed.locality = None;
+            let (response, _) = timed(
+                left,
+                discover(
+                    self,
+                    Some(&alternative),
+                    &relaxed,
+                    left,
+                    &publishers,
+                    SEARCH_PROVIDER,
+                ),
+            )
+            .await;
+            search_ms = Some(start.elapsed().as_millis() as u64);
+            warnings.push("alternate_place_search".into());
+            if let Ok(Some((result, cached))) = response {
+                search_cached = Some(search_cached == Some(true) && cached);
+                incomplete |= result.provider_stats.is_empty()
+                    || result.provider_stats.iter().any(|p| p.status != "ok");
+                provider_stats.extend(result.provider_stats.into_iter().map(classify_provider));
+                for hit in result.results {
+                    let mut sources = hit.sources;
+                    sources.push("alternate_query".into());
+                    if let Some(row) = candidate(
+                        &hit.url,
+                        Some(hit.title),
+                        Some(hit.snippet),
+                        sources,
+                        &publishers,
+                        0,
+                    ) {
+                        candidates.push(row);
+                    }
+                }
+            } else {
+                warnings.push("alternate_search_incomplete".into());
+                incomplete = true;
             }
         }
         let mut index_reports = Vec::new();
@@ -343,7 +435,7 @@ impl ResearchEngine {
         // When the second result lacks any geographic support and the
         // first has it, compare that weaker lead to actual links from the
         // first response. Two strong sources still run in parallel.
-        let deferred = if public && !req.facets.is_empty() && picks.len() == 2 {
+        let deferred = if public && picks.len() == 2 {
             let city = crate::lexical::tokenize(req.locality.as_deref().unwrap_or_default());
             let local = |c: &DocumentCandidate| {
                 [c.title.as_deref(), c.snippet.as_deref()]
@@ -351,7 +443,12 @@ impl ResearchEngine {
                     .flatten()
                     .any(|s| entity_match(s, &city))
             };
-            if local(&picks[0]) && !local(&picks[1]) {
+            if (local(&picks[0]) && !local(&picks[1]))
+                || indirect(&picks[1])
+                || (req.facets.is_empty()
+                    && named_origin(&picks[0], query.unwrap_or_default())
+                    && !named_origin(&picks[1], query.unwrap_or_default()))
+            {
                 picks.pop()
             } else {
                 None
@@ -1170,6 +1267,158 @@ fn public_url(url: &Url) -> bool {
         && url.port().is_none()
 }
 
+// Visitor intent only guides discovery. Never synthesize requested
+// fields or promote a navigation label to evidence.
+fn visitor_intent() -> DocumentRequest {
+    let mut hints = DocumentRequest::default();
+    for (facet, terms) in [
+        (
+            "access",
+            &[
+                "visit",
+                "opening hours",
+                "admission",
+                "directions",
+                "getting here",
+                "visita",
+                "horarios",
+                "cómo llegar",
+                "horaires",
+                "visiter",
+                "orari",
+                "visitar",
+            ][..],
+        ),
+        (
+            "identity",
+            &[
+                "about us",
+                "history",
+                "our story",
+                "collection",
+                "historia",
+                "colección",
+                "histoire",
+                "storia",
+                "história",
+            ][..],
+        ),
+    ] {
+        hints
+            .facets
+            .insert(facet.into(), terms.iter().map(|s| s.to_string()).collect());
+    }
+    hints
+}
+
+// A ranking hint only. Neither a domain suffix nor an acronym grants access.
+fn brand_label(host: &str) -> Option<&str> {
+    let mut labels = host.rsplit('.');
+    let suffix = labels.next()?;
+    let brand = labels.next()?;
+    if suffix.len() == 2 && matches!(brand, "co" | "com" | "org" | "net") {
+        labels.next()
+    } else {
+        Some(brand)
+    }
+}
+
+fn named_origin(row: &DocumentCandidate, query: &str) -> bool {
+    let name = crate::lexical::tokenize(query).concat();
+    name.len() >= 5
+        && Url::parse(&row.url).is_ok_and(|url| {
+            let host = url
+                .host_str()
+                .unwrap_or_default()
+                .trim_start_matches("www.")
+                .replace('-', "");
+            brand_label(&host) == Some(name.as_str()) || host.replace('.', "") == name
+        })
+}
+
+fn missing_page(row: &DocumentCandidate) -> bool {
+    let title = row.title.as_deref().unwrap_or_default().to_lowercase();
+    [
+        "page not found",
+        "página no encontrada",
+        "page introuvable",
+        "404 not found",
+    ]
+    .iter()
+    .any(|marker| title.contains(marker))
+}
+
+fn geographic_signal(c: &DocumentCandidate, city: &[String]) -> bool {
+    [
+        c.title.as_deref(),
+        c.snippet.as_deref(),
+        Some(c.url.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|text| entity_match(text, city))
+}
+
+// Multiple publishers with the same entity words and no corroborating
+// locality make a name-only hit particularly risky.
+fn ambiguous_results(
+    rows: &[Rankable],
+    name: &str,
+    locality: Option<&str>,
+    discovery: bool,
+) -> bool {
+    let city = crate::lexical::tokenize(locality.unwrap_or_default());
+    if city.is_empty() || entity_match(name, &city) {
+        return false;
+    }
+    let terms = focus_terms(name, locality);
+    let mut hosts = HashSet::new();
+    for row in rows {
+        let c = &row.candidate;
+        if !entity_match(c.title.as_deref().unwrap_or_default(), &terms) {
+            continue;
+        }
+        // One local lead ends query expansion but does not disambiguate
+        // unrelated candidates competing for a second read.
+        if geographic_signal(c, &city) || named_origin(c, name) {
+            if discovery {
+                return false;
+            }
+            continue;
+        }
+        hosts.insert(&row.host);
+    }
+    hosts.len() >= 3
+}
+
+fn indirect(row: &DocumentCandidate) -> bool {
+    news_or_listing(&row.url)
+        || Url::parse(&row.url).is_ok_and(|url| {
+            url.path_segments().is_some_and(|mut parts| {
+                parts.any(|p| {
+                    (p.len() == 4 && p.parse::<u16>().is_ok_and(|y| (1900..=2100).contains(&y)))
+                        || matches!(
+                            p.to_ascii_lowercase().as_str(),
+                            "tag"
+                                | "tags"
+                                | "topic"
+                                | "topics"
+                                | "keywords"
+                                | "stays"
+                                | "hotels"
+                                | "shop"
+                                | "cart"
+                                | "products"
+                                | "careers"
+                                | "empleo"
+                                | "tienda"
+                                | "alojamientos"
+                        )
+                })
+            })
+        })
+}
+
 fn utility(text: &str, req: &DocumentRequest) -> usize {
     // Facets are caller-supplied phrases. Preserve function words and
     // order so unrelated terms across a long headline cannot form a hit.
@@ -1206,7 +1455,14 @@ fn useful_link(
         return None;
     }
     let base = Url::parse(page.final_url.as_deref()?).ok()?;
-    let mut missing = req.clone();
+    let mut missing = if req.facets.is_empty() {
+        if !page.evidence.is_empty() {
+            return None;
+        }
+        visitor_intent()
+    } else {
+        req.clone()
+    };
     missing
         .facets
         .retain(|facet, _| !page.evidence.iter().any(|e| &e.facet == facet));
@@ -1357,6 +1613,35 @@ fn rank(
             .any(|s| s == SEARCH_PROVIDER)
             && Url::parse(&c.candidate.url).is_ok_and(|url| public_url(&url))
     };
+    let ambiguous = public.is_some()
+        && ambiguous_results(&candidates, query.unwrap_or_default(), locality, false);
+    let hints = visitor_intent();
+    let purpose = |row: &Rankable| {
+        let c = &row.candidate;
+        let named = named_origin(c, query.unwrap_or_default());
+        let root = Url::parse(&c.url).is_ok_and(|url| url.path() == "/");
+        let title = c.title.as_deref().unwrap_or_default();
+        let short = crate::lexical::tokenize(title).len() <= query_terms.len() + 3;
+        let intent = utility(
+            title,
+            public.filter(|r| !r.facets.is_empty()).unwrap_or(&hints),
+        ) > 0;
+        // Generic directories and news often repeat both names verbatim.
+        // Prefer a focused page or visitor information on a matching host.
+        if indirect(c) || missing_page(c) {
+            5
+        } else if named && (root || intent) {
+            0
+        } else if named && title_focus(row) < 2 {
+            1
+        } else if title_focus(row) < 2 && (short || intent) {
+            2
+        } else if title_focus(row) < 2 {
+            3
+        } else {
+            4
+        }
+    };
     candidates.sort_by_cached_key(|c| {
         (
             requires_publisher && c.publisher_order == usize::MAX
@@ -1371,6 +1656,7 @@ fn rank(
             ),
             !identity(c),
             (
+                public.map_or(0, |_| purpose(c)),
                 public.is_some() && title_focus(c) == 2,
                 public.is_some() && !locality_anchor(c),
                 title_focus(c),
@@ -1411,6 +1697,7 @@ fn rank(
         }
     }
     let mut templates = HashSet::new();
+    let mut regional = HashSet::new();
     unique
         .into_iter()
         .map(|mut row| {
@@ -1439,20 +1726,56 @@ fn rank(
                 })
             });
             let host = row.host.trim_start_matches("www.");
+            // Locale prefixes and country suffixes vary between mirrors.
+            // Require a shared brand and a nontrivial, identical resource.
+            let mirror = public.and_then(|_| {
+                let url = Url::parse(&row.candidate.url).ok()?;
+                let brand = brand_label(host)?;
+                let mut path = url.path().trim_matches('/').split('/').peekable();
+                if path
+                    .peek()
+                    .is_some_and(|s| s.len() == 2 || (s.len() == 5 && s.as_bytes()[2] == b'-'))
+                {
+                    path.next();
+                }
+                let key = path.collect::<Vec<_>>().join("/").to_lowercase();
+                (brand.len() >= 3
+                    && (key.len() >= 8
+                        || (key.is_empty()
+                            && named_origin(&row.candidate, query.unwrap_or_default()))))
+                .then(|| (brand.to_owned(), key))
+            });
             let excluded = fetcher.is_some_and(|f| !f.allows_url(&row.candidate.url));
             let skip = if excluded {
                 Some("domain_policy")
             } else if !eligible {
                 Some("source_policy")
+            } else if public.is_some() && missing_page(&row.candidate) {
+                Some("missing_page")
             } else if !topical {
                 Some("entity_mismatch")
+            } else if ambiguous
+                && !geographic_signal(&row.candidate, &locality_terms)
+                && !named_origin(&row.candidate, query.unwrap_or_default())
+                && !Url::parse(&row.candidate.url).is_ok_and(|url| {
+                    url.path() == "/"
+                        && crate::lexical::tokenize(
+                            row.candidate.title.as_deref().unwrap_or_default(),
+                        ) == query_terms
+                })
+            {
+                Some("ambiguous_locality")
             } else if selected.len() >= max {
                 Some("read_limit")
             } else if selected.contains(host) {
                 Some("duplicate_host")
-            } else if template.is_some_and(|key| !templates.insert(key)) {
+            } else if template.as_ref().is_some_and(|key| templates.contains(key))
+                || mirror.as_ref().is_some_and(|key| regional.contains(key))
+            {
                 Some("duplicate_listing")
             } else {
+                templates.extend(template);
+                regional.extend(mirror);
                 selected.insert(host.to_owned());
                 None
             };
