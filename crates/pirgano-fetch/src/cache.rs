@@ -127,13 +127,13 @@ impl CacheStore {
         if last == today {
             return Ok(());
         }
-        conn.execute_batch(&format!("PRAGMA user_version = {today}"))?;
         conn.execute("DELETE FROM kv_cache WHERE expires_at <= ?1", params![now])?;
         conn.execute(
             "DELETE FROM page_cache WHERE expires_at <= ?1",
             params![now - STALE_PAGE_SECS],
         )?;
-        Ok(())
+        // Marked last, so that a failed deletion is tried again on the next write.
+        conn.execute_batch(&format!("PRAGMA user_version = {today}"))
     }
 
     /// Returns cached page entry even if expired (so callers can use ETag/If-Modified-Since).
@@ -308,5 +308,26 @@ mod tests {
         assert_eq!((count("kv_cache"), count("page_cache")), (4, 5));
         CacheStore::prune(&conn, now + 86_400).unwrap();
         assert_eq!((count("kv_cache"), count("page_cache")), (0, 4));
+    }
+
+    #[test]
+    fn a_failed_pruning_is_retried_the_same_day() {
+        let cache = CacheStore::open_in_memory().unwrap();
+        let conn = cache.db.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO kv_cache VALUES ('old', '', 0);
+             INSERT INTO page_cache VALUES ('old', '', NULL, NULL, 0, 0);
+             CREATE TRIGGER busy BEFORE DELETE ON page_cache
+             BEGIN SELECT RAISE(ABORT, 'busy'); END;",
+        )
+        .unwrap();
+        let now = 1_000 * 86_400;
+        assert!(CacheStore::prune(&conn, now).is_err());
+        conn.execute_batch("DROP TRIGGER busy").unwrap();
+        CacheStore::prune(&conn, now).unwrap();
+        let left: i64 = conn
+            .query_row("SELECT count(*) FROM page_cache", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
     }
 }
