@@ -421,6 +421,9 @@ fn main() -> Result<()> {
     let documents = matches!(&args.command, Command::Documents { .. });
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
+        // Pages are parsed on these threads, by recursion. Match the usual main thread instead
+        // of tokio's 2 MB, or a deeply nested page overflows the stack and ends the process.
+        .thread_stack_size(8 << 20)
         .enable_all()
         .build()?;
     let result = runtime.block_on(run(args));

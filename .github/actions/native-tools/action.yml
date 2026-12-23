@@ -1,0 +1,37 @@
+name: native-tools
+description: Install the Ubuntu packages used by the Rust jobs, keeping the downloads in the Actions cache
+inputs:
+  packages:
+    description: Space separated package names
+    # cmake and libclang for BoringSSL (browser fingerprint for the web engines).
+    default: cmake libclang-dev poppler-utils ffmpeg
+runs:
+  using: composite
+  steps:
+    # Resolved dependencies are only valid for the exact runner image.
+    - id: key
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: echo "value=debs-$RUNNER_ARCH-$ImageOS-$ImageVersion-$(sha256sum <<<"$PACKAGES" | cut -c1-12)" >>"$GITHUB_OUTPUT"
+    - id: debs
+      uses: actions/cache@v4
+      with:
+        path: ~/native-debs
+        key: ${{ steps.key.outputs.value }}
+    - if: steps.debs.outputs.cache-hit == 'true'
+      shell: bash
+      run: sudo dpkg --install ~/native-debs/*.deb >/dev/null
+    - if: steps.debs.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+        mkdir -p ~/native-debs
+        apt=(sudo apt-get -o Acquire::Retries=3 -o APT::Keep-Downloaded-Packages=true -o "Dir::Cache::archives=$HOME/native-debs")
+        "${apt[@]}" update
+        # shellcheck disable=SC2086
+        "${apt[@]}" install -y $PACKAGES
+        sudo rm -rf ~/native-debs/partial ~/native-debs/lock
+        sudo chown -R "$(id -u):$(id -g)" ~/native-debs

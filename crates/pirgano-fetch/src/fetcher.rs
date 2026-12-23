@@ -27,7 +27,7 @@ use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{debug, warn};
 use url::Url;
 
@@ -363,7 +363,7 @@ impl Fetcher {
         let now = Utc::now().timestamp();
         if !opts.force_refresh {
             if let Some(entry) = &cached_entry {
-                if entry.expires_at > now && (!opts.extract_links || !entry.page.links.is_empty()) {
+                if entry.expires_at > now && (!opts.extract_links || links_are_known(&entry.page)) {
                     metrics::counter!("pirgano_fetch_cache_hits_total").increment(1);
                     let mut page = entry.page.clone();
                     page.cached = true;
@@ -379,7 +379,7 @@ impl Fetcher {
 
         // Do not hold a global permit while this host cools down.
         self.pacer.cooled(&domain).await;
-        let _permit = match self.semaphore.acquire().await {
+        let mut permit = match self.semaphore.clone().acquire_owned().await {
             Ok(p) => p,
             Err(_) => {
                 return error_page(
@@ -412,7 +412,7 @@ impl Fetcher {
                 .await
             {
                 // Release concurrency permit before any 1-hop hyperlink fetches
-                drop(_permit);
+                drop(permit);
 
                 // Follow high-signal external links / sibling language articles when requested
                 // OR automatically when `follow_place_links` encounters a short Wikipedia stub!
@@ -464,7 +464,7 @@ impl Fetcher {
                 .try_fetch_bluesky_thread(&parsed, raw_url, opts, start)
                 .await
             {
-                drop(_permit);
+                drop(permit);
                 if opts.follow_links > 0 {
                     let final_u = bsky_page.final_url.clone();
                     self.enrich_with_followed_links(
@@ -509,16 +509,10 @@ impl Fetcher {
                     }) = self.paced_http_get(&sc_parsed, None, None).await
                     {
                         if status_code < 400 && !body_bytes.is_empty() {
-                            let extracted = extract_response_bytes(
-                                &body_bytes,
-                                &content_type,
-                                &final_url,
-                                opts.format,
-                                opts.extract_links,
-                                opts.extract_images,
-                                None,
-                            )
-                            .await;
+                            let extracted;
+                            (extracted, _, permit) =
+                                extract_body(permit, body_bytes, &content_type, &final_url, opts)
+                                    .await;
                             if extracted.status == FetchStatus::Ok && extracted.content.len() >= 120
                             {
                                 let mut page = FetchedPage {
@@ -596,6 +590,9 @@ impl Fetcher {
             }
         }
 
+        // A 304 would bring back the same copy, still without the links this request needs.
+        let cached_entry =
+            cached_entry.filter(|entry| !opts.extract_links || links_are_known(&entry.page));
         let etag = cached_entry.as_ref().and_then(|c| c.etag.clone());
         let last_mod = cached_entry.as_ref().and_then(|c| c.last_modified.clone());
 
@@ -688,16 +685,11 @@ impl Fetcher {
                     );
                 }
 
-                let mut extracted = extract_response_bytes(
-                    &body_bytes,
-                    &content_type,
-                    &final_url,
-                    opts.format,
-                    opts.extract_links,
-                    opts.extract_images,
-                    opts.selector.as_deref(),
-                )
-                .await;
+                let ct_lower = content_type.to_ascii_lowercase();
+                let is_html =
+                    ct_lower.contains("html") || ct_lower.contains("xhtml") || ct_lower.is_empty();
+                let (mut extracted, body_bytes, permit) =
+                    extract_body(permit, body_bytes, &content_type, &final_url, opts).await;
 
                 if extracted.status == FetchStatus::UnsupportedContentType {
                     return error_page(
@@ -710,10 +702,9 @@ impl Fetcher {
                 }
 
                 let mut render_engine = "http".to_string();
-                let ct_lower = content_type.to_ascii_lowercase();
-                let is_html =
-                    ct_lower.contains("html") || ct_lower.contains("xhtml") || ct_lower.is_empty();
-                let mut html_for_subpages = if is_html {
+                // Only these options read the markup again.
+                let needs_html = has_schema || opts.follow_place_links || has_follow_links;
+                let mut html_for_subpages = if is_html && needs_html {
                     Some(decode_text(&body_bytes, &content_type).into_owned())
                 } else {
                     None
@@ -792,7 +783,7 @@ impl Fetcher {
                 }
 
                 // Release concurrency permit before 1-hop subpage fetches so subpages never deadlock
-                drop(_permit);
+                drop(permit);
 
                 // 7. 1-hop place subpage crawl (hours/visit/access/about/contact)
                 if opts.follow_place_links && page.status == FetchStatus::Ok {
@@ -2249,6 +2240,55 @@ fn html_attribute(mut tag: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
     Some((name, &value[..len], &value[len..]))
 }
 
+/// Whether a cached page can answer a request for its links. An HTML page without links may
+/// have been read without asking for them; the other types never depend on that option.
+fn links_are_known(page: &FetchedPage) -> bool {
+    !page.links.is_empty()
+        || matches!(
+            page.page_type.as_deref(),
+            Some("pdf" | "markdown" | "json" | "text" | "wikipedia" | "social_thread")
+        )
+}
+
+fn is_pdf(body_bytes: &[u8], ct_lower: &str, final_url: &str) -> bool {
+    ct_lower.contains("application/pdf")
+        || body_bytes.starts_with(b"%PDF-")
+        || final_url.to_ascii_lowercase().ends_with(".pdf")
+}
+
+/// Extract a downloaded body on a blocking thread. Large pages take tens of milliseconds of
+/// CPU, and the pages of one request share a task that would extract them one after another.
+/// The permit travels with the work: a caller that goes away cannot stop it, so it must keep
+/// counting towards `max_concurrency` until it ends.
+async fn extract_body(
+    permit: OwnedSemaphorePermit,
+    body: Vec<u8>,
+    content_type: &str,
+    final_url: &str,
+    opts: &FetchOptions,
+) -> (
+    crate::extract::ExtractedDocument,
+    Vec<u8>,
+    OwnedSemaphorePermit,
+) {
+    let (content_type, url, opts) = (content_type.to_owned(), final_url.to_owned(), opts.clone());
+    tokio::task::spawn_blocking(move || {
+        let doc = extract_bytes(
+            &body,
+            &content_type,
+            &url,
+            opts.format,
+            opts.extract_links,
+            opts.extract_images,
+            opts.selector.as_deref(),
+        );
+        (doc, body, permit)
+    })
+    .await
+    .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
+}
+
+/// For callers that already run on a blocking thread and hold their own permit.
 pub(crate) async fn extract_response_bytes(
     body_bytes: &[u8],
     content_type: &str,
@@ -2258,30 +2298,29 @@ pub(crate) async fn extract_response_bytes(
     extract_images: bool,
     selector: Option<&str>,
 ) -> crate::extract::ExtractedDocument {
-    let ct_lower = content_type.to_ascii_lowercase();
-    let is_pdf = ct_lower.contains("application/pdf")
-        || body_bytes.starts_with(b"%PDF-")
-        || final_url.to_ascii_lowercase().ends_with(".pdf");
+    extract_bytes(
+        body_bytes,
+        content_type,
+        final_url,
+        format,
+        extract_links,
+        extract_images,
+        selector,
+    )
+}
 
-    if is_pdf {
-        let bytes = body_bytes.to_vec();
-        let url_owned = final_url.to_string();
-        return tokio::task::spawn_blocking(move || extract_pdf_bytes(&bytes, &url_owned))
-            .await
-            .unwrap_or_else(|_| crate::extract::ExtractedDocument {
-                status: FetchStatus::Error,
-                title: None,
-                author: None,
-                published_at: None,
-                language: None,
-                page_type: Some("pdf".into()),
-                extraction_quality: 0.0,
-                content: String::new(),
-                token_count: 0,
-                links: Vec::new(),
-                images: Vec::new(),
-                opening_hours_hints: Vec::new(),
-            });
+fn extract_bytes(
+    body_bytes: &[u8],
+    content_type: &str,
+    final_url: &str,
+    format: FetchFormat,
+    extract_links: bool,
+    extract_images: bool,
+    selector: Option<&str>,
+) -> crate::extract::ExtractedDocument {
+    let ct_lower = content_type.to_ascii_lowercase();
+    if is_pdf(body_bytes, &ct_lower, final_url) {
+        return extract_pdf_bytes(body_bytes, final_url);
     }
 
     let body = decode_text(body_bytes, content_type);
@@ -2692,6 +2731,163 @@ mod tests {
             .await;
         assert_eq!(page.status, FetchStatus::Blocked);
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cached_pages_that_cannot_have_links_are_not_downloaded_again() {
+        const TEXT: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nplain words";
+        const HTML: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 42\r\nConnection: close\r\n\r\n<main><p>words <a href=/x>next</a></main>\n";
+        for (reply, downloads) in [(TEXT, 1), (HTML, 2)] {
+            let (url, seen) = serve(vec![reply; 3]);
+            let f = local_fetcher(true);
+            for links in [false, true, true] {
+                let page = f
+                    .fetch_one(url.as_str(), FetchFormat::default(), None, links, false)
+                    .await;
+                assert_eq!(page.status, FetchStatus::Ok, "{:?}", page.error);
+                assert_eq!(page.links.len(), usize::from(links && downloads == 2));
+            }
+            assert_eq!(seen.lock().unwrap().len(), downloads);
+        }
+    }
+
+    /// Answer every request with `reply(request)` on loopback, one thread per connection.
+    fn serve_with(reply: impl Fn(&str) -> String + Send + Sync + 'static) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let reply = Arc::new(reply);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (mut stream, reply) = (stream.unwrap(), reply.clone());
+                std::thread::spawn(move || {
+                    let mut request = Vec::new();
+                    let mut byte = [0];
+                    while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) > 0
+                    {
+                        request.push(byte[0]);
+                    }
+                    let _ = stream.write_all(reply(&String::from_utf8_lossy(&request)).as_bytes());
+                });
+            }
+        });
+        origin
+    }
+
+    fn html_reply(headers: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[test]
+    fn an_abandoned_read_keeps_its_permit_until_the_extraction_ends() {
+        for kind in ["text/html", "application/pdf"] {
+            let origin = serve_with(move |_| {
+                html_reply("", "<main><p>words</p></main>").replace("text/html", kind)
+            });
+            // The only blocking thread is busy, so the extraction cannot finish early.
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .max_blocking_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            let mut cfg = PirganoConfig::default();
+            cfg.fetch.allow_private_ips = true;
+            cfg.fetch.max_concurrency = 1;
+            let f = Fetcher::new(Arc::new(cfg), CacheStore::open_in_memory().unwrap()).unwrap();
+            let (release, blocked) = std::sync::mpsc::channel::<()>();
+            runtime.spawn_blocking(move || blocked.recv());
+            runtime.block_on(async {
+                let reader = f.clone();
+                let read = tokio::spawn(async move {
+                    // An exempt read skips the cache, which needs the blocking thread too.
+                    let opts = FetchOptions {
+                        ignore_robots: true,
+                        ..Default::default()
+                    };
+                    reader.fetch_one_with_options(&origin, &opts).await
+                });
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                assert!(!read.is_finished());
+                read.abort();
+                assert!(read.await.unwrap_err().is_cancelled());
+                assert_eq!(f.semaphore.available_permits(), 0, "{kind}");
+                release.send(()).unwrap();
+                let returned = tokio::time::timeout(Duration::from_secs(10), f.semaphore.acquire());
+                drop(returned.await.expect("permit returned").unwrap());
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn linked_reads_finish_with_a_single_permit() {
+        let origin = serve_with(|request| {
+            let body = if request.starts_with("GET /one ") || request.starts_with("GET /two ") {
+                format!(
+                    "<main><p>{}</p></main>",
+                    "opening hours of the museum ".repeat(20)
+                )
+            } else {
+                format!(
+                    "<main><p>{}</p><a href=/one>museum opening hours</a> <a href=/two>museum visit</a></main>",
+                    "museum words ".repeat(40)
+                )
+            };
+            html_reply("", &body)
+        });
+        let mut cfg = PirganoConfig::default();
+        cfg.fetch.allow_private_ips = true;
+        cfg.fetch.max_concurrency = 1;
+        let f = Fetcher::new(Arc::new(cfg), CacheStore::open_in_memory().unwrap()).unwrap();
+        for places in [false, true] {
+            let opts = FetchOptions {
+                follow_links: if places { 0 } else { 2 },
+                follow_place_links: places,
+                ignore_robots: true,
+                ..Default::default()
+            };
+            let root = format!("{origin}/");
+            let read = f.fetch_one_with_options(&root, &opts);
+            let page = tokio::time::timeout(Duration::from_secs(20), read)
+                .await
+                .expect("nested reads must not wait for their parent");
+            assert_eq!(page.status, FetchStatus::Ok, "{:?}", page.error);
+            assert!(!page.subpages_fetched.is_empty());
+            assert_eq!(f.semaphore.available_permits(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_cached_without_links_is_not_revalidated_when_they_are_needed() {
+        let origin = serve_with(|request| {
+            let request = request.to_ascii_lowercase();
+            if request.starts_with("get /robots.txt") {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
+            } else if request.contains("if-none-match") || request.contains("if-modified-since") {
+                "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n".into()
+            } else {
+                html_reply(
+                    "ETag: \"v1\"\r\nLast-Modified: Tue, 01 Dec 2026 10:00:00 GMT\r\n",
+                    "<main><p>words <a href=/x>next</a></main>",
+                )
+            }
+        });
+        let url = format!("{origin}/list");
+        let f = local_fetcher(true);
+        let read = |links, refresh| f.fetch_one(&url, FetchFormat::default(), None, links, refresh);
+        assert_eq!(read(false, false).await.status, FetchStatus::Ok);
+        // Without links to look for, the copy is still worth revalidating.
+        assert_eq!(read(false, true).await.status, FetchStatus::NotModified);
+        let page = read(true, false).await;
+        assert_eq!((page.status, page.links.len()), (FetchStatus::Ok, 1));
+        let page = read(true, true).await;
+        assert_eq!(
+            (page.status, page.links.len()),
+            (FetchStatus::NotModified, 1)
+        );
     }
 
     #[test]

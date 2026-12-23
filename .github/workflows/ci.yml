@@ -9,6 +9,16 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request replaces the run of the older one.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  # Debug info makes each test executable about 500 MB to link, hash, archive and cache.
+  # Panic messages keep their file and line without it.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
 jobs:
   native-extras:
     runs-on: ubuntu-latest
@@ -19,6 +29,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.directory }}
+          workspaces: ${{ matrix.directory }}
       - run: cargo test --locked --manifest-path "${{ matrix.directory }}/Cargo.toml"
       - name: Recalculate the published search score tables
         if: matrix.directory == 'tools/bench-search'
@@ -99,8 +113,13 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
-      # cmake and libclang for BoringSSL (browser fingerprint for the web engines).
-      - run: sudo apt-get update && sudo apt-get install -y cmake libclang-dev poppler-utils ffmpeg
+        with:
+          workspaces: |
+            .
+            tools/bench-documents
+            examples/canarias
+      - uses: ./.github/actions/native-tools
+        timeout-minutes: 15
       - run: cargo fmt --all --check
       - name: Test the workspace and profile boundaries
         run: |
@@ -113,42 +132,63 @@ jobs:
           cargo test --locked --manifest-path examples/canarias/Cargo.toml
           tools/bench-documents/target/debug/bench-documents verify --bin "$PIRGANO_BIN"
           tools/bench-documents/target/debug/bench-documents boe-check --bin "$PIRGANO_BIN"
-      - name: Check both builds against the frozen evaluation
-        run: |
-          # Only the loopback fixtures are reachable from the benchmark.
-          offline_check() {
-            sudo -n unshare --net -- sh -ec '
-              ip link set lo up
-              exec runuser -u "$SUDO_USER" -- "$@"
-            ' sh "$@"
-          }
-          PIRGANO_BIN="$PWD/target/debug/pirgano"
-          offline_check target/debug/pirgano-eval check --bin "$PIRGANO_BIN" --base-only --out common-check.json
-          cargo test --locked -p pirgano-providers --features social-extract social::
-          cargo test --locked -p pirgano --features social-extract --test social_offline
-          for suite in media_offline capture_offline; do
-            test_bin=$(cargo test --locked -p pirgano --features social-extract --test "$suite" \
-              --no-run --message-format json | jq -er --arg suite "$suite" \
-              'select(.reason == "compiler-artifact" and .target.name == $suite and .profile.test) | .executable')
-            offline_check "$test_bin" --include-ignored --test-threads=2
-          done
-          cargo build --locked -p pirgano --features social-extract
-          archive=$(bash scripts/package_social.sh "$PIRGANO_BIN")
-          unpack=$(mktemp -d)
-          trap 'rm -rf "$unpack"' EXIT
-          tar -xzf "$archive" -C "$unpack" --strip-components=1
-          offline_check bash scripts/test_social_workers.sh "$unpack/pirgano"
-          offline_check target/debug/pirgano-eval tiktok --bin "$unpack/pirgano"
-          offline_check target/debug/pirgano-eval check --bin "$unpack/pirgano" --social --out social-check.json
-          offline_check target/debug/pirgano-eval bench-extract "$unpack/pirgano" "$unpack/pirgano" \
-            --jobs 2 --rounds 2 --large --strict-stderr --out extract-check.json
-          cargo check --locked -p pirgano-doc --no-default-features
+      - name: Check the default build against the frozen evaluation
+        run: scripts/offline.sh target/debug/pirgano-eval check --bin "$PWD/target/debug/pirgano" --base-only --out common-check.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: offline-checks
           path: '*-check.json'
           if-no-files-found: ignore
+
+  # The social build has its own features, so it shares no workspace crates with `test`.
+  social:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/native-tools
+        timeout-minutes: 15
+      - name: Check the social build against the frozen evaluation
+        run: |
+          PIRGANO_BIN="$PWD/target/debug/pirgano"
+          cargo test --locked -p pirgano-providers --features social-extract social::
+          cargo test --locked -p pirgano --features social-extract --test social_offline
+          for suite in media_offline capture_offline; do
+            test_bin=$(cargo test --locked -p pirgano --features social-extract --test "$suite" \
+              --no-run --message-format json | jq -er --arg suite "$suite" \
+              'select(.reason == "compiler-artifact" and .target.name == $suite and .profile.test) | .executable')
+            scripts/offline.sh "$test_bin" --include-ignored --test-threads=2
+          done
+          cargo build --locked -p pirgano --features social-extract
+          cargo build --locked -p pirgano-eval
+          archive=$(bash scripts/package_social.sh "$PIRGANO_BIN")
+          unpack=$(mktemp -d)
+          trap 'rm -rf "$unpack"' EXIT
+          tar -xzf "$archive" -C "$unpack" --strip-components=1
+          scripts/offline.sh bash scripts/test_social_workers.sh "$unpack/pirgano"
+          scripts/offline.sh target/debug/pirgano-eval tiktok --bin "$unpack/pirgano"
+          scripts/offline.sh target/debug/pirgano-eval check --bin "$unpack/pirgano" --social --out social-check.json
+          scripts/offline.sh target/debug/pirgano-eval bench-extract "$unpack/pirgano" "$unpack/pirgano" \
+            --jobs 2 --rounds 2 --large --strict-stderr --out extract-check.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: offline-checks-social
+          path: '*-check.json'
+          if-no-files-found: ignore
+
+  build-variants:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/native-tools
+        timeout-minutes: 15
+      - name: Builds without PDF support
+        run: cargo check --locked -p pirgano-doc --no-default-features
       - name: Builds without the browser fingerprint
         run: cargo check --locked -p pirgano --no-default-features --features web-engines
       - name: Check optional local reranking without downloading models
