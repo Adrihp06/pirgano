@@ -2104,6 +2104,20 @@ pub fn fuse_rrf(
     )
 }
 
+/// Providers list the same page under http, https, www and the bare host.
+fn page_key(canonical: &str) -> &str {
+    let rest = canonical
+        .split_once("://")
+        .map_or(canonical, |(_, rest)| rest);
+    rest.strip_prefix("www.").unwrap_or(rest)
+}
+
+/// Keep https over http. Otherwise pick by text, so that arrival order does not matter.
+fn prefer_address(new: &str, current: &str) -> bool {
+    let key = |url: &str| !url.starts_with("https:");
+    (key(new), new) < (key(current), current)
+}
+
 /// [`fuse_rrf`] with the names of the town at `near` (Places only): they count as locality
 /// matches in `entity_match`.
 #[allow(clippy::too_many_arguments)]
@@ -2139,12 +2153,27 @@ pub fn fuse_rrf_with_town(
             let Some(canonical) = normalize_url(&hit.url) else {
                 continue;
             };
+            // Display domains omit www, but an exact www deny rule applies
+            // to the actual host, even for an ordinary general search.
+            if (!allow_domains.is_empty() || !deny_domains.is_empty())
+                && !url::Url::parse(&canonical).ok().is_some_and(|url| {
+                    url.host_str().is_some_and(|host| {
+                        domain_matches_filter(host, allow_domains, deny_domains)
+                    })
+                })
+            {
+                continue;
+            }
 
             // Per-category provider weight (`gemini_search` 2.2 unless configured).
             let rrf_delta = fusion.weight(provider) / (k + (rank as f64) + 1.0);
-            match map.entry(canonical) {
+            match map.entry(page_key(&canonical).to_owned()) {
                 Entry::Occupied(mut entry) => {
                     let existing = entry.get_mut();
+                    if prefer_address(&canonical, &existing.canonical_url) {
+                        existing.url.clone_from(&hit.url);
+                        existing.canonical_url = canonical;
+                    }
                     existing.score += rrf_delta;
                     if !existing.sources.contains(provider) {
                         existing.sources.push(provider.clone());
@@ -2187,25 +2216,10 @@ pub fn fuse_rrf_with_town(
                     }
                 }
                 Entry::Vacant(entry) => {
-                    // The domain follows from the canonical URL, so a merged duplicate has
-                    // already passed this filter.
-                    let domain = extract_domain(entry.key());
-                    // Display domains omit www, but an exact www deny rule applies
-                    // to the actual host, even for an ordinary general search.
-                    if (!allow_domains.is_empty() || !deny_domains.is_empty())
-                        && !url::Url::parse(entry.key()).ok().is_some_and(|url| {
-                            url.host_str().is_some_and(|host| {
-                                domain_matches_filter(host, allow_domains, deny_domains)
-                            })
-                        })
-                    {
-                        continue;
-                    }
-                    let canonical_url = entry.key().clone();
                     entry.insert(SearchHit {
                         url: hit.url.clone(),
-                        canonical_url,
-                        domain,
+                        domain: extract_domain(&canonical),
+                        canonical_url: canonical,
                         title: hit.title.clone(),
                         snippet: hit.snippet.clone(),
                         sources: vec![provider.clone()],
@@ -4176,6 +4190,54 @@ mod tests {
         }
         assert_eq!(fuse(&[], &[]).len(), 2);
         assert_eq!(batches[0].1.len(), 2);
+    }
+
+    #[test]
+    fn addresses_of_one_page_merge_and_keep_https() {
+        let fuse = |urls: &[&str], deny: &[String]| {
+            let batches = urls
+                .iter()
+                .enumerate()
+                .map(|(i, url)| {
+                    let hit = web_hit(url, "WebSocket proxying", "nginx websocket");
+                    (format!("p{i}"), vec![hit])
+                })
+                .collect();
+            fuse_rrf(
+                batches,
+                &["nginx websocket".to_string()],
+                pirgano_core::SearchCategory::General,
+                None,
+                &[],
+                deny,
+                10,
+            )
+        };
+        let variants = [
+            "http://www.nginx.org/doc/",
+            "https://www.nginx.org/doc",
+            "http://nginx.org/doc",
+        ];
+        for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+            let hits = fuse(&order.map(|i| variants[i]), &[]);
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].canonical_url, "https://www.nginx.org/doc");
+            assert_eq!(hits[0].url, "https://www.nginx.org/doc");
+            assert_eq!(hits[0].sources.len(), 3);
+        }
+        // Other subdomains, ports and paths are different pages.
+        let different = [
+            "https://nginx.org/doc",
+            "https://docs.nginx.org/doc",
+            "https://nginx.org:8443/doc",
+            "https://nginx.org/doc/2",
+        ];
+        assert_eq!(fuse(&different, &[]).len(), 4);
+        // A denied address cannot come back through an allowed one.
+        let hits = fuse(&variants, &["www.nginx.org".to_string()]);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, "http://nginx.org/doc");
+        assert_eq!(hits[0].sources, ["p2"]);
     }
 
     #[test]
