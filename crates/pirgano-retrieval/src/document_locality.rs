@@ -125,12 +125,23 @@ fn para_subject(paragraph: &str, entity: &[String], target: &Locality) -> bool {
             .is_some_and(|(subject, _)| named_subject(subject, entity));
     };
     let (subject, predicate) = folded.split_at(end);
-    if let Some((name, _)) = subject.split_once(',')
-        && named_subject(name, entity)
-    {
-        return true;
-    }
     let mut name = subject;
+    if let Some((prefix, aside)) = subject.split_once(',')
+        && named_subject(prefix, entity)
+    {
+        // A bare appositive can itself name a city ("Library, York, is ...").
+        // Prepositional phrases are checked separately by scope_switch.
+        let aside = aside.trim_end_matches([',', ' ']).trim();
+        if ![" in ", " en ", " em "]
+            .iter()
+            .any(|link| aside.contains(link))
+            && !Locality::parse(aside)
+                .is_some_and(|place| target.compare(&place) == LocalityMatch::Match)
+        {
+            return false;
+        }
+        name = prefix;
+    }
     for connector in [" in ", " en ", " em "] {
         if let Some((prefix, place)) = name.split_once(connector) {
             if !Locality::parse(place)
@@ -150,9 +161,110 @@ fn para_subject(paragraph: &str, entity: &[String], target: &Locality) -> bool {
             .any(|(place, _)| target.compare(&place) != LocalityMatch::Match)
 }
 
+// Distinguish time, possessive introductions ("In his will, ...") and
+// the range of a comparison ("the oldest ... library in Scotland").
+fn non_geographic_usage(before: &str, connector: &str, after: &str) -> bool {
+    if after.starts_with(|c: char| c.is_ascii_digit())
+        || [
+            "the morning",
+            "the afternoon",
+            "the evening",
+            "noon",
+            "midnight",
+        ]
+        .iter()
+        .any(|time| after.starts_with(time))
+    {
+        return true;
+    }
+    if connector != " in " {
+        return false;
+    }
+    if before.is_empty() {
+        return matches!(
+            after.split_whitespace().next(),
+            Some("his" | "her" | "their" | "its")
+        );
+    }
+    let Some((_, description)) = before.rsplit_once(',') else {
+        return false;
+    };
+    let mut words = description.split_whitespace();
+    words.next() == Some("the")
+        && matches!(
+            words.next(),
+            Some("oldest" | "largest" | "smallest" | "newest")
+        )
+        && words.next_back().is_some_and(venue_kind)
+}
+
+// A heading cannot resolve a competing place in an appositive, opening
+// hours or a later sentence. Check these independently of subject parsing:
+// even a pronoun or a verbless clause can change the scope.
+fn incompatible_context(clause: &str, target: &Locality) -> bool {
+    let folded = format!(
+        " {} ",
+        clause.split_whitespace().collect::<Vec<_>>().join(" ")
+    );
+    for connector in [
+        " in ",
+        " en ",
+        " em ",
+        " near ",
+        " at ",
+        " situe a ",
+        " situee a ",
+    ] {
+        for (index, _) in folded.match_indices(connector) {
+            let before = &folded[..index];
+            let after = folded[index + connector.len()..].trim();
+            if non_geographic_usage(before, connector, after) {
+                continue;
+            }
+            let end = [
+                " and ", " is ", " was ", " opens ", " holds ", " y ", " esta ", " abre ",
+                " from ", " to ",
+            ]
+            .iter()
+            .filter_map(|separator| after.find(separator))
+            .min()
+            .unwrap_or(after.len());
+            let place = after[..end].trim_end_matches([',', ' ']);
+            if !Locality::parse(place)
+                .is_some_and(|place| target.compare(&place) == LocalityMatch::Match)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn scope_switch(text: &str, entity: &[String], target: &Locality) -> bool {
     let boundary = format!(" {} ", normalize(text));
     [
+        " moved ",
+        " moves ",
+        " relocated ",
+        " relocating ",
+        " traslado ",
+        " trasladado ",
+        " trasladada ",
+        " mudado ",
+        " annex ",
+        " anexo ",
+        " another venue ",
+        " new location ",
+        " nueva sede ",
+        " not ",
+        " isn t ",
+        " aren t ",
+        " wasn t ",
+        " no ",
+        " never ",
+        " nao ",
+        " pas ",
+        " nunca ",
         " branch ",
         " affiliate ",
         " campus ",
@@ -176,10 +288,11 @@ fn scope_switch(text: &str, entity: &[String], target: &Locality) -> bool {
         || text.split(['\n', '.', ';', '!', '?']).any(|clause| {
             let folded: String = clause.trim().chars().map(fold_letter).collect();
             // A new venue subject (also in a later sentence) may not borrow the anchor.
-            subject_end(&folded).is_some_and(|end| {
-                tokenize(&folded[..end]).iter().any(|word| venue_kind(word))
-                    && !para_subject(clause, entity, target)
-            })
+            incompatible_context(&folded, target)
+                || subject_end(&folded).is_some_and(|end| {
+                    tokenize(&folded[..end]).iter().any(|word| venue_kind(word))
+                        && !para_subject(clause, entity, target)
+                })
         })
 }
 
@@ -370,6 +483,31 @@ mod tests {
     #[test]
     fn bounded_context_attributes_facts_but_not_sibling_branches_or_audiences() {
         for (text, should_verify) in [
+            ("The museum is not in Madrid. It is open daily.", false),
+            ("The museum isn't in Madrid anymore.", false),
+            ("Example Museum, Quito, is open daily.", false),
+            ("Example Museum, Madrid, Spain, is open daily.", true),
+            (
+                "Example Museum, formerly based in Quito, opens daily.",
+                false,
+            ),
+            (
+                "Example Museum, located in Madrid, Spain, is open daily.",
+                true,
+            ),
+            (
+                "The museum is open every day in Quito and offers free admission.",
+                false,
+            ),
+            (
+                "Example Museum is now located in Quito and is open daily.",
+                false,
+            ),
+            ("The museum is open daily. It has moved to Quito.", false),
+            ("The museum is open daily. It is now in Quito.", false),
+            ("El museo no está en Madrid y abre a diario.", false),
+            ("Example Museum, en Quito, abre los domingos.", false),
+            ("The museum opens at noon and closes in the evening.", true),
             (
                 "The Example Museum is open Monday to Saturday from nine in the morning.",
                 true,
@@ -410,6 +548,19 @@ mod tests {
             assert_eq!(item.evidence.len(), usize::from(should_verify), "{text}");
             assert_eq!(item.unverified_excerpts.len(), usize::from(!should_verify));
         }
+    }
+
+    #[test]
+    fn a_denial_ends_inheritance_for_following_paragraphs() {
+        let quote = "The library is open daily and holds a large collection of books.";
+        let mut item = page(quote, None, false);
+        item.local_blocks.push(DocumentLocalBlock {
+            heading: Some("Example Library in York".into()),
+            paragraphs: vec!["The library is no longer in York.".into(), quote.into()],
+        });
+        require_local_evidence(&mut item, &tokenize("Example Library"), "York");
+        assert!(item.evidence.is_empty());
+        assert_eq!(item.unverified_excerpts[0].excerpt.excerpt, quote);
     }
 
     #[test]

@@ -79,6 +79,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 elif case=='site-429': status,headers=429,{'Retry-After':'60'}
                 elif case.startswith('locality-false-positive'):
                     body='<html><title>La Neomudéjar</title><article><h2>Programa en Ecuador</h2><p>El proyecto de Quito presenta varias instalaciones durante la temporada.</p><p>Quienes nos siguen desde Madrid pueden leer la nota completa en nuestra revista digital.</p></article></html>'
+                elif case.startswith('historical-scope-'):
+                    # Long enough to keep the heading separate from the passage.
+                    filler='The library provides a quiet reading room for researchers and visitors interested in the history of local families and institutions. '
+                    body=('<html><title>Leighton Library</title><article><h1>Leighton Library in Dunblane</h1>'
+                          '<p>'+html.escape(scope_cases[case][0])+'</p><p>'+filler*4+'</p>'
+                          '<p>The library provides access to historical records for researchers and visitors throughout the year.</p></article></html>')
                 elif case=='historical-leighton':
                     # Exact stored heading and substantive paragraphs; DOM reconstructed.
                     body='<html><title>Leighton Library</title><article><h1>'+html.escape(leighton['heading'])+'</h1>'+''.join('<p>'+html.escape(p)+'</p>' for p in leighton['paragraphs'])+'</article></html>'
@@ -239,4 +245,20 @@ if build=='current':
         assert len(o.get('structured_places',[]))==verified and not o['documents'], o
         p=o['unverified_places'][0]
         assert p['reason']==reason and not any(k in p for k in ('lat','lon','street_address','postal_code'))
+    scope_cases={
+        'historical-scope-same': ('The library is open daily and holds a large collection of historic books.', True),
+        'historical-scope-negation': ('The library is not in Dunblane. It is open daily and holds a large collection of books.', False),
+        'historical-scope-hours': ('The library is open daily in Glasgow and holds a large collection of paintings.', False),
+        'historical-scope-apposition': ('Leighton Library, located in Glasgow, is open daily and holds a large collection of books.', False),
+        'historical-scope-moved': ('Leighton Library is now located in Glasgow and is open daily to the public.', False),
+        'historical-scope-pronoun': ('The library is open daily. It has moved to Perth and holds a collection of books.', False),
+    }
+    for label,(_,verified) in scope_cases.items():
+        o,_=run(label,'Leighton Library','Dunblane',True,{'language':'en','facets':{'details':['open','collection']}})
+        p=o['documents'][0]['page']
+        if verified:
+            assert len(p['evidence'])==1 and p['evidence'][0]['scope_anchor']=='Leighton Library in Dunblane', p
+        else:
+            assert not p['evidence'] and p['unverified_excerpts'] and p['reason']=='locality_unconfirmed', p
+            assert o['timings']['first_evidence_ready_ms'] is None
     print('ALL OFFLINE ASSERTIONS PASSED',len(rows))

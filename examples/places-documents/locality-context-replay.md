@@ -1,7 +1,7 @@
 # PR #1: contexto de sede y país
 
 Reproducción de los **36 escenarios** de la revisión independiente de
-`d5e6d89` sobre tres binarios, más **11 controles nuevos** sobre la corrección.
+`d5e6d89` sobre tres binarios, más **17 controles nuevos** sobre la corrección.
 El fixture reconstruye el DOM a partir del encabezado y párrafos públicos
 conservados para Leighton Library, y del contacto de La Neomudéjar. Wanlockhead
 es sintético; no reproduce el cuerpo de la visita histórica.
@@ -20,6 +20,24 @@ es sintético; no reproduce el cuerpo de la visita histórica.
 - Wanlockhead sigue siendo candidato: el extractor devuelve encabezado y
   párrafo concatenados, no un pasaje atribuible del DOM. El control de oración
   muy corta sigue por debajo del umbral mínimo del extractor.
+
+## Herencia de localidad
+
+El replay del repositorio incluye seis controles de ámbito. Con el mismo
+encabezado de Dunblane, se acepta el horario de la biblioteca y se retienen
+como candidatos la negación de sede, el horario en Glasgow, la ubicación
+entre comas y dos variantes de traslado. Una frase posterior no recupera
+por sí sola la localidad del encabezado descartado.
+
+En una ejecución independiente de 73 solicitudes por binario frente a
+`ad6db1c`, solo cambiaron los casos 63, 70, 71 y 73 al comparar resultados,
+citas, extractos sin verificar y registros de lugares. Las cinco citas de
+esos casos pasaron a extractos sin verificar (`locality_unconfirmed`).
+Los seis controles incluidos aquí se solapan con esa evaluación.
+
+El filtro es conservador. Una negación ajena a la sede o una preposición
+con uso no geográfico pueden impedir la atribución de una cita válida.
+Los ejemplos sintéticos no miden la frecuencia de esos errores.
 
 ## Reproducción sin proveedores
 
@@ -88,7 +106,7 @@ opt-in, diagnósticos y ausencia de lecturas no autorizadas por separado.
 | 35 | wikidata-explicit-block | — | — | — |
 | 36 | wikidata-unknown | — | — | — |
 
-Validación local adicional: **523 pruebas Rust pasaron, una ignorada**, en
+Validación local adicional: **524 pruebas Rust pasaron, una ignorada**, en
 `pirgano`, `pirgano-core`, `pirgano-eval`, `pirgano-fetch`,
 `pirgano-providers` y `pirgano-retrieval`, incluidos los contratos de CLI,
 MCP y REST. Los **54 controles legacy congelados** no cambiaron.
