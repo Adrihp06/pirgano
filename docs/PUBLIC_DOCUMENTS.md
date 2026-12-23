@@ -155,6 +155,7 @@ Extra time never opts the caller into JavaScript or grants access.
 
 When both pages contain scoped tables with the same normalized heading,
 the extended response compares values under matching normalized labels.
+A label repeated within either table is not compared.
 Warnings use `unverified_table_match:R:T:N:R:T:N` or
 `unverified_table_possible_conflict:R:T:N:R:T:N`. Each triple locates the
 candidate rank, table number and row number. Follow each reference to
@@ -257,6 +258,12 @@ deadline, access checks and opt-in rendering policy.
   one visible contact block with venue, street and postal locality, or be
   attributed to the same venue within a bounded visible section. In the last
   case, `scope_anchor` shows the heading or statement that ties venue to place.
+  A location statement needs the venue as its subject and a location verb, a
+  classification such as "is a museum in", or the form "Venue in Town has".
+  The automatic `locality` facet quotes only that sentence. A district before a
+  city ("South Kensington, London") stays unverified, because the same form can
+  name another town. An address row in a table does not verify a place. See the
+  [measurements](../examples/places-documents/verification-replay.md).
   A bare city mention or an audience's residence is not such an anchor. Context
   does not carry across cards or sections. Use comma-separated qualifiers such
   as `Madrid, España` to distinguish homonyms: common country aliases are

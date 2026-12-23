@@ -293,7 +293,7 @@ if os.environ.get('PIRGANO_FIXTURE_CLOCK')=='1':
             clock_body=clock_table('Kenton','1887')
             clock_other=clock_table('Dover' if key=='other' else 'Kenton','1887' if key=='match' else '1920')
         if key in ('sufficient','missing-facet'):
-            facets={'locality':['Kenton']} if key=='sufficient' else {'history':['founded']}
+            facets={'place':['located']} if key=='sufficient' else {'history':['founded']}
             choices.append(('http://archive.test/','Orchid Library','Official website'))
         for budget in ([None,3000,15000] if key=='slow' else [3000,15000]):
             o,visits=run('public-clock-'+key,'Orchid Library','Kenton',extra={'facets':facets,'time_budget_ms':budget})
@@ -795,10 +795,12 @@ if os.environ.get('PIRGANO_FIXTURE_PERMISSIONS')=='1':
             'facets':{'identity':['research'],'details':[detail]}})
         if baseline:
             assert not paths and not o['documents']
-        elif label=='compact':
+        elif label=='compact' and build in ('before','after','base'):
+            # Builds up to 99aba9e glued the heading to the minified paragraphs.
             assert o['documents'][0]['page']['unverified_excerpts'] and not o['documents'][0]['page']['evidence']
         else:
-            assert o['facets_without_evidence']==([] if label=='full' else ['details']), o
+            assert o['facets_without_evidence']==(['details'] if label=='partial' else []), o
+            assert all(e['scope_anchor'] for e in o['documents'][0]['page']['evidence']), o
             assert ('extraction_missing_facets' in o['warnings'])==(label=='partial')
             assert all(e['scope_anchor']=='Elm Archive in Halifax, Canada' for e in o['documents'][0]['page']['evidence'])
     print('PERMISSION CHECKS PASSED',len(rows))
