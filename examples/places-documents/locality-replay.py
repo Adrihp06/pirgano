@@ -50,7 +50,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         log.append({'host':host,'path':url.path,'args':kw,'cookie':self.headers.get('Cookie'),'auth':self.headers.get('Authorization')})
         status, body, ct, headers=200,'','application/json',{}
         if host=='api.mwmbl.org' and url.path=='/api/v1/search/':
-            if case=='mwmbl-invalid': body='not JSON'
+            if case.startswith('grant-'):
+                body=json.dumps(hits([('http://publisher.test/contact',subject+' visitor guide',subject+' overview')]))
+            elif case=='mwmbl-invalid': body='not JSON'
             elif case=='mwmbl-late': time.sleep(1.3); body='[]'
             else:
                 if case.startswith(('contact','locality-false-positive','historical','explicit')) or case in ('van-gogh-redirect','robots-deny','robots-unavailable','site-403','site-429'):
@@ -64,17 +66,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif case=='photon-redirect': status=302; headers={'Location':'https://website-tag.test/blocked-redirect'}
             else:
                 features={'osm-exact':[point()], 'osm-ambiguous':[point(),point(7)], 'osm-wrong-city':[point(city='Rotterdam')], 'osm-district-collision':[point(city='Rotterdam',district='Amsterdam')], 'osm-duplicate':[point(),point()], 'osm-country-alias':[point(),point(7,country='Belgium')], 'osm-country-conflict':[point(country='Belgium')], 'osm-country-missing':[point(country=None)]}.get(case,[])
+                if case.startswith('record-'):
+                    features=records[case]
                 body=json.dumps({'features':features})
         elif host=='www.wikidata.org' and url.path=='/w/api.php':
             code='permissiondenied' if case=='wikidata-explicit-block' else 'badvalue'
             body=json.dumps({'error':{'code':code,'info':'PRIVATE_DIAGNOSTIC_URL https://website-tag.test/secret'}})
         elif host=='publisher.test':
             if url.path=='/robots.txt':
-                ct='text/plain'; body='User-agent: *\nDisallow: /contact\n' if case=='robots-deny' else 'User-agent: *\nDisallow:\n'
+                ct='text/plain'; body='User-agent: *\nDisallow: /contact\n' if case in ('robots-deny','grant-robots') else 'User-agent: *\nDisallow:\n'
                 if case=='robots-unavailable': ct,body='application/json','{"error":"unavailable"}'
             elif url.path=='/contact':
                 ct='text/html'
-                if case=='van-gogh-redirect': status,headers=301,{'Location':'/other'}
+                if case in ('grant-full','grant-partial','grant-compact'):
+                    body=('<html><title>Elm Archive</title><article><h1>Elm Archive in Halifax, Canada</h1>'
+                          '<p>Elm Archive is a public research centre for local maritime history.</p>'
+                          '<p>Elm Archive holds a collection of navigation charts and historic logbooks.</p>'
+                          +('' if case=='grant-compact' else '<p>Visitors can consult original records in the reading room. The catalogue also includes descriptions of coastal routes, correspondence and personal diaries from private donors. Please contact the team to arrange a visit or ask about the collections.</p>')+'</article></html>')
+                elif case.startswith('grant-'):
+                    body='<html><title>'+html.escape(subject)+'</title><article><p>'+html.escape(passage)+'</p></article></html>'
+                elif case=='van-gogh-redirect': status,headers=301,{'Location':'/other'}
                 elif case=='site-403': status=403
                 elif case=='site-429': status,headers=429,{'Retry-After':'60'}
                 elif case.startswith('locality-false-positive'):
@@ -162,6 +173,91 @@ def run(case_,query,locality,scoped=False,extra=None):
     print(case,ms,'ms',out['outcome'],out['warnings'],out['provider_stats'],pub,out.get('structured_places',[]),[(v['host'],v['path']) for v in visits],flush=True)
     assert all(v['host'] in ('api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test') and v['cookie'] is None and v['auth'] is None for v in visits), visits
     return out,visits
+
+# Standalone, synthetic comparison. The older binary lacks operator host defaults.
+if os.environ.get('PIRGANO_FIXTURE_PERMISSIONS')=='1':
+    baseline=build=='before'
+    original=config.read_text()
+    approved=original+'\n[documents]\npublisher_hosts=["publisher.test"]\n'
+    def publisher(label,name,town,text,grant=True,extra=None):
+        global passage
+        passage=text
+        config.write_text(approved if grant and not baseline else original)
+        result,visits=run('grant-'+label,name,town,extra={'facets':{'identity':[name.split()[-1]]},**(extra or {})})
+        assert all('publisher.test' not in str(v['args']) for v in visits)
+        return result,[v['path'] for v in visits if v['host']=='publisher.test']
+    for label,name,town,text in [
+        ('art','Cobalt Gallery','Bristol, GB','Cobalt Gallery is located in Bristol, United Kingdom.'),
+        ('books','Biblioteca Municipal do Farol','Lagos, PT','Biblioteca Municipal do Farol fica em Lagos, Portugal.'),
+        ('music','Teatro Coral','Rosario, AR','Teatro Coral se encuentra en Rosario, Argentina.'),
+    ]:
+        o,paths=publisher(label,name,town,text)
+        if baseline:
+            assert not paths and not o['documents']
+        else:
+            assert paths==['/robots.txt','/contact'] and 'operator_publisher_hosts_applied' in o['warnings']
+            e=o['documents'][0]['page']['evidence']
+            assert any(q['facet']=='identity' and q['url']=='http://publisher.test/contact' and q['scope_anchor'] for q in e),o
+    o,paths=publisher('short','Faro Biblioteca','Lagos, PT','Faro Biblioteca fica em Lagos, Portugal.')
+    assert not any(d['page']['evidence'] for d in o['documents'])
+    for label,grant,extra in [('none',False,{}),('narrow',True,{'publisher_hosts':['other.test']}),
+                               ('preview',True,{'max_documents':0}),('disabled',True,{'search_web':False})]:
+        o,paths=publisher(label,name,town,text,grant,extra)
+        assert not paths and not o['documents'] and 'operator_publisher_hosts_applied' not in o['warnings']
+    o,paths=publisher('explicit',name,town,text,True,{'publisher_hosts':['publisher.test']})
+    assert paths==['/robots.txt','/contact'] and o['documents'][0]['page']['evidence']
+    o,paths=publisher('robots',name,town,text)
+    assert paths==([] if baseline else ['/robots.txt'])
+    o,paths=publisher('conflict',name,town,'Teatro Coral se encuentra en Rosario, Colombia.')
+    if not baseline:
+        assert o['documents'][0]['page']['reason']=='locality_conflict' and 'verification_no_attributable_document' in o['warnings']
+    # Same registry grant in both versions. ES used to be lost as a stop word.
+    config.write_text(original+'\n[[documents.sources]]\nentity="Teatro Coral"\nlocality="Rosario, ES"\nurls=["http://publisher.test/contact"]\n')
+    passage='Teatro Coral se encuentra en Rosario, España.'
+    for key,locality in [('registry-alias','Rosario, Spain'),('registry-other','Rosario, DE'),
+                         ('registry-missing','Rosario'),('registry-exact','Rosario, ES')]:
+        o,visits=run('grant-'+key,'Teatro Coral',locality,extra={'search_web':False,'facets':{'identity':['teatro']}})
+        read=any(v['path']=='/contact' for v in visits)
+        expected=key in (('registry-other','registry-missing','registry-exact') if baseline else ('registry-alias','registry-exact'))
+        assert read==expected, (key,o)
+        if not baseline and read:
+            assert o['documents'][0]['page']['evidence']
+    config.write_text(original)
+    def feature(code,label=None,id=81):
+        f=point(id=id,city='Port Victoria',country=label)
+        f['properties'].update(name='Aurora Centre',countrycode=code,street='Quay Lane',housenumber='7',postcode='10000')
+        return f
+    records={'record-code':[feature('ca')],'record-wrong':[feature('us')],
+             'record-mismatch':[feature('US','Canada')],'record-valid':[feature('CA','Canada')],
+             'record-none':[feature(None)],'record-two':[feature('CA','Canada'),feature('US','United States',82)]}
+    for label in records:
+        o,visits=run(label,'Aurora Centre','Port Victoria, CA')
+        assert not o['documents'] and all(v['host']!='publisher.test' for v in visits)
+        valid=label in ('record-valid','record-two',('record-mismatch' if baseline else 'record-code'))
+        assert bool(o.get('structured_places'))==valid, o
+        if not baseline and valid:
+            place=o['structured_places'][0]
+            assert set(place['field_sources'])=={'lat','lon','name','locality','country','street_address','postal_code'}
+            assert place['field_sources']['street_address']=='properties.street + properties.housenumber'
+            assert place['osm_source_url'].endswith('/81') and o['facets_without_evidence']==['description']
+        if not baseline and label in ('record-wrong','record-mismatch'):
+            assert o['unverified_places'][0]['reason']=='country_conflict'
+    records['record-unqualified']=[feature('ca','Canada')]
+    o,_=run('record-unqualified','Aurora Centre','Port Victoria')
+    assert o['structured_places'] and (baseline or 'catalog_country_not_requested' in o['warnings'])
+    for label,detail in [('full','charts'),('partial','admission'),('compact','charts')]:
+        o,paths=publisher(label,'Elm Archive','Halifax, Canada','',extra={
+            'facets':{'identity':['research'],'details':[detail]}})
+        if baseline:
+            assert not paths and not o['documents']
+        elif label=='compact':
+            assert o['documents'][0]['page']['unverified_excerpts'] and not o['documents'][0]['page']['evidence']
+        else:
+            assert o['facets_without_evidence']==([] if label=='full' else ['details']), o
+            assert ('extraction_missing_facets' in o['warnings'])==(label=='partial')
+            assert all(e['scope_anchor']=='Elm Archive in Halifax, Canada' for e in o['documents'][0]['page']['evidence'])
+    print('PERMISSION CHECKS PASSED',len(rows))
+    raise SystemExit
 
 for q,d in old.items():
     o,v=run('recorded-zero',q,d['locality'])

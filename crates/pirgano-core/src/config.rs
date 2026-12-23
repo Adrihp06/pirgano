@@ -20,6 +20,10 @@ pub struct PirganoConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DocumentsConfig {
+    /// Explicit operator permission for exact hosts on name + locality discovery.
+    /// Used only when neither request-level sources nor a registry entry applies.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub publisher_hosts: Vec<String>,
     /// Operator-reviewed sources for exact entity/locality combinations.
     pub sources: Vec<DocumentSourceConfig>,
 }

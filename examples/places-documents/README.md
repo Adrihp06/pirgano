@@ -6,7 +6,8 @@ measurements without preloaded URLs or registry entries, and the [zero-start
 follow-up](zero-start-followup.md) for typed map facts and the contact replay.
 The [locality verification follow-up](locality-verification-followup.md) records
 the stricter evidence gate. The [context and country replay](locality-context-replay.md)
-compares 36 offline scenarios across three revisions and adds 11 regression controls.
+tracks 103 offline scenarios. The [permission replay](permissions-replay.md)
+adds 25 synthetic controls for reusable grants, source attribution and country conflicts.
 Positive means a source contains evidence about the named
 entity, not just an HTTP 200, a preview, or similar words. No AI writing, browser
 rendering, paid search, proxy changes or TravelRuter changes were involved.

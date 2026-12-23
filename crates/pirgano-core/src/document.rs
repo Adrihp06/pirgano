@@ -33,7 +33,7 @@ pub struct DocumentRequest {
     /// Optional known publisher text index (`llms.txt`) or sitemap URLs, at most two.
     pub indexes: Vec<String>,
     /// Exact publisher host names that the caller has independently verified, in priority order.
-    /// Required for search; unlisted hosts are never opened in this mode.
+    /// Overrides operator host defaults. Search results alone never authorize a read.
     pub publisher_hosts: Vec<String>,
     pub language: Option<String>,
     pub locality: Option<String>,
@@ -95,6 +95,9 @@ pub enum DocumentOutcome {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DocumentPlace {
+    /// Populated field -> Photon property path on the attributed OSM object.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub field_sources: BTreeMap<String, String>,
     pub name: String,
     /// Matching municipality from the catalog's city field.
     pub locality: String,

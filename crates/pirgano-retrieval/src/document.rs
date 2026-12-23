@@ -22,7 +22,26 @@ impl ResearchEngine {
         let cfg = self.config();
         let mut effective = req.clone();
         let registered = registered_sources(&cfg.documents.sources, req);
-        if effective.publisher_hosts.is_empty() {
+        // Never widen explicit caller scope or repurpose a source registered
+        // for one entity as blanket permission for another.
+        let operator_hosts = req.publisher_hosts.is_empty()
+            && req.urls.is_empty()
+            && req.indexes.is_empty()
+            && registered.is_empty()
+            && req.query.is_some()
+            && req
+                .locality
+                .as_deref()
+                .and_then(pirgano_core::document_geography::Locality::parse)
+                .is_some_and(|place| !place.conflicts_with(&place))
+            && req.search_web != Some(false)
+            && req.max_documents != Some(0)
+            && !cfg.documents.publisher_hosts.is_empty();
+        if operator_hosts {
+            effective
+                .publisher_hosts
+                .clone_from(&cfg.documents.publisher_hosts);
+        } else if effective.publisher_hosts.is_empty() {
             effective.publisher_hosts = registered
                 .iter()
                 .flat_map(|source| source.urls.iter().chain(&source.indexes))
@@ -60,6 +79,9 @@ impl ResearchEngine {
         let discovery = total / 3;
         let max_documents = req.max_documents.unwrap_or(2);
         let mut warnings = Vec::new();
+        if operator_hosts {
+            warnings.push("operator_publisher_hosts_applied".into());
+        }
         let mut candidates: Vec<Rankable> = req
             .urls
             .iter()
@@ -106,7 +128,11 @@ impl ResearchEngine {
             candidates.extend(approved_homepages(
                 query,
                 req.locality.as_deref(),
-                &req.publisher_hosts,
+                if operator_hosts {
+                    &effective.publisher_hosts
+                } else {
+                    &req.publisher_hosts
+                },
                 &publishers,
             ));
         }
@@ -417,6 +443,39 @@ impl ResearchEngine {
         } else {
             DocumentOutcome::NoUsableDocument
         };
+        // Keep v1 outcomes independent: a catalog hit may coexist with a
+        // discovery, permission, selection, reading or verification failure.
+        if max_documents > 0 {
+            if candidates.is_empty() {
+                warnings.push("discovery_no_document_candidates".into());
+            } else if selected == 0 && !publishers.is_empty() {
+                warnings.push(
+                    if candidates.iter().any(|c| c.publisher.is_some()) {
+                        "selection_no_entity_match"
+                    } else {
+                        "permission_no_matching_publisher"
+                    }
+                    .into(),
+                );
+            } else if selected > 0 && documents.iter().all(|d| d.page.reason.is_some()) {
+                warnings.push(
+                    if candidates.iter().any(|c| c.unverified_reason.is_some()) {
+                        "verification_no_attributable_document"
+                    } else {
+                        "reading_no_usable_document"
+                    }
+                    .into(),
+                );
+            }
+            if !facets_without_evidence.is_empty()
+                && documents.iter().any(|d| d.page.reason.is_none())
+            {
+                warnings.push("extraction_missing_facets".into());
+            }
+            if !structured_places.is_empty() && locality.is_some_and(|l| !l.contains(',')) {
+                warnings.push("catalog_country_not_requested".into());
+            }
+        }
         Ok(DocumentResponse {
             schema: DOCUMENT_SCHEMA.into(),
             candidates: std::mem::take(&mut candidates),
@@ -626,6 +685,15 @@ fn registered_sources<'a>(
         return Vec::new();
     };
     let normalized = |v: &str| crate::lexical::tokenize(v).join(" ");
+    // Search tokenization drops function words (including some country codes).
+    // Never use the lossy token list to decide which registry permission applies.
+    use pirgano_core::document_geography::Locality;
+    let Some(scope) = Locality::parse(locality) else {
+        return Vec::new();
+    };
+    if scope.conflicts_with(&scope) {
+        return Vec::new();
+    }
     let place = normalized(locality);
     let query = normalized(query);
     if place.is_empty() || query.is_empty() {
@@ -634,7 +702,7 @@ fn registered_sources<'a>(
     sources
         .iter()
         .filter(|source| {
-            normalized(&source.locality) == place
+            Locality::parse(&source.locality).as_ref() == Some(&scope)
                 && std::iter::once(&source.entity)
                     .chain(&source.aliases)
                     .any(|name| {
@@ -1158,6 +1226,13 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(registered_sources(&sources, &req).len(), 1);
+        let mut qualified = sources.clone();
+        qualified[0].locality.push_str(", Portugal");
+        req.locality = Some("Vila das Aves, PT".into());
+        assert_eq!(registered_sources(&qualified, &req).len(), 1);
+        assert!(registered_sources(&sources, &req).is_empty());
+        req.locality = Some("Vila das Aves, ES".into());
+        assert!(registered_sources(&qualified, &req).is_empty());
         req.locality = Some("Lisboa".into());
         assert!(registered_sources(&sources, &req).is_empty());
     }

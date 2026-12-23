@@ -154,6 +154,8 @@ struct PhotonProps {
     state: Option<String>,
     #[serde(default)]
     country: Option<String>,
+    #[serde(default)]
+    countrycode: Option<String>,
 }
 
 /// Half side of the OSM 0.6 tiny bbox around `near` (~60 m).
@@ -533,7 +535,17 @@ fn matched_document_place(
         let city = p.city.filter(|v| clean(v));
         let district = p.district.filter(|v| clean(v));
         let reported_locality = p.locality.filter(|v| clean(v));
-        let country = p.country.filter(|v| clean(v));
+        let code = p
+            .countrycode
+            .filter(|v| v.len() == 2 && v.bytes().all(|b| b.is_ascii_alphabetic()))
+            .map(|v| v.to_ascii_uppercase());
+        let label = p.country.filter(|v| clean(v));
+        let country_path = if label.is_some() {
+            "properties.country"
+        } else {
+            "properties.countrycode"
+        };
+        let country = label.or_else(|| code.clone());
         let source = format!("https://www.openstreetmap.org/{kind}/{id}");
         let attribution = "© OpenStreetMap contributors (via Photon)";
         let position = feature.geometry.as_ref().and_then(|geo| {
@@ -553,6 +565,16 @@ fn matched_document_place(
             (_, Some(place), _) if place.municipality() != locality.municipality() => {
                 (PlaceVerificationReason::CityConflict, None)
             }
+            (_, Some(place), _)
+                if code.as_deref().is_some_and(|iso| {
+                    [locality.country_code(), place.country_code()]
+                        .into_iter()
+                        .flatten()
+                        .any(|c| c != iso)
+                }) =>
+            {
+                (PlaceVerificationReason::CountryConflict, None)
+            }
             (_, Some(place), _) if locality.compare(place) == LocalityMatch::Conflict => {
                 (PlaceVerificationReason::CountryConflict, None)
             }
@@ -561,11 +583,30 @@ fn matched_document_place(
             }
             (_, _, None) => (PlaceVerificationReason::InvalidCoordinates, None),
             (Some(city), Some(_), Some((lat, lon))) => {
+                let mut field_sources = std::collections::BTreeMap::from([
+                    ("name".into(), "properties.name".into()),
+                    ("locality".into(), "properties.city".into()),
+                    ("lat".into(), "geometry.coordinates[1]".into()),
+                    ("lon".into(), "geometry.coordinates[0]".into()),
+                ]);
+                if district.is_some() {
+                    field_sources.insert("district".into(), "properties.district".into());
+                }
+                if country.is_some() {
+                    field_sources.insert("country".into(), country_path.into());
+                }
+                let postal_code = p.postcode.filter(|v| clean(v) && v.len() <= 24);
+                if postal_code.is_some() {
+                    field_sources.insert("postal_code".into(), "properties.postcode".into());
+                }
                 let street_address = p.street.filter(|v| clean(v)).map(|street| {
                     let mut fields = vec![street];
+                    let mut path = "properties.street".to_string();
                     if let Some(number) = p.housenumber.filter(|v| clean(v) && v.len() <= 32) {
                         fields.push(number);
+                        path.push_str(" + properties.housenumber");
                     }
+                    field_sources.insert("street_address".into(), path);
                     fields.join(" ")
                 });
                 (
@@ -580,7 +621,8 @@ fn matched_document_place(
                         lat,
                         lon,
                         street_address,
-                        postal_code: p.postcode.filter(|v| clean(v) && v.len() <= 24),
+                        postal_code,
+                        field_sources,
                     }),
                 )
             }

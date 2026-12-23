@@ -23,6 +23,39 @@ expose only their existing tools; omit `--profile` for this workflow. The legacy
 unchanged. HTTP and MCP servers belong on loopback or behind your own access
 controls, not on the public Internet.
 
+## Reuse an existing publisher grant
+
+Reading a publisher requires an authorization distinct from discovering its URL.
+The original v1 workflow already checked this at selection. A search result,
+a catalog link or an affirmative robots response does not grant permission.
+Use a request's `publisher_hosts` for one run or `[[documents.sources]]` for an
+entity-specific grant. If the operator has reviewed a host **for all users
+and entities served by this configuration**, the operator can now set a
+reusable list in the TOML file loaded by the CLI or server.
+
+```toml
+[documents]
+publisher_hosts = ["publisher.example", "archive.example"]
+```
+
+These are placeholders. The default list is empty. The same validation applies
+as for request hosts (up to 16 exact names, no wildcard or implied subdomain).
+This fallback applies to a name and a valid locality with web discovery and
+reads enabled. It never unions with a nonempty caller list, supplied URLs or
+indexes, or a matching entity registry. An omitted or empty request list
+uses the configured default when eligible. Set `max_documents: 0` for previews
+only. A deployment that cannot grant host-wide access should leave the default
+empty and use narrower permissions. No grants are learned from previous calls.
+
+```json
+{"query":"Example Centre","locality":"Example City, CA","time_budget_ms":3000,"max_documents":1,"facets":{"identity":["centre"],"details":["collection"]}}
+```
+
+Use a country qualifier when known. A registry entry with a country requires
+that qualifier, including a recognized alias, and a bare city entry cannot
+authorize a qualified request. The workflow retains its existing read slots,
+deadline, access checks and opt-in rendering policy.
+
 ## Work from a place name and locality
 
 - Configure `publisher_hosts` with exact hosts you have checked. Inclusion means
@@ -79,6 +112,31 @@ controls, not on the public Internet.
   (including its `www` alias) is opened. Search snippets stay in `candidates`, not
   in page text or citations. A publisher missing from an index is not evidence
   that the subject, or an official page for it, does not exist.
+
+## Diagnose missing evidence
+
+Inspect `warnings` alongside `outcome`. The stage warnings are additive v1
+strings and a catalog result can coexist with a publisher failure.
+
+| Stage | Signal and check |
+|---|---|
+| Discovery | `discovery_no_document_candidates` means the workflow retained no document candidates. Check `provider_stats` and `indexes` for filtering, empty results or errors. |
+| Permission | `publisher_read_permission_required` means no publisher grant was available. `operator_publisher_hosts_applied` identifies the configured fallback. `permission_no_matching_publisher` means retained candidates were outside the list. |
+| Selection | `selection_no_entity_match` means an authorized candidate failed the identity screen. Inspect candidate provenance and rank. |
+| Reading | `reading_no_usable_document` points to page reasons, HTTP status, robots decisions and timing. Do not retry access refusals. |
+| Verification | `verification_no_attributable_document` points to entity or locality checks. Inspect `unverified_reason` and `unverified_excerpts`. |
+| Extraction | `extraction_missing_facets` identifies missing fields on otherwise usable pages. See `facets_without_evidence`. |
+
+For publisher fields, retain the evidence facet, URL, excerpt and any scope
+anchor or page. For catalog fields, pair each `structured_places[].field_sources`
+entry with that record's `osm_source_url` and `attribution`. Values name the
+Photon properties or coordinate positions used. Street and house number can
+be combined. No extra lookup is made. A country code can supply a missing
+country label. A code incompatible with a recognized country label or requested
+country vetoes the record. Country aliases are finite. A city-only request
+may still select a foreign homonym if there is only one matching catalog
+object. `catalog_country_not_requested` flags that case for review. Language,
+a web domain and the user's location never establish the desired country.
 
 ## Read the result
 

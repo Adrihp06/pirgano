@@ -71,6 +71,11 @@ impl Locality {
         Some(Self { city, qualifiers })
     }
 
+    /// A country code is independent of the language of a catalog label.
+    pub fn country_code(&self) -> Option<&str> {
+        self.qualifiers.iter().find_map(|q| q.strip_prefix("iso:"))
+    }
+
     pub fn municipality(&self) -> &str {
         &self.city
     }
