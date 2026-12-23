@@ -463,6 +463,10 @@ async fn discover(
 }
 
 fn classify_provider(mut stat: pirgano_core::ProviderStat) -> pirgano_core::ProviderStat {
+    if matches!(stat.status.as_str(), "late" | "timeout") {
+        stat.error = Some("deadline".into());
+        return stat;
+    }
     stat.error = stat
         .error
         .as_deref()

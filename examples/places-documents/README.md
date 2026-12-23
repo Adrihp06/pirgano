@@ -1,7 +1,8 @@
 # Places pilot: time to useful evidence
 
 This pilot is about three specific entities, not a general Places accuracy or
-latency benchmark. Positive means a source contains evidence about the named
+latency benchmark. See the [five-entity follow-up](independent-followup.md) for
+measurements without preloaded URLs or registry entries. Positive means a source contains evidence about the named
 entity, not just an HTTP 200, a preview, or similar words. No AI writing, browser
 rendering, paid search, proxy changes or TravelRuter changes were involved.
 
