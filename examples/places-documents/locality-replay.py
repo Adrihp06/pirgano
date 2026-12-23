@@ -78,6 +78,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if url.path=='/robots.txt':
                 ct='text/plain'
                 body='User-agent: *\nDisallow: /blocked\n'
+                if case=='public-redirect-policy':
+                    status,headers=301,{'Location':'/other'}
+                if case=='public-deny-policy': status=403
+                if case=='public-bad-type': ct='text/html'
+                if case=='public-bad-parser': body='User-agent: *\nDisallow: private'
+                if case=='public-deny-glob': body='User-agent: *\nDisallow: */restricted/*'
+                if case=='public-globs': body='User-agent: External Reader/2.0\nDisallow: *\nUser-agent: *\nDisallow: */restricted/*'
+                if case=='public-recover' and host=='archive.test': body='User-agent: *\nDisallow: /'
+                if case=='public-timeout': time.sleep(1)
             else:
                 ct='text/html'
                 if case=='public-parallel':
@@ -86,7 +95,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     status,headers=302,{'Location':'https://website-tag.test/other'}
                 if case=='public-challenge':
                     body='<html><title>Bot Verification</title><p>Verifying that you are not a robot...</p></html>'
-                elif url.path=='/':
+                elif url.path in ('/','/profile'):
                     body=('<html><title>Orchid Library</title><article><h1>Orchid Library in Kenton</h1>'
                           '<p>The library is a public research centre for students and schools.</p>'
                           '<p><a href="/collections">Manuscripts</a> <a href="/collections?tracking=1">Manuscripts</a>'
@@ -97,6 +106,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                           '<p>The library holds medieval manuscripts and rare books donated by local families.</p>'
                           '<p>The library is a public research centre for students and schools.</p>'
                           '<p>Visitors are welcome to use the catalogue and arrange an appointment with the librarian. Access to study rooms and general reference services is free of charge.</p></article></html>')
+                if case=='public-child' and url.path=='/profile':
+                    body=body.replace('href="/collections"','href="/profile/collections"')
+                if case=='public-irrelevant' and url.path=='/':
+                    body=body.replace('Manuscripts</a>', 'Other</a>').replace('</article>', '<p><a href="/news">People help us find rare books</a> <a href="/manuscripts">Advertising</a></p></article>')
+                if case=='public-fields':
+                    body=body.replace('</article>','<dl><dt>Research areas</dt><dd>Printmaking</dd><dt hidden>Research</dt><dd>hidden</dd></dl><table><tr><th>Manuscripts</th><td>120</td></tr></table></article>')
+                if case=='public-long-menu' and url.path=='/':
+                    menu=''.join(f'<a href="/news/{n}">Event number {n}</a>' for n in range(45))
+                    body=body.replace('<article>',f'<nav>{menu}</nav><article>')
         elif host=='publisher.test':
             if url.path=='/robots.txt':
                 ct='text/plain'; body='User-agent: *\nDisallow: /contact\n' if case in ('robots-deny','grant-robots') else 'User-agent: *\nDisallow:\n'
@@ -198,6 +216,56 @@ def run(case_,query,locality,scoped=False,extra=None):
     print(case,ms,'ms',out['outcome'],out['warnings'],out['provider_stats'],pub,out.get('structured_places',[]),[(v['host'],v['path']) for v in visits],flush=True)
     assert all(v['host'] in ('archive.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test') and v['cookie'] is None and v['auth'] is None for v in visits), visits
     return out,visits
+
+if os.environ.get('PIRGANO_FIXTURE_ADAPT')=='1':
+    baseline=build=='old'
+    original=config.read_text()+'\n[documents]\npublic_place_reads=true\n'
+    root=('http://publisher.test/','Orchid Library in Kenton','Research')
+    archive=('http://archive.test/guide','Orchid Library in Kenton','Research')
+    weak=('http://archive.test/guide','Orchid Library','Other town')
+    for key in ('globs','deny-glob','deny-policy','redirect-policy','bad-type','bad-parser','timeout','exclude','recover','weak','fields','long-menu','irrelevant','global-nav','child'):
+        extra={}
+        choices=[root]
+        settings=original
+        if key=='exclude':
+            choices=[root,archive]
+            extra['max_documents']=1
+            if not baseline: settings+='excluded_publisher_hosts=["publisher.test"]\n'
+        if key=='recover': choices=[root,archive]
+        if key=='weak': choices=[root,weak]
+        if key=='timeout': extra['time_budget_ms']=600
+        if key=='irrelevant': extra['facets']={'details':['manuscripts','find us']}
+        if key in ('global-nav','child'): choices=[('http://publisher.test/profile',*root[1:])]
+        if key=='deny-glob': choices=[('http://publisher.test/restricted/item',*root[1:])]
+        config.write_text(settings)
+        o,visits=run('public-'+key,'Orchid Library','Kenton',extra={'facets':{'identity':['research'],'details':['manuscripts']},**extra})
+        pubs=[(v['host'],v['path']) for v in visits if v['host'] in ('publisher.test','archive.test')]
+        actual=[p for p in pubs if p[1]!='/robots.txt']
+        docs=[d['page'] for d in o['documents']]
+        if baseline: continue
+        if key in ('globs','recover','weak','long-menu'):
+            assert actual==[('publisher.test','/'),('publisher.test','/collections')],actual
+            assert any(c.get('discovered_from')==root[0] for c in o['candidates'])
+            assert any(e['facet']=='details' for e in docs[1]['evidence'])
+            if key=='recover': assert any(c.get('policy_observation',{}).get('robots')=='denied' for c in o['candidates'])
+        elif key=='exclude':
+            assert pubs==[('archive.test','/robots.txt'),('archive.test','/guide')],pubs
+            assert any(c.get('skipped_reason')=='domain_policy' for c in o['candidates'])
+        elif key in ('global-nav','child'):
+            expected=[('publisher.test','/profile')]
+            if key=='child': expected.append(('publisher.test','/profile/collections'))
+            assert actual==expected,actual
+        elif key=='irrelevant':
+            assert actual==[('publisher.test','/')],actual
+        elif key=='fields':
+            assert {(f['value'],f['url']) for f in docs[0]['unverified_fields']}=={('Printmaking',root[0]),('120',root[0])}
+        else:
+            assert not actual and len(pubs)==1
+            detail={'deny-glob':'parsed','bad-parser':'invalid_policy','bad-type':'media_type','redirect-policy':'redirect','deny-policy':'access_denied','timeout':'timeout'}[key]
+            assert docs[0]['http']['robots_detail']==detail,docs[0]['http']
+            if key=='deny-glob': assert docs[0]['reason']=='robots_denied'
+    print('ADAPTIVE CHECKS PASSED',len(rows))
+    raise SystemExit
 
 if os.environ.get('PIRGANO_FIXTURE_PUBLIC')=='1':
     baseline=build=='before'

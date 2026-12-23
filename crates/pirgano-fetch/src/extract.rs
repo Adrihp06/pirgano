@@ -423,6 +423,17 @@ fn extract_html_policy(
         }
     }
 
+    // The Markdown serializer can prepend metadata. Keep it separate from
+    // the visible body so a description cannot become a quoted passage.
+    if !use_data_island
+        && let Some(rest) = content.strip_prefix("---\n")
+        && let Some((header, body)) = rest.split_once("\n---\n")
+        && header
+            .lines()
+            .any(|l| l.starts_with("title:") || l.starts_with("description:"))
+    {
+        content = body.trim_start().to_owned();
+    }
     content = normalize_whitespace(&content);
     let opening_hours_hints = extract_opening_hours(data_island.as_ref(), &content);
 

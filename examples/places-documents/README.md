@@ -10,6 +10,8 @@ tracks 103 offline scenarios. The [permission replay](permissions-replay.md)
 adds 25 synthetic controls for reusable grants, source attribution and country conflicts.
 See the [public Places replay](public-replay.md) for per-URL HTTP results and
 11 offline controls with the optional [public configuration](public.toml).
+The [adaptive replay](adaptive-replay.md) separates policy checks, HTTP reads,
+visible fields, internal links and verified quotes.
 Positive means a source contains evidence about the named
 entity, not just an HTTP 200, a preview, or similar words. No AI writing, browser
 rendering, paid search, proxy changes or TravelRuter changes were involved.

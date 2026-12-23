@@ -1816,7 +1816,9 @@ impl Fetcher {
                 self.ssrf.validate_and_resolve(&current).await?
             };
             if matches!(gate, Gate::Document(_) | Gate::DocumentIndex) {
-                let rules = Box::pin(self.strict_document_robots(&current)).await;
+                let rules =
+                    Box::pin(self.strict_document_robots(&current, observation.as_deref_mut()))
+                        .await;
                 let path = &current[url::Position::BeforePath..url::Position::AfterQuery];
                 let robot_state = match &rules {
                     Ok(rules) if rules.is_allowed(path) => pirgano_core::DocumentRobots::Allowed,

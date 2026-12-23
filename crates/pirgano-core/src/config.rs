@@ -22,6 +22,9 @@ pub struct PirganoConfig {
 pub struct DocumentsConfig {
     /// Operator opt-in for public index results on unscoped place queries.
     pub public_place_reads: bool,
+    /// Operator exclusions apply to publisher hosts and their subdomains before selection.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub excluded_publisher_hosts: Vec<String>,
     /// Explicit operator permission for exact hosts on name + locality discovery.
     /// Used only when neither request-level sources nor a registry entry applies.
     #[serde(skip_serializing_if = "Vec::is_empty")]

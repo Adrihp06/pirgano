@@ -48,15 +48,40 @@ robots, redirect, access and pacing checks still apply.
 Selection ranks entity and title matches, locality and requested facet terms,
 collapses equivalent URLs and limits repeated hosts and mirrored listings.
 Inspect `selected`, `skipped_reason` and `candidate_rank` in the response.
-Two independent reads can overlap. If only one page was selected and a facet
-is still missing after a successful read, one spare slot can follow a relevant
-same-origin link (`same_origin_link`) within the same three-second ceiling.
-This requires explicit facet terms. There is no recursive crawl or retry of
+An operator can set `excluded_publisher_hosts = ["blocked.example"]` under
+`[documents]`. Domain exclusions include subdomains and apply before slot
+assignment and again in the publisher fetcher, including indexes and supplied
+URLs. They have priority over grants. A filtered candidate shows
+`skipped_reason = "domain_policy"`. Restrictions held only by an external
+runner must be passed into this configuration to affect selection.
+
+Two independent reads can overlap. If the second lead has no locality match
+and the first has one, the second waits for the first page. When a facet is
+missing, an anchor matching a requested phrase can take that slot. A single
+result or a second origin blocked at robots can also leave room for that link.
+The link must stay on the same origin and match a phrase in visible text.
+From a deep page, require a descendant path, the entity in the link or a
+host containing its name. The candidate carries `discovered_from` and
+`same_origin_link`. A displaced robots check stays on the candidate as
+`policy_observation`. Public mode still has two content slots, one link hop
+and a three-second ceiling. There is no recursive crawl or retry of
 blocked pages. `http.content_attempts` counts static HTTP sends including
 redirect hops, excluding robots, cache hits and browser traffic. A send does
 not establish receipt. Check HTTP status, page reason and render metadata.
+The page's final URL identifies the source of its text, metadata and links.
+When scoped to a place, `unverified_fields` can contain up to eight visible
+definition-list or two-cell table pairs matching facet labels, each with
+source URL and element kind. These declarations do not satisfy facets.
 Only verified `evidence` carries editorial attribution. See the
 [measured example](../examples/places-documents/public-replay.md).
+
+The last robots check has its own `robots_status` and `robots_detail`.
+A cached decision has no new status. A parsed policy may still deny the path.
+A redirect, invalid media type, encoding, malformed policy, transport error
+or timeout blocks content. Transport does not establish a TLS cause.
+An unrelated crawler's versioned or multiword product name can be parsed
+when unambiguous. Leading wildcard disallows are enforced even on ties.
+See [parser comparisons and live outcomes](../examples/places-documents/adaptive-replay.md).
 
 ## Reuse an existing publisher grant
 

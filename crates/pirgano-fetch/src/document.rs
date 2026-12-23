@@ -35,9 +35,17 @@ impl Fetcher {
     pub(crate) async fn strict_document_robots(
         &self,
         url: &Url,
+        mut obs: Option<&mut pirgano_core::DocumentHttp>,
     ) -> pirgano_core::Result<RobotsRules> {
         let origin = url.origin().ascii_serialization();
+        if let Some(http) = obs.as_deref_mut() {
+            http.robots_status = None;
+            http.robots_detail = Some("pending".into());
+        }
         if let Some(rules) = self.document_robots.get(&origin).await {
+            if let Some(http) = obs {
+                http.robots_detail = Some("cached".into());
+            }
             return Ok(rules);
         }
         let robots_url = url
@@ -48,20 +56,54 @@ impl Fetcher {
             self.document_robots_get(&robots_url),
         )
         .await;
-        let rules = match result {
+        let mut status = None;
+        let (detail, rules) = match result {
             Ok(Ok(SafeHttpResponse::Body {
-                status_code: 200,
+                status_code,
                 content_type,
                 body_bytes,
                 ..
-            })) => RobotsRules::from_http_200(&content_type, &body_bytes, "pirgano")
-                .ok_or_else(|| PirganoError::Http("document robots unavailable".into()))?,
-            Ok(Ok(SafeHttpResponse::Body {
-                status_code: 404 | 410,
-                ..
-            })) => RobotsRules::default(),
-            _ => return Err(PirganoError::Http("document robots unavailable".into())),
+            })) => {
+                status = Some(status_code);
+                match status_code {
+                    200 => {
+                        let mime = content_type.split(';').next().unwrap_or_default().trim();
+                        if !mime.is_empty() && !mime.eq_ignore_ascii_case("text/plain") {
+                            ("media_type", None)
+                        } else if std::str::from_utf8(&body_bytes).is_err() {
+                            ("encoding", None)
+                        } else if let Some(rules) =
+                            RobotsRules::from_http_200(&content_type, &body_bytes, "pirgano")
+                        {
+                            ("parsed", Some(rules))
+                        } else {
+                            ("invalid_policy", None)
+                        }
+                    }
+                    404 | 410 => ("absent", Some(RobotsRules::default())),
+                    300..=399 => ("redirect", None),
+                    401 | 403 | 451 => ("access_denied", None),
+                    429 => ("rate_limited", None),
+                    _ => ("http_status", None),
+                }
+            }
+            Ok(Ok(SafeHttpResponse::NotModified)) => {
+                status = Some(304);
+                ("unexpected_not_modified", None)
+            }
+            Err(_) | Ok(Err(PirganoError::Timeout(_))) => ("timeout", None),
+            Ok(Err(PirganoError::TooLarge { .. })) => ("too_large", None),
+            Ok(Err(PirganoError::SsrfBlocked(_) | PirganoError::DomainBlocked)) => {
+                ("network_policy", None)
+            }
+            Ok(Err(_)) => ("transport", None),
         };
+        if let Some(http) = obs {
+            http.robots_status = status;
+            http.robots_detail = Some(detail.into());
+        }
+        let rules =
+            rules.ok_or_else(|| PirganoError::Http("document robots unavailable".into()))?;
         self.document_robots.insert(origin, rules.clone()).await;
         Ok(rules)
     }
@@ -82,6 +124,10 @@ impl Fetcher {
         .await
         .is_err()
         {
+            if page.http.robots_detail.as_deref() == Some("pending") {
+                page.http.robots_detail = Some("timeout".into());
+                page.http.robots = pirgano_core::DocumentRobots::Unavailable;
+            }
             page.reason = Some(DocumentReason::Timeout);
         }
         page.latency_ms = start.elapsed().as_millis() as u64;
@@ -227,7 +273,9 @@ impl Fetcher {
             && expires > Instant::now()
         {
             // No outbound page read; still apply the current robots policy.
-            let robots = self.strict_document_robots(&url).await;
+            let robots = self
+                .strict_document_robots(&url, Some(&mut page.http))
+                .await;
             page.timings.http_ms = Some(millis(http_start));
             if !matches!(&robots, Ok(rules) if rules.is_allowed(url.path())) {
                 page.reason = Some(if robots.is_ok() {
@@ -239,6 +287,8 @@ impl Fetcher {
                 });
                 return;
             }
+            cached.http.robots_status = page.http.robots_status;
+            cached.http.robots_detail = page.http.robots_detail.take();
             cached.cached = true;
             cached.http.content_attempts = 0;
             cached.timings = page.timings.clone();
@@ -561,6 +611,7 @@ fn error_reason(err: PirganoError) -> DocumentReason {
 
 #[derive(Default)]
 struct HtmlInfo {
+    fields: Vec<pirgano_core::DocumentField>,
     restricted: bool,
     has_script: bool,
     language: Option<String>,
@@ -570,6 +621,44 @@ struct HtmlInfo {
     address_conflict: bool,
     local_blocks: Vec<pirgano_core::DocumentLocalBlock>,
     truncated: bool,
+}
+
+// Keep only simple, adjacent label/value pairs. Do not join cells across
+// rows or nested widgets. These are publisher declarations, never evidence.
+fn visible_fields(dom: &Html, url: &str) -> Vec<pirgano_core::DocumentField> {
+    use crate::document_address::inline_lines;
+    static LABELS: OnceLock<Selector> = OnceLock::new();
+    let selector = LABELS.get_or_init(|| Selector::parse("dl > dt, tr > th:first-child").unwrap());
+    dom.select(selector)
+        .take(128)
+        .filter_map(|node| {
+            let next = node.next_siblings().find_map(scraper::ElementRef::wrap)?;
+            let element = match (node.value().name(), next.value().name()) {
+                ("dt", "dd") => "dl",
+                ("th", "td")
+                    if next
+                        .next_siblings()
+                        .find_map(scraper::ElementRef::wrap)
+                        .is_none() =>
+                {
+                    "tr"
+                }
+                _ => return None,
+            };
+            let label = inline_lines(node)?.join(" ");
+            let value = inline_lines(next)?.join(" ");
+            if label.is_empty() || value.is_empty() || label.len() > 80 || value.len() > 256 {
+                return None;
+            }
+            Some(pirgano_core::DocumentField {
+                url: url.into(),
+                label,
+                value,
+                element: element.into(),
+            })
+        })
+        .take(24)
+        .collect()
 }
 
 fn inspect_scoped_html(
@@ -583,6 +672,7 @@ fn inspect_scoped_html(
         && let Some((entity, locality)) = address_scope
     {
         let dom = crate::extract::visible_dom(html);
+        info.fields = visible_fields(&dom, base);
         info.local_blocks = crate::document_context::local_blocks(&dom);
         match crate::document_address::address_excerpt(&dom, entity, locality) {
             Ok(excerpt) => info.address_excerpt = excerpt,
@@ -709,8 +799,22 @@ fn apply_extraction(
     page.metadata.content_type = Some(ct.chars().take(256).collect());
     let mut seen = HashSet::new();
     page.truncated = info.truncated || doc.links.len() > LINKS_MAX;
-    page.links = doc
-        .links
+    let mut links = doc.links;
+    // Rank before the output cap so long menus do not hide relevant links.
+    if links.len() > LINKS_MAX && req.locality.is_some() {
+        let terms: Vec<_> = req
+            .facets
+            .values()
+            .flatten()
+            .map(|t| t.to_lowercase())
+            .collect();
+        links.sort_by_cached_key(|link| {
+            let label = format!("{} {}", link.text, link.url).to_lowercase();
+            let matches = terms.iter().filter(|t| label.contains(t.as_str())).count();
+            std::cmp::Reverse((matches > 0 && link.internal, matches))
+        });
+    }
+    page.links = links
         .into_iter()
         .filter(|link| {
             link.url.len() <= 2048
@@ -742,6 +846,18 @@ fn apply_extraction(
         _ => Some(DocumentReason::ExtractionFailed),
     });
     if page.reason.is_none() || page.reason == Some(DocumentReason::LocalityConflict) {
+        page.unverified_fields = info
+            .fields
+            .into_iter()
+            .filter(|field| {
+                let label = field.label.to_lowercase();
+                req.facets
+                    .values()
+                    .flatten()
+                    .any(|term| label.contains(&term.to_lowercase()))
+            })
+            .take(8)
+            .collect();
         let pdf = page.metadata.media_type.as_deref() == Some("pdf");
         let address = info
             .address_excerpt

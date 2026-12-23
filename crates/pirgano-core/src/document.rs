@@ -146,6 +146,10 @@ pub enum PlaceVerificationReason {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DocumentCandidate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovered_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_observation: Option<DocumentHttp>,
     /// Selection-stage diagnostic, distinct from subsequent page verification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_reason: Option<String>,
@@ -207,6 +211,11 @@ pub enum DocumentReason {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct DocumentHttp {
+    /// Last robots response, independent of the content GET.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub robots_status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub robots_detail: Option<String>,
     /// Static document GET attempts, excluding DNS, robots, cache hits and rendering.
     #[serde(default)]
     pub content_attempts: usize,
@@ -259,6 +268,9 @@ pub struct DocumentMetadata {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DocumentPage {
+    /// Visible label/value pairs from this page, never verified by the label alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverified_fields: Vec<DocumentField>,
     pub original_url: String,
     pub final_url: Option<String>,
     /// Same-origin HTML canonical declaration; unverified, never fetched automatically.
@@ -286,9 +298,18 @@ pub struct DocumentPage {
     pub timings: DocumentPageTimings,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DocumentField {
+    pub url: String,
+    pub label: String,
+    pub value: String,
+    pub element: String,
+}
+
 impl DocumentPage {
     pub fn empty(original_url: &str) -> Self {
         Self {
+            unverified_fields: Vec::new(),
             original_url: original_url.to_owned(),
             final_url: None,
             declared_canonical_url: None,

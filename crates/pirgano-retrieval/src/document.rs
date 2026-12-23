@@ -20,6 +20,10 @@ const ENTITY_CATALOG: &str = "wikidata";
 impl ResearchEngine {
     pub async fn documents(&self, req: &DocumentRequest) -> pirgano_core::Result<DocumentResponse> {
         let cfg = self.config();
+        let scoped_fetcher = self
+            .fetcher()
+            .with_domain_filter(&[], &cfg.documents.excluded_publisher_hosts);
+        let fetcher = &scoped_fetcher;
         let mut effective = req.clone();
         let registered = registered_sources(&cfg.documents.sources, req);
         // Never widen explicit caller scope or repurpose a source registered
@@ -159,13 +163,14 @@ impl ResearchEngine {
             !publishers.is_empty(),
             max_documents,
             public.then_some(req),
+            Some(fetcher),
         )
         .into_iter()
         .filter(|c| c.selected)
         .collect();
         let mut early = tokio::task::JoinSet::new();
         for candidate in &known {
-            let fetcher = self.fetcher().clone();
+            let fetcher = fetcher.clone();
             let request = req.clone();
             let candidate = candidate.clone();
             early.spawn(async move {
@@ -219,7 +224,7 @@ impl ResearchEngine {
         let indexes = async {
             stream::iter(effective.indexes.clone())
                 .map(|url| async move {
-                    let links = self.fetcher().document_index(&url, query).await;
+                    let links = fetcher.document_index(&url, query).await;
                     (url, links)
                 })
                 .buffered(2)
@@ -331,9 +336,29 @@ impl ResearchEngine {
             !publishers.is_empty(),
             max_documents,
             public.then_some(req),
+            Some(fetcher),
         );
         let remaining = total.saturating_sub(start.elapsed());
-        let picks: Vec<_> = candidates.iter().filter(|c| c.selected).cloned().collect();
+        let mut picks: Vec<_> = candidates.iter().filter(|c| c.selected).cloned().collect();
+        // When the second result lacks any geographic support and the
+        // first has it, compare that weaker lead to actual links from the
+        // first response. Two strong sources still run in parallel.
+        let deferred = if public && !req.facets.is_empty() && picks.len() == 2 {
+            let city = crate::lexical::tokenize(req.locality.as_deref().unwrap_or_default());
+            let local = |c: &DocumentCandidate| {
+                [c.title.as_deref(), c.snippet.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|s| entity_match(s, &city))
+            };
+            if local(&picks[0]) && !local(&picks[1]) {
+                picks.pop()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let mut selected = picks.len();
         let done_early = async {
             let mut rows = Vec::new();
@@ -353,23 +378,59 @@ impl ResearchEngine {
             })
             .collect::<Vec<_>>();
         let done_late = stream::iter(late)
-            .map(|picked| read_selected(self.fetcher(), picked, req, tokens, remaining, start))
+            .map(|picked| read_selected(fetcher, picked, req, tokens, remaining, start))
             .buffered(2)
             .collect::<Vec<_>>();
         let (mut reads, late) = tokio::join!(done_early, done_late);
         reads.extend(late);
-        // Only spend a spare slot. Never retry a denied or failed origin.
+        // A robots refusal consumes a policy check but no content GET.
+        // Reuse at most one such slot for an internal page on the successful
+        // origin, retaining the failed policy observation on its candidate.
+        let failed = reads.iter().position(|(p, _, _)| {
+            p.http.content_attempts == 0
+                && matches!(
+                    p.reason,
+                    Some(
+                        pirgano_core::DocumentReason::RobotsDenied
+                            | pirgano_core::DocumentReason::RobotsUnavailable
+                    )
+                )
+        });
         if public
-            && selected == 1
-            && selected < max_documents
-            && let [(page, _, _)] = reads.as_slice()
+            && max_documents == 2
+            && (selected == 1 || failed.is_some())
+            && let Some((page, _, _)) = reads
+                .iter()
+                .find(|(p, _, _)| p.http.final_status == Some(200))
             && (candidates.len() < MAX_CANDIDATES || candidates.last().is_some_and(|c| !c.selected))
             && let Some(link) = useful_link(page, req, &candidates)
+            && fetcher.allows_url(&link.url)
             && let Some(remaining) = total.checked_sub(start.elapsed())
             && remaining >= Duration::from_millis(100)
         {
-            let read =
-                read_selected(self.fetcher(), link.clone(), req, tokens, remaining, start).await;
+            let read = read_selected(fetcher, link.clone(), req, tokens, remaining, start).await;
+            if let Some(i) = failed {
+                let (failed_page, _, key) = reads.remove(i);
+                if let Some(c) = candidates.iter_mut().find(|c| c.normalized_url == key) {
+                    c.selected = false;
+                    c.skipped_reason = Some(
+                        if failed_page.reason == Some(pirgano_core::DocumentReason::RobotsDenied) {
+                            "robots_denied"
+                        } else {
+                            "robots_unavailable"
+                        }
+                        .into(),
+                    );
+                    c.policy_observation = Some(failed_page.http);
+                }
+                selected -= 1;
+            }
+            if let Some(weak) = deferred
+                && let Some(c) = candidates.iter_mut().find(|c| c.rank == weak.rank)
+            {
+                c.selected = false;
+                c.skipped_reason = Some("preferred_internal_link".into());
+            }
             reads.push(read);
             if let Some(existing) = candidates
                 .iter_mut()
@@ -377,6 +438,7 @@ impl ResearchEngine {
             {
                 existing.selected = true;
                 existing.skipped_reason = None;
+                existing.discovered_from = link.discovered_from;
                 existing.discovery_sources.extend(link.discovery_sources);
             } else {
                 if candidates.len() == MAX_CANDIDATES {
@@ -384,6 +446,10 @@ impl ResearchEngine {
                 }
                 candidates.push(link);
             }
+            selected += 1;
+        } else if let Some(weak) = deferred {
+            let remaining = total.saturating_sub(start.elapsed());
+            reads.push(read_selected(fetcher, weak, req, tokens, remaining, start).await);
             selected += 1;
         }
         let first_evidence_ready_ms = reads.iter().filter_map(|(_, ready, _)| *ready).min();
@@ -979,6 +1045,8 @@ fn candidate(
         publisher_order: order.unwrap_or(usize::MAX),
         priority,
         candidate: DocumentCandidate {
+            discovered_from: None,
+            policy_observation: None,
             skipped_reason: None,
             url: raw.into(),
             normalized_url,
@@ -1103,13 +1171,21 @@ fn public_url(url: &Url) -> bool {
 }
 
 fn utility(text: &str, req: &DocumentRequest) -> usize {
-    let words = crate::lexical::tokenize(text);
+    // Facets are caller-supplied phrases. Preserve function words and
+    // order so unrelated terms across a long headline cannot form a hit.
+    fn words(text: &str) -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .map(|w| w.chars().map(pirgano_core::tokens::fold_letter).collect())
+            .collect()
+    }
+    let haystack = words(text);
     req.facets
         .values()
         .filter(|terms| {
             terms.iter().any(|term| {
-                let term = crate::lexical::tokenize(term);
-                !term.is_empty() && term.iter().all(|w| words.contains(w))
+                let phrase = words(term);
+                !phrase.is_empty() && haystack.windows(phrase.len()).any(|w| w == phrase)
             })
         })
         .count()
@@ -1138,6 +1214,12 @@ fn useful_link(
         return None;
     }
     let entity = focus_terms(req.query.as_deref()?, req.locality.as_deref());
+    // A profile on a shared host does not make the host's global
+    // navigation relevant. On a deep page require an entity-specific
+    // host, a descendant of that page, or the entity in the link.
+    let subtree = format!("{}/", base.path().trim_end_matches('/'));
+    let name = entity.concat();
+    let named_host = name.len() >= 5 && base.host_str()?.replace('-', "").contains(&name);
     let base_key = document_url_key(base.as_str())?;
     let mut link = page
         .links
@@ -1149,7 +1231,13 @@ fn useful_link(
             }
             url.set_fragment(None);
             let text = format!("{} {}", link.text, url.path());
-            let score = utility(&text, &missing);
+            let names_entity = entity_match(&text, &entity);
+            if !named_host && !names_entity && !url.path().starts_with(&subtree) {
+                return None;
+            }
+            // The path can confirm the entity, but must not contradict or
+            // replace the purpose expressed in a visible anchor.
+            let score = utility(&link.text, &missing);
             if score == 0 {
                 return None;
             }
@@ -1168,10 +1256,11 @@ fn useful_link(
             {
                 return None;
             }
-            Some(((score, entity_match(&text, &entity)), row.candidate))
+            Some(((names_entity, score), row.candidate))
         })
         .max_by_key(|(score, _)| *score)?
         .1;
+    link.discovered_from = Some(base.to_string());
     link.selected = true;
     link.rank = (candidates.len() + 1).min(MAX_CANDIDATES);
     Some(link)
@@ -1184,6 +1273,7 @@ fn rank(
     requires_publisher: bool,
     max: usize,
     public: Option<&DocumentRequest>,
+    fetcher: Option<&pirgano_fetch::Fetcher>,
 ) -> Vec<DocumentCandidate> {
     let query_terms = focus_terms(query.unwrap_or_default(), locality);
     let locality_terms = crate::lexical::tokenize(locality.unwrap_or_default());
@@ -1349,7 +1439,10 @@ fn rank(
                 })
             });
             let host = row.host.trim_start_matches("www.");
-            let skip = if !eligible {
+            let excluded = fetcher.is_some_and(|f| !f.allows_url(&row.candidate.url));
+            let skip = if excluded {
+                Some("domain_policy")
+            } else if !eligible {
                 Some("source_policy")
             } else if !topical {
                 Some("entity_mismatch")
@@ -1364,7 +1457,7 @@ fn rank(
                 None
             };
             row.candidate.selected = skip.is_none();
-            if public.is_some() {
+            if public.is_some() || excluded {
                 row.candidate.skipped_reason = skip.map(str::to_owned);
             }
             row.candidate
@@ -1472,7 +1565,7 @@ mod tests {
                 .unwrap(),
             );
         }
-        let selected = rank(rows, query, locality, true, 2, None);
+        let selected = rank(rows, query, locality, true, 2, None, None);
         assert_eq!(
             selected
                 .iter()
@@ -1490,7 +1583,7 @@ mod tests {
             1,
         )
         .unwrap();
-        assert!(!rank(vec![lead], query, locality, false, 1, None)[0].selected);
+        assert!(!rank(vec![lead], query, locality, false, 1, None, None)[0].selected);
         assert!(!entity_match(
             "Museum: souvenirs in town. Lead levels were recorded after sampling local reservoirs; mining is a regional concern.",
             &focus_terms(query.unwrap(), locality)
@@ -1514,7 +1607,7 @@ mod tests {
             .into_iter()
             .filter_map(|(url, title)| candidate(url, Some(title.into()), None, vec![], &allow, 0))
             .collect();
-        let output = rank(candidates, Some("Valley"), None, true, 2, None);
+        let output = rank(candidates, Some("Valley"), None, true, 2, None, None);
         assert_eq!(
             output
                 .iter()

@@ -3,6 +3,7 @@
 #[derive(Debug, Clone, Default)]
 pub struct RobotsRules {
     rules: Vec<Rule>,
+    strict_globs: bool,
     pub sitemaps: Vec<String>,
 }
 
@@ -45,17 +46,14 @@ impl RobotsRules {
             }
             let value = value.trim();
             match key.to_ascii_lowercase().as_str() {
-                "user-agent"
-                    if value == "*"
-                        || (!value.is_empty()
-                            && value.bytes().all(|b| {
-                                b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')
-                            })) =>
-                {
+                "user-agent" if unambiguous_agent(value, agent) => {
                     group = true;
                     recognized = true;
                 }
                 "allow" | "disallow" if group && (value.is_empty() || value.starts_with('/')) => {}
+                // Some publishers use an implicit any-path prefix. Keep the
+                // entire glob in the matcher. Never extend Allow this way.
+                "disallow" if group && value.starts_with('*') => {}
                 "user-agent" | "allow" | "disallow" => return None,
                 "sitemap" if value.starts_with("https://") || value.starts_with("http://") => {
                     recognized = true
@@ -63,7 +61,13 @@ impl RobotsRules {
                 _ => {}
             }
         }
-        (!nonempty || recognized).then(|| Self::parse(text, agent))
+        if nonempty && !recognized {
+            return None;
+        }
+        let mut policy = Self::parse(text, agent);
+        // A nonstandard denial must never lose a tie to Allow: /.
+        policy.strict_globs = true;
+        Some(policy)
     }
 
     /// Parse robots.txt selecting rules matching `agent_token` (e.g. "pirgano") or fallback "*".
@@ -142,7 +146,11 @@ impl RobotsRules {
             wildcard_rules
         };
 
-        Self { rules, sitemaps }
+        Self {
+            rules,
+            sitemaps,
+            strict_globs: false,
+        }
     }
 
     /// RFC 9309 longest-match Allow/Disallow check (Allow wins ties).
@@ -152,6 +160,9 @@ impl RobotsRules {
 
         for rule in &self.rules {
             if pattern_matches(&rule.pattern, path_and_query) {
+                if self.strict_globs && !rule.allow && rule.pattern.starts_with('*') {
+                    return false;
+                }
                 let len = rule.pattern.len();
                 match best_len {
                     None => {
@@ -170,9 +181,73 @@ impl RobotsRules {
     }
 }
 
+// Tolerate product names with vendor punctuation, versions, spaces or
+// a terminal wildcard only if they cannot designate this crawler. Do not
+// discard a malformed group and accidentally join it to the previous one.
+fn unambiguous_agent(value: &str, agent: &str) -> bool {
+    if value == "*"
+        || (!value.is_empty()
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+    {
+        return true;
+    }
+    let product = value.strip_suffix('*').unwrap_or(value);
+    if product.is_empty()
+        || product.len() > 256
+        || !product.as_bytes()[0].is_ascii_alphanumeric()
+        || !product
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b' '))
+    {
+        return false;
+    }
+    let token = agent.to_ascii_lowercase();
+    !product
+        .split([' ', '/', '.'])
+        .filter(|p| !p.is_empty())
+        .any(|part| {
+            let part = part.to_ascii_lowercase();
+            token.starts_with(&part) || part.contains(&token)
+        })
+}
+
 #[cfg(test)]
 mod strict_tests {
     use super::RobotsRules;
+
+    #[test]
+    fn extended_products_keep_group_boundaries_and_negative_globs() {
+        for other in ["Other Spider", "vendor.bot", "Scanner/2.0", "OtherBot*"] {
+            let text = format!(
+                "User-agent: {other}\nAllow: /\nUser-agent: *\nAllow: /\nDisallow: */private/*\nDisallow: *?secret=\n"
+            );
+            let policy =
+                RobotsRules::from_http_200("text/plain", text.as_bytes(), "pirgano").unwrap();
+            assert!(policy.is_allowed("/news"));
+            assert!(!policy.is_allowed("/news/private/file"));
+            assert!(!policy.is_allowed("/news?secret=1"));
+        }
+        for invalid in [
+            "pirgano/1.0",
+            "Pirg*",
+            "Other pirgano",
+            "*bot",
+            "Other, *",
+            "Other\nAllow: *",
+        ] {
+            let text = format!("User-agent: {invalid}\nDisallow: /");
+            assert!(RobotsRules::from_http_200("text/plain", text.as_bytes(), "pirgano").is_none());
+        }
+        let policy = RobotsRules::from_http_200(
+            "text/plain",
+            b"User-agent: *\nAllow: /\nDisallow: *",
+            "pirgano",
+        )
+        .unwrap();
+        assert!(!policy.is_allowed("/"));
+    }
 
     #[test]
     fn invalid_bodies_do_not_imply_permission() {
