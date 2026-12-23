@@ -382,11 +382,10 @@ impl BrowserProcess {
         for arg in chromium_args(tempdir.path()) {
             command.arg(arg);
         }
-        let home = std::env::var_os("HOME").unwrap_or_else(|| OsString::from("/nonexistent"));
         command
             .env_clear()
             .env("PATH", "/bin:/usr/bin")
-            .env("HOME", home)
+            .env("HOME", tempdir.path())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

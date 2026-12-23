@@ -64,6 +64,7 @@ pub struct SearchEngine {
     cache: CacheStore,
     providers: Arc<Vec<Arc<dyn SearchProvider>>>,
     wikidata: Option<Arc<WikidataProvider>>,
+    document_osm: Option<Arc<OsmNominatimProvider>>,
     breaker: Arc<CircuitBreaker>,
     /// Town lookup at `near` for Places searches (`[providers.reverse_geocode]`).
     geocoder: Option<Arc<ReverseGeocoder>>,
@@ -142,11 +143,14 @@ impl SearchEngine {
             "osm",
             new_nominatim_limiter(),
         ));
-        if cfg.providers.osm.enabled {
-            providers.push(Arc::new(OsmNominatimProvider::with_nominatim_budget(
+        let document_osm = cfg.providers.osm.enabled.then(|| {
+            Arc::new(OsmNominatimProvider::with_nominatim_budget(
                 direct.clone(),
                 nominatim.clone(),
-            )));
+            ))
+        });
+        if let Some(osm) = &document_osm {
+            providers.push(osm.clone());
         }
         let geocoder = cfg.providers.reverse_geocode.enabled.then(|| {
             Arc::new(ReverseGeocoder::with_budget(
@@ -314,6 +318,7 @@ impl SearchEngine {
             cache,
             providers,
             wikidata_provider,
+            document_osm,
             geocoder,
             crate::replay::record_dir_from_env(),
         ))
@@ -340,7 +345,9 @@ impl SearchEngine {
         crate::providers::social::register(&mut providers, &cfg, &cache)?;
         #[cfg(feature = "web-engines")]
         crate::providers::domain_search::register(&mut providers, &cfg);
-        Ok(Self::from_parts(cfg, cache, providers, None, None, None))
+        Ok(Self::from_parts(
+            cfg, cache, providers, None, None, None, None,
+        ))
     }
 
     fn from_parts(
@@ -348,6 +355,7 @@ impl SearchEngine {
         cache: CacheStore,
         providers: Vec<Arc<dyn SearchProvider>>,
         wikidata_provider: Option<Arc<WikidataProvider>>,
+        document_osm: Option<Arc<OsmNominatimProvider>>,
         geocoder: Option<Arc<ReverseGeocoder>>,
         record_dir: Option<std::path::PathBuf>,
     ) -> Self {
@@ -366,11 +374,21 @@ impl SearchEngine {
             provider_fingerprint,
             providers: Arc::new(providers),
             wikidata: wikidata_provider,
+            document_osm,
             breaker,
             geocoder,
             inflight: Arc::default(),
             productivity: Arc::default(),
         }
+    }
+
+    pub async fn document_place(
+        &self,
+        entity: &str,
+        locality: &str,
+    ) -> Option<Result<pirgano_core::DocumentPlaceLookup>> {
+        let osm = self.document_osm.as_ref()?;
+        Some(osm.document_place(entity, locality).await)
     }
 
     pub fn available_providers(&self) -> Vec<&'static str> {
@@ -510,6 +528,11 @@ impl SearchEngine {
     }
 
     pub async fn search(&self, req: &SearchRequest) -> SearchResponse {
+        self.search_with_cache_status(req).await.0
+    }
+
+    /// Same search contract, with an explicit persistent/in-memory result-cache hit indicator.
+    pub async fn search_with_cache_status(&self, req: &SearchRequest) -> (SearchResponse, bool) {
         let start = Instant::now();
         let queries = normalize_queries(&req.queries);
         let text_lang = detect_language(&queries.join(" "));
@@ -521,21 +544,24 @@ impl SearchEngine {
         let valid_scope =
             pirgano_core::url_norm::valid_domain_filters(&req.allow_domains, &req.deny_domains);
         if queries.is_empty() || !valid_scope {
-            return SearchResponse {
-                queries,
-                detected_lang: lang,
-                results: Vec::new(),
-                provider_stats: Vec::new(),
-                agent_hints: vec![if !valid_scope {
-                    "Use bare host names in allow_domains and deny_domains. Omit schemes, ports, paths and wildcards.".into()
-                } else {
-                    "Provide at least one non-empty query in `queries`.".into()
-                }],
-                fetched_pages: Vec::new(),
-                formatted: None,
-                latency_ms: 0,
-                source_trust: SourceTrust::UntrustedWeb,
-            };
+            return (
+                SearchResponse {
+                    queries,
+                    detected_lang: lang,
+                    results: Vec::new(),
+                    provider_stats: Vec::new(),
+                    agent_hints: vec![if !valid_scope {
+                        "Use bare host names in allow_domains and deny_domains. Omit schemes, ports, paths and wildcards.".into()
+                    } else {
+                        "Provide at least one non-empty query in `queries`.".into()
+                    }],
+                    fetched_pages: Vec::new(),
+                    formatted: None,
+                    latency_ms: 0,
+                    source_trust: SourceTrust::UntrustedWeb,
+                },
+                false,
+            );
         }
 
         // Check search cache. A time-budgeted search may use the full answer, never the
@@ -560,7 +586,7 @@ impl SearchEngine {
             if let Ok(mut cached) = serde_json::from_str::<SearchResponse>(&cached_json) {
                 cached.latency_ms = start.elapsed().as_millis() as u64;
                 metrics::counter!("pirgano_search_cache_hits_total").increment(1);
-                return cached;
+                return (cached, true);
             }
         }
         metrics::counter!("pirgano_search_cache_misses_total").increment(1);
@@ -578,7 +604,7 @@ impl SearchEngine {
             .await
             .clone();
         resp.latency_ms = start.elapsed().as_millis() as u64;
-        resp
+        (resp, false)
     }
 
     async fn search_uncached(
@@ -5016,6 +5042,7 @@ mod tests {
             cache: CacheStore::open_in_memory().unwrap(),
             providers: Arc::new(providers),
             wikidata: None,
+            document_osm: None,
             geocoder: None,
             provider_fingerprint: "test".into(),
             record_dir: None,

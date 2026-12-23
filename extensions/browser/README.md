@@ -116,6 +116,37 @@ status and Pírgano keeps its static result.
   redirected assets will render partly or not at all. A JS redirect stops parsing at that point.
 - System HTTP proxies are not supported for the service's downloads.
 
+## Public document endpoint
+
+The optional `documents` workflow uses `/document-render/<token>`, not the legacy
+`/render/<token>` above. The new route has no fallback to legacy mode. Configure
+`PIRGANO_DOCUMENT_RENDERER_URL=http://127.0.0.1:8765/document-render/<token>`
+in the **Pírgano** process, or use `[fetch].document_renderer_url`. Keep the
+endpoint secret; its value is not serialized by `pirgano config show`. The caller
+must also set `allow_js: true` and pass the static robots, access and JS-shell checks.
+
+For this route, supervise the renderer in its own Debian cgroup-v2 service with
+explicit `MemoryMax` (at most 1.5 GiB), `TasksMax` (at most 256) and `CPUQuota`
+(at most 200%). For example, an administrator could use a dedicated service
+account with `MemoryMax=1G`, `TasksMax=128`, `CPUQuota=100%`, `PrivateTmp=yes`,
+and `ProtectHome=yes`, with the browser and renderer deployed outside users'
+home directories. Use a protected service environment for the token and an
+exact list of public publisher/asset origins. The strict route refuses to render
+if it cannot confirm the cgroup limits. A network namespace is not a VM; keep
+Chromium patched and use a separate account without access to operator data.
+
+The broker checks robots for the document **and** every downloaded script or API
+resource, refuses redirects, pins only public DNS addresses, enforces port 80/443
+and exact origin authorization, and paces downloads per host. A publisher that
+sends an access denial or throttling response disables further requests to that
+origin for the lifetime of the renderer. No cookies or credentials are passed.
+Do not add private origins, challenge domains or alternative routes to get around
+access policies. A render can be incomplete because a resource is blocked, takes
+too long, or depends on a method/resource type the renderer does not permit. The
+service may request the document again under the same identifiable Pírgano agent;
+it does not do so on a static access failure. Legacy endpoints retain their
+separate semantics and should not be used by this workflow.
+
 ## Tests
 
 Run the native suite from the repository root.
@@ -128,4 +159,35 @@ For the real Chromium check, run
 `cargo test --locked --manifest-path extensions/browser/rust/Cargo.toml --test render -- --ignored`.
 This requires Linux user and network namespaces and a local Chromium executable.
 It verifies that the allowed script runs and a second origin receives no requests.
+To validate the strict route from the Pírgano CLI down to real Chromium, run the
+following inside a temporary user scope. The additional network namespace has
+only loopback and no default route; the two addresses are local fixture aliases
+inside that namespace, never external requests. The Pírgano and broker subprocesses
+drop the setup capabilities, and Chromium runs in its own sandbox and nested
+network namespace. The fixture checks that the allowed script generates citable
+text while a robots-denied script and an unapproved origin receive zero requests.
+
+```sh
+export PIRGANO_BIN="$PWD/target/release/pirgano"
+export PIRGANO_BROWSER_BIN="$PWD/extensions/browser/rust/target/release/pirgano-browser"
+export PIRGANO_BROWSER_CHROMIUM=/absolute/path/to/chromium-or-debian-headless-shell
+systemd-run --user --scope -p MemoryMax=1G -p TasksMax=128 -p CPUQuota=100% \
+  unshare --user --map-current-user --net --keep-caps sh -ec '
+    ip link set lo up
+    ip address add 93.184.215.14/32 dev lo
+    ip address add 93.184.215.15/32 dev lo
+    exec python3 extensions/browser/tests/public_document_offline.py
+  '
+```
+
+This also works with a workspace-only Debian Chromium runtime. On Debian 13
+amd64 we used `chromium-headless-shell` 156.0.8078.149 and its runtime closure,
+checking each `.deb` byte count and SHA-256 from the authenticated APT indexes
+before `dpkg-deb -x`. The wrapper set `LD_LIBRARY_PATH` to the extracted library
+paths for the executable only. The original host browser could not load GLib,
+NSS/NSPR, ATK, Cairo, Pango and other UI/runtime libraries; no system packages or
+sandbox flags were changed. The strict replay executed the allowed script and
+captured an authored fixture passage in 2.64 s of renderer time, not an external
+page latency estimate.
+
 The earlier Playwright implementation is under `tests/reference` for comparison.

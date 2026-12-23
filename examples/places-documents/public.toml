@@ -1,0 +1,11 @@
+[general]
+keyless=true
+[documents]
+public_place_reads=true
+[providers.web_engines]
+enabled=false
+impersonate=false
+[providers.osm]
+enabled=false
+[providers.wikidata]
+enabled=false

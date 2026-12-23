@@ -1,0 +1,12 @@
+{
+  "query": "Estádio do Clube Desportivo das Aves",
+  "locality": "Vila das Aves",
+  "language": "pt",
+  "publisher_hosts": ["cm-stirso.pt", "www.cm-stirso.pt", "fpf.pt", "www.fpf.pt", "ligaportugal.pt", "www.ligaportugal.pt"],
+  "facets": {
+    "description": ["recinto", "estádio", "capacidade", "lotação"],
+    "history": ["história", "inauguração", "inaugurado", "desde"],
+    "what_to_see": ["bancada", "arquitetura", "visita", "museu"],
+    "practical": ["morada", "bilhetes", "acesso", "transporte", "contactos"]
+  }
+}

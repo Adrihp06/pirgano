@@ -53,6 +53,10 @@ pub fn build_router(engine: ResearchEngine, enable_metrics: bool) -> Router {
         .route("/metrics", get(prometheus_metrics))
         .route("/v1/search", post(api_search))
         .route("/v1/fetch", post(api_fetch))
+        .route(
+            "/v1/documents",
+            post(api_documents).layer(axum::extract::DefaultBodyLimit::max(128 * 1024)),
+        )
         .route("/v1/research", post(api_research))
         .route("/v1/research/stream", post(api_research_stream))
         .route("/v1/map", post(api_map))
@@ -105,6 +109,19 @@ async fn api_fetch(
     Json(req): Json<FetchRequest>,
 ) -> Json<FetchResponse> {
     Json(st.engine.fetch(&req).await)
+}
+
+async fn api_documents(
+    State(st): State<AppState>,
+    Json(req): Json<pirgano_core::DocumentRequest>,
+) -> Result<Json<pirgano_core::DocumentResponse>, (axum::http::StatusCode, Json<serde_json::Value>)>
+{
+    st.engine.documents(&req).await.map(Json).map_err(|err| {
+        (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": err.to_string()})),
+        )
+    })
 }
 
 async fn api_research(

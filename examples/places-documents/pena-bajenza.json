@@ -1,0 +1,13 @@
+{
+  "query": "Peña Bajenza Islallana",
+  "locality": "Islallana",
+  "language": "es",
+  "publisher_hosts": ["lariojaturismo.com", "www.lariojaturismo.com", "www.larioja.org"],
+  "max_documents": 2,
+  "facets": {
+    "description": ["desfiladero", "peña bajenza", "roquedo"],
+    "history": ["historia", "origen", "siglo"],
+    "what_to_see": ["mirador", "sendero", "escalada", "aves"],
+    "practical": ["acceso", "seguridad", "ruta", "distancia", "kilómetros"]
+  }
+}

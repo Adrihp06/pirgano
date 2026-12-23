@@ -76,14 +76,14 @@ impl Engine {
         }
     }
 
-    fn parse(self, body: &str) -> Vec<RawHit> {
-        match self {
+    fn parse(self, body: &str) -> std::result::Result<Vec<RawHit>, String> {
+        Ok(match self {
             Engine::DuckDuckGo => duckduckgo::parse(body),
             Engine::Bing => bing::parse(body),
-            Engine::Mwmbl => mwmbl::parse(body),
+            Engine::Mwmbl => return mwmbl::parse(body),
             Engine::Seznam => seznam::parse(body),
             Engine::RightDao => rightdao::parse(body),
-        }
+        })
     }
 }
 
@@ -236,8 +236,8 @@ pub(crate) fn interpret(
         s if !(200..300).contains(&s) => return Err(format!("HTTP {s}")),
         _ => {}
     }
-    let hits = dedupe(engine.parse(body));
-    if hits.is_empty() {
+    let parsed = engine.parse(body);
+    if parsed.as_ref().map_or(true, Vec::is_empty) {
         let lower = body.to_ascii_lowercase();
         if let Some(marker) = CAPTCHA_MARKERS.iter().find(|m| lower.contains(*m)) {
             return Err(format!(
@@ -245,6 +245,7 @@ pub(crate) fn interpret(
             ));
         }
     }
+    let hits = dedupe(parsed?);
     if poison::looks_poisoned(query, &hits) {
         return Err(format!(
             "{POISONED_PREFIX} results (top hits unrelated to the query)"
@@ -265,24 +266,51 @@ pub(crate) async fn fetch(
     engine: Engine,
     query: &str,
     lang: &str,
-) -> std::result::Result<(u16, String), String> {
+) -> std::result::Result<(u16, String, Option<Duration>), String> {
     let builder = engine.request(client, query, lang);
     if engine != Engine::Mwmbl && transport::active() {
         let req = builder
             .build()
             .map_err(|e| format!("build request failed: {e}"))?;
-        return transport::send(req).await;
+        return transport::send(req)
+            .await
+            .map(|(status, body)| (status, body, None));
     }
-    let resp = builder
+    let mut resp = builder
         .send()
         .await
         .map_err(|e| format!("request failed: {e}"))?;
     let status = resp.status().as_u16();
+    let retry_after = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| pirgano_fetch::fetcher::retry_after_duration(h, chrono::Utc::now()));
+    if engine == Engine::Mwmbl {
+        // The public API returns JSON, not documents. No need to read denial or redirect bodies.
+        if status != 200 {
+            return Ok((status, String::new(), retry_after));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("read body failed: {e}"))?
+        {
+            if bytes.len() + chunk.len() > 1024 * 1024 {
+                return Err("public index response too large".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        return String::from_utf8(bytes)
+            .map(|body| (status, body, retry_after))
+            .map_err(|_| "invalid_public_index_json".into());
+    }
     let body = resp
         .text()
         .await
         .map_err(|e| format!("read body failed: {e}"))?;
-    Ok((status, body))
+    Ok((status, body, retry_after))
 }
 
 /// Engine names in the order `pirgano engines test all` reports them.
@@ -347,9 +375,18 @@ impl WebEngineProvider {
     }
 
     fn enter_cooldown(&self) {
+        self.enter_cooldown_for(None);
+    }
+
+    fn enter_cooldown_for(&self, retry_after: Option<Duration>) {
         let streak = self.block_streak.fetch_add(1, Ordering::Relaxed) + 1;
+        let delay = cooldown_for(streak, self.cooldown).max(retry_after.unwrap_or_default());
+        let now = Instant::now();
+        let until = now
+            .checked_add(delay)
+            .unwrap_or(now + Duration::from_secs(3_153_600_000));
         let mut guard = self.blocked_until.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = Some(Instant::now() + cooldown_for(streak, self.cooldown));
+        *guard = Some(guard.map_or(until, |existing| existing.max(until)));
     }
 }
 
@@ -407,7 +444,8 @@ impl WebEngineProvider {
     /// One real request, without the pacing check (the caller already holds a slot). Blocks and
     /// rate limits put the engine in cooldown.
     async fn request(&self, q: &ProviderQuery) -> std::result::Result<Vec<RawHit>, String> {
-        let (status, body) = fetch(&self.client, self.engine, &q.query, &q.lang).await?;
+        let (status, body, retry_after) =
+            fetch(&self.client, self.engine, &q.query, &q.lang).await?;
         match interpret(self.engine, status, &body, &q.query) {
             Ok(hits) => {
                 self.poison_streak.store(0, Ordering::Relaxed);
@@ -416,8 +454,11 @@ impl WebEngineProvider {
                 Ok(hits)
             }
             Err(msg) => {
-                if msg.starts_with("rate_limited") || msg.starts_with("blocked") {
-                    self.enter_cooldown();
+                if msg.starts_with("rate_limited")
+                    || msg.starts_with("blocked")
+                    || status == 503 && retry_after.is_some()
+                {
+                    self.enter_cooldown_for(retry_after);
                 } else if msg.starts_with(POISONED_PREFIX) && self.poison_strike() {
                     self.enter_cooldown();
                     return Err(format!("blocked: {msg}, {POISON_STRIKES} in a row"));
@@ -556,11 +597,19 @@ const STANDALONE: &str = "mwmbl";
 pub fn build_providers(client: &Client, cfg: &WebEnginesConfig) -> Vec<Arc<dyn SearchProvider>> {
     transport::set_enabled(cfg.impersonate);
     let mut out: Vec<Arc<dyn SearchProvider>> = Vec::new();
-    if cfg.mwmbl.enabled {
+    if cfg.mwmbl.enabled
+        && let Ok(public_client) = Client::builder()
+            .no_proxy()
+            .user_agent(concat!("pirgano/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(8))
+            .build()
+    {
         let cooldown = Duration::from_secs(cfg.mwmbl.cooldown_secs.unwrap_or(cfg.cooldown_secs));
         out.push(Arc::new(WebEngineProvider::new(
             Engine::Mwmbl,
-            client.clone(),
+            public_client,
             cfg.mwmbl.min_interval_ms,
             cooldown,
         )));
@@ -606,7 +655,7 @@ pub async fn probe_engine(
         .map_err(|e| e.to_string())?;
     let started = Instant::now();
     let (status, error, hits) = match fetch(&client, engine_kind, query, lang).await {
-        Ok((status, body)) => match interpret(engine_kind, status, &body, query) {
+        Ok((status, body, _)) => match interpret(engine_kind, status, &body, query) {
             Ok(hits) => (Some(status), None, hits),
             Err(msg) => (Some(status), Some(msg), Vec::new()),
         },
@@ -753,6 +802,15 @@ mod tests {
             (55..=60).contains(&left.as_secs()),
             "second block in a row: 60 s"
         );
+    }
+
+    #[test]
+    fn publisher_retry_after_is_never_shortened_by_local_cooldown() {
+        let provider =
+            WebEngineProvider::new(Engine::Mwmbl, Client::new(), 1000, Duration::from_secs(30));
+        provider.enter_cooldown_for(Some(Duration::from_secs(1800)));
+        provider.enter_cooldown();
+        assert!(provider.cooldown_left().unwrap() >= Duration::from_secs(1799));
     }
 
     #[test]

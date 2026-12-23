@@ -66,6 +66,12 @@ enum Command {
     /// Compare a complete listing with the last successful snapshot
     #[cfg(feature = "scrape")]
     Watch(scrape::Watch),
+    /// Find and read up to two public documents; JSON evidence and access diagnostics
+    Documents {
+        /// Versioned JSON request file. Use '-' to read it from stdin.
+        #[arg(long, default_value = "-")]
+        request: PathBuf,
+    },
     /// Read place requests as JSON Lines from stdin and write one response per line
     PlacesBatch,
     /// Validate local configuration and test connectivity to selected search providers
@@ -412,11 +418,19 @@ fn main() -> Result<()> {
         .map(|n| n.get())
         .unwrap_or(4)
         .clamp(2, 4);
-    tokio::runtime::Builder::new_multi_thread()
+    let documents = matches!(&args.command, Command::Documents { .. });
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
         .enable_all()
-        .build()?
-        .block_on(run(args))
+        .build()?;
+    let result = runtime.block_on(run(args));
+    if documents {
+        // The one-shot command has emitted its response. A timed-out HTML
+        // parser may still be on a blocking worker. Do not wait for it at
+        // process exit. Servers retain the normal permit and runtime lifetime.
+        runtime.shutdown_background();
+    }
+    result
 }
 
 async fn run(args: Args) -> Result<()> {
@@ -576,6 +590,9 @@ async fn run(args: Args) -> Result<()> {
         match &args.command {
             Command::Config { .. } => return p.show(),
             Command::Mcp { http, .. } => return p.serve(http.clone()).await,
+            Command::Documents { .. } => {
+                anyhow::bail!("documents is not a profile command; omit --profile")
+            }
             Command::Serve { bind } => {
                 return p
                     .serve(Some(
@@ -758,6 +775,30 @@ async fn run(args: Args) -> Result<()> {
         #[cfg(feature = "scrape")]
         Command::Scrape(_) | Command::Watch(_) => unreachable!(),
         Command::PlacesBatch => places_batch::run(&engine).await?,
+        Command::Documents { request } => {
+            use std::io::Read;
+            const MAX_REQUEST_BYTES: u64 = 128 * 1024;
+            let mut raw = Vec::new();
+            if request == std::path::Path::new("-") {
+                std::io::stdin()
+                    .lock()
+                    .take(MAX_REQUEST_BYTES + 1)
+                    .read_to_end(&mut raw)?;
+            } else {
+                std::fs::File::open(request)?
+                    .take(MAX_REQUEST_BYTES + 1)
+                    .read_to_end(&mut raw)?;
+            }
+            anyhow::ensure!(
+                raw.len() as u64 <= MAX_REQUEST_BYTES,
+                "document request too large"
+            );
+            let req: pirgano_core::DocumentRequest = serde_json::from_slice(&raw)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&engine.documents(&req).await?)?
+            );
+        }
         Command::Doctor { offline, json } => {
             doctor::run(&engine, &cfg, args.config.as_deref(), offline, json).await?
         }

@@ -2977,6 +2977,7 @@ dependencies = [
  "metrics",
  "model2vec-rs",
  "ort",
+ "percent-encoding",
  "pirgano-core",
  "pirgano-fetch",
  "pirgano-providers",
@@ -2988,6 +2989,7 @@ dependencies = [
  "tokenizers",
  "tokio",
  "tracing",
+ "url",
 ]
 
 [[package]]

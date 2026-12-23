@@ -17,7 +17,6 @@ pub(crate) fn request(client: &Client, query: &str, lang: &str) -> RequestBuilde
 
 #[derive(Deserialize)]
 struct Item {
-    #[serde(default)]
     url: String,
     #[serde(default)]
     title: Vec<Segment>,
@@ -40,10 +39,9 @@ fn join(segments: &[Segment]) -> String {
     )
 }
 
-pub(crate) fn parse(body: &str) -> Vec<RawHit> {
-    let Ok(items) = serde_json::from_str::<Vec<Item>>(body) else {
-        return Vec::new();
-    };
+pub(crate) fn parse(body: &str) -> Result<Vec<RawHit>, String> {
+    let items = serde_json::from_str::<Vec<Item>>(body)
+        .map_err(|_| "invalid_public_index_json".to_owned())?;
     let hits = items
         .into_iter()
         .filter_map(|item| {
@@ -56,7 +54,7 @@ pub(crate) fn parse(body: &str) -> Vec<RawHit> {
             ))
         })
         .collect();
-    dedupe(hits)
+    Ok(dedupe(hits))
 }
 
 #[cfg(test)]
@@ -68,7 +66,7 @@ mod tests {
 
     #[test]
     fn concatenates_segments() {
-        let hits = parse(FIXTURE);
+        let hits = parse(FIXTURE).unwrap();
         assert!(!hits.is_empty());
         assert!(hits[0].title.contains("async trait") || hits[0].title.contains("async"));
         assert!(hits.iter().all(|h| h.url.starts_with("http")));
@@ -76,7 +74,12 @@ mod tests {
     }
 
     #[test]
-    fn invalid_json_yields_nothing() {
-        assert!(parse("<html>not json</html>").is_empty());
+    fn invalid_json_is_not_an_empty_index() {
+        assert_eq!(
+            parse("<html>not json</html>").unwrap_err(),
+            "invalid_public_index_json"
+        );
+        assert!(parse("[]").unwrap().is_empty());
+        assert!(parse(r#"[{"error":"not a search response"}]"#).is_err());
     }
 }

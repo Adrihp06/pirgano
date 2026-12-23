@@ -1,0 +1,14 @@
+{
+  "query": "Úbeda",
+  "locality": "Úbeda",
+  "language": "es",
+  "publisher_hosts": ["ubeda.es", "www.ubeda.es", "www.andalucia.org", "andalucia.org", "www.spain.info"],
+  "max_documents": 2,
+  "max_tokens": 4800,
+  "facets": {
+    "description": ["renacimiento", "patrimonio", "conjunto"],
+    "history": ["historia", "siglo", "siglos", "civilizaciones", "fundación"],
+    "what_to_see": ["miradores", "capilla de el salvador", "palacio de las cadenas", "plaza vázquez de molina"],
+    "practical": ["horario", "tarifa", "acceso", "información turística"]
+  }
+}

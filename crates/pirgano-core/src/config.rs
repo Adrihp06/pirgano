@@ -14,6 +14,51 @@ pub struct PirganoConfig {
     pub retrieval: RetrievalConfig,
     pub synthesizer: SynthesizerConfig,
     pub server: ServerConfig,
+    pub documents: DocumentsConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DocumentsConfig {
+    /// Operator opt-in for public index results on unscoped place queries.
+    pub public_place_reads: bool,
+    /// Optional operator-reviewed HTTPS article prefixes, keyed by explicit request language.
+    /// Each accepts a single title segment with underscores for spaces.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub public_title_bases: std::collections::BTreeMap<String, String>,
+    /// Operator exclusions apply to publisher hosts and their subdomains before selection.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub excluded_publisher_hosts: Vec<String>,
+    /// Explicit operator permission for exact hosts on name + locality discovery.
+    /// Used only when neither request-level sources nor a registry entry applies.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub publisher_hosts: Vec<String>,
+    /// Operator-reviewed sources for exact entity/locality combinations.
+    pub sources: Vec<DocumentSourceConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentSourceConfig {
+    pub entity: String,
+    pub locality: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub authority: DocumentAuthority,
+    #[serde(default)]
+    pub urls: Vec<String>,
+    #[serde(default)]
+    pub indexes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentAuthority {
+    Official,
+    Independent,
+    #[default]
+    Unspecified,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +105,9 @@ pub struct FetchConfig {
     /// `PIRGANO_PLAYWRIGHT_URL`) used ONLY as automatic fallback when static HTTP returns an empty
     /// JS/SPA shell.
     pub playwright_url: Option<String>,
+    /// Loopback endpoint of the policy-enforcing document renderer. Not the legacy Playwright URL.
+    #[serde(skip_serializing)]
+    pub document_renderer_url: Option<String>,
 }
 
 impl Default for FetchConfig {
@@ -76,6 +124,7 @@ impl Default for FetchConfig {
             cache_ttl_secs: 3_600,
             allow_private_ips: false,
             playwright_url: None,
+            document_renderer_url: None,
         }
     }
 }
@@ -1216,6 +1265,11 @@ impl PirganoConfig {
             .filter(|s| !s.is_empty())
         {
             cfg.fetch.playwright_url = Some(pw_url);
+        }
+        if let Ok(url) = std::env::var("PIRGANO_DOCUMENT_RENDERER_URL")
+            && !url.trim().is_empty()
+        {
+            cfg.fetch.document_renderer_url = Some(url.trim().to_owned());
         }
 
         if matches!(
