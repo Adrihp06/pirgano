@@ -1,7 +1,7 @@
 # PR #1: contexto de sede y país
 
 Reproducción de los **36 escenarios** de la revisión independiente de
-`d5e6d89` sobre tres binarios, más **17 controles nuevos** sobre la corrección.
+`d5e6d89` sobre tres binarios, más **45 controles nuevos** sobre la corrección.
 El fixture reconstruye el DOM a partir del encabezado y párrafos públicos
 conservados para Leighton Library, y del contacto de La Neomudéjar. Wanlockhead
 es sintético; no reproduce el cuerpo de la visita histórica.
@@ -35,9 +35,30 @@ citas, extractos sin verificar y registros de lugares. Las cinco citas de
 esos casos pasaron a extractos sin verificar (`locality_unconfirmed`).
 Los seis controles incluidos aquí se solapan con esa evaluación.
 
-El filtro es conservador. Una negación ajena a la sede o una preposición
-con uso no geográfico pueden impedir la atribución de una cita válida.
-Los ejemplos sintéticos no miden la frecuencia de esos errores.
+## Comparación de 101 solicitudes frente a `18f6344`
+
+Se repitieron los 73 casos anteriores y 14 pares de controles en inglés y
+español con el binario real. Las tres rondas de la corrección coincidieron.
+Los primeros 73 mantuvieron resultados, citas, extractos sin verificar y
+registros de lugares. Los pares están en `fixtures/locality-pairs.json`.
+El replay incluido ejecuta 81 solicitudes y su numeración difiere de la
+evaluación independiente de 101.
+
+| Casos de la evaluación independiente | Cambio en citas por caso | Contexto |
+|---|---|---|
+| 74, 76, 88, 100 | 0 → 1 | No se cobra entrada o no se exige reserva |
+| 78, 90 | 0 → 1 | Idioma de las visitas |
+| 80, 92 | 0 → 1 | Temporada de apertura |
+| 84, 96 | 0 → 1 | Traslado interno de la colección |
+| 83, 95 | 1 → 0 | Dirección numerada de otra ciudad |
+| 85, 97 | 1 → 0 | Cambio de sede a otra ciudad |
+| 82, 86, 94, 98 | 1 → 1 | Horario o actividad local |
+| 75, 77, 79, 81, 87, 89, 91, 93, 99, 101 | 0 → 0 | Negación o ubicación incompatible |
+
+Las direcciones numeradas necesitan un municipio explícito tras la coma.
+El filtro usa vocabulario limitado para identificar idiomas, horarios,
+negaciones y traslados. Puede perder citas o atribuirlas mal ante expresiones
+no previstas. Los pares sintéticos no estiman la frecuencia de esos errores.
 
 ## Reproducción sin proveedores
 

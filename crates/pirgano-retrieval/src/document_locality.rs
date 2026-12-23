@@ -161,19 +161,62 @@ fn para_subject(paragraph: &str, entity: &[String], target: &Locality) -> bool {
             .any(|(place, _)| target.compare(&place) != LocalityMatch::Match)
 }
 
-// Distinguish time, possessive introductions ("In his will, ...") and
-// the range of a comparison ("the oldest ... library in Scotland").
+// A bare street number is not a time. Require a clock, a meridiem or a
+// bounded hour followed by the end of the phrase.
+fn temporal(after: &str) -> bool {
+    let mut words = after.split_whitespace();
+    let first = words.next().unwrap_or_default().trim_end_matches(',');
+    let next = words.next();
+    match first {
+        "summer" | "winter" | "spring" | "autumn" | "fall" | "verano" | "invierno"
+        | "primavera" | "otono" | "noon" | "midnight" => return true,
+        "the" => return matches!(next, Some("morning" | "afternoon" | "evening")),
+        _ => {}
+    }
+    let time = first
+        .strip_suffix("am")
+        .or_else(|| first.strip_suffix("pm"))
+        .unwrap_or(first);
+    let (hour, minutes) = time.split_once(':').unwrap_or((time, "00"));
+    hour.parse::<u8>().is_ok_and(|h| h < 24)
+        && minutes.len() == 2
+        && minutes.parse::<u8>().is_ok_and(|m| m < 60)
+        && (time != first
+            || time.contains(':')
+            || matches!(next, None | Some("am" | "pm" | "and" | "for" | "to" | "y")))
+}
+
 fn non_geographic_usage(before: &str, connector: &str, after: &str) -> bool {
-    if after.starts_with(|c: char| c.is_ascii_digit())
-        || [
-            "the morning",
-            "the afternoon",
-            "the evening",
-            "noon",
-            "midnight",
-        ]
-        .iter()
-        .any(|time| after.starts_with(time))
+    if temporal(after) {
+        return true;
+    }
+    const LANGUAGES: &[&str] = &[
+        "english",
+        "spanish",
+        "french",
+        "german",
+        "italian",
+        "portuguese",
+        "ingles",
+        "espanol",
+        "frances",
+        "aleman",
+        "italiano",
+        "portugues",
+    ];
+    const ACTIVITIES: &[&str] = &[
+        "tour", "tours", "visits", "guides", "talks", "visitas", "visita", "guias", "charlas",
+    ];
+    if matches!(connector, " in " | " en ")
+        && after
+            .split_whitespace()
+            .next()
+            .is_some_and(|word| LANGUAGES.contains(&word))
+        && before
+            .split_whitespace()
+            .rev()
+            .take_while(|w| !matches!(*w, "and" | "y"))
+            .any(|w| ACTIVITIES.contains(&w))
     {
         return true;
     }
@@ -186,6 +229,7 @@ fn non_geographic_usage(before: &str, connector: &str, after: &str) -> bool {
             Some("his" | "her" | "their" | "its")
         );
     }
+    // A comparison such as "the oldest ... library in Scotland".
     let Some((_, description)) = before.rsplit_once(',') else {
         return false;
     };
@@ -198,10 +242,98 @@ fn non_geographic_usage(before: &str, connector: &str, after: &str) -> bool {
         && words.next_back().is_some_and(venue_kind)
 }
 
+// Bind negation to a location predicate, not an earlier fee or booking rule.
+fn denies_place(before: &str) -> bool {
+    let words = normalize(before);
+    for word in words.split_whitespace().rev() {
+        match word {
+            "not" | "no" | "never" | "nao" | "pas" | "nunca" | "t" => return true,
+            "based" | "located" | "situated" | "longer" | "currently" | "now" | "still"
+            | "open" | "esta" | "ha" | "estado" | "se" | "encuentra" | "situado" | "situada"
+            | "ubicado" | "ubicada" | "abre" | "ya" | "mas" | "aqui" => (),
+            _ => break,
+        }
+    }
+    false
+}
+
+fn venue_move(clause: &str, target: &Locality) -> bool {
+    const MOVEMENT: &[&str] = &[
+        "move",
+        "moves",
+        "moved",
+        "moving",
+        "relocate",
+        "relocates",
+        "relocated",
+        "relocating",
+        "transfer",
+        "transferring",
+        "transferred",
+        "traslado",
+        "trasladado",
+        "trasladada",
+        "trasladarse",
+        "mudado",
+        "mudo",
+        "mudarse",
+        "muda",
+    ];
+    const OBJECTS: &[&str] = &[
+        "collection",
+        "books",
+        "exhibits",
+        "coleccion",
+        "libros",
+        "obras",
+    ];
+    const INTERIOR: &[&str] = &[
+        "shelf", "shelves", "floor", "room", "piso", "planta", "sala", "estante",
+    ];
+    let mut previous = "";
+    let mut words = clause.split_whitespace();
+    while let Some(word) = words.next() {
+        if MOVEMENT.contains(&word) {
+            // Require both an exhibit as the object and an internal destination.
+            let object = OBJECTS.contains(&previous)
+                || words
+                    .clone()
+                    .find(|w| !matches!(*w, "the" | "its" | "de" | "la" | "los" | "su"))
+                    .is_some_and(|w| OBJECTS.contains(&w));
+            let mut destination = words.clone();
+            if destination
+                .find(|w| matches!(*w, "to" | "a" | "al"))
+                .is_none()
+            {
+                return true;
+            }
+            if object && destination.clone().any(|w| INTERIOR.contains(&w)) {
+                previous = word;
+                continue;
+            }
+            // An explicit move back to the requested town is compatible.
+            let place = destination.collect::<Vec<_>>().join(" ");
+            if !Locality::parse(&place).is_some_and(|p| target.compare(&p) == LocalityMatch::Match)
+            {
+                return true;
+            }
+        }
+        previous = word;
+    }
+    false
+}
+
 // A heading cannot resolve a competing place in an appositive, opening
 // hours or a later sentence. Check these independently of subject parsing:
 // even a pronoun or a verbless clause can change the scope.
 fn incompatible_context(clause: &str, target: &Locality) -> bool {
+    if clause
+        .split(" and ")
+        .flat_map(|part| part.split(" y "))
+        .any(|part| venue_move(part, target))
+    {
+        return true;
+    }
     let folded = format!(
         " {} ",
         clause.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -221,16 +353,26 @@ fn incompatible_context(clause: &str, target: &Locality) -> bool {
             if non_geographic_usage(before, connector, after) {
                 continue;
             }
+            if denies_place(before) {
+                return true;
+            }
             let end = [
                 " and ", " is ", " was ", " opens ", " holds ", " y ", " esta ", " abre ",
-                " from ", " to ",
+                " from ", " to ", " for ", " para ",
             ]
             .iter()
             .filter_map(|separator| after.find(separator))
             .min()
             .unwrap_or(after.len());
             let place = after[..end].trim_end_matches([',', ' ']);
-            if !Locality::parse(place)
+            // A numbered address needs an explicit municipality after the street.
+            let town = if place.starts_with(|c: char| c.is_ascii_digit()) {
+                place.split_once(',').map(|(_, town)| town)
+            } else {
+                Some(place)
+            };
+            if !town
+                .and_then(Locality::parse)
                 .is_some_and(|place| target.compare(&place) == LocalityMatch::Match)
             {
                 return true;
@@ -243,28 +385,11 @@ fn incompatible_context(clause: &str, target: &Locality) -> bool {
 fn scope_switch(text: &str, entity: &[String], target: &Locality) -> bool {
     let boundary = format!(" {} ", normalize(text));
     [
-        " moved ",
-        " moves ",
-        " relocated ",
-        " relocating ",
-        " traslado ",
-        " trasladado ",
-        " trasladada ",
-        " mudado ",
         " annex ",
         " anexo ",
         " another venue ",
         " new location ",
         " nueva sede ",
-        " not ",
-        " isn t ",
-        " aren t ",
-        " wasn t ",
-        " no ",
-        " never ",
-        " nao ",
-        " pas ",
-        " nunca ",
         " branch ",
         " affiliate ",
         " campus ",
@@ -485,6 +610,48 @@ mod tests {
         for (text, should_verify) in [
             ("The museum is not in Madrid. It is open daily.", false),
             ("The museum isn't in Madrid anymore.", false),
+            (
+                "The museum is open at 12:45 and does not charge admission.",
+                true,
+            ),
+            ("The museum is open at 12 Market Lane, Madrid, Spain.", true),
+            ("The museum is open at 12 Market Lane, Lisbon.", false),
+            ("The museum is open at 12 Market Lane.", false),
+            (
+                "The museum is open after relocating to Madrid, Spain.",
+                true,
+            ),
+            ("The museum is open after relocating to Lisbon.", false),
+            (
+                "The museum is open after moving its books to the second floor.",
+                true,
+            ),
+            (
+                "The museum is open after moving its offices to a room in Lisbon.",
+                false,
+            ),
+            (
+                "The museum is open in winter and offers tours in French.",
+                true,
+            ),
+            (
+                "The museum is open in winter and is not located in Madrid, Spain.",
+                false,
+            ),
+            (
+                "Example Museum abre en otoño y ofrece visitas en inglés.",
+                true,
+            ),
+            ("Example Museum abre tras trasladarse a Lisboa.", false),
+            (
+                "Example Museum abre sin reserva en 8 Calle Mayor, Madrid, España.",
+                true,
+            ),
+            ("Example Museum abre en 8 Calle Mayor, Lisboa.", false),
+            (
+                "Example Museum abre tras el traslado de los libros a otra sala.",
+                true,
+            ),
             ("Example Museum, Quito, is open daily.", false),
             ("Example Museum, Madrid, Spain, is open daily.", true),
             (

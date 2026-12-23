@@ -79,6 +79,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 elif case=='site-429': status,headers=429,{'Retry-After':'60'}
                 elif case.startswith('locality-false-positive'):
                     body='<html><title>La Neomudéjar</title><article><h2>Programa en Ecuador</h2><p>El proyecto de Quito presenta varias instalaciones durante la temporada.</p><p>Quienes nos siguen desde Madrid pueden leer la nota completa en nuestra revista digital.</p></article></html>'
+                elif case.startswith('historical-pair-'):
+                    body=pair_pages[case]
                 elif case.startswith('historical-scope-'):
                     # Long enough to keep the heading separate from the passage.
                     filler='The library provides a quiet reading room for researchers and visitors interested in the history of local families and institutions. '
@@ -261,4 +263,27 @@ if build=='current':
         else:
             assert not p['evidence'] and p['unverified_excerpts'] and p['reason']=='locality_unconfirmed', p
             assert o['timings']['first_evidence_ready_ms'] is None
+    pair_pages={}
+    pairs=json.loads(pathlib.Path(__file__).with_name('fixtures').joinpath('locality-pairs.json').read_text())
+    for pair in pairs:
+        lang=pair['language']
+        if lang=='en':
+            query,town,heading,term='Leighton Library','Dunblane','Leighton Library in Dunblane','open'
+            filler='The library provides a quiet reading room for researchers and visitors interested in the history of local families and institutions. '
+        else:
+            query,town,heading,term='La Neomudéjar','Madrid','La Neomudéjar en Madrid','abre'
+            filler='El museo conserva documentos de valor histórico y ofrece un espacio de estudio para investigadores y estudiantes de historia del arte. '
+        for kind in ('valid','invalid'):
+            label='historical-pair-'+lang+'-'+pair['key']+'-'+kind
+            pair_pages[label]=('<html><title>'+query+'</title><article><h1>'+heading+'</h1><p>'+
+                               html.escape(pair[kind])+'</p><p>'+filler*4+'</p>'
+                               '<p>Information about the programme is available on request from our team.</p></article></html>')
+            o,_=run(label,query,town,True,{'language':lang,'facets':{'details':[term]}})
+            p=o['documents'][0]['page']
+            if kind=='valid':
+                assert len(p['evidence'])==1 and p['evidence'][0]['scope_anchor']==heading, p
+                assert p['evidence'][0]['excerpt']==pair[kind], p
+            else:
+                assert not p['evidence'] and p['unverified_excerpts'], p
+                assert o['timings']['first_evidence_ready_ms'] is None
     print('ALL OFFLINE ASSERTIONS PASSED',len(rows))

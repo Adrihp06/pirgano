@@ -1,0 +1,86 @@
+[
+  {
+    "language": "en",
+    "key": "neg",
+    "valid": "The library is open daily and does not charge admission for the permanent collection.",
+    "invalid": "The library is not based in Dunblane and is open daily for the permanent collection."
+  },
+  {
+    "language": "en",
+    "key": "fee",
+    "valid": "The library is open daily with no booking required for the reading room.",
+    "invalid": "The library is no longer based in Dunblane and is open daily for booked visits."
+  },
+  {
+    "language": "en",
+    "key": "prep",
+    "valid": "The library is open daily and offers guided tours in English for small groups.",
+    "invalid": "The library is open daily and offers guided tours in Glasgow for small groups."
+  },
+  {
+    "language": "en",
+    "key": "time",
+    "valid": "The library is open daily in summer and offers free guided tours for families.",
+    "invalid": "The library is open daily in Edinburgh and offers free guided tours for families."
+  },
+  {
+    "language": "en",
+    "key": "venue",
+    "valid": "The library is open daily at noon for visitors to the reading room.",
+    "invalid": "The library is open daily at 14 High Street, Glasgow, for visitors to the reading room."
+  },
+  {
+    "language": "en",
+    "key": "move",
+    "valid": "The library is open daily after the collection moved to a new shelf.",
+    "invalid": "The library is open daily after transferring its entire operation to Glasgow."
+  },
+  {
+    "language": "en",
+    "key": "alt",
+    "valid": "The library is open daily for guided tours of the main building.",
+    "invalid": "The library is open daily only at its second site in Glasgow."
+  },
+  {
+    "language": "es",
+    "key": "neg",
+    "valid": "La Neomudéjar abre los domingos y no exige reserva para visitar la colección.",
+    "invalid": "La Neomudéjar no está en Madrid y abre los domingos para visitar la colección."
+  },
+  {
+    "language": "es",
+    "key": "prep",
+    "valid": "La Neomudéjar abre los domingos y ofrece visitas guiadas en español para familias.",
+    "invalid": "La Neomudéjar abre los domingos y ofrece visitas guiadas en Quito para familias."
+  },
+  {
+    "language": "es",
+    "key": "time",
+    "valid": "La Neomudéjar abre todos los días en verano y ofrece visitas gratuitas.",
+    "invalid": "La Neomudéjar abre todos los días en Lima y ofrece visitas gratuitas."
+  },
+  {
+    "language": "es",
+    "key": "venue",
+    "valid": "La Neomudéjar abre a las diez y expone una colección de arte contemporáneo.",
+    "invalid": "La Neomudéjar abre solo en 24 Calle Mayor, Quito, y expone arte contemporáneo."
+  },
+  {
+    "language": "es",
+    "key": "move",
+    "valid": "La Neomudéjar abre los domingos tras el traslado de la colección al primer piso.",
+    "invalid": "La Neomudéjar abre los domingos tras mudarse definitivamente a Quito."
+  },
+  {
+    "language": "es",
+    "key": "alt",
+    "valid": "La Neomudéjar abre los domingos para visitar la sala principal del museo.",
+    "invalid": "La Neomudéjar abre los domingos únicamente en la segunda sede de Quito."
+  },
+  {
+    "language": "es",
+    "key": "never",
+    "valid": "La Neomudéjar abre los domingos y nunca cobra entrada a los menores de edad.",
+    "invalid": "La Neomudéjar nunca ha estado en Madrid y abre los domingos para las familias."
+  }
+]
