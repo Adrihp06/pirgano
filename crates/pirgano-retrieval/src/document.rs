@@ -44,6 +44,7 @@ impl ResearchEngine {
                 candidates: Vec::new(),
                 documents: Vec::new(),
                 provider_stats: Vec::new(),
+                structured_places: Vec::new(),
                 outcome: DocumentOutcome::Busy,
                 facets_without_evidence: req.facets.keys().cloned().collect(),
                 indexes: Vec::new(),
@@ -151,7 +152,17 @@ impl ResearchEngine {
                         .any(|s| s == "approved_host_homepage")
                 }),
         ) && query.is_some();
-        let use_catalog = use_web && req.locality.as_ref().is_some_and(|s| !s.trim().is_empty());
+        let locality = req
+            .locality
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let use_catalog = use_web && req.include_wikidata && locality.is_some();
+        let structured_query = query.zip(locality).filter(|_| use_web && max_documents > 0);
+        let structured = async {
+            let (entity, locality) = structured_query?;
+            self.search_engine().document_place(entity, locality).await
+        };
         let search = discover(
             self,
             query.filter(|_| use_web),
@@ -178,16 +189,20 @@ impl ResearchEngine {
                 .collect::<Vec<_>>()
                 .await
         };
-        let (search, catalog, indexes) = tokio::join!(
+        let (search, catalog, indexes, structured) = tokio::join!(
             timed(discovery, search),
             timed(discovery, catalog),
-            timed(discovery, indexes)
+            timed(discovery, indexes),
+            timed(discovery, structured)
         );
         let search_ms = use_web.then_some(search.1.max(catalog.1));
         let indexes_ms = (!effective.indexes.is_empty()).then_some(indexes.1);
         let indexes = indexes.0;
-        let mut provider_stats = Vec::new();
-        let mut incomplete = false;
+        let (structured_places, stat) = structured_result(structured_query.is_some(), structured);
+        let first_structured_ready_ms = (!structured_places.is_empty())
+            .then_some(stat.as_ref().map_or(0, |row| row.latency_ms));
+        let mut provider_stats: Vec<_> = stat.into_iter().collect();
+        let mut incomplete = provider_stats.iter().any(|stat| stat.status != "ok");
         let mut search_cached = None;
         for (provider, requested, result) in [
             (SEARCH_PROVIDER, use_web, search.0),
@@ -328,6 +343,14 @@ impl ResearchEngine {
         if incomplete {
             warnings.push("search_coverage_incomplete".into());
         }
+        if use_web
+            && publishers.is_empty()
+            && selected == 0
+            && req.urls.is_empty()
+            && effective.indexes.is_empty()
+        {
+            warnings.push("publisher_read_permission_required".into());
+        }
         if documents.iter().any(|d| d.page.truncated) {
             warnings.push("document_output_truncated".into());
         }
@@ -354,6 +377,8 @@ impl ResearchEngine {
             } else {
                 DocumentOutcome::PartialFacetEvidence
             }
+        } else if !structured_places.is_empty() {
+            DocumentOutcome::StructuredEvidenceOnly
         } else if candidates.is_empty() {
             if incomplete {
                 DocumentOutcome::SearchIncomplete
@@ -379,6 +404,7 @@ impl ResearchEngine {
             candidates: std::mem::take(&mut candidates),
             documents,
             provider_stats,
+            structured_places,
             outcome,
             facets_without_evidence,
             indexes: index_reports,
@@ -387,6 +413,7 @@ impl ResearchEngine {
                 search_cached,
                 indexes_ms,
                 first_evidence_ready_ms,
+                first_structured_ready_ms,
             },
             warnings,
             latency_ms: start.elapsed().as_millis() as u64,
@@ -462,28 +489,71 @@ async fn discover(
     )
 }
 
-fn classify_provider(mut stat: pirgano_core::ProviderStat) -> pirgano_core::ProviderStat {
-    if matches!(stat.status.as_str(), "late" | "timeout") {
-        stat.error = Some("deadline".into());
-        return stat;
+type StructuredResult = Option<pirgano_core::Result<Option<pirgano_core::DocumentPlace>>>;
+
+fn structured_result(
+    requested: bool,
+    timed: (Result<StructuredResult, tokio::time::error::Elapsed>, u64),
+) -> (
+    Vec<pirgano_core::DocumentPlace>,
+    Option<pirgano_core::ProviderStat>,
+) {
+    if !requested {
+        return (Vec::new(), None);
     }
-    stat.error = stat
-        .error
-        .as_deref()
-        .map(|message| {
-            if message.contains("invalid_public_index_json") {
-                "invalid_public_index_json"
-            } else if message.contains("429") || message.contains("rate_limited") {
-                "rate_limited"
-            } else if message.contains("blocked") || message.contains("403") {
-                "access_restricted"
-            } else if message.contains("timed out") || message.contains("deadline") {
-                "deadline"
-            } else {
-                "provider_unavailable"
-            }
-        })
-        .map(str::to_owned);
+    let (result, elapsed) = timed;
+    let (rows, status, error) = match result {
+        Ok(None) => return (Vec::new(), None),
+        Ok(Some(Ok(place))) => (place.into_iter().collect::<Vec<_>>(), "ok", None),
+        Ok(Some(Err(e))) => (Vec::new(), "error", Some(e.to_string())),
+        Err(_) => (Vec::new(), "late", None),
+    };
+    let stat = classify_provider(pirgano_core::ProviderStat {
+        provider: "osm_photon".into(),
+        status: status.into(),
+        hits: rows.len(),
+        latency_ms: elapsed,
+        error,
+        served_by: Vec::new(),
+    });
+    (rows, Some(stat))
+}
+
+fn classify_provider(mut stat: pirgano_core::ProviderStat) -> pirgano_core::ProviderStat {
+    let message = stat.error.as_deref().unwrap_or_default();
+    let issue = if matches!(stat.status.as_str(), "late" | "timeout")
+        || message.contains("timeout")
+        || message.contains("timed out")
+        || message.contains("deadline")
+    {
+        Some("deadline")
+    } else if stat.status == "robots_disallowed"
+        || [
+            "blocked",
+            "access_restricted",
+            "HTTP 401",
+            "HTTP 403",
+            "HTTP 451",
+        ]
+        .iter()
+        .any(|key| message.contains(key))
+    {
+        Some("access_restricted")
+    } else if message.contains("HTTP 429") || message.contains("rate_limited") {
+        Some("rate_limited")
+    } else if message.contains("action rejected") {
+        // An unknown Action API error is not proof of an HTTP block or a transport outage.
+        Some("upstream_rejected")
+    } else if message.contains("invalid_public_index_json") {
+        Some("invalid_public_index_json")
+    } else if stat.status == "paced" || message.contains("paced:") {
+        Some("paced")
+    } else if stat.status != "ok" {
+        Some("provider_unavailable")
+    } else {
+        None
+    };
+    stat.error = issue.map(str::to_owned);
     stat
 }
 
@@ -595,7 +665,13 @@ async fn read_selected(
             .char_indices()
             .nth(4096)
             .map_or(content, |(n, _)| &content[..n]);
-        if !entity_match(title, &identity) && !entity_match(body, &identity) {
+        if !entity_match(title, &identity)
+            && !entity_match(body, &identity)
+            && !page
+                .evidence
+                .iter()
+                .any(|evidence| entity_match(&evidence.excerpt, &identity))
+        {
             page.reason = Some(pirgano_core::DocumentReason::EntityUnconfirmed);
             page.content = None;
             page.evidence.clear();
@@ -1031,6 +1107,29 @@ fn rank(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_diagnostics_separate_denials_deadlines_and_outages() {
+        for (status, error, expected) in [
+            ("late", "still running", "deadline"),
+            ("timeout", "no answer", "deadline"),
+            ("error", "HTTP 403 Forbidden", "access_restricted"),
+            ("error", "action access_restricted", "access_restricted"),
+            ("error", "action rejected", "upstream_rejected"),
+            ("error", "request unavailable", "provider_unavailable"),
+            ("paced", "HTTP 429", "rate_limited"),
+        ] {
+            let result = classify_provider(pirgano_core::ProviderStat {
+                provider: "fixture".into(),
+                status: status.into(),
+                error: Some(error.into()),
+                hits: 0,
+                latency_ms: 0,
+                served_by: Vec::new(),
+            });
+            assert_eq!(result.error.as_deref(), Some(expected));
+        }
+    }
 
     #[test]
     fn registry_requires_exact_entity_and_locality() {

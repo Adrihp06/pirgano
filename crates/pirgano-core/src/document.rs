@@ -26,6 +26,8 @@ pub struct DocumentRequest {
     pub query: Option<String>,
     /// Set false to use query only to rank known URLs/index links, without external search.
     pub search_web: Option<bool>,
+    /// Explicit opt-in for Wikidata website leads; never grants permission to fetch those URLs.
+    pub include_wikidata: bool,
     /// Known public URLs to consider alongside search results. They are never sent to a search provider.
     pub urls: Vec<String>,
     /// Optional known publisher text index (`llms.txt`) or sitemap URLs, at most two.
@@ -59,6 +61,9 @@ pub struct DocumentResponse {
     pub candidates: Vec<DocumentCandidate>,
     pub documents: Vec<DocumentResult>,
     pub provider_stats: Vec<ProviderStat>,
+    /// Attributed catalog records, not read pages or excerpts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structured_places: Vec<DocumentPlace>,
     pub outcome: DocumentOutcome,
     pub facets_without_evidence: Vec<String>,
     pub indexes: Vec<DocumentIndex>,
@@ -72,6 +77,7 @@ pub struct DocumentResponse {
 #[serde(rename_all = "snake_case")]
 pub enum DocumentOutcome {
     EvidenceFound,
+    StructuredEvidenceOnly,
     PartialFacetEvidence,
     NoFacetEvidence,
     Busy,
@@ -81,6 +87,18 @@ pub enum DocumentOutcome {
     SearchIncomplete,
     NoUsableDocument,
     Deadline,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DocumentPlace {
+    pub name: String,
+    pub locality: String,
+    pub osm_source_url: String,
+    pub attribution: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub street_address: Option<String>,
+    pub postal_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -248,6 +266,9 @@ pub struct DocumentTimings {
     pub indexes_ms: Option<u64>,
     /// From request start; candidate excerpt is ready internally, not streamed.
     pub first_evidence_ready_ms: Option<u64>,
+    /// Independently timed, if an attributable structured place record was available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_structured_ready_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]

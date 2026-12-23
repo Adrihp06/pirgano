@@ -116,6 +116,12 @@ impl RequestBudget {
             ) {
                 self.pause(StatusCode::SERVICE_UNAVAILABLE, None)?;
             }
+            if matches!(
+                error["code"].as_str(),
+                Some("permissiondenied" | "readapidenied" | "blocked" | "autoblocked")
+            ) {
+                return Err(self.error("action access_restricted"));
+            }
             return Err(self.error("action rejected"));
         }
         serde_json::from_value(body).map_err(|_| invalid())

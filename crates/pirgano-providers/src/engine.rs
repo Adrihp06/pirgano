@@ -64,6 +64,7 @@ pub struct SearchEngine {
     cache: CacheStore,
     providers: Arc<Vec<Arc<dyn SearchProvider>>>,
     wikidata: Option<Arc<WikidataProvider>>,
+    document_osm: Option<Arc<OsmNominatimProvider>>,
     breaker: Arc<CircuitBreaker>,
     /// Town lookup at `near` for Places searches (`[providers.reverse_geocode]`).
     geocoder: Option<Arc<ReverseGeocoder>>,
@@ -142,11 +143,14 @@ impl SearchEngine {
             "osm",
             new_nominatim_limiter(),
         ));
-        if cfg.providers.osm.enabled {
-            providers.push(Arc::new(OsmNominatimProvider::with_nominatim_budget(
+        let document_osm = cfg.providers.osm.enabled.then(|| {
+            Arc::new(OsmNominatimProvider::with_nominatim_budget(
                 direct.clone(),
                 nominatim.clone(),
-            )));
+            ))
+        });
+        if let Some(osm) = &document_osm {
+            providers.push(osm.clone());
         }
         let geocoder = cfg.providers.reverse_geocode.enabled.then(|| {
             Arc::new(ReverseGeocoder::with_budget(
@@ -314,6 +318,7 @@ impl SearchEngine {
             cache,
             providers,
             wikidata_provider,
+            document_osm,
             geocoder,
             crate::replay::record_dir_from_env(),
         ))
@@ -340,7 +345,9 @@ impl SearchEngine {
         crate::providers::social::register(&mut providers, &cfg, &cache)?;
         #[cfg(feature = "web-engines")]
         crate::providers::domain_search::register(&mut providers, &cfg);
-        Ok(Self::from_parts(cfg, cache, providers, None, None, None))
+        Ok(Self::from_parts(
+            cfg, cache, providers, None, None, None, None,
+        ))
     }
 
     fn from_parts(
@@ -348,6 +355,7 @@ impl SearchEngine {
         cache: CacheStore,
         providers: Vec<Arc<dyn SearchProvider>>,
         wikidata_provider: Option<Arc<WikidataProvider>>,
+        document_osm: Option<Arc<OsmNominatimProvider>>,
         geocoder: Option<Arc<ReverseGeocoder>>,
         record_dir: Option<std::path::PathBuf>,
     ) -> Self {
@@ -366,11 +374,21 @@ impl SearchEngine {
             provider_fingerprint,
             providers: Arc::new(providers),
             wikidata: wikidata_provider,
+            document_osm,
             breaker,
             geocoder,
             inflight: Arc::default(),
             productivity: Arc::default(),
         }
+    }
+
+    pub async fn document_place(
+        &self,
+        entity: &str,
+        locality: &str,
+    ) -> Option<Result<Option<pirgano_core::DocumentPlace>>> {
+        let osm = self.document_osm.as_ref()?;
+        Some(osm.document_place(entity, locality).await)
     }
 
     pub fn available_providers(&self) -> Vec<&'static str> {
@@ -5024,6 +5042,7 @@ mod tests {
             cache: CacheStore::open_in_memory().unwrap(),
             providers: Arc::new(providers),
             wikidata: None,
+            document_osm: None,
             geocoder: None,
             provider_fingerprint: "test".into(),
             record_dir: None,

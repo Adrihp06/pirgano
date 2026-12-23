@@ -1,0 +1,171 @@
+//! A bounded contact-block extractor. Do not recover addresses from flattened HTML text:
+//! the renderer/extractor may have discarded the boundaries between different venues.
+use crate::extract::visible_dom;
+use scraper::{ElementRef, Selector};
+use std::sync::OnceLock;
+
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn street(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    let named_prefix = [
+        "c/", "calle ", "avenida ", "av. ", "plaza ", "paseo ", "rua ", "rue ", "via ",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix));
+    let numbered = lower
+        .split_whitespace()
+        .next()
+        .is_some_and(|s| s.bytes().any(|b| b.is_ascii_digit()))
+        && [" road", " street", " avenue", " lane", " way"]
+            .iter()
+            .any(|suffix| lower.contains(suffix));
+    (named_prefix || numbered) && (3..=18).contains(&words(line).len())
+}
+
+fn match_block(lines: &[String], name: &[String], town: &[String]) -> Option<String> {
+    for (i, title) in lines.iter().enumerate() {
+        let title_words = words(title);
+        if title_words.len() > name.len() + 4
+            || !title_words.windows(name.len()).any(|window| window == name)
+        {
+            continue;
+        }
+        let mut next = i + 1;
+        if lines.get(next).is_some_and(|line| {
+            matches!(
+                line.trim_end_matches(':').to_lowercase().as_str(),
+                "dirección" | "address" | "morada" | "adresse"
+            )
+        }) {
+            next += 1;
+        }
+        let Some((street_line, town_line)) = lines.get(next).zip(lines.get(next + 1)) else {
+            continue;
+        };
+        let mut pieces = town_line.split_whitespace();
+        let post = pieces
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches([',', ';']);
+        if !street(street_line)
+            || !(4..=6).contains(&post.len())
+            || !post.bytes().all(|b| b.is_ascii_digit())
+            || words(&pieces.collect::<Vec<_>>().join(" ")) != town
+        {
+            continue;
+        }
+        return Some(lines[i..=next + 1].join("\n"));
+    }
+    None
+}
+
+fn inline_lines(node: ElementRef<'_>) -> Option<Vec<String>> {
+    let mut raw = String::new();
+    for (i, child) in node.descendants().skip(1).take(129).enumerate() {
+        if i == 128 {
+            return None;
+        }
+        if let Some(element) = child.value().as_element() {
+            match element.name() {
+                "br" => raw.push('\n'),
+                "span" | "a" | "strong" | "em" | "small" | "b" | "i" | "abbr" | "sup" => {}
+                _ => return None,
+            }
+        } else if let Some(text) = child.value().as_text() {
+            raw.push_str(&text.split_whitespace().collect::<Vec<_>>().join(" "));
+            raw.push(' ');
+        }
+        if raw.len() > 900 {
+            return None;
+        }
+    }
+    Some(
+        raw.lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+pub(crate) fn html_address_excerpt(html: &str, entity: &str, locality: &str) -> Option<String> {
+    let name = words(entity);
+    let town = words(locality);
+    if name.is_empty() || town.is_empty() {
+        return None;
+    }
+    static CONTAINERS: OnceLock<Selector> = OnceLock::new();
+    let selector = CONTAINERS
+        .get_or_init(|| Selector::parse("address, article, section, main, div, p").unwrap());
+    let dom = visible_dom(html);
+    let mut found = None;
+    for group in dom.select(selector).take(1024) {
+        let mut blocks = Vec::new();
+        if let Some(lines) = inline_lines(group) {
+            blocks.push(lines);
+        } else {
+            // Consider only direct sibling text blocks, not the contents of a neighboring card.
+            let mut lines = Vec::new();
+            for child in group.children().filter_map(ElementRef::wrap).take(64) {
+                let same_block =
+                    matches!(child.value().name(), "p" | "h1" | "h2" | "h3" | "h4" | "h5");
+                if same_block && let Some(part) = inline_lines(child) {
+                    lines.extend(part);
+                } else if !lines.is_empty() {
+                    blocks.push(std::mem::take(&mut lines));
+                }
+            }
+            blocks.push(lines);
+        }
+        for lines in blocks {
+            if let Some(excerpt) = match_block(&lines, &name, &town) {
+                if found.as_ref().is_some_and(|other| other != &excerpt) {
+                    return None;
+                }
+                found = Some(excerpt);
+            }
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replays_the_multiline_madrid_contact_and_rejects_a_neighboring_branch() {
+        let venue = "La Neomudéjar";
+        let html = "<section><p>LA NEOMUDÉJAR</p><p>C/ Antonio Nebrija, s/n</p><p>28007 Madrid</p></section>\
+                    <section><p>Otra sede</p><p>Calle Diferente 5</p><p>16001 Cuenca</p></section>";
+        assert_eq!(
+            html_address_excerpt(html, venue, "Madrid").as_deref(),
+            Some("LA NEOMUDÉJAR\nC/ Antonio Nebrija, s/n\n28007 Madrid")
+        );
+        assert_eq!(html_address_excerpt(html, venue, "Cuenca"), None);
+        let split = "<section><p>LA NEOMUDÉJAR</p><p>C/ Antonio Nebrija, s/n</p></section><section><p>28007 Madrid</p></section>";
+        assert_eq!(html_address_excerpt(split, venue, "Madrid"), None);
+        let cards =
+            "<div><div>LA NEOMUDÉJAR</div><div>C/ Antonio Nebrija, s/n<br>28007 Madrid</div></div>";
+        assert_eq!(html_address_excerpt(cards, venue, "Madrid"), None);
+        let hidden = "<article><p>LA NEOMUDÉJAR</p><p hidden>C/ Antonio Nebrija, s/n</p><p>28007 Madrid</p></article>";
+        assert_eq!(html_address_excerpt(hidden, venue, "Madrid"), None);
+    }
+
+    #[test]
+    fn br_and_label_inside_one_block_are_preserved() {
+        let html =
+            "<address>Museo Ejemplo<br>Dirección:<br>Calle Mayor 3<br>28007 Madrid</address>";
+        assert!(
+            html_address_excerpt(html, "Museo Ejemplo", "Madrid")
+                .unwrap()
+                .contains("Calle Mayor 3\n28007 Madrid")
+        );
+    }
+}

@@ -203,8 +203,15 @@ impl Fetcher {
         }
         url.set_fragment(None);
         page.normalized_url = document_url_key(url.as_str());
-        let key =
-            serde_json::to_string(&(url.as_str(), tokens, &req.schema_types, &req.facets)).ok();
+        let key = serde_json::to_string(&(
+            url.as_str(),
+            tokens,
+            &req.schema_types,
+            &req.facets,
+            &req.query,
+            &req.locality,
+        ))
+        .ok();
         let cache_allowed = !req.follow_same_origin && !req.allow_js && url.query().is_none();
         let queue = Instant::now();
         let Ok(permit) = self.semaphore.clone().acquire_owned().await else {
@@ -276,6 +283,7 @@ impl Fetcher {
             None
         };
         let schema = req.schema_types.clone();
+        let address_scope = req.query.clone().zip(req.locality.clone());
         let extract_url = final_url.clone();
         let extract_ct = ct.clone();
         // Bounded global permits follow the blocking work even if the request times out.
@@ -285,7 +293,7 @@ impl Fetcher {
             let mut aux = HtmlInfo::default();
             let doc = if is_html {
                 let html = decode_text(&bytes, &extract_ct);
-                aux = inspect_html(&html, &extract_url, &schema);
+                aux = inspect_scoped_html(&html, &extract_url, &schema, address_scope.as_ref());
                 extract_public_html(&html, &extract_url)
             } else if is_pdf {
                 extract_public_pdf(&bytes, &extract_url)
@@ -327,11 +335,17 @@ impl Fetcher {
                         };
                         let rendered_url = final_url.clone();
                         let schema = req.schema_types.clone();
+                        let address_scope = req.query.clone().zip(req.locality.clone());
                         let parsed = tokio::task::spawn_blocking(move || {
                             let _permit = permit;
                             (
                                 extract_public_html(&html, &rendered_url),
-                                inspect_html(&html, &rendered_url, &schema),
+                                inspect_scoped_html(
+                                    &html,
+                                    &rendered_url,
+                                    &schema,
+                                    address_scope.as_ref(),
+                                ),
                             )
                         })
                         .await;
@@ -551,7 +565,24 @@ struct HtmlInfo {
     language: Option<String>,
     canonical: Option<String>,
     structured: Vec<serde_json::Value>,
+    address_excerpt: Option<String>,
     truncated: bool,
+}
+
+fn inspect_scoped_html(
+    html: &str,
+    base: &str,
+    schemas: &[String],
+    address_scope: Option<&(String, String)>,
+) -> HtmlInfo {
+    let mut info = inspect_html(html, base, schemas);
+    if !info.restricted
+        && let Some((entity, locality)) = address_scope
+    {
+        info.address_excerpt =
+            crate::document_address::html_address_excerpt(html, entity, locality);
+    }
+    info
 }
 
 fn inspect_html(html: &str, base: &str, schemas: &[String]) -> HtmlInfo {
@@ -683,7 +714,9 @@ fn apply_extraction(
         .collect();
     page.structured_data = info.structured;
     page.reason = page.reason.or(match doc.status {
-        FetchStatus::Ok if doc.content.trim().is_empty() => Some(DocumentReason::EmptyText),
+        FetchStatus::Ok if doc.content.trim().is_empty() && info.address_excerpt.is_none() => {
+            Some(DocumentReason::EmptyText)
+        }
         FetchStatus::Ok => None,
         FetchStatus::JsRequired => Some(DocumentReason::JsRequired),
         FetchStatus::UnsupportedContentType => Some(DocumentReason::UnsupportedType),
@@ -694,7 +727,26 @@ fn apply_extraction(
     });
     if page.reason.is_none() {
         let pdf = page.metadata.media_type.as_deref() == Some("pdf");
-        let (content, evidence) = retain_evidence(&doc.content, url, &req.facets, tokens, pdf);
+        let address = info
+            .address_excerpt
+            .filter(|excerpt| estimate_tokens(excerpt) <= tokens / 2);
+        let remaining = tokens.saturating_sub(address.as_deref().map_or(0, estimate_tokens));
+        let text = if doc.content.trim().is_empty() {
+            address.as_deref().unwrap_or_default()
+        } else {
+            &doc.content
+        };
+        let (content, mut evidence) = retain_evidence(text, url, &req.facets, remaining, pdf);
+        if let Some(excerpt) = address {
+            evidence.retain(|e| e.facet != "locality");
+            evidence.push(DocumentEvidence {
+                facet: "locality".into(),
+                url: url.into(),
+                excerpt,
+                heading: None,
+                page: None,
+            });
+        }
         page.truncated |= content.len() < doc.content.len();
         page.content_format = Some(if pdf { "text" } else { "markdown" }.into());
         page.content = Some(content.replace('\u{c}', ""));
@@ -867,6 +919,34 @@ fn retain_evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_extraction_returns_the_visible_multiline_contact_as_a_single_quote() {
+        let html = "<main><section><p>LA NEOMUDÉJAR</p><p>C/ Antonio Nebrija, s/n</p><p>28007 Madrid</p></section></main>";
+        let url = "https://museum.example/contact/";
+        let scope = ("La Neomudéjar".to_owned(), "Madrid".to_owned());
+        let req = DocumentRequest {
+            query: Some(scope.0.clone()),
+            locality: Some(scope.1.clone()),
+            ..Default::default()
+        };
+        let mut page = DocumentPage::empty(url);
+        apply_extraction(
+            &mut page,
+            extract_public_html(html, url),
+            inspect_scoped_html(html, url, &[], Some(&scope)),
+            "text/html",
+            url,
+            &req,
+            100,
+        );
+        assert_eq!(page.evidence[0].facet, "locality");
+        assert_eq!(
+            page.evidence[0].excerpt,
+            "LA NEOMUDÉJAR\nC/ Antonio Nebrija, s/n\n28007 Madrid"
+        );
+        assert_eq!(page.evidence[0].url, url);
+    }
 
     #[test]
     fn identity_heading_is_not_evidence_but_a_real_address_is() {

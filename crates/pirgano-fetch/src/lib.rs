@@ -1,5 +1,6 @@
 pub mod cache;
 pub mod document;
+mod document_address;
 pub mod extract;
 pub mod fetcher;
 pub mod map;

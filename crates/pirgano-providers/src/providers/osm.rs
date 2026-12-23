@@ -6,12 +6,15 @@ use governor::clock::DefaultClock;
 use governor::state::{InMemoryState, NotKeyed};
 use governor::{Quota, RateLimiter};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
-use pirgano_core::{GeoNear, PirganoError, PlaceMetadata, Result};
+use pirgano_core::{DocumentPlace, GeoNear, PirganoError, PlaceMetadata, Result};
 use reqwest::Client;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 const PATH_SET: &AsciiSet = &CONTROLS
@@ -53,6 +56,9 @@ pub struct OsmNominatimProvider {
     nominatim: Arc<RequestBudget>,
     photon: RequestBudget,
     elements: RequestBudget,
+    document_client: OnceLock<Client>,
+    document_blocked: AtomicBool,
+    document_slot: tokio::sync::Semaphore,
 }
 
 impl OsmNominatimProvider {
@@ -81,6 +87,9 @@ impl OsmNominatimProvider {
                 Quota::per_second(NonZeroU32::new(3).unwrap()),
             ),
             photon: RequestBudget::with_quota("osm", Quota::per_second(NonZeroU32::MIN)),
+            document_client: OnceLock::new(),
+            document_blocked: AtomicBool::new(false),
+            document_slot: tokio::sync::Semaphore::new(1),
         }
     }
 }
@@ -131,6 +140,10 @@ struct PhotonProps {
     postcode: Option<String>,
     #[serde(default)]
     city: Option<String>,
+    #[serde(default)]
+    district: Option<String>,
+    #[serde(default)]
+    locality: Option<String>,
     #[serde(default)]
     county: Option<String>,
     #[serde(default)]
@@ -265,10 +278,62 @@ fn choose_answer(
 }
 
 impl OsmNominatimProvider {
+    /// Single fixed public Photon lookup, no fallback, hydration or visits to returned URLs.
+    pub(crate) async fn document_place(
+        &self,
+        entity: &str,
+        locality: &str,
+    ) -> Result<Option<DocumentPlace>> {
+        let _slot = self
+            .document_slot
+            .try_acquire()
+            .map_err(|_| provider_error("paced: structured lookup busy"))?;
+        if self.document_blocked.load(Ordering::Acquire) {
+            return Err(provider_error("access_restricted: previous Photon refusal"));
+        }
+        let client = if let Some(client) = self.document_client.get() {
+            client
+        } else {
+            let client = Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .timeout(Duration::from_secs(2))
+                .user_agent(concat!(
+                    "Pirgano/",
+                    env!("CARGO_PKG_VERSION"),
+                    " (https://github.com/Adrihp06/pirgano)"
+                ))
+                .build()
+                .map_err(|_| provider_error("structured client unavailable"))?;
+            self.document_client.get_or_init(|| client)
+        };
+        let query = format!("{} {}", entity.trim(), locality.trim());
+        let features = match self.query_photon_with(client, &query, true).await {
+            Err(error) => {
+                if matches!(&error, PirganoError::Provider { message, .. } if message.starts_with("HTTP 401") || message.starts_with("HTTP 403") || message.starts_with("HTTP 451"))
+                {
+                    self.document_blocked.store(true, Ordering::Release);
+                }
+                return Err(error);
+            }
+            Ok(features) => features,
+        };
+        Ok(matched_document_place(entity, locality, features))
+    }
+
     async fn query_photon(&self, query: &str) -> Result<Vec<PhotonFeature>> {
+        self.query_photon_with(&self.client, query, false).await
+    }
+
+    async fn query_photon_with(
+        &self,
+        client: &Client,
+        query: &str,
+        structured: bool,
+    ) -> Result<Vec<PhotonFeature>> {
         let fut = async {
-            let request = self
-                .client
+            let request = client
                 .get("https://photon.komoot.io/api/")
                 .query(&[("q", query), ("limit", "10")]);
             let response = self.photon.send(request, false).await?;
@@ -277,9 +342,12 @@ impl OsmNominatimProvider {
                 .map_err(|_| provider_error("invalid photon response"))?;
             Ok(body.features)
         };
-        tokio::time::timeout(Duration::from_millis(650), fut)
-            .await
-            .map_err(|_| provider_error("photon timeout"))?
+        tokio::time::timeout(
+            Duration::from_millis(if structured { 1200 } else { 650 }),
+            fut,
+        )
+        .await
+        .map_err(|_| provider_error("photon timeout"))?
     }
 
     async fn fetch_osm_tags(&self, props: &PhotonProps) -> Option<HashMap<String, String>> {
@@ -404,6 +472,97 @@ fn tags_for_element(bytes: &[u8], kind: &str, id: u64) -> Option<HashMap<String,
         .filter(|e| e.elem_type == kind && e.id == id);
     let element = matching.next()?;
     matching.next().is_none().then_some(element.tags)
+}
+
+fn matched_document_place(
+    entity: &str,
+    locality: &str,
+    features: Vec<PhotonFeature>,
+) -> Option<DocumentPlace> {
+    let normalized = |s: &str| {
+        fold_ascii(s)
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|v| !v.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let entity = normalized(entity);
+    let locality = normalized(locality);
+    if entity.is_empty() || locality.is_empty() {
+        return None;
+    }
+    let clean = |value: &str| {
+        value.len() <= 240 && !value.is_empty() && !value.chars().any(char::is_control)
+    };
+    let mut matched: Option<DocumentPlace> = None;
+    for feature in features.into_iter().take(10) {
+        let p = feature.properties;
+        let Some((kind, id)) = element_key(&p) else {
+            continue;
+        };
+        if !matches!(
+            p.osm_key.as_deref(),
+            Some(
+                "tourism"
+                    | "historic"
+                    | "amenity"
+                    | "leisure"
+                    | "natural"
+                    | "man_made"
+                    | "shop"
+                    | "office"
+            )
+        ) {
+            continue;
+        }
+        let Some(name) = p
+            .name
+            .filter(|name| clean(name) && normalized(name) == entity)
+        else {
+            continue;
+        };
+        let Some(town) = [p.city, p.district, p.locality]
+            .into_iter()
+            .flatten()
+            .find(|name| clean(name) && normalized(name) == locality)
+        else {
+            continue;
+        };
+        let Some(geometry) = feature.geometry else {
+            continue;
+        };
+        let [lon, lat, ..] = geometry.coordinates.as_slice() else {
+            continue;
+        };
+        if !(-90.0..=90.0).contains(lat) || !(-180.0..=180.0).contains(lon) {
+            continue;
+        }
+        let source = format!("https://www.openstreetmap.org/{kind}/{id}");
+        if let Some(previous) = &matched {
+            if previous.osm_source_url != source {
+                return None;
+            } // ambiguous venue
+            continue;
+        }
+        let street_address = p.street.filter(|v| clean(v)).map(|street| {
+            let mut fields = vec![street];
+            if let Some(number) = p.housenumber.filter(|v| clean(v) && v.len() <= 32) {
+                fields.push(number);
+            }
+            fields.join(" ")
+        });
+        matched = Some(DocumentPlace {
+            name,
+            locality: town,
+            osm_source_url: source,
+            attribution: "© OpenStreetMap contributors (via Photon)".into(),
+            lat: *lat,
+            lon: *lon,
+            street_address,
+            postal_code: p.postcode.filter(|v| clean(v) && v.len() <= 24),
+        });
+    }
+    matched
 }
 
 fn photon_feature_to_hits(
@@ -1177,6 +1336,50 @@ fn fold_osm(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structured_document_places_require_exact_entity_locality_and_unambiguous_object() {
+        let point = |name: &str, city: &str, id: u64| -> PhotonFeature {
+            serde_json::from_value(
+                serde_json::json!({"geometry":{"coordinates":[-3.68,40.40]},"properties":{
+                    "name": name, "city": city, "osm_id": id, "osm_type": "W", "osm_key": "tourism",
+                    "osm_value":"museum", "street":"Calle Mayor", "housenumber":"3", "postcode":"28007"
+                }}),
+            )
+            .unwrap()
+        };
+        let facts = matched_document_place(
+            "Museo Ejemplo",
+            "Madrid",
+            vec![
+                point("Museo Ejemplo", "Cuenca", 2),
+                point("Museo Ejemplo", "Madrid", 23),
+            ],
+        )
+        .unwrap();
+        assert_eq!(facts.osm_source_url, "https://www.openstreetmap.org/way/23");
+        assert_eq!(facts.street_address.as_deref(), Some("Calle Mayor 3"));
+        assert_eq!(facts.postal_code.as_deref(), Some("28007"));
+        assert!(
+            matched_document_place(
+                "Museo Ejemplo",
+                "Madrid",
+                vec![point("Tienda del Museo Ejemplo", "Madrid", 24)]
+            )
+            .is_none()
+        );
+        assert!(
+            matched_document_place(
+                "Museo Ejemplo",
+                "Madrid",
+                vec![
+                    point("Museo Ejemplo", "Madrid", 23),
+                    point("Museo Ejemplo", "Madrid", 24)
+                ]
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn contact_fallback_ignores_blank_tags() {
