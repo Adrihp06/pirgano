@@ -510,6 +510,11 @@ impl SearchEngine {
     }
 
     pub async fn search(&self, req: &SearchRequest) -> SearchResponse {
+        self.search_with_cache_status(req).await.0
+    }
+
+    /// Same search contract, with an explicit persistent/in-memory result-cache hit indicator.
+    pub async fn search_with_cache_status(&self, req: &SearchRequest) -> (SearchResponse, bool) {
         let start = Instant::now();
         let queries = normalize_queries(&req.queries);
         let text_lang = detect_language(&queries.join(" "));
@@ -521,21 +526,24 @@ impl SearchEngine {
         let valid_scope =
             pirgano_core::url_norm::valid_domain_filters(&req.allow_domains, &req.deny_domains);
         if queries.is_empty() || !valid_scope {
-            return SearchResponse {
-                queries,
-                detected_lang: lang,
-                results: Vec::new(),
-                provider_stats: Vec::new(),
-                agent_hints: vec![if !valid_scope {
-                    "Use bare host names in allow_domains and deny_domains. Omit schemes, ports, paths and wildcards.".into()
-                } else {
-                    "Provide at least one non-empty query in `queries`.".into()
-                }],
-                fetched_pages: Vec::new(),
-                formatted: None,
-                latency_ms: 0,
-                source_trust: SourceTrust::UntrustedWeb,
-            };
+            return (
+                SearchResponse {
+                    queries,
+                    detected_lang: lang,
+                    results: Vec::new(),
+                    provider_stats: Vec::new(),
+                    agent_hints: vec![if !valid_scope {
+                        "Use bare host names in allow_domains and deny_domains. Omit schemes, ports, paths and wildcards.".into()
+                    } else {
+                        "Provide at least one non-empty query in `queries`.".into()
+                    }],
+                    fetched_pages: Vec::new(),
+                    formatted: None,
+                    latency_ms: 0,
+                    source_trust: SourceTrust::UntrustedWeb,
+                },
+                false,
+            );
         }
 
         // Check search cache. A time-budgeted search may use the full answer, never the
@@ -560,7 +568,7 @@ impl SearchEngine {
             if let Ok(mut cached) = serde_json::from_str::<SearchResponse>(&cached_json) {
                 cached.latency_ms = start.elapsed().as_millis() as u64;
                 metrics::counter!("pirgano_search_cache_hits_total").increment(1);
-                return cached;
+                return (cached, true);
             }
         }
         metrics::counter!("pirgano_search_cache_misses_total").increment(1);
@@ -578,7 +586,7 @@ impl SearchEngine {
             .await
             .clone();
         resp.latency_ms = start.elapsed().as_millis() as u64;
-        resp
+        (resp, false)
     }
 
     async fn search_uncached(

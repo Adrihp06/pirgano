@@ -273,11 +273,31 @@ pub(crate) async fn fetch(
             .map_err(|e| format!("build request failed: {e}"))?;
         return transport::send(req).await;
     }
-    let resp = builder
+    let mut resp = builder
         .send()
         .await
         .map_err(|e| format!("request failed: {e}"))?;
     let status = resp.status().as_u16();
+    if engine == Engine::Mwmbl {
+        // The public API returns JSON, not documents. No need to read denial or redirect bodies.
+        if status != 200 {
+            return Ok((status, String::new()));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("read body failed: {e}"))?
+        {
+            if bytes.len() + chunk.len() > 1024 * 1024 {
+                return Err("public index response too large".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        return String::from_utf8(bytes)
+            .map(|body| (status, body))
+            .map_err(|_| "public index response not UTF-8".into());
+    }
     let body = resp
         .text()
         .await
@@ -556,11 +576,18 @@ const STANDALONE: &str = "mwmbl";
 pub fn build_providers(client: &Client, cfg: &WebEnginesConfig) -> Vec<Arc<dyn SearchProvider>> {
     transport::set_enabled(cfg.impersonate);
     let mut out: Vec<Arc<dyn SearchProvider>> = Vec::new();
-    if cfg.mwmbl.enabled {
+    if cfg.mwmbl.enabled
+        && let Ok(public_client) = Client::builder()
+            .user_agent(concat!("pirgano/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(8))
+            .build()
+    {
         let cooldown = Duration::from_secs(cfg.mwmbl.cooldown_secs.unwrap_or(cfg.cooldown_secs));
         out.push(Arc::new(WebEngineProvider::new(
             Engine::Mwmbl,
-            client.clone(),
+            public_client,
             cfg.mwmbl.min_interval_ms,
             cooldown,
         )));

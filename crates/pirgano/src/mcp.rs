@@ -71,6 +71,22 @@ impl PirganoMcp {
     }
 
     #[tool(
+        name = "web_documents",
+        description = "Read public URLs or search caller-verified publisher hosts; evidence, links, access diagnostics; no redirects unless requested, JS off by default."
+    )]
+    async fn web_documents(
+        &self,
+        Parameters(req): Parameters<pirgano_core::DocumentRequest>,
+    ) -> Result<Json<pirgano_core::DocumentResponse>, ErrorData> {
+        self.engine()
+            .await?
+            .documents(&req)
+            .await
+            .map(Json)
+            .map_err(|e| ErrorData::invalid_params(e.to_string(), None))
+    }
+
+    #[tool(
         name = "web_research",
         description = "Search and rank passages across sources for queries (array). Use max_tokens to budget the returned context."
     )]

@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod document;
 pub mod extract;
 pub mod fetcher;
 pub mod map;

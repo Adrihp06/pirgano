@@ -569,6 +569,27 @@ impl PirganoMcpLite {
     }
 
     #[tool(
+        name = "web_documents",
+        description = "Read public URLs or search verified publisher hosts for up to two cited documents. JS and redirect-following are off by default."
+    )]
+    async fn web_documents(
+        &self,
+        Parameters(req): Parameters<pirgano_core::DocumentRequest>,
+    ) -> Result<rmcp::handler::server::wrapper::Json<pirgano_core::DocumentResponse>, ErrorData>
+    {
+        let engine = self
+            .engine
+            .get()
+            .await
+            .map_err(|e| ErrorData::internal_error(e, None))?;
+        engine
+            .documents(&req)
+            .await
+            .map(rmcp::handler::server::wrapper::Json)
+            .map_err(|e| ErrorData::invalid_params(e.to_string(), None))
+    }
+
+    #[tool(
         name = "pirgano_config",
         description = "Inspect configured sources and missing keys without changing settings."
     )]

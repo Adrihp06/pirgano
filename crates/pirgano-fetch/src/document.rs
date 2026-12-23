@@ -1,0 +1,994 @@
+//! Public document reads, isolated from legacy fetch cache and behavior.
+use crate::Fetcher;
+use crate::extract::{
+    ExtractedDocument, extract_jsonld_by_schema, extract_public_html, extract_public_pdf,
+};
+use crate::fetcher::{SafeHttpResponse, decode_text, extract_response_bytes};
+use crate::robots::RobotsRules;
+use pirgano_core::tokens::{estimate_tokens, truncate_to_tokens};
+use pirgano_core::{
+    DocumentEvidence, DocumentPage, DocumentReason, DocumentRender, DocumentRequest, FetchFormat,
+    FetchStatus, PirganoError, document_url_key,
+};
+use scraper::{Html, Selector};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
+use url::Url;
+
+pub(crate) const USER_AGENT: &str = "pirgano/1.0";
+const LINKS_MAX: usize = 32;
+const JSON_LD_BYTES: usize = 8_192;
+
+pub(crate) fn valid_http_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host_str().is_some()
+        && (matches!(url.port_or_known_default(), Some(80 | 443))
+            || cfg!(test) && url.host_str() == Some("127.0.0.1"))
+}
+
+impl Fetcher {
+    pub(crate) async fn strict_document_robots(
+        &self,
+        url: &Url,
+    ) -> pirgano_core::Result<RobotsRules> {
+        let origin = url.origin().ascii_serialization();
+        if let Some(rules) = self.document_robots.get(&origin).await {
+            return Ok(rules);
+        }
+        let robots_url = url
+            .join("/robots.txt")
+            .map_err(|_| PirganoError::InvalidUrl("robots URL".into()))?;
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            self.document_robots_get(&robots_url),
+        )
+        .await;
+        let rules = match result {
+            Ok(Ok(SafeHttpResponse::Body {
+                status_code: 200,
+                content_type,
+                body_bytes,
+                ..
+            })) if !content_type.to_ascii_lowercase().contains("html") => {
+                let body = decode_text(&body_bytes, &content_type);
+                if body
+                    .trim_start_matches('\u{feff}')
+                    .trim_start()
+                    .starts_with('<')
+                {
+                    return Err(PirganoError::Http("document robots unavailable".into()));
+                }
+                RobotsRules::parse(body.trim_start_matches('\u{feff}'), "pirgano")
+            }
+            Ok(Ok(SafeHttpResponse::Body {
+                status_code: 404 | 410,
+                ..
+            })) => RobotsRules::default(),
+            _ => return Err(PirganoError::Http("document robots unavailable".into())),
+        };
+        self.document_robots.insert(origin, rules.clone()).await;
+        Ok(rules)
+    }
+
+    pub async fn read_document(
+        &self,
+        raw_url: &str,
+        request: &DocumentRequest,
+        tokens: usize,
+        timeout: Duration,
+    ) -> DocumentPage {
+        let start = Instant::now();
+        let mut page = DocumentPage::empty(raw_url);
+        if tokio::time::timeout(
+            timeout,
+            self.read_document_inner(raw_url, request, tokens, &mut page),
+        )
+        .await
+        .is_err()
+        {
+            page.reason = Some(DocumentReason::Timeout);
+        }
+        page.latency_ms = start.elapsed().as_millis() as u64;
+        page
+    }
+
+    /// Read a caller-approved documentation index and return same-origin links only.
+    /// No linked target is opened. Supports sitemap XML and simple Markdown lists in llms.txt.
+    pub async fn document_index(
+        &self,
+        raw: &str,
+        query: Option<&str>,
+    ) -> Result<(Vec<(String, String)>, bool), DocumentReason> {
+        let mut url = Url::parse(raw).map_err(|_| DocumentReason::InvalidUrl)?;
+        if !valid_http_url(&url) {
+            return Err(DocumentReason::InvalidUrl);
+        }
+        if !self.allows(&url) {
+            return Err(DocumentReason::DomainPolicy);
+        }
+        url.set_fragment(None);
+        let _permit = self
+            .semaphore
+            .acquire()
+            .await
+            .map_err(|_| DocumentReason::Transport)?;
+        let body = self.document_index_get(&url).await.map_err(error_reason)?;
+        let SafeHttpResponse::Body {
+            status_code,
+            content_type,
+            body_bytes,
+            ..
+        } = body
+        else {
+            return Err(DocumentReason::HttpError);
+        };
+        if let Some(reason) = response_reason(status_code) {
+            return Err(reason);
+        }
+        if body_bytes.len() > 512 * 1024 {
+            return Err(DocumentReason::TooLarge);
+        }
+        let body = decode_text(&body_bytes, &content_type);
+        let links = if body.trim_start().starts_with('<') {
+            // Return page entries, not recursive sitemap-index targets.
+            let (links, _) = crate::map::parse_sitemap_xml(&body);
+            links
+                .into_iter()
+                .map(|(url, _)| (url, String::new()))
+                .collect()
+        } else {
+            markdown_links(&body)
+                .into_iter()
+                .map(|(href, label)| (href.to_owned(), label.to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let mut seen = HashSet::new();
+        let mut links: Vec<_> = links
+            .into_iter()
+            .filter_map(|(href, label)| {
+                let mut dest = url.join(&href).ok()?;
+                if dest.origin() != url.origin()
+                    || !valid_http_url(&dest)
+                    || dest.as_str().len() > 2048
+                {
+                    return None;
+                }
+                dest.set_fragment(None);
+                let dest = dest.to_string();
+                seen.insert(dest.clone())
+                    .then(|| (dest, label.chars().take(200).collect()))
+            })
+            .collect();
+        let terms: Vec<_> = query
+            .unwrap_or_default()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|s| s.len() > 2)
+            .take(16)
+            .map(str::to_lowercase)
+            .collect();
+        if !terms.is_empty() {
+            links.sort_by_cached_key(|(url, label)| {
+                let content = format!(
+                    "{} {label}",
+                    percent_encoding::percent_decode_str(url).decode_utf8_lossy()
+                )
+                .to_lowercase();
+                std::cmp::Reverse(
+                    terms
+                        .iter()
+                        .filter(|term| content.contains(term.as_str()))
+                        .count(),
+                )
+            });
+        }
+        let truncated = links.len() > 80;
+        links.truncate(80);
+        Ok((links, truncated))
+    }
+
+    async fn read_document_inner(
+        &self,
+        raw_url: &str,
+        req: &DocumentRequest,
+        tokens: usize,
+        page: &mut DocumentPage,
+    ) {
+        let Ok(mut url) = Url::parse(raw_url) else {
+            page.reason = Some(DocumentReason::InvalidUrl);
+            return;
+        };
+        if !valid_http_url(&url) {
+            page.reason = Some(DocumentReason::InvalidUrl);
+            return;
+        }
+        if !self.allows(&url) {
+            page.reason = Some(DocumentReason::DomainPolicy);
+            return;
+        }
+        url.set_fragment(None);
+        page.normalized_url = document_url_key(url.as_str());
+        let key =
+            serde_json::to_string(&(url.as_str(), tokens, &req.schema_types, &req.facets)).ok();
+        let cache_allowed = !req.follow_same_origin && !req.allow_js && url.query().is_none();
+        let queue = Instant::now();
+        let Ok(permit) = self.semaphore.clone().acquire_owned().await else {
+            page.reason = Some(DocumentReason::Transport);
+            return;
+        };
+        let http_start = Instant::now();
+        page.timings.queue_ms = Some(millis(queue));
+        if cache_allowed
+            && !req.refresh
+            && let Some(key) = &key
+            && let Some((expires, mut cached)) = self.documents.get(key).await
+            && expires > Instant::now()
+        {
+            // No outbound page read; still apply the current robots policy.
+            let robots = self.strict_document_robots(&url).await;
+            page.timings.http_ms = Some(millis(http_start));
+            if !matches!(&robots, Ok(rules) if rules.is_allowed(url.path())) {
+                page.reason = Some(if robots.is_ok() {
+                    page.http.robots = pirgano_core::DocumentRobots::Denied;
+                    DocumentReason::RobotsDenied
+                } else {
+                    page.http.robots = pirgano_core::DocumentRobots::Unavailable;
+                    DocumentReason::RobotsUnavailable
+                });
+                return;
+            }
+            cached.cached = true;
+            cached.timings = page.timings.clone();
+            cached.original_url = raw_url.to_owned();
+            *page = cached;
+            return;
+        }
+        let body = self
+            .document_get(&url, req.follow_same_origin, &mut page.http)
+            .await;
+        page.timings.http_ms = Some(millis(http_start));
+        let extraction_start = Instant::now();
+        let (bytes, ct, final_url) = match body {
+            Ok(SafeHttpResponse::Body {
+                final_url,
+                status_code,
+                body_bytes,
+                content_type,
+                ..
+            }) => {
+                page.final_url = Some(final_url.clone());
+                if let Some(r) = response_reason(status_code) {
+                    page.reason = Some(r);
+                    return;
+                }
+                (body_bytes, content_type, final_url)
+            }
+            Ok(SafeHttpResponse::NotModified) => {
+                page.reason = Some(DocumentReason::HttpError);
+                return;
+            }
+            Err(e) => {
+                page.reason = Some(error_reason(e));
+                return;
+            }
+        };
+        let is_pdf =
+            ct.to_ascii_lowercase().contains("application/pdf") || bytes.starts_with(b"%PDF-");
+        let is_html = !is_pdf && (ct.is_empty() || ct.to_ascii_lowercase().contains("html"));
+        let pdf_permit = if is_pdf {
+            self.document_pdf.clone().acquire_owned().await.ok()
+        } else {
+            None
+        };
+        let schema = req.schema_types.clone();
+        let extract_url = final_url.clone();
+        let extract_ct = ct.clone();
+        // Bounded global permits follow the blocking work even if the request times out.
+        let parsed = tokio::task::spawn_blocking(move || {
+            let _limits = (permit, pdf_permit);
+            let handle = tokio::runtime::Handle::current();
+            let mut aux = HtmlInfo::default();
+            let doc = if is_html {
+                let html = decode_text(&bytes, &extract_ct);
+                aux = inspect_html(&html, &extract_url, &schema);
+                extract_public_html(&html, &extract_url)
+            } else if is_pdf {
+                extract_public_pdf(&bytes, &extract_url)
+            } else {
+                handle.block_on(extract_response_bytes(
+                    &bytes,
+                    &extract_ct,
+                    &extract_url,
+                    FetchFormat::Markdown,
+                    false,
+                    false,
+                    None,
+                ))
+            };
+            (doc, aux)
+        })
+        .await;
+        page.timings.extraction_ms = Some(millis(extraction_start));
+        let Ok((mut doc, mut aux)) = parsed else {
+            page.reason = Some(DocumentReason::ExtractionFailed);
+            return;
+        };
+        if aux.restricted || blocked_excerpt(&doc.content) || doc.status == FetchStatus::Blocked {
+            page.reason = Some(DocumentReason::AccessDenied);
+            return;
+        }
+        if doc.status == FetchStatus::JsRequired {
+            page.render = DocumentRender::Disabled;
+            if req.allow_js && aux.has_script {
+                let render_start = Instant::now();
+                let rendered = self.render_public_document(&final_url).await;
+                page.timings.render_ms = Some(millis(render_start));
+                match rendered {
+                    Ok(html) => {
+                        let extract_render_start = Instant::now();
+                        let Ok(permit) = self.semaphore.clone().acquire_owned().await else {
+                            page.reason = Some(DocumentReason::Transport);
+                            return;
+                        };
+                        let rendered_url = final_url.clone();
+                        let schema = req.schema_types.clone();
+                        let parsed = tokio::task::spawn_blocking(move || {
+                            let _permit = permit;
+                            (
+                                extract_public_html(&html, &rendered_url),
+                                inspect_html(&html, &rendered_url, &schema),
+                            )
+                        })
+                        .await;
+                        *page.timings.extraction_ms.get_or_insert(0) +=
+                            millis(extract_render_start);
+                        let Ok((rendered, info)) = parsed else {
+                            page.reason = Some(DocumentReason::RendererFailed);
+                            return;
+                        };
+                        if info.restricted
+                            || blocked_excerpt(&rendered.content)
+                            || rendered.status == FetchStatus::Blocked
+                        {
+                            page.reason = Some(DocumentReason::AccessDenied);
+                            page.render = DocumentRender::Failed;
+                            return;
+                        }
+                        if rendered.status == FetchStatus::Ok
+                            && rendered.token_count > doc.token_count
+                            && rendered.token_count >= 24
+                        {
+                            (doc, aux) = (rendered, info);
+                            page.render = DocumentRender::Chromium;
+                        } else {
+                            page.reason = Some(DocumentReason::RendererFailed);
+                            page.render = DocumentRender::Failed;
+                        }
+                    }
+                    Err(reason) => {
+                        page.reason = Some(reason);
+                        page.render = DocumentRender::Failed;
+                    }
+                }
+            }
+        }
+        if ct.to_ascii_lowercase().contains("text/markdown") {
+            let mut seen = HashSet::new();
+            let base = Url::parse(&final_url).expect("validated response URL");
+            doc.links = markdown_links(&doc.content)
+                .into_iter()
+                .filter_map(|(href, text)| {
+                    let dest = base.join(href).ok()?;
+                    if !valid_http_url(&dest) || !seen.insert(dest.to_string()) {
+                        return None;
+                    }
+                    Some(pirgano_core::ExtractedLink {
+                        url: dest.to_string(),
+                        text: text.to_owned(),
+                        internal: dest.origin() == base.origin(),
+                    })
+                })
+                .take(LINKS_MAX + 1)
+                .collect();
+        }
+        let evidence_start = Instant::now();
+        apply_extraction(page, doc, aux, &ct, &final_url, req, tokens);
+        *page.timings.extraction_ms.get_or_insert(0) += millis(evidence_start);
+        if cache_allowed
+            && page.reason.is_none()
+            && let Some(seconds) = page.http.cache_seconds
+            && let Some(key) = key
+        {
+            self.documents
+                .insert(
+                    key,
+                    (Instant::now() + Duration::from_secs(seconds), page.clone()),
+                )
+                .await;
+        }
+    }
+
+    async fn render_public_document(&self, url: &str) -> Result<String, DocumentReason> {
+        let endpoint = self
+            .cfg
+            .fetch
+            .document_renderer_url
+            .as_deref()
+            .and_then(|u| Url::parse(u).ok())
+            .filter(|u| {
+                u.scheme() == "http"
+                    && u.host_str() == Some("127.0.0.1")
+                    && u.username().is_empty()
+                    && u.password().is_none()
+                    && u.query().is_none()
+                    && u.fragment().is_none()
+                    && u.path().starts_with("/document-render/")
+            })
+            .ok_or(DocumentReason::RendererUnavailable)?;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(8))
+            .build()
+            .map_err(|_| DocumentReason::RendererUnavailable)?;
+        let mut response = client
+            .post(endpoint)
+            .json(&serde_json::json!({"url": url, "timeout_ms": 7000}))
+            .send()
+            .await
+            .map_err(|_| DocumentReason::RendererFailed)?;
+        if !response.status().is_success()
+            || response
+                .headers()
+                .get("x-pirgano-render-policy")
+                .and_then(|v| v.to_str().ok())
+                != Some("public-document-v1")
+        {
+            return Err(DocumentReason::RendererFailed);
+        }
+        let mut out = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| DocumentReason::RendererFailed)?
+        {
+            if out.len() + chunk.len() > 2 * 1024 * 1024 {
+                return Err(DocumentReason::TooLarge);
+            }
+            out.extend_from_slice(&chunk);
+        }
+        #[derive(serde::Deserialize)]
+        struct RenderOutput {
+            html: String,
+        }
+        serde_json::from_slice::<RenderOutput>(&out)
+            .map(|p| p.html)
+            .map_err(|_| DocumentReason::RendererFailed)
+    }
+}
+
+/// Simple inline Markdown links (including reference lists generated by llms.txt).
+/// Complex Markdown links may be omitted rather than guessed.
+fn markdown_links(content: &str) -> Vec<(&str, &str)> {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"\[([^\[\]\r\n]{1,200})\]\(([^\s()]{1,2048})\)").unwrap())
+        .captures_iter(content)
+        .take(160)
+        .filter_map(|captures| Some((captures.get(2)?.as_str(), captures.get(1)?.as_str())))
+        .collect()
+}
+
+pub(crate) fn document_cache_seconds(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    use reqwest::header::{AGE, CACHE_CONTROL, EXPIRES, SET_COOKIE, VARY};
+    if headers.contains_key(SET_COOKIE)
+        || headers.contains_key(VARY)
+        || headers.contains_key(EXPIRES)
+    {
+        return None;
+    }
+    let mut public = false;
+    let mut ttl: Option<u64> = None;
+    for value in headers.get_all(CACHE_CONTROL) {
+        for directive in value.to_str().ok()?.split(',') {
+            let (key, value) = directive.split_once('=').unwrap_or((directive, ""));
+            match key.trim().to_ascii_lowercase().as_str() {
+                "public" => public = true,
+                "private" | "no-store" | "no-cache" => return None,
+                "max-age" | "s-maxage" => {
+                    let age = value.trim().trim_matches('"').parse::<u64>().ok()?;
+                    ttl = Some(ttl.map_or(age, |previous| previous.min(age)));
+                }
+                _ => {}
+            }
+        }
+    }
+    let age = match headers.get(AGE) {
+        Some(age) => age.to_str().ok()?.parse::<u64>().ok()?,
+        None => 0,
+    };
+    let remaining = ttl?.saturating_sub(age).min(120);
+    (public && remaining > 0).then_some(remaining)
+}
+
+fn millis(start: Instant) -> u64 {
+    start.elapsed().as_millis() as u64
+}
+
+fn response_reason(status: u16) -> Option<DocumentReason> {
+    match status {
+        200 => None,
+        301 | 302 | 303 | 307 | 308 => Some(DocumentReason::RedirectPolicy),
+        401 | 402 | 403 | 407 | 451 => Some(DocumentReason::AccessDenied),
+        429 => Some(DocumentReason::RateLimited),
+        _ => Some(DocumentReason::HttpError),
+    }
+}
+
+fn error_reason(err: PirganoError) -> DocumentReason {
+    match err {
+        PirganoError::InvalidUrl(_) => DocumentReason::InvalidUrl,
+        PirganoError::SsrfBlocked(_) => DocumentReason::SsrfBlocked,
+        PirganoError::DomainBlocked => DocumentReason::DomainPolicy,
+        PirganoError::Timeout(_) => DocumentReason::Timeout,
+        PirganoError::RobotsDisallowed(_) => DocumentReason::RobotsDenied,
+        PirganoError::TooLarge { .. } => DocumentReason::TooLarge,
+        PirganoError::Http(message) if message == "document robots unavailable" => {
+            DocumentReason::RobotsUnavailable
+        }
+        PirganoError::Http(message)
+            if message.starts_with("dns lookup failed")
+                || message.starts_with("no DNS records") =>
+        {
+            DocumentReason::Dns
+        }
+        PirganoError::Http(message) if message.starts_with("host cooldown") => {
+            DocumentReason::RateLimited
+        }
+        _ => DocumentReason::Transport,
+    }
+}
+
+#[derive(Default)]
+struct HtmlInfo {
+    restricted: bool,
+    has_script: bool,
+    language: Option<String>,
+    canonical: Option<String>,
+    structured: Vec<serde_json::Value>,
+    truncated: bool,
+}
+
+fn inspect_html(html: &str, base: &str, schemas: &[String]) -> HtmlInfo {
+    static HEAD: OnceLock<Selector> = OnceLock::new();
+    let selector = HEAD
+        .get_or_init(|| Selector::parse("title, h1, html[lang], link[rel~=canonical]").unwrap());
+    let mut info = HtmlInfo::default();
+    let base = Url::parse(base).ok();
+    let dom = Html::parse_document(html);
+    for node in dom.select(selector).take(100) {
+        match node.value().name() {
+            "title" | "h1" => {
+                let text = node.text().collect::<String>().trim().to_lowercase();
+                info.restricted |= [
+                    "just a moment",
+                    "access denied",
+                    "request blocked",
+                    "verify you are human",
+                    "checking your browser",
+                    "captcha",
+                    "acceso denegado",
+                    "acesso negado",
+                ]
+                .iter()
+                .any(|marker| text.starts_with(marker));
+            }
+            "html" => {
+                info.language = node
+                    .value()
+                    .attr("lang")
+                    .filter(|lang| lang.len() <= 32)
+                    .map(str::to_owned)
+            }
+            "link" if info.canonical.is_none() => {
+                info.canonical = base
+                    .as_ref()
+                    .and_then(|base| {
+                        node.value()
+                            .attr("href")
+                            .and_then(|href| base.join(href).ok())
+                            .filter(|target| {
+                                target.origin() == base.origin()
+                                    && valid_http_url(target)
+                                    && target.as_str().len() <= 2048
+                            })
+                    })
+                    .map(|target| target.to_string());
+            }
+            _ => {}
+        }
+    }
+    info.has_script = html.to_ascii_lowercase().contains("<script");
+    info.restricted |= html.contains("cf-browser-verification")
+        || html.contains("cf-chl-")
+        || html.contains("captcha-delivery.com/");
+    // Schema.org paywall signal; never render or expose hidden article content from it.
+    let lower = html.to_ascii_lowercase();
+    info.restricted |= lower
+        .match_indices("\"isaccessibleforfree\"")
+        .any(|(i, key)| {
+            lower[i + key.len()..]
+                .trim_start()
+                .strip_prefix(':')
+                .is_some_and(|s| {
+                    let s = s.trim_start();
+                    s.starts_with("false") || s.starts_with("\"false\"")
+                })
+        });
+    let mut budget = JSON_LD_BYTES;
+    if !info.restricted && !schemas.is_empty() {
+        for value in extract_jsonld_by_schema(html, schemas) {
+            let size = value.to_string().len();
+            if size > budget || info.structured.len() >= 8 {
+                info.truncated = true;
+                continue;
+            }
+            budget -= size;
+            info.structured.push(value);
+        }
+    }
+    info
+}
+
+fn blocked_excerpt(content: &str) -> bool {
+    let start = content.chars().take(500).collect::<String>().to_lowercase();
+    [
+        "subscribe to continue reading",
+        "please log in to continue",
+        "sign in to continue reading",
+        "verify you are human",
+        "antes de continuar, inicia sesión",
+        "inicie sessão para continuar",
+    ]
+    .iter()
+    .any(|marker| start.contains(marker))
+}
+
+fn apply_extraction(
+    page: &mut DocumentPage,
+    doc: ExtractedDocument,
+    info: HtmlInfo,
+    ct: &str,
+    url: &str,
+    req: &DocumentRequest,
+    tokens: usize,
+) {
+    page.declared_canonical_url = info.canonical;
+    page.metadata.title = doc.title.map(|s| s.chars().take(300).collect());
+    page.metadata.language = info.language.or(doc.language);
+    page.metadata.author = doc.author.map(|s| s.chars().take(300).collect());
+    page.metadata.published_at = doc.published_at.map(|t| t.to_rfc3339());
+    page.metadata.media_type = doc.page_type;
+    page.metadata.content_type = Some(ct.chars().take(256).collect());
+    let mut seen = HashSet::new();
+    page.truncated = info.truncated || doc.links.len() > LINKS_MAX;
+    page.links = doc
+        .links
+        .into_iter()
+        .filter(|link| {
+            link.url.len() <= 2048
+                && Url::parse(&link.url).is_ok_and(|url| valid_http_url(&url))
+                && seen.insert(link.url.clone())
+        })
+        .take(LINKS_MAX)
+        .map(|mut link| {
+            link.text = link.text.chars().take(200).collect();
+            link
+        })
+        .collect();
+    page.structured_data = info.structured;
+    page.reason = page.reason.or(match doc.status {
+        FetchStatus::Ok if doc.content.trim().is_empty() => Some(DocumentReason::EmptyText),
+        FetchStatus::Ok => None,
+        FetchStatus::JsRequired => Some(DocumentReason::JsRequired),
+        FetchStatus::UnsupportedContentType => Some(DocumentReason::UnsupportedType),
+        _ if page.metadata.media_type.as_deref() == Some("pdf") => {
+            Some(DocumentReason::PdfTextUnavailable)
+        }
+        _ => Some(DocumentReason::ExtractionFailed),
+    });
+    if page.reason.is_none() {
+        let pdf = page.metadata.media_type.as_deref() == Some("pdf");
+        let (content, evidence) = retain_evidence(&doc.content, url, &req.facets, tokens, pdf);
+        page.truncated |= content.len() < doc.content.len();
+        page.content_format = Some(if pdf { "text" } else { "markdown" }.into());
+        page.content = Some(content.replace('\u{c}', ""));
+        page.evidence = evidence;
+    }
+}
+
+fn term_present(text: &str, term: &str) -> bool {
+    text.match_indices(term).any(|(start, hit)| {
+        !text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric)
+            && !text[start + hit.len()..]
+                .chars()
+                .next()
+                .is_some_and(char::is_alphanumeric)
+    })
+}
+
+fn retain_evidence(
+    content: &str,
+    url: &str,
+    facets: &BTreeMap<String, Vec<String>>,
+    tokens: usize,
+    pdf: bool,
+) -> (String, Vec<DocumentEvidence>) {
+    let mut heading = None;
+    let mut passages = Vec::new();
+    let mut page = pdf.then_some(1u32);
+    for line in content.lines() {
+        if line == "\u{c}" {
+            page = page.map(|number| number.saturating_add(1));
+            heading = None;
+            continue;
+        }
+        let mut part = line.trim();
+        if part.starts_with('#') {
+            let (line, rest) = part.split_once('\n').unwrap_or((part, ""));
+            heading = Some(
+                line.trim_start_matches('#')
+                    .trim()
+                    .chars()
+                    .take(160)
+                    .collect::<String>(),
+            );
+            part = rest.trim();
+        }
+        if !part.is_empty() {
+            passages.push((heading.clone(), part, page));
+        }
+    }
+    let mut evidence = Vec::new();
+    let mut used = HashSet::new();
+    let mut left = tokens;
+    let allocation = ((tokens / 2) / facets.len().max(1)).clamp(12, 72);
+    for (facet, terms) in facets {
+        if left < 12 {
+            break;
+        }
+        let terms: Vec<_> = terms
+            .iter()
+            .map(|term| term.trim().to_lowercase())
+            .collect();
+        if let Some((_, _, _, heading, excerpt, page)) = passages
+            .iter()
+            .take(2048)
+            .enumerate()
+            .filter_map(|(i, (heading, passage, page))| {
+                let heading_lc = heading.as_deref().unwrap_or("").to_lowercase();
+                let heading_score = terms
+                    .iter()
+                    .filter(|term| term_present(&heading_lc, term))
+                    .count();
+                let starts = std::iter::once(0)
+                    .chain(passage.char_indices().filter_map(|(j, ch)| {
+                        let next = j + ch.len_utf8();
+                        (matches!(ch, '.' | ';' | '!' | '?')
+                            && passage[next..].starts_with(char::is_whitespace))
+                        .then_some(next)
+                    }))
+                    .take(12);
+                starts
+                    .filter_map(|offset| {
+                        let tail = passage[offset..].trim_start();
+                        let tail = tail
+                            .char_indices()
+                            .nth(600)
+                            .map_or(tail, |(j, _)| &tail[..j]);
+                        let excerpt = truncate_to_tokens(tail, allocation.min(left));
+                        if excerpt.is_empty() || used.contains(&excerpt) {
+                            return None;
+                        }
+                        let lower = excerpt.to_lowercase();
+                        let score = heading_score
+                            + 3 * terms
+                                .iter()
+                                .filter(|term| term_present(&lower, term))
+                                .count();
+                        (score > 0).then_some((score, i, offset, heading, excerpt, page))
+                    })
+                    .max_by_key(|(score, _, offset, _, _, _)| (*score, std::cmp::Reverse(*offset)))
+            })
+            .max_by_key(|(score, i, _, _, _, _)| (*score, std::cmp::Reverse(*i)))
+        {
+            left = left.saturating_sub(estimate_tokens(&excerpt));
+            used.insert(excerpt.clone());
+            evidence.push(DocumentEvidence {
+                facet: facet.clone(),
+                url: url.into(),
+                excerpt,
+                heading: heading.clone(),
+                page: *page,
+            });
+        }
+    }
+    (truncate_to_tokens(content, left), evidence)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn challenge_and_paywall_are_not_evidence() {
+        for html in [
+            "<title>Just a moment...</title><article>long fake text</article>",
+            "<script type='application/ld+json'>{\"isAccessibleForFree\": false}</script>",
+        ] {
+            assert!(inspect_html(html, "https://museum.example/", &[]).restricted);
+        }
+    }
+
+    #[test]
+    fn canonical_is_declarative_and_same_origin() {
+        let html = "<html lang='pt-PT'><link rel='canonical' href='https://other.example/x'><link rel='canonical' href='/percurso'></html>";
+        let info = inspect_html(html, "https://museum.example/index", &[]);
+        assert_eq!(
+            info.canonical.as_deref(),
+            Some("https://museum.example/percurso")
+        );
+        assert_eq!(info.language.as_deref(), Some("pt-PT"));
+    }
+
+    #[test]
+    fn bounded_evidence_can_find_a_late_section_without_inventing_a_facet() {
+        let facets = BTreeMap::from([
+            ("history".into(), vec!["history".into()]),
+            ("prices".into(), vec!["euros".into()]),
+        ]);
+        let text = format!(
+            "{}\n\n## History\nThe museum opened in 1970.",
+            "More introductory text. ".repeat(90)
+        );
+        let (content, evidence) =
+            retain_evidence(&text, "https://museum.example/", &facets, 72, false);
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(evidence[0].facet, "history");
+        assert_eq!(evidence[0].excerpt, "The museum opened in 1970.");
+        assert!(content.len() < text.len());
+        assert!(estimate_tokens(&content) + estimate_tokens(&evidence[0].excerpt) <= 72);
+    }
+
+    #[test]
+    fn redirect_and_access_never_become_text() {
+        assert_eq!(response_reason(301), Some(DocumentReason::RedirectPolicy));
+        assert_eq!(response_reason(403), Some(DocumentReason::AccessDenied));
+        assert_eq!(response_reason(429), Some(DocumentReason::RateLimited));
+    }
+
+    #[tokio::test]
+    async fn local_http_observation_checks_robots_never_follows_by_default_and_caches_public() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            sync::{Arc, Mutex},
+        };
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let received = paths.clone();
+        std::thread::spawn(move || {
+            for stream in server.incoming().take(6) {
+                let mut stream = stream.unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buffer) {
+                        Ok(n) if n > 0 => request.extend_from_slice(&buffer[..n]),
+                        _ => break,
+                    }
+                }
+                let raw = String::from_utf8_lossy(&request);
+                let path = raw.split_whitespace().nth(1).unwrap_or_default();
+                assert!(raw.to_ascii_lowercase().contains("user-agent: pirgano/1.0"));
+                received.lock().unwrap().push(path.to_owned());
+                let (status, extra, body) = match path {
+                    "/robots.txt" => (
+                        "200 OK",
+                        "Content-Type: text/plain\r\n",
+                        "User-agent: *\nDisallow: /denied\n",
+                    ),
+                    "/redirect" => ("301 Moved Permanently", "Location: /docs\r\n", ""),
+                    "/docs" => (
+                        "200 OK",
+                        "Content-Type: text/markdown\r\nCache-Control: public, max-age=60\r\n",
+                        "# History\nThe museum opened in 1970. [Details](/details)",
+                    ),
+                    "/busy" => (
+                        "429 Too Many Requests",
+                        "Retry-After: 30\r\n",
+                        "do not use as evidence",
+                    ),
+                    _ => panic!("unexpected path: {path}"),
+                };
+                write!(stream, "HTTP/1.1 {status}\r\n{extra}Connection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let mut cfg = pirgano_core::PirganoConfig::default();
+        cfg.fetch.per_domain_rps = 10;
+        let mut fetcher =
+            Fetcher::new(Arc::new(cfg), crate::CacheStore::open_in_memory().unwrap()).unwrap();
+        let request = DocumentRequest {
+            facets: BTreeMap::from([("history".into(), vec!["history".into()])]),
+            ..Default::default()
+        };
+        let timeout = Duration::from_secs(3);
+        let private = fetcher
+            .read_document(&format!("{origin}/docs"), &request, 128, timeout)
+            .await;
+        assert_eq!(private.reason, Some(DocumentReason::SsrfBlocked));
+        fetcher.document_ssrf = crate::SsrfGuard::new(true).unwrap(); // loopback fixture only
+        let redirect = fetcher
+            .read_document(&format!("{origin}/redirect"), &request, 128, timeout)
+            .await;
+        assert_eq!(redirect.http.initial_status, Some(301));
+        assert_eq!(redirect.http.location.as_deref(), Some("/docs"));
+        assert_eq!(redirect.reason, Some(DocumentReason::RedirectPolicy));
+        assert_eq!(&*paths.lock().unwrap(), &["/robots.txt", "/redirect"]);
+        let follow = DocumentRequest {
+            follow_same_origin: true,
+            ..request.clone()
+        };
+        let doc = fetcher
+            .read_document(&format!("{origin}/redirect"), &follow, 128, timeout)
+            .await;
+        assert_eq!(doc.http.initial_status, Some(301));
+        assert_eq!(doc.http.final_status, Some(200));
+        assert!(doc.http.redirect_followed);
+        assert_eq!(doc.evidence[0].facet, "history");
+        assert!(doc.links[0].url.ends_with("/details"));
+        let forbidden = fetcher
+            .read_document(&format!("{origin}/denied"), &request, 128, timeout)
+            .await;
+        assert_eq!(forbidden.reason, Some(DocumentReason::RobotsDenied));
+        let url = format!("{origin}/docs");
+        assert!(
+            !fetcher
+                .read_document(&url, &request, 128, timeout)
+                .await
+                .cached
+        );
+        assert!(
+            fetcher
+                .read_document(&url, &request, 128, timeout)
+                .await
+                .cached
+        );
+        let url = format!("{origin}/busy");
+        let blocked = fetcher.read_document(&url, &request, 128, timeout).await;
+        assert_eq!(blocked.reason, Some(DocumentReason::RateLimited));
+        assert!(blocked.content.is_none());
+        assert_eq!(
+            &*paths.lock().unwrap(),
+            &[
+                "/robots.txt",
+                "/redirect",
+                "/redirect",
+                "/docs",
+                "/docs",
+                "/busy"
+            ]
+        );
+    }
+}

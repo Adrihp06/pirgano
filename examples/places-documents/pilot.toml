@@ -1,0 +1,15 @@
+# Independent, keyless pilot config. This is a tiny sample registry, not a catalog.
+[general]
+keyless = true
+
+[providers.web_engines]
+enabled = false
+impersonate = false
+
+# Publisher reviewed directly: Turespaña's official tourism site.
+[[documents.sources]]
+entity = "Úbeda"
+locality = "Úbeda"
+authority = "official"
+aliases = ["Úbeda Renacimiento patrimonio"]
+urls = ["https://www.spain.info/es/destino/ubeda/"]

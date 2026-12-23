@@ -24,6 +24,7 @@ pub struct ResearchEngine {
     images: ImageSearchEngine,
     fetcher: Fetcher,
     synthesizer: Option<Arc<dyn Synthesizer>>,
+    pub(crate) document_jobs: Arc<tokio::sync::Semaphore>,
 }
 
 impl ResearchEngine {
@@ -41,6 +42,7 @@ impl ResearchEngine {
             images,
             fetcher,
             synthesizer,
+            document_jobs: Arc::new(tokio::sync::Semaphore::new(8)),
         }
     }
 

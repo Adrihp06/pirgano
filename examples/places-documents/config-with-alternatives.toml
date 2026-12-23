@@ -1,0 +1,28 @@
+# Independent, keyless pilot config. This registry is manually reviewed for three entities.
+[general]
+keyless = true
+
+[providers.web_engines]
+enabled = false
+impersonate = false
+
+[[documents.sources]]
+entity = "Úbeda"
+locality = "Úbeda"
+authority = "official"
+urls = ["https://www.spain.info/es/destino/ubeda/"]
+
+# Venue, not birdwatching: use this independent source until an official venue page is verified.
+[[documents.sources]]
+entity = "Estádio do Clube Desportivo das Aves"
+locality = "Vila das Aves"
+aliases = ["Estádio das Aves"]
+authority = "independent"
+urls = ["https://pt.wikipedia.org/wiki/Est%C3%A1dio_do_Clube_Desportivo_das_Aves"]
+
+# The article concerns Islallana. Only passages explicitly about the rock or its setting apply.
+[[documents.sources]]
+entity = "Peña Bajenza"
+locality = "Islallana"
+authority = "independent"
+urls = ["https://es.wikipedia.org/wiki/Islallana"]

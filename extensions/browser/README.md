@@ -116,6 +116,37 @@ status and Pírgano keeps its static result.
   redirected assets will render partly or not at all. A JS redirect stops parsing at that point.
 - System HTTP proxies are not supported for the service's downloads.
 
+## Public document endpoint
+
+The optional `documents` workflow uses `/document-render/<token>`, not the legacy
+`/render/<token>` above. The new route has no fallback to legacy mode. Configure
+`PIRGANO_DOCUMENT_RENDERER_URL=http://127.0.0.1:8765/document-render/<token>`
+in the **Pírgano** process, or use `[fetch].document_renderer_url`. Keep the
+endpoint secret; its value is not serialized by `pirgano config show`. The caller
+must also set `allow_js: true` and pass the static robots, access and JS-shell checks.
+
+For this route, supervise the renderer in its own Debian cgroup-v2 service with
+explicit `MemoryMax` (at most 1.5 GiB), `TasksMax` (at most 256) and `CPUQuota`
+(at most 200%). For example, an administrator could use a dedicated service
+account with `MemoryMax=1G`, `TasksMax=128`, `CPUQuota=100%`, `PrivateTmp=yes`,
+and `ProtectHome=yes`, with the browser and renderer deployed outside users'
+home directories. Use a protected service environment for the token and an
+exact list of public publisher/asset origins. The strict route refuses to render
+if it cannot confirm the cgroup limits. A network namespace is not a VM; keep
+Chromium patched and use a separate account without access to operator data.
+
+The broker checks robots for the document **and** every downloaded script or API
+resource, refuses redirects, pins only public DNS addresses, enforces port 80/443
+and exact origin authorization, and paces downloads per host. A publisher that
+sends an access denial or throttling response disables further requests to that
+origin for the lifetime of the renderer. No cookies or credentials are passed.
+Do not add private origins, challenge domains or alternative routes to get around
+access policies. A render can be incomplete because a resource is blocked, takes
+too long, or depends on a method/resource type the renderer does not permit. The
+service may request the document again under the same identifiable Pírgano agent;
+it does not do so on a static access failure. Legacy endpoints retain their
+separate semantics and should not be used by this workflow.
+
 ## Tests
 
 Run the native suite from the repository root.

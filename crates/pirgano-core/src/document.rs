@@ -1,0 +1,269 @@
+//! Versioned, opt-in contract for public-document discovery and reading.
+use crate::{ExtractedLink, ProviderStat, SourceTrust};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use url::Url;
+
+pub const DOCUMENT_SCHEMA: &str = "pirgano.documents/v1";
+
+/// The ordinary search normalizer strips trailing slashes. Preserve them in document keys:
+/// `/page` and `/page/` may have observably different redirect/access policies.
+pub fn document_url_key(raw: &str) -> Option<String> {
+    let input = Url::parse(raw).ok()?;
+    let mut normalized = Url::parse(&crate::url_norm::normalize_url(raw)?).ok()?;
+    if input.path().ends_with('/') && !normalized.path().ends_with('/') {
+        let path = format!("{}/", normalized.path());
+        normalized.set_path(&path);
+    }
+    Some(normalized.to_string())
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct DocumentRequest {
+    /// A focused search query. Omit for read-only mode with supplied URLs.
+    pub query: Option<String>,
+    /// Set false to use query only to rank known URLs/index links, without external search.
+    pub search_web: Option<bool>,
+    /// Known public URLs to consider alongside search results. They are never sent to a search provider.
+    pub urls: Vec<String>,
+    /// Optional known publisher text index (`llms.txt`) or sitemap URLs, at most two.
+    pub indexes: Vec<String>,
+    /// Exact publisher host names that the caller has independently verified, in priority order.
+    /// Required for search; unlisted hosts are never opened in this mode.
+    pub publisher_hosts: Vec<String>,
+    pub language: Option<String>,
+    pub locality: Option<String>,
+    /// Zero for discovery only; otherwise one or two independently selected publishers.
+    pub max_documents: Option<usize>,
+    /// Combined estimated budget for document text and facet evidence (not JSON overhead).
+    pub max_tokens: Option<usize>,
+    /// Whole operation including search and page reads.
+    pub time_budget_ms: Option<u64>,
+    /// Off by default. When on, still only permits same-origin redirects checked at every hop.
+    pub follow_same_origin: bool,
+    /// Opt in per request; also requires a trusted local renderer configured by the operator.
+    pub allow_js: bool,
+    /// Extract page JSON-LD objects matching these types. Claims are not verified.
+    pub schema_types: Vec<String>,
+    /// Optional generic facets to find supporting passages for; keys are labels, values keywords.
+    pub facets: BTreeMap<String, Vec<String>>,
+    /// Bypass the short-lived cache for static reads.
+    pub refresh: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DocumentResponse {
+    pub schema: String,
+    pub candidates: Vec<DocumentCandidate>,
+    pub documents: Vec<DocumentResult>,
+    pub provider_stats: Vec<ProviderStat>,
+    pub outcome: DocumentOutcome,
+    pub facets_without_evidence: Vec<String>,
+    pub indexes: Vec<DocumentIndex>,
+    pub warnings: Vec<String>,
+    pub latency_ms: u64,
+    pub timings: DocumentTimings,
+    pub source_trust: SourceTrust,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentOutcome {
+    EvidenceFound,
+    PartialFacetEvidence,
+    NoFacetEvidence,
+    Busy,
+    DiscoveryOnly,
+    NoCandidates,
+    NoEligiblePublisher,
+    SearchIncomplete,
+    NoUsableDocument,
+    Deadline,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DocumentCandidate {
+    pub url: String,
+    pub normalized_url: String,
+    pub title: Option<String>,
+    /// Search preview only; not a quote from the document.
+    pub snippet: Option<String>,
+    pub discovery_sources: Vec<String>,
+    pub publisher: Option<String>,
+    pub rank: usize,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DocumentIndex {
+    pub url: String,
+    pub links_considered: usize,
+    pub truncated: bool,
+    pub reason: Option<DocumentReason>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DocumentResult {
+    pub candidate_rank: usize,
+    pub page: DocumentPage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentReason {
+    InvalidUrl,
+    DomainPolicy,
+    SsrfBlocked,
+    RobotsDenied,
+    RobotsUnavailable,
+    Dns,
+    Transport,
+    Timeout,
+    RedirectPolicy,
+    AccessDenied,
+    RateLimited,
+    HttpError,
+    UnsupportedType,
+    TooLarge,
+    EmptyText,
+    JsRequired,
+    RendererUnavailable,
+    RendererFailed,
+    ExtractionFailed,
+    PdfTextUnavailable,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct DocumentHttp {
+    pub initial_status: Option<u16>,
+    /// Untrusted header value, not authorization to access the target.
+    pub location: Option<String>,
+    pub final_status: Option<u16>,
+    pub last_location: Option<String>,
+    pub redirect_followed: bool,
+    pub last_response_url: Option<String>,
+    pub robots: DocumentRobots,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub cache_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentRobots {
+    #[default]
+    NotChecked,
+    Allowed,
+    Denied,
+    Unavailable,
+}
+
+impl DocumentHttp {
+    pub fn observe(&mut self, hop: usize, code: u16, location: Option<&str>, url: &str) {
+        let location = location.filter(|s| s.len() <= 2048).map(str::to_owned);
+        if hop == 0 {
+            self.initial_status = Some(code);
+            self.location = location.clone();
+        }
+        self.final_status = Some(code);
+        self.last_location = location;
+        self.redirect_followed = hop > 0;
+        self.last_response_url = Some(url.to_owned());
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct DocumentMetadata {
+    pub title: Option<String>,
+    pub language: Option<String>,
+    pub author: Option<String>,
+    pub published_at: Option<String>,
+    pub media_type: Option<String>,
+    pub content_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DocumentPage {
+    pub original_url: String,
+    pub final_url: Option<String>,
+    /// Same-origin HTML canonical declaration; unverified, never fetched automatically.
+    pub declared_canonical_url: Option<String>,
+    pub normalized_url: Option<String>,
+    pub metadata: DocumentMetadata,
+    pub http: DocumentHttp,
+    pub content: Option<String>,
+    pub content_format: Option<String>,
+    pub links: Vec<ExtractedLink>,
+    pub structured_data: Vec<serde_json::Value>,
+    pub evidence: Vec<DocumentEvidence>,
+    pub reason: Option<DocumentReason>,
+    pub render: DocumentRender,
+    pub cached: bool,
+    pub truncated: bool,
+    pub latency_ms: u64,
+    pub timings: DocumentPageTimings,
+}
+
+impl DocumentPage {
+    pub fn empty(original_url: &str) -> Self {
+        Self {
+            original_url: original_url.to_owned(),
+            final_url: None,
+            declared_canonical_url: None,
+            normalized_url: None,
+            metadata: DocumentMetadata::default(),
+            http: DocumentHttp::default(),
+            content: None,
+            content_format: None,
+            links: Vec::new(),
+            structured_data: Vec::new(),
+            evidence: Vec::new(),
+            reason: None,
+            render: DocumentRender::NotUsed,
+            cached: false,
+            truncated: false,
+            latency_ms: 0,
+            timings: DocumentPageTimings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentRender {
+    NotUsed,
+    Disabled,
+    Failed,
+    Chromium,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct DocumentTimings {
+    pub search_ms: Option<u64>,
+    pub search_cached: Option<bool>,
+    pub indexes_ms: Option<u64>,
+    /// From request start; candidate excerpt is ready internally, not streamed.
+    pub first_evidence_ready_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct DocumentPageTimings {
+    pub queue_ms: Option<u64>,
+    /// Includes DNS, robots, pacing and HTTP. On a cache hit, robots policy only.
+    pub http_ms: Option<u64>,
+    pub extraction_ms: Option<u64>,
+    pub render_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DocumentEvidence {
+    pub facet: String,
+    pub url: String,
+    /// An excerpt of extracted text, not an independently verified claim.
+    pub excerpt: String,
+    pub heading: Option<String>,
+    /// One-based PDF page when embedded text was decoded page by page.
+    pub page: Option<u32>,
+}

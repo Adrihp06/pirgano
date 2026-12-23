@@ -72,6 +72,14 @@ pirgano --profile pdf mcp  # fetch and scrape only
 
 See the [two-server configuration](examples/profiles/mcp.json) for a copyable example.
 
+## Read and cite public documents
+
+Use [`documents`](docs/PUBLIC_DOCUMENTS.md) to read a known URL or discover and
+read up to two independently approved publishers. It returns HTML/Markdown or
+embedded PDF text, evidence excerpts, publisher URLs and access diagnostics as
+versioned JSON. It doesn't follow redirects or run JavaScript by default. The
+same request works with `web_documents` on MCP lite/full and `/v1/documents`.
+
 ## Choose the agent interface
 
 Use `tools/list` on the connected server. [Agent instructions](integrations/skills/pirgano/SKILL.md)

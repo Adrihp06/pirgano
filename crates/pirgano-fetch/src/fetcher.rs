@@ -48,6 +48,12 @@ enum Gate {
     Explicit,
     /// Like `Fetch`, plus same-origin redirects and robots.txt on every hop.
     Scrape,
+    /// User-facing document observation. Redirects require explicit same-origin opt-in.
+    Document(bool),
+    /// Cap discovery indexes independently of general document reads.
+    DocumentIndex,
+    /// Strict robots lookup: no redirects and no reuse of permissive robots rules.
+    DocumentRobots,
 }
 
 type DomainLimiter = RateLimiter<
@@ -58,15 +64,19 @@ type DomainLimiter = RateLimiter<
 
 #[derive(Clone)]
 pub struct Fetcher {
-    cfg: Arc<PirganoConfig>,
+    pub(crate) cfg: Arc<PirganoConfig>,
     ssrf: SsrfGuard,
+    pub(crate) document_ssrf: SsrfGuard,
+    pub(crate) documents: moka::future::Cache<String, (Instant, pirgano_core::DocumentPage)>,
     robots: RobotsCache,
+    pub(crate) document_robots: RobotsCache,
     clients: moka::future::Cache<(String, std::net::SocketAddr), reqwest::Client>,
     cache: CacheStore,
     limiter: Arc<DomainLimiter>,
     pacer: Pacer,
     renderer: Arc<OnceLock<reqwest::Client>>,
-    semaphore: Arc<Semaphore>,
+    pub(crate) semaphore: Arc<Semaphore>,
+    pub(crate) document_pdf: Arc<Semaphore>,
     scope: Option<Arc<DomainScope>>,
 }
 
@@ -133,7 +143,14 @@ impl Fetcher {
         Ok(Self {
             cfg,
             ssrf,
+            document_ssrf: SsrfGuard::new(false)?,
+            documents: moka::future::Cache::builder()
+                .max_capacity(64)
+                .time_to_live(Duration::from_secs(120))
+                .build(),
             robots: RobotsCache::new(),
+            document_robots: RobotsCache::new(),
+            document_pdf: Arc::new(Semaphore::new(1)),
             clients: moka::future::Cache::builder()
                 .max_capacity(64)
                 .time_to_idle(Duration::from_secs(60))
@@ -173,7 +190,7 @@ impl Fetcher {
         restricted
     }
 
-    fn allows(&self, url: &Url) -> bool {
+    pub(crate) fn allows(&self, url: &Url) -> bool {
         let mut scope = self.scope.as_deref();
         while let Some(s) = scope {
             if s.origin
@@ -680,8 +697,7 @@ impl Fetcher {
                 if is_html
                     && opts.js_fallback
                     && self.scope.is_none()
-                    && (extracted.status == FetchStatus::JsRequired
-                        || extracted.content.len() < 120)
+                    && (extracted.status == FetchStatus::JsRequired && status_code == 200)
                 {
                     if let Some(pw_html) = self.try_playwright_render(&final_url).await {
                         let pw_doc = extract_html_full(
@@ -1732,16 +1748,89 @@ impl Fetcher {
         truncate_at_bytes: Option<usize>,
         gate: Gate,
     ) -> Result<SafeHttpResponse> {
+        self.http_get(
+            initial_url,
+            etag,
+            last_modified,
+            truncate_at_bytes,
+            gate,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn document_get(
+        &self,
+        url: &Url,
+        follow: bool,
+        http: &mut pirgano_core::DocumentHttp,
+    ) -> Result<SafeHttpResponse> {
+        self.http_get(url, None, None, None, Gate::Document(follow), Some(http))
+            .await
+    }
+
+    pub(crate) async fn document_index_get(&self, url: &Url) -> Result<SafeHttpResponse> {
+        self.http_get_inner(url, None, None, None, Gate::DocumentIndex)
+            .await
+    }
+
+    pub(crate) async fn document_robots_get(&self, url: &Url) -> Result<SafeHttpResponse> {
+        self.http_get_inner(url, None, None, None, Gate::DocumentRobots)
+            .await
+    }
+
+    async fn http_get(
+        &self,
+        initial_url: &Url,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+        truncate_at_bytes: Option<usize>,
+        gate: Gate,
+        mut observation: Option<&mut pirgano_core::DocumentHttp>,
+    ) -> Result<SafeHttpResponse> {
         let mut current = initial_url.clone();
         let timeout = Duration::from_millis(self.cfg.fetch.timeout_ms);
-        let max_bytes = truncate_at_bytes.unwrap_or(self.cfg.fetch.max_body_bytes);
+        let max_bytes = truncate_at_bytes.unwrap_or(match gate {
+            Gate::DocumentRobots | Gate::DocumentIndex => {
+                self.cfg.fetch.max_body_bytes.min(512 * 1024)
+            }
+            Gate::Document(_) => self.cfg.fetch.max_body_bytes.min(5 * 1024 * 1024),
+            _ => self.cfg.fetch.max_body_bytes,
+        });
 
         for hop in 0..=self.cfg.fetch.max_redirects {
             // This happens before DNS, even for robots redirects and site shortcuts.
             if !self.allows(&current) {
                 return Err(PirganoError::DomainBlocked);
             }
-            let resolved = self.ssrf.validate_and_resolve(&current).await?;
+            let document = matches!(
+                gate,
+                Gate::Document(_) | Gate::DocumentRobots | Gate::DocumentIndex
+            );
+            let resolved = if document {
+                if !crate::document::valid_http_url(&current) {
+                    return Err(PirganoError::InvalidUrl("invalid document target".into()));
+                }
+                self.document_ssrf.validate_and_resolve(&current).await?
+            } else {
+                self.ssrf.validate_and_resolve(&current).await?
+            };
+            if matches!(gate, Gate::Document(_) | Gate::DocumentIndex) {
+                let rules = Box::pin(self.strict_document_robots(&current)).await;
+                let path = &current[url::Position::BeforePath..url::Position::AfterQuery];
+                let robot_state = match &rules {
+                    Ok(rules) if rules.is_allowed(path) => pirgano_core::DocumentRobots::Allowed,
+                    Ok(_) => pirgano_core::DocumentRobots::Denied,
+                    Err(_) => pirgano_core::DocumentRobots::Unavailable,
+                };
+                if let Some(obs) = observation.as_deref_mut() {
+                    obs.robots = robot_state;
+                }
+                rules?;
+                if robot_state != pirgano_core::DocumentRobots::Allowed {
+                    return Err(PirganoError::RobotsDisallowed("document path".into()));
+                }
+            }
             if hop > 0
                 && gate == Gate::Fetch
                 && self.cfg.fetch.respect_robots
@@ -1778,7 +1867,15 @@ impl Fetcher {
             };
 
             // Validate every hop above. Never reuse connections across origins or DNS pins.
-            let key = (current.origin().ascii_serialization(), resolved.pinned_addr);
+            let origin_key = current.origin().ascii_serialization();
+            let key = (
+                if document {
+                    format!("document:{origin_key}")
+                } else {
+                    origin_key
+                },
+                resolved.pinned_addr,
+            );
             let client = self
                 .clients
                 .try_get_with(key, async {
@@ -1787,7 +1884,11 @@ impl Fetcher {
                         .redirect(Policy::none())
                         .retry(reqwest::retry::never())
                         .timeout(timeout)
-                        .user_agent(&self.cfg.general.user_agent)
+                        .user_agent(if document {
+                            crate::document::USER_AGENT
+                        } else {
+                            &self.cfg.general.user_agent
+                        })
                         // The URL's own spelling: a trailing dot must not bypass the pin.
                         .resolve(
                             current.host_str().unwrap_or(&resolved.host),
@@ -1820,6 +1921,14 @@ impl Fetcher {
             })?;
 
             let status = resp.status();
+            let location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok());
+            if let Some(observation) = observation.as_deref_mut() {
+                observation.observe(hop, status.as_u16(), location, current.as_str());
+                observation.cache_seconds = crate::document::document_cache_seconds(resp.headers());
+            }
             if let Some(ticket) = ticket {
                 let retry_after = resp
                     .headers()
@@ -1827,6 +1936,36 @@ impl Fetcher {
                     .and_then(|v| v.to_str().ok());
                 self.pacer.observe(ticket, status.as_u16(), retry_after);
             }
+            if document && !status.is_success() {
+                match gate {
+                    Gate::Document(true)
+                        if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
+                            && hop < self.cfg.fetch.max_redirects =>
+                    {
+                        if let Some(target) = location
+                            .and_then(|loc| current.join(loc).ok())
+                            .filter(|target| {
+                                target.origin() == initial_url.origin()
+                                    && crate::document::valid_http_url(target)
+                            })
+                        {
+                            current = target;
+                            current.set_fragment(None);
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+                return Ok(SafeHttpResponse::Body {
+                    final_url: current.to_string(),
+                    status_code: status.as_u16(),
+                    body_bytes: Vec::new(),
+                    content_type: String::new(),
+                    etag: None,
+                    last_modified: None,
+                });
+            }
+
             if status.as_u16() == 304 {
                 if hop != 0 {
                     return Err(PirganoError::Http("unexpected 304 on redirect".into()));
@@ -1889,7 +2028,9 @@ impl Fetcher {
                         buf.extend_from_slice(&bytes[..remain]);
                         break;
                     }
-                    warn!("response exceeded max_body_bytes for {}", current);
+                    if !document {
+                        warn!("response exceeded max_body_bytes for {}", current);
+                    }
                     return Err(PirganoError::TooLarge { max_bytes });
                 }
                 buf.extend_from_slice(&bytes);
@@ -1909,7 +2050,7 @@ impl Fetcher {
     }
 }
 
-enum SafeHttpResponse {
+pub(crate) enum SafeHttpResponse {
     NotModified,
     Body {
         final_url: String,
@@ -1923,7 +2064,7 @@ enum SafeHttpResponse {
 
 /// Decode text as a browser would: BOM, then the HTTP charset, then `<meta>` for HTML.
 /// Without a declaration it is UTF-8, or windows-1252 if it does not look like UTF-8.
-fn decode_text<'a>(body: &'a [u8], content_type: &str) -> Cow<'a, str> {
+pub(crate) fn decode_text<'a>(body: &'a [u8], content_type: &str) -> Cow<'a, str> {
     if let Some((encoding, bom)) = Encoding::for_bom(body) {
         return encoding.decode_without_bom_handling(&body[bom..]).0;
     }
@@ -2049,7 +2190,7 @@ fn html_attribute(mut tag: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
     Some((name, &value[..len], &value[len..]))
 }
 
-async fn extract_response_bytes(
+pub(crate) async fn extract_response_bytes(
     body_bytes: &[u8],
     content_type: &str,
     final_url: &str,

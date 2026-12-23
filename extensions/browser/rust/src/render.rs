@@ -54,6 +54,28 @@ impl BrowserRenderer {
         origins: &HashSet<Origin>,
         seconds: f64,
     ) -> Result<String, RendererError> {
+        self.render_policy(url, origins, seconds, false)
+    }
+
+    pub fn render_public(
+        &self,
+        url: &str,
+        origins: &HashSet<Origin>,
+        seconds: f64,
+    ) -> Result<String, RendererError> {
+        if !crate::public_document::supervised() {
+            return Err(RendererError::Failed);
+        }
+        self.render_policy(url, origins, seconds, true)
+    }
+
+    fn render_policy(
+        &self,
+        url: &str,
+        origins: &HashSet<Origin>,
+        seconds: f64,
+        public: bool,
+    ) -> Result<String, RendererError> {
         let deadline =
             Instant::now() + Duration::from_secs_f64(seconds.clamp(1.0, MAX_RENDER_SECS));
         let fetch_deadline = deadline - Duration::from_secs_f64((1.5f64).min(seconds / 3.0));
@@ -73,6 +95,7 @@ impl BrowserRenderer {
             quiet_since: Instant::now(),
             committed: false,
             current_url: None,
+            public: public.then(crate::public_document::PublicResources::new),
         };
         match session.render(url) {
             Ok(html) => Ok(html),
@@ -97,6 +120,7 @@ struct RenderSession<'a> {
     quiet_since: Instant,
     committed: bool,
     current_url: Option<String>,
+    public: Option<crate::public_document::PublicResources>,
 }
 
 fn map_cdp_error(error: CdpError) -> RenderError {
@@ -321,13 +345,23 @@ impl<'a> RenderSession<'a> {
         }
 
         let request_headers = request_headers(&request);
-        let result = fetch(
-            &url,
-            &request_headers,
-            self.origins,
-            self.fetch_deadline,
-            &self.budget,
-        );
+        let result = match &mut self.public {
+            Some(policy) => policy.fetch(
+                &url,
+                &request_headers,
+                self.origins,
+                self.fetch_deadline,
+                &self.budget,
+                navigation,
+            ),
+            None => fetch(
+                &url,
+                &request_headers,
+                self.origins,
+                self.fetch_deadline,
+                &self.budget,
+            ),
+        };
         match result {
             Ok(resource) => {
                 if navigation {

@@ -19,6 +19,15 @@ pub trait Renderer: Send + Sync {
         origins: &HashSet<Origin>,
         seconds: f64,
     ) -> Result<String, RendererError>;
+
+    fn render_public(
+        &self,
+        _url: &str,
+        _origins: &HashSet<Origin>,
+        _seconds: f64,
+    ) -> Result<String, RendererError> {
+        Err(RendererError::Failed)
+    }
 }
 
 impl Renderer for BrowserRenderer {
@@ -29,6 +38,15 @@ impl Renderer for BrowserRenderer {
         seconds: f64,
     ) -> Result<String, RendererError> {
         BrowserRenderer::render(self, url, origins, seconds)
+    }
+
+    fn render_public(
+        &self,
+        url: &str,
+        origins: &HashSet<Origin>,
+        seconds: f64,
+    ) -> Result<String, RendererError> {
+        BrowserRenderer::render_public(self, url, origins, seconds)
     }
 }
 
@@ -89,6 +107,7 @@ struct ServerState {
     origins: HashSet<Origin>,
     renderer: Arc<dyn Renderer>,
     slots: Arc<Slots>,
+    connections: Arc<Slots>,
 }
 
 pub struct Server {
@@ -136,6 +155,7 @@ impl Server {
                 origins: config.origins,
                 renderer,
                 slots: Arc::new(Slots::new(MAX_CONCURRENT)),
+                connections: Arc::new(Slots::new(16)),
             }),
         })
     }
@@ -168,8 +188,13 @@ impl Server {
         while !stop.load(Ordering::Relaxed) {
             match self.listener.accept() {
                 Ok((stream, _)) => {
+                    let Some(connection) = self.state.connections.try_acquire() else {
+                        drop(stream);
+                        continue;
+                    };
                     let state = Arc::clone(&self.state);
                     thread::spawn(move || {
+                        let _connection = connection;
                         if handle_connection(stream, state).is_err() {
                             eprintln!("request failed: IoError");
                         }
@@ -276,6 +301,15 @@ fn parse_timeout_ms(value: &Value) -> TimeoutParse {
 }
 
 fn reply(stream: &mut TcpStream, status: u16, payload: Value) -> io::Result<()> {
+    reply_policy(stream, status, payload, false)
+}
+
+fn reply_policy(
+    stream: &mut TcpStream,
+    status: u16,
+    payload: Value,
+    public: bool,
+) -> io::Result<()> {
     let body = serde_json::to_vec(&payload).unwrap_or_else(|_| b"{}".to_vec());
     let reason = match status {
         200 => "OK",
@@ -289,8 +323,13 @@ fn reply(stream: &mut TcpStream, status: u16, payload: Value) -> io::Result<()> 
         504 => "Gateway Timeout",
         _ => "Error",
     };
+    let policy = if public {
+        "X-Pirgano-Render-Policy: public-document-v1\r\n"
+    } else {
+        ""
+    };
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{policy}Connection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes())?;
@@ -387,7 +426,11 @@ fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> io::Resu
         return Ok(());
     }
     let expected_path = format!("/render/{}", state.token);
-    if !constant_time_eq(target.as_bytes(), expected_path.as_bytes()) {
+    let public = constant_time_eq(
+        target.as_bytes(),
+        format!("/document-render/{}", state.token).as_bytes(),
+    );
+    if !public && !constant_time_eq(target.as_bytes(), expected_path.as_bytes()) {
         reply(&mut stream, 404, json!({"error": "not found"}))?;
         return Ok(());
     }
@@ -437,11 +480,15 @@ fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> io::Resu
         reply(&mut stream, 503, json!({"error": "busy"}))?;
         return Ok(());
     };
-    let result = state.renderer.render(&url, &state.origins, seconds);
+    let result = if public {
+        state.renderer.render_public(&url, &state.origins, seconds)
+    } else {
+        state.renderer.render(&url, &state.origins, seconds)
+    };
     drop(slot);
     match result {
         Ok(html) => {
-            reply(&mut stream, 200, json!({"html": html}))?;
+            reply_policy(&mut stream, 200, json!({"html": html}), public)?;
         }
         Err(error) => {
             eprintln!("render failed: {error}");

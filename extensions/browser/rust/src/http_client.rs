@@ -180,11 +180,12 @@ fn build_request(
     target: &str,
     accept: Option<&str>,
     sent_origin: Option<&str>,
+    user_agent: &str,
 ) -> Vec<u8> {
     let mut request = String::new();
     request.push_str(&format!("GET {target} HTTP/1.1\r\n"));
     request.push_str(&format!("Host: {}\r\n", origin.host_header()));
-    request.push_str(&format!("User-Agent: {USER_AGENT}\r\n"));
+    request.push_str(&format!("User-Agent: {user_agent}\r\n"));
     request.push_str("Accept-Encoding: identity\r\n");
     request.push_str("Connection: close\r\n");
     if let Some(value) = accept {
@@ -379,6 +380,7 @@ fn request_and_read_response<S: Read + Write>(
     request: &[u8],
     deadline: Instant,
     budget: &Budget,
+    public: bool,
 ) -> Result<FetchedResource, Blocked> {
     stream.write_all(request).map_err(io_blocked)?;
     stream.flush().map_err(io_blocked)?;
@@ -389,6 +391,13 @@ fn request_and_read_response<S: Read + Write>(
         return Err(Blocked("deadline or truncated response"));
     }
     let status = parse_status_line(&status_line)?;
+    if public && status != 200 {
+        return Ok(FetchedResource {
+            status,
+            headers: Vec::new(),
+            body: Vec::new(),
+        });
+    }
 
     let mut headers: Vec<(String, String)> = Vec::new();
     let mut header_bytes = status_line.len();
@@ -509,6 +518,53 @@ fn fetch_with_tls(
         return Err(Blocked("origin not allowed"));
     }
     let ip = pinned_address(&origin.host, origin.port)?;
+    fetch_at(
+        origin,
+        parsed,
+        request_headers,
+        ip,
+        deadline,
+        budget,
+        config,
+        USER_AGENT,
+    )
+}
+
+/// The public policy supplies a single checked DNS pin for robots and all resource reads.
+pub(crate) fn fetch_public(
+    origin: Origin,
+    parsed: url::Url,
+    headers: &[(String, String)],
+    ip: std::net::IpAddr,
+    deadline: Instant,
+    budget: &Budget,
+) -> Result<FetchedResource, Blocked> {
+    if !crate::policy::is_public(ip) {
+        return Err(Blocked("public address required"));
+    }
+    fetch_at(
+        origin,
+        parsed,
+        headers,
+        ip,
+        deadline,
+        budget,
+        tls_client_config,
+        "pirgano/1.0",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fetch_at(
+    origin: Origin,
+    parsed: url::Url,
+    request_headers: &[(String, String)],
+    ip: std::net::IpAddr,
+    deadline: Instant,
+    budget: &Budget,
+    config: impl FnOnce() -> Result<Arc<ClientConfig>, Blocked>,
+    user_agent: &str,
+) -> Result<FetchedResource, Blocked> {
     let remaining = deadline
         .checked_duration_since(Instant::now())
         .ok_or(Blocked("deadline"))?;
@@ -517,7 +573,13 @@ fn fetch_with_tls(
     }
     let (accept, sent_origin) = selected_request_headers(request_headers)?;
     let target = request_target(&parsed);
-    let request = build_request(&origin, &target, accept.as_deref(), sent_origin.as_deref());
+    let request = build_request(
+        &origin,
+        &target,
+        accept.as_deref(),
+        sent_origin.as_deref(),
+        user_agent,
+    );
 
     let socket_addr = SocketAddr::new(ip, origin.port);
     let tcp = TcpStream::connect_timeout(&socket_addr, remaining).map_err(|e| {
@@ -543,9 +605,21 @@ fn fetch_with_tls(
             .complete_io(&mut transport)
             .map_err(|_| Blocked("TLS failed"))?;
         let mut tls = StreamOwned::new(connection, transport);
-        request_and_read_response(&mut tls, &request, deadline, budget)
+        request_and_read_response(
+            &mut tls,
+            &request,
+            deadline,
+            budget,
+            user_agent != USER_AGENT,
+        )
     } else {
-        request_and_read_response(&mut transport, &request, deadline, budget)
+        request_and_read_response(
+            &mut transport,
+            &request,
+            deadline,
+            budget,
+            user_agent != USER_AGENT,
+        )
     }
 }
 

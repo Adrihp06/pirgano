@@ -1,4 +1,5 @@
 pub mod chunker;
+mod document;
 pub mod lexical;
 mod place_data;
 pub mod rerank;

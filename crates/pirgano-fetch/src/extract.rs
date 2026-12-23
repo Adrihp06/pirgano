@@ -299,10 +299,53 @@ pub fn extract_html_full(
     want_images: bool,
     css_selector: Option<&str>,
 ) -> ExtractedDocument {
-    // Extract data islands, images, and links BEFORE sanitization strips tags
-    let data_island = extract_data_island(raw_html);
+    extract_html_policy(
+        raw_html,
+        final_url,
+        format,
+        want_links,
+        want_images,
+        css_selector,
+        true,
+    )
+}
+
+/// Public document mode never promotes hidden hydration or JSON-LD bodies to visible evidence.
+pub(crate) fn extract_public_html(raw_html: &str, final_url: &str) -> ExtractedDocument {
+    extract_html_policy(
+        raw_html,
+        final_url,
+        FetchFormat::Markdown,
+        true,
+        false,
+        None,
+        false,
+    )
+}
+
+fn extract_html_policy(
+    raw_html: &str,
+    final_url: &str,
+    format: FetchFormat,
+    want_links: bool,
+    want_images: bool,
+    css_selector: Option<&str>,
+    use_data_island: bool,
+) -> ExtractedDocument {
+    // Extract data islands, images, and links BEFORE sanitization strips tags.
+    let data_island = use_data_island
+        .then(|| extract_data_island(raw_html))
+        .flatten();
+    let cleaned_html = sanitize_hidden_html(raw_html);
     let links = if want_links {
-        extract_links_from_html(raw_html, final_url)
+        extract_links_from_html(
+            if use_data_island {
+                raw_html
+            } else {
+                &cleaned_html
+            },
+            final_url,
+        )
     } else {
         Vec::new()
     };
@@ -311,8 +354,6 @@ pub fn extract_html_full(
     } else {
         Vec::new()
     };
-
-    let cleaned_html = sanitize_hidden_html(raw_html);
 
     // If caller asked for a specific CSS selector, extract matching DOM regions directly
     if let Some(sel_str) = css_selector.filter(|s| !s.trim().is_empty()) {
@@ -487,7 +528,37 @@ fn pdf_header_present(bytes: &[u8]) -> bool {
 /// Extract clean text from a PDF byte buffer (pure Rust, panic-guarded).
 #[cfg(feature = "pdf")]
 pub fn extract_pdf_bytes(bytes: &[u8], final_url: &str) -> ExtractedDocument {
-    let content = normalize_whitespace(&extract_pdf_text(bytes));
+    pdf_document(normalize_whitespace(&extract_pdf_text(bytes)), final_url)
+}
+
+/// Public document mode preserves page boundaries for citations; it never runs OCR.
+#[cfg(feature = "pdf")]
+pub(crate) fn extract_public_pdf(bytes: &[u8], final_url: &str) -> ExtractedDocument {
+    let mut pages = Vec::new();
+    if pdf_header_present(bytes)
+        && let Ok(Ok(text)) =
+            std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem_by_pages(bytes))
+    {
+        pages = text
+            .into_iter()
+            .map(|mut p| {
+                p.retain(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'));
+                normalize_whitespace(&p)
+            })
+            .collect();
+    }
+    let mut doc = pdf_document(pages.join("\n\u{c}\n"), final_url);
+    if pages.iter().all(|p| p.trim().is_empty()) {
+        doc.status = FetchStatus::Error;
+    }
+    doc
+}
+
+#[cfg(not(feature = "pdf"))]
+pub(crate) use extract_pdf_bytes as extract_public_pdf;
+
+#[cfg(feature = "pdf")]
+fn pdf_document(content: String, final_url: &str) -> ExtractedDocument {
     let opening_hours_hints = extract_opening_hours(None, &content);
     let token_count = estimate_tokens(&content);
     let lang = if content.is_empty() {

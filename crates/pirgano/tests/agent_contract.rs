@@ -28,13 +28,64 @@ fn start_mcp(root: &Path, args: &[&str]) -> McpClient {
 }
 
 #[test]
+fn versioned_documents_contract_across_mcp_cli_and_http() {
+    use std::{process::Stdio, thread};
+    let tmp = TempDir::new("public-documents-contract");
+    let root = tmp.path();
+    // Literal loopback must be rejected before making any connection in all interfaces.
+    let req = json!({"urls":["http://127.0.0.1/"],"max_documents":1});
+    let body = serde_json::to_string(&req).unwrap();
+    let check = |out: &str| {
+        let result: Value = serde_json::from_str(out).expect("versioned document JSON");
+        assert_eq!(result["schema"], "pirgano.documents/v1");
+        assert_eq!(result["documents"][0]["page"]["reason"], "ssrf_blocked");
+        assert!(result["documents"][0]["page"]["http"]["initial_status"].is_null());
+        assert!(result["timings"]["first_evidence_ready_ms"].is_null());
+    };
+    for args in [vec!["mcp"], vec!["mcp", "--full"]] {
+        let mut mcp = start_mcp(root, &args);
+        check(&mcp.call_tool("web_documents", req.clone()).unwrap());
+    }
+    let file = root.join("request.json");
+    std::fs::write(&file, &body).unwrap();
+    let output = agent_command(root, &["documents", "--request", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    check(std::str::from_utf8(&output.stdout).unwrap());
+    let addr = format!("127.0.0.1:{}", free_port());
+    let child = agent_command(root, &["serve", "--bind", &addr])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _guard = ChildGuard::new(child);
+    for _ in 0..100 {
+        if http_request(&addr, "GET", "/health", &[], &[]).ok() == Some(200) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    let (status, response) = http_response(
+        &addr,
+        "POST",
+        "/v1/documents",
+        &[("Content-Type", "application/json")],
+        body.as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(status, 200);
+    check(&response);
+}
+
+#[test]
 fn lite_contract_and_argument_errors() {
     let tmp = TempDir::new("contract-lite");
     let root = tmp.path();
     let mut mcp = start_mcp(root, &["mcp"]);
     let tools = mcp.tools_list(TIMEOUT).unwrap();
 
-    let expected: BTreeSet<String> = ["web_search", "web_fetch", "pirgano_config"]
+    let expected: BTreeSet<String> = ["web_search", "web_fetch", "web_documents", "pirgano_config"]
         .into_iter()
         .map(str::to_owned)
         .collect();
@@ -101,6 +152,7 @@ fn full_contract_and_validation_errors() {
         "web_search",
         "web_fetch",
         "web_map",
+        "web_documents",
         "web_research",
         "web_images",
         "web_capabilities",
@@ -264,7 +316,7 @@ fn lite_and_full_tool_sets_do_not_leak() {
     let full_tools = tool_names(&full.tools_list(TIMEOUT).unwrap());
     assert_eq!(
         lite_tools,
-        ["web_search", "web_fetch", "pirgano_config"]
+        ["web_search", "web_fetch", "web_documents", "pirgano_config"]
             .into_iter()
             .map(str::to_owned)
             .collect::<BTreeSet<_>>()
