@@ -62,11 +62,13 @@ fn plain_claim(clause: &str) -> bool {
     !clause.contains(['~', '«', '»', '"', '“', '”'])
         && clause.split(',').skip(1).all(|part| {
             part.split_whitespace().all(|word| {
-                matches!(word, "of" | "de" | "del" | "la" | "las" | "los" | "du")
-                    || word.starts_with(char::is_uppercase)
-                        && word
-                            .chars()
-                            .all(|c| c.is_alphabetic() || matches!(c, '-' | '\'' | '’'))
+                matches!(
+                    word,
+                    "of" | "de" | "del" | "la" | "las" | "los" | "du" | "provincia" | "province"
+                ) || word.starts_with(char::is_uppercase)
+                    && word
+                        .chars()
+                        .all(|c| c.is_alphabetic() || matches!(c, '-' | '\'' | '’'))
             })
         })
 }
@@ -349,7 +351,8 @@ fn venue_move(clause: &str, target: &Locality) -> bool {
     let mut previous = "";
     let mut words = clause.split_whitespace();
     while let Some(word) = words.next() {
-        if MOVEMENT.contains(&word) {
+        // Folding makes "mudó" and the adjective "mudo" the same word.
+        if MOVEMENT.contains(&word) && (word != "mudo" || previous == "se") {
             // Require both an exhibit as the object and an internal destination.
             let object = OBJECTS.contains(&previous)
                 || words
@@ -653,13 +656,19 @@ pub(crate) fn require_local_evidence(page: &mut DocumentPage, entity: &[String],
         preserve_unverified(page, DocumentReason::LocalityUnconfirmed);
         return;
     }
-    // A notice anywhere in the page can end or move the venue, and the quote
-    // would not carry it. Leave the decision to the reader.
-    if page
-        .place_signals
-        .as_ref()
-        .is_some_and(|signals| !signals.change_text.is_empty())
-    {
+    // "In 2015 it moved to Dover" may stand far from the quote, which would not
+    // carry it. Whether the venue is what moved is for the reader to decide.
+    let moved = page
+        .local_blocks
+        .iter()
+        .flat_map(|block| &block.paragraphs)
+        .chain(&page.content)
+        .flat_map(|text| text.split(['\n', '.', ';', '!', '?']))
+        .any(|sentence| {
+            let folded: String = sentence.chars().map(fold_letter).collect();
+            venue_move(&folded, &target)
+        });
+    if moved {
         preserve_unverified(page, DocumentReason::LocalityUnconfirmed);
         return;
     }
@@ -1245,6 +1254,43 @@ mod tests {
         both.content = Some("The Example Museum is located in Madrid, Spain.".into());
         require_local_evidence(&mut both, &tokenize("Example Museum"), "Madrid");
         assert_eq!(both.reason, Some(DocumentReason::LocalityConflict));
+    }
+
+    #[test]
+    fn a_move_elsewhere_in_the_page_keeps_the_quote_unverified() {
+        for (other, verified) in [
+            ("In 2015 it moved to Dover.", false),
+            ("En 2015 se trasladó a Elche.", false),
+            ("Se mudó a Elche.", false),
+            ("The library moved to York in 1901.", false),
+            ("The collection moved to a new shelf.", true),
+            ("Tras el traslado de la colección al primer piso.", true),
+            ("Expone un avión derribado y cine mudo.", true),
+            ("The café is closed for renovation.", true),
+            ("Le jardin est fermé au public.", true),
+        ] {
+            let claim = "The Example Library is located in York.";
+            let mut item = page(claim, None, false);
+            item.content = Some(format!("{claim}\n{other}"));
+            require_local_evidence(&mut item, &tokenize("Example Library"), "York");
+            assert_eq!(!item.evidence.is_empty(), verified, "{other}");
+            assert_eq!(item.unverified_excerpts.is_empty(), verified, "{other}");
+        }
+    }
+
+    #[test]
+    fn only_wider_areas_may_follow_the_town() {
+        for (tail, plain) in [
+            ("Alcoy, provincia de Alicante", true),
+            ("Kenton, United Kingdom", true),
+            ("Arles, province de Provence", true),
+            ("Kenton, which is false", false),
+            ("Arles, fermé depuis 2010", false),
+            ("Alcoy, según una leyenda", false),
+            ("~~Kenton~~", false),
+        ] {
+            assert_eq!(plain_claim(tail), plain, "{tail}");
+        }
     }
 
     #[test]

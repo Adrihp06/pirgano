@@ -1822,6 +1822,7 @@ impl Fetcher {
             _ => self.cfg.fetch.max_body_bytes,
         });
 
+        let mut robots_moved = false;
         for hop in 0..=self.cfg.fetch.max_redirects {
             // This happens before DNS, even for robots redirects and site shortcuts.
             if !self.allows(&current) {
@@ -1856,7 +1857,7 @@ impl Fetcher {
                 // `www.`: read that page under the rules published there.
                 if let Gate::Document(follow @ Follow::Site) = gate
                     && rules.is_err()
-                    && hop < self.cfg.fetch.max_redirects
+                    && !robots_moved
                     && let Some(robots) = observation
                         .as_deref()
                         .and_then(|obs| obs.robots_location.as_deref())
@@ -1870,6 +1871,7 @@ impl Fetcher {
                     secure.set_path(current.path());
                     secure.set_query(current.query());
                     secure.set_fragment(None);
+                    robots_moved = true;
                     current = secure;
                     continue;
                 }

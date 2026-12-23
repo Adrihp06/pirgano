@@ -374,13 +374,6 @@ pub struct PlaceSignals {
     pub h1: Option<String>,
     /// Text naming the requested municipality. Empty: the read text never names it.
     pub locality_text: Vec<String>,
-    /// Text stating a place without naming the requested municipality. It can
-    /// be another town, a district or the place of something else.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub other_place_text: Vec<String>,
-    /// Text with a word for moving, closing or ending. It can be about something else.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub change_text: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

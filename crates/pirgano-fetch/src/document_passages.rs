@@ -104,7 +104,10 @@ impl Kind {
                 .chain(terms.iter().map(String::as_str))
                 .any(|term| list.contains(&normalize(term).as_str()))
         };
-        if facet == "locality" {
+        let sources = std::iter::once(facet)
+            .chain(terms.iter().map(String::as_str))
+            .any(auxiliary_heading);
+        if facet == "locality" || sources {
             Self::Other
         } else if asks(&["address", "direccion", "adresse"]) {
             Self::Address
@@ -194,6 +197,8 @@ pub(crate) fn auxiliary_heading(heading: &str) -> bool {
         "references"
             | "notes"
             | "sources"
+            | "bibliography"
+            | "fuentes"
             | "external links"
             | "see also"
             | "further reading"
