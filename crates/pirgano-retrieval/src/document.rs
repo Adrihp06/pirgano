@@ -579,17 +579,15 @@ impl ResearchEngine {
             reads.push(read_selected(fetcher, weak, req, tokens, remaining, start).await);
             selected += 1;
         }
-        // A refusal before a content GET leaves a slot. If an internal
-        // link has not already reclaimed it, try one independent publisher.
-        // Never replace a completed read, even when its text is irrelevant.
+        // A read without a page leaves a slot. If an internal link has not
+        // already reclaimed it, try one independent publisher. Never replace
+        // a page that was read, even when its text is irrelevant.
         if public
             && max_documents == 2
             && !satisfied
             && reads.len() == 2
             && !candidates.iter().any(|c| c.policy_observation.is_some())
-            && let Some(i) = reads
-                .iter()
-                .position(|(page, _, _)| unused_policy_slot(page))
+            && let Some(i) = reads.iter().position(|(page, _, _)| failed_read(page))
             && let Some(next) = complement(&candidates, req, false)
             && fetcher.allows_url(&next.url)
             && let Some(remaining) = total.checked_sub(start.elapsed())
@@ -1473,8 +1471,11 @@ fn brand_label(host: &str) -> Option<&str> {
     }
 }
 
+// A venue rarely registers its whole name: "gardnermuseum.org" keeps two
+// words of it. One word, or only words for a kind of venue, is not enough.
 fn named_origin(row: &DocumentCandidate, query: &str) -> bool {
-    let name = crate::lexical::tokenize(query).concat();
+    let words = crate::lexical::tokenize(query);
+    let name = words.concat();
     name.len() >= 5
         && Url::parse(&row.url).is_ok_and(|url| {
             let host = url
@@ -1482,7 +1483,20 @@ fn named_origin(row: &DocumentCandidate, query: &str) -> bool {
                 .unwrap_or_default()
                 .trim_start_matches("www.")
                 .replace('-', "");
-            brand_label(&host) == Some(name.as_str()) || host.replace('.', "") == name
+            let brand = brand_label(&host);
+            brand == Some(name.as_str())
+                || host.replace('.', "") == name
+                || brand.is_some_and(|brand| {
+                    brand.len() >= 9
+                        && (2..words.len()).any(|len| {
+                            words.windows(len).any(|run| {
+                                run.concat() == brand
+                                    && !run
+                                        .iter()
+                                        .all(|w| crate::document_locality::generic_venue(w))
+                            })
+                        })
+                })
         })
 }
 
@@ -1645,17 +1659,36 @@ fn unused_policy_slot(page: &pirgano_core::DocumentPage) -> bool {
     page.http.content_attempts == 0 && matches!(page.reason, Some(RobotsDenied | RobotsUnavailable))
 }
 
+// The site answered without a readable page. Reading another publisher asks
+// nothing more of this one.
+fn failed_read(page: &pirgano_core::DocumentPage) -> bool {
+    use pirgano_core::DocumentReason::{
+        AccessDenied, Dns, EmptyText, EntityUnconfirmed, HttpError, RedirectPolicy, Transport,
+    };
+    unused_policy_slot(page)
+        // The address now leads to a page about something else.
+        || page.http.redirect_followed && page.reason == Some(EntityUnconfirmed)
+        || page.content.is_none()
+            && matches!(
+                page.reason,
+                Some(AccessDenied | Dns | EmptyText | HttpError | RedirectPolicy | Transport)
+            )
+}
+
 fn record_policy(rows: &mut [DocumentCandidate], page: pirgano_core::DocumentPage, key: &str) {
     if let Some(c) = rows.iter_mut().find(|c| c.normalized_url == key) {
         c.selected = false;
         c.skipped_reason = Some(
-            if page.reason == Some(pirgano_core::DocumentReason::RobotsDenied) {
-                "robots_denied"
-            } else {
-                "robots_unavailable"
+            match page.reason {
+                Some(pirgano_core::DocumentReason::RobotsDenied) => "robots_denied",
+                Some(pirgano_core::DocumentReason::RobotsUnavailable) | None => {
+                    "robots_unavailable"
+                }
+                Some(_) => "read_failed",
             }
             .into(),
         );
+        c.unverified_reason = page.reason.filter(|_| page.http.content_attempts > 0);
         c.policy_observation = Some(page.http);
     }
 }
@@ -2052,6 +2085,7 @@ fn rank(
         entity_match(title, &query_terms)
             || entity_match(&href, &query_terms)
             || entity_match(snippet, &query_terms)
+            || public.is_some() && named_origin(&row.candidate, query.unwrap_or_default())
             || row
                 .candidate
                 .discovery_sources
@@ -2164,6 +2198,23 @@ fn rank(
             4
         }
     };
+    // One page per site is read. On the venue's own site prefer visitor
+    // information, then the home page, over a shop or a search form.
+    let own_page = |row: &Rankable| {
+        let c = &row.candidate;
+        if public.is_none() || !named_origin(c, query.unwrap_or_default()) {
+            return 0;
+        }
+        let text = format!("{} {}", c.title.as_deref().unwrap_or_default(), c.url);
+        let asked = public.is_some_and(|req| utility(&text, req) > 0);
+        if asked || utility(&text, &hints) > 0 {
+            0
+        } else if Url::parse(&c.url).is_ok_and(|url| url.path() == "/") {
+            1
+        } else {
+            2
+        }
+    };
     candidates.sort_by_cached_key(|c| {
         (
             requires_publisher && c.publisher_order == usize::MAX
@@ -2179,6 +2230,7 @@ fn rank(
             !identity(c),
             (
                 public.map_or(0, |_| purpose(c)),
+                own_page(c),
                 public.is_some() && title_focus(c) == 2,
                 public.is_some() && !locality_anchor(c),
                 title_focus(c),
@@ -2368,6 +2420,32 @@ mod tests {
             workflow_clock(false, 20_000),
             (false, Duration::from_secs(20))
         );
+    }
+
+    #[test]
+    fn an_own_domain_needs_two_words_of_the_name() {
+        let named = |url: &str, query: &str| {
+            let row = candidate(url, None, None, Vec::new(), &[], 0).unwrap();
+            named_origin(&row.candidate, query)
+        };
+        assert!(named(
+            "https://rosegardenmuseum.example/",
+            "Ada Rose Garden Museum"
+        ));
+        assert!(named(
+            "https://www.orchid-library.example/a",
+            "Orchid Library"
+        ));
+        assert!(!named("https://museum.example/", "Ada Rose Garden Museum"));
+        assert!(!named("https://rose.example/", "Ada Rose Garden Museum"));
+        assert!(!named(
+            "https://gallerymuseum.example/",
+            "Ada Gallery Museum"
+        ));
+        assert!(!named(
+            "https://rosegardenhotel.example/",
+            "Ada Rose Garden Museum"
+        ));
     }
 
     #[test]

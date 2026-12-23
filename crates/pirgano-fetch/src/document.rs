@@ -10,7 +10,7 @@ use pirgano_core::{
     DocumentEvidence, DocumentPage, DocumentReason, DocumentRender, DocumentRequest, FetchFormat,
     FetchStatus, PirganoError, document_url_key,
 };
-use scraper::{Html, Selector};
+use scraper::{ElementRef, Html, Selector};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::OnceLock,
@@ -439,6 +439,10 @@ impl Fetcher {
             }
         }
         if ct.to_ascii_lowercase().contains("text/markdown") {
+            if let Some((title, body)) = front_matter(&doc.content) {
+                doc.title = title.or(doc.title);
+                doc.content = body;
+            }
             let mut seen = HashSet::new();
             let base = Url::parse(&final_url).expect("validated response URL");
             doc.links = markdown_links(&doc.content)
@@ -626,6 +630,7 @@ struct HtmlInfo {
     language: Option<String>,
     canonical: Option<String>,
     structured: Vec<serde_json::Value>,
+    title: Option<String>,
     h1: Option<String>,
     address_excerpt: Option<String>,
     address_conflict: bool,
@@ -1047,13 +1052,15 @@ fn first_heading(dom: &Html) -> Option<String> {
     static H1: OnceLock<Selector> = OnceLock::new();
     dom.select(H1.get_or_init(|| Selector::parse("h1").unwrap()))
         .take(8)
-        .map(|node| {
-            node.text()
-                .flat_map(str::split_whitespace)
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
+        .map(collapsed_text)
         .find(|text| !text.is_empty())
+}
+
+fn collapsed_text(node: ElementRef<'_>) -> String {
+    node.text()
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn inspect_html(html: &str, base: &str, schemas: &[String]) -> HtmlInfo {
@@ -1081,6 +1088,16 @@ fn inspect_html(html: &str, base: &str, schemas: &[String]) -> HtmlInfo {
                 ]
                 .iter()
                 .any(|marker| text.starts_with(marker));
+                // Icons carry their own <title>; only the document's counts.
+                if node.value().name() == "title"
+                    && info.title.is_none()
+                    && node
+                        .parent()
+                        .and_then(ElementRef::wrap)
+                        .is_none_or(|parent| parent.value().name() == "head")
+                {
+                    info.title = Some(collapsed_text(node)).filter(|text| !text.is_empty());
+                }
             }
             "html" => {
                 info.language = node
@@ -1139,6 +1156,19 @@ fn inspect_html(html: &str, base: &str, schemas: &[String]) -> HtmlInfo {
     info
 }
 
+/// Metadata before a Markdown body is not visible text and cannot be quoted.
+fn front_matter(content: &str) -> Option<(Option<String>, String)> {
+    let (header, body) = content.strip_prefix("---\n")?.split_once("\n---\n")?;
+    let mut title = None;
+    for line in header.lines() {
+        let (key, value) = line.split_once(':')?;
+        if key == "title" {
+            title = Some(value.trim().trim_matches('"').to_owned()).filter(|t| !t.is_empty());
+        }
+    }
+    Some((title, body.trim_start().to_owned()))
+}
+
 fn blocked_excerpt(content: &str) -> bool {
     let start = content.chars().take(500).collect::<String>().to_lowercase();
     [
@@ -1165,7 +1195,11 @@ fn apply_extraction(
     tokens: usize,
 ) {
     page.declared_canonical_url = info.canonical;
-    page.metadata.title = doc.title.map(|s| s.chars().take(300).collect());
+    // The extractor may prefer a social headline or description.
+    page.metadata.title = info
+        .title
+        .or(doc.title)
+        .map(|s| s.chars().take(300).collect());
     page.metadata.language = info.language.or(doc.language);
     page.metadata.author = doc.author.map(|s| s.chars().take(300).collect());
     page.metadata.published_at = doc.published_at.map(|t| t.to_rfc3339());
@@ -1254,7 +1288,14 @@ fn apply_extraction(
         } else {
             &doc.content
         };
-        let (content, mut evidence) = retain_evidence(text, url, &req.facets, remaining, pdf);
+        let (content, mut evidence) = retain_evidence(
+            text,
+            url,
+            &req.facets,
+            remaining,
+            pdf,
+            req.query.as_deref().filter(|_| req.locality.is_some()),
+        );
         if let Some(excerpt) = address {
             evidence.retain(|e| e.facet != "locality");
             evidence.push(DocumentEvidence {
@@ -1326,6 +1367,7 @@ fn retain_evidence(
     facets: &BTreeMap<String, Vec<String>>,
     tokens: usize,
     pdf: bool,
+    name: Option<&str>,
 ) -> (String, Vec<DocumentEvidence>) {
     let mut heading = None;
     let mut passages = Vec::new();
@@ -1348,7 +1390,12 @@ fn retain_evidence(
             );
             part = rest.trim();
         }
-        if !part.is_empty() {
+        if !part.is_empty()
+            && !crate::document_passages::auxiliary(part)
+            && !heading
+                .as_deref()
+                .is_some_and(crate::document_passages::auxiliary_heading)
+        {
             passages.push((heading.clone(), part, page));
         }
     }
@@ -1368,6 +1415,7 @@ fn retain_evidence(
             .iter()
             .map(|term| term.trim().to_lowercase())
             .collect();
+        let kind = crate::document_passages::Kind::of(facet, &terms);
         if let Some((_, _, _, heading, excerpt, page)) = passages
             .iter()
             .take(2048)
@@ -1423,6 +1471,7 @@ fn retain_evidence(
                         }
                         let lower = excerpt.to_lowercase();
                         let score = heading_score
+                            + kind.score(&excerpt, name)
                             + 3 * terms
                                 .iter()
                                 .filter(|term| term_present(&lower, term))
@@ -1481,8 +1530,14 @@ mod tests {
             ("access".into(), vec!["dirección".into()]),
         ]);
         let content = "EXAMPLE MUSEUM\nDirección:\nC/ Antonio Nebrija, s/n, Madrid";
-        let (_, evidence) =
-            retain_evidence(content, "https://museum.example/", &facets, 200, false);
+        let (_, evidence) = retain_evidence(
+            content,
+            "https://museum.example/",
+            &facets,
+            200,
+            false,
+            None,
+        );
         assert_eq!(evidence.len(), 1);
         assert_eq!(evidence[0].facet, "access");
         assert!(evidence[0].excerpt.contains("Antonio Nebrija"));
@@ -1495,10 +1550,41 @@ mod tests {
             ("place".into(), vec!["located".into()]),
         ]);
         let content = "Orchid Library is located in Kenton, United Kingdom.";
-        let (_, evidence) =
-            retain_evidence(content, "https://library.example/", &facets, 200, false);
+        let (_, evidence) = retain_evidence(
+            content,
+            "https://library.example/",
+            &facets,
+            200,
+            false,
+            None,
+        );
         assert_eq!(evidence.len(), 1);
         assert_eq!(evidence[0].facet, "place");
+    }
+
+    #[test]
+    fn markdown_metadata_is_a_title_and_not_a_passage() {
+        let page =
+            "---\ntitle: Orchid Library in Kenton\nimage: https://x.test/a\n---\n\nReading room.";
+        assert_eq!(
+            front_matter(page),
+            Some((
+                Some("Orchid Library in Kenton".into()),
+                "Reading room.".into()
+            ))
+        );
+        assert_eq!(front_matter("---\nA rule, then prose.\n---\nMore."), None);
+    }
+
+    #[test]
+    fn an_icon_title_is_not_the_page_title() {
+        let html = "<html><body><svg><title>Menu</title></svg></body></html>";
+        assert_eq!(inspect_html(html, "https://x.test/", &[]).title, None);
+        let html = "<html><head><title>Orchid\n Library</title></head><body><svg><title>Menu</title></svg></body></html>";
+        assert_eq!(
+            inspect_html(html, "https://x.test/", &[]).title.as_deref(),
+            Some("Orchid Library")
+        );
     }
 
     #[test]
@@ -1533,7 +1619,7 @@ mod tests {
             "More introductory text. ".repeat(90)
         );
         let (content, evidence) =
-            retain_evidence(&text, "https://museum.example/", &facets, 72, false);
+            retain_evidence(&text, "https://museum.example/", &facets, 72, false, None);
         assert_eq!(evidence.len(), 1);
         assert_eq!(evidence[0].facet, "history");
         assert_eq!(evidence[0].excerpt, "The museum opened in 1970.");

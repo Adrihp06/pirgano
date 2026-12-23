@@ -67,6 +67,11 @@ const MOVED: &[&str] = &[
     "relocation",
     "demolished",
     "defunct",
+    "desaparecido",
+    "desaparecida",
+    "extinto",
+    "extinta",
+    "transfert",
     "traslado",
     "trasladado",
     "trasladada",
@@ -194,7 +199,11 @@ fn visible(line: &str) -> String {
     });
     let mark = MARK.get_or_init(|| Regex::new(r"\*+|__+|\\").unwrap());
     let line = link.replace_all(line, "$1");
-    mark.replace_all(&line, "").trim().to_owned()
+    mark.replace_all(&line, "")
+        .trim_start_matches(['#', '-', ' '])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn is_year(word: &str) -> bool {
@@ -275,12 +284,18 @@ fn reports_change(words: &[Word], i: usize) -> bool {
         "moved" | "moves" | "moving" => {
             return matches!(next(1), Some("to" | "from" | "into" | "out"));
         }
+        // An end date only matters after a statement of place.
         "until" | "hasta" | "jusqu" => {
-            return (1..=3).any(|n| next(n).is_some_and(is_year));
+            return (1..=3).any(|n| next(n).is_some_and(is_year))
+                && words[i.saturating_sub(10)..i].iter().any(|w| {
+                    CUES.iter()
+                        .any(|(verbs, _)| verbs.contains(&w.fold.as_str()))
+                });
         }
         _ => {}
     }
-    CLOSED.contains(&word) && {
+    // "Closed" alone in a timetable cell says nothing about the venue.
+    CLOSED.contains(&word) && words.len() >= 3 && {
         let near = &words[i.saturating_sub(4)..(i + 7).min(words.len())];
         near.iter().any(|w| is_year(&w.fold))
             || !near
@@ -329,7 +344,7 @@ pub(crate) fn place_signals(
     }
     let name_in_h1 = h1.map(|text| name_match(text, &names));
     let mut out = PlaceSignals {
-        name_in_title: name_match(title.unwrap_or_default(), &names),
+        name_in_title: title.map(|text| name_match(text, &names)),
         name_in_h1,
         h1: h1
             .filter(|_| name_in_h1 != Some(NameMatch::Exact))
@@ -377,13 +392,15 @@ pub(crate) fn place_signals(
                         .any(|(verbs, _)| verbs.contains(&w.fold.as_str()))
                         || w.fold.len() == 5 && w.fold.parse::<u32>().is_ok()
                 });
-                let rank = match (label || cue, i >= in_name) {
-                    (true, _) => 2,
-                    (false, true) => 1,
-                    (false, false) => 0,
+                let rank = if label || cue {
+                    3
+                } else if i < in_name {
+                    0
+                } else {
+                    1 + u8::from(named)
                 };
                 // One incidental mention is enough to show the wording.
-                if rank == 2 || local.is_empty() || local[0].0 < rank {
+                if rank == 3 || local.is_empty() || local[0].0 < rank {
                     let text = quote(&line, word.start, words[i + city.len() - 1].end);
                     keep(&mut local, rank, text);
                 }
@@ -412,7 +429,13 @@ pub(crate) fn place_signals(
                         first.start
                     };
                     let text = quote(&line, from, last.end);
-                    if !mentions(&text, &city) {
+                    // "in the old quarter, Kenton" still ends in the town.
+                    let after = i + place.len();
+                    let reaches_town = (i..after + 4)
+                        .any(|n| words.get(n..).is_some_and(|rest| starts(rest, &city)));
+                    // An American ZIP follows its town: "Kenton, MN 55101 Downtown".
+                    let zip_after_town = postcode && normalize(&text).contains(&city.join(" "));
+                    if !reaches_town && !zip_after_town {
                         keep(&mut other, 1 + u8::from(named), text);
                     }
                 }
@@ -423,7 +446,8 @@ pub(crate) fn place_signals(
             && value.starts_with(char::is_uppercase)
             && !value.chars().any(|c| c.is_ascii_digit())
             && !normalize(value).split(' ').any(|w| STREETS.contains(&w))
-            && !mentions(value, &city)
+            // Cells can lose the space of a line break: "High StreetKenton".
+            && !normalize(value).contains(&city.join(" "))
         {
             keep(&mut other, 3, line.chars().take(120).collect());
         }
@@ -433,10 +457,6 @@ pub(crate) fn place_signals(
     out.other_place_text = texts(other);
     out.change_text = texts(change);
     out
-}
-
-fn mentions(text: &str, phrase: &[&str]) -> bool {
-    format!(" {} ", normalize(text)).contains(&format!(" {} ", phrase.join(" ")))
 }
 
 #[cfg(test)]
@@ -456,13 +476,13 @@ mod tests {
     #[test]
     fn names_are_compared_and_never_guessed() {
         let s = signals("");
-        assert_eq!(s.name_in_title, NameMatch::Exact);
+        assert_eq!(s.name_in_title, Some(NameMatch::Exact));
         assert_eq!(s.name_in_h1, Some(NameMatch::Contained));
         assert_eq!(s.h1.as_deref(), Some("Welcome to the Orchid Library"));
         let film = place_signals(Some("La Piscine (film)"), None, "", "La Piscine", "Roubaix");
-        assert_eq!(film.name_in_title, NameMatch::Contained);
+        assert_eq!(film.name_in_title, Some(NameMatch::Contained));
         let none = place_signals(Some("Rose Library"), None, "", "Orchid Library", "Kenton");
-        assert_eq!(none.name_in_title, NameMatch::Absent);
+        assert_eq!(none.name_in_title, Some(NameMatch::Absent));
     }
 
     #[test]
@@ -472,6 +492,11 @@ mod tests {
         );
         assert_eq!(s.locality_text[0], "It is located in Kenton.");
         assert!(s.other_place_text.is_empty() && s.change_text.is_empty());
+        let s = signals("# News from Kenton\nThe Orchid Library opened in Kenton in 1901.");
+        assert_eq!(
+            s.locality_text[0],
+            "The Orchid Library opened in Kenton in 1901."
+        );
         let s = signals("The Orchid Library is a library in [Kenton](https://x.test/a_(b)), Kent.");
         assert_eq!(
             s.locality_text,
@@ -499,10 +524,16 @@ mod tests {
                 Some("Le musée est situé à Arles."),
             ),
             ("| Location | 12 High Street |", None),
+            ("| Location | Market HallKentonEngland |", None),
             ("It is located in Market Square.", None),
             ("It is located in the old town.", None),
             ("Visitors come from Dover and Leeds.", None),
-            ("It is located in Dover, near Kenton.", None),
+            ("It is located in South Hill, Kenton.", None),
+            ("Kenton, MN 55101 Downtown", None),
+            (
+                "Once based in Kenton, it is now located in Dover.",
+                Some("Once based in Kenton, it is now located in Dover."),
+            ),
         ] {
             assert_eq!(
                 signals(text).other_place_text.first().map(String::as_str),
@@ -530,6 +561,7 @@ mod tests {
             "Cerrado los lunes y festivos.",
             "Fermé le mardi.",
             "Closed 25 December.",
+            "| Closed |",
             "The story moved visitors.",
             "Open until 18:00.",
         ] {

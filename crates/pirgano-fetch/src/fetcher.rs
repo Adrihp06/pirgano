@@ -1861,11 +1861,10 @@ impl Fetcher {
                 if let Some(obs) = observation.as_deref_mut() {
                     obs.robots = robot_state;
                 }
-                // Plain HTTP whose robots file only answers over HTTPS: read
-                // the HTTPS page under the rules published there.
+                // The robots file only answers over HTTPS, or with or without
+                // `www.`: read that page under the rules published there.
                 if let Gate::Document(follow @ Follow::Site) = gate
                     && rules.is_err()
-                    && current.scheme() == "http"
                     && hop < self.cfg.fetch.max_redirects
                     && let Some(robots) = observation
                         .as_deref()
@@ -1873,6 +1872,7 @@ impl Fetcher {
                         .and_then(|target| current.join(target).ok())
                     && robots.scheme() == "https"
                     && robots.path() == "/robots.txt"
+                    && robots.origin() != current.origin()
                     && follow.allows(initial_url, &robots)
                 {
                     let mut secure = robots;

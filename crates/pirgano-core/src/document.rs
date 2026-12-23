@@ -350,14 +350,13 @@ pub struct DocumentField {
 }
 
 /// How the requested name appears in a title or heading.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NameMatch {
     /// A whole title segment is the requested name.
     Exact,
     /// The name appears inside a longer title.
     Contained,
-    #[default]
     Absent,
 }
 
@@ -366,7 +365,8 @@ pub enum NameMatch {
 /// Quotes are exact visible text, without link targets or emphasis.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct PlaceSignals {
-    pub name_in_title: NameMatch,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_in_title: Option<NameMatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_in_h1: Option<NameMatch>,
     /// First visible H1, only when it is not exactly the requested name.

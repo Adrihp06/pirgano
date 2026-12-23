@@ -490,17 +490,18 @@ if os.environ.get('PIRGANO_FIXTURE_PAIR')=='1':
         o,visits=run('public-pair-'+str(key),name,town,extra={'facets':{},'max_documents':1 if key=='limit' else 2})
         gets=[v['host'] for v in visits if v['host'].endswith('.test') and v['path']!='/robots.txt']
         policies=[v['host'] for v in visits if v['path']=='/robots.txt']
-        assert len(gets)<=2 and len(set(policies))==len(policies) and not denied.intersection(gets)
+        # A refused read (HTTP 403) leaves its slot to one other publisher.
+        assert len(gets)<=2+(key=='http') and len(set(policies))==len(policies) and not denied.intersection(gets)
         assert not any(d['page']['evidence'] for d in o['documents'])
         if build=='beforepair': continue
         found=[e['excerpt'] for d in o['documents'] for e in d['page'].get('unverified_excerpts',[]) if e['excerpt']['facet']=='history']
-        wanted=positive if single else key in ('date','deny','media','both')
+        wanted=positive if single else key in ('date','deny','media','both')+(() if build=='base' else ('http',))
         assert bool(found)==wanted,(key,found,gets,policies)
         if wanted: assert found[0]['url']==extra[0] and found[0]['excerpt']==pair_detail
-        if key in ('deny','media','both'):
+        if key in ('deny','media','both') or key=='http' and build!='base':
             assert 'alternate_public_publisher' in o['warnings']
             assert sum('policy_observation' in c for c in o['candidates'])==1
-        if key in ('http','excluded','repeat','limit'): assert 'source.test' not in policies
+        if key in ('excluded','repeat','limit'): assert 'source.test' not in policies
         if key=='limit': assert len(gets)==1
     print('PAIR CHECKS PASSED',len(rows))
     raise SystemExit
