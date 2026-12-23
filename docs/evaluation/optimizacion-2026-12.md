@@ -12,7 +12,7 @@ tandas por esa carga, así que solo se comparan números de la misma tanda.
 
 | Qué | Antes | Después | Cambio | Muestra | Tipo |
 |---|---:|---:|---:|---|---|
-| CI completa, con caché | 445 a 474 s | 135 y 139 s | −69 % | 2 ejecuciones antes, 2 después | real, GitHub Actions |
+| CI completa, con caché | 445 a 474 s | 135 a 152 s | −68 % | 2 ejecuciones antes, 3 después | real, GitHub Actions |
 | Lista de herramientas de `pirgano mcp` | 18 742 bytes | 6 325 bytes | −66 % | exacto | real |
 | Leer 3 páginas en una llamada | 189 ms | 90 ms | −52 % | 8 pares | páginas reales, servidor local |
 | Leer 5 páginas en una llamada | 358 ms | 127 ms | −65 % | 8 pares | páginas reales, servidor local |
