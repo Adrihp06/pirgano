@@ -54,6 +54,13 @@ This can put the locality first for ambiguous names, use the name alone, or add 
 already includes it. The original locality remains mandatory for verification.
 When at least three hosts repeat an unsupported name, weak leads can show
 `ambiguous_locality` even if one different candidate has local support.
+Public discovery gives the first web query up to one third of the workflow
+time or the time remaining after reserving 1300 ms, whichever is greater.
+For a 3000 ms request the workflow has 2800 ms, so the first query can take
+1500 ms. Early completion leaves the unused time for later stages. Catalogs
+keep their original concurrent limits. A timeout does not trigger a retry.
+See the [controlled latency comparison](../examples/places-documents/budget-replay.md).
+
 The provider's pacing applies and the last third of the original time budget
 is reserved for publisher reads. Look for `alternate_place_search` and the
 `alternate_query` candidate source. See [measurements](../examples/places-documents/selection-replay.md).
@@ -237,7 +244,17 @@ A `facets` object maps your own labels to words or phrases. `evidence` contains
 citations that passed the workflow's checks, not independently verified facts.
 `unverified_excerpts` contains inspectable candidate passages and reasons; they
 never satisfy a facet or set the evidence timer. Raw `content` can also include
-unverified material. A citation includes a URL and, when available, a heading
+unverified material. When both query and locality are available, optional
+`page.place_mentions` reports lexical matches for the name and municipality
+in the title and extracted body separately, before final output trimming.
+A hotel near a stadium can match all four checks. For discovered pages
+without requested facets and with unconfirmed locality, the workflow may
+retain one extra unverified `history` passage after verification. It requires
+a named subject and a direct dated event in English or Spanish, or a matching
+table caption with a simple label and year. The caption appears in `heading`.
+This does not establish a location or generate a citation.
+
+A citation includes a URL and, when available, a heading
 or PDF page. Check
 entity, locality, scope, date and context manually before making a claim; a
 keyword hit alone is not proof. `facets_without_evidence` means the workflow saw

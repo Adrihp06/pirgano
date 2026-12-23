@@ -13,6 +13,7 @@ See the [public Places replay](public-replay.md) for per-URL HTTP results and
 The [selection replay](selection-replay.md) measures ranking and follow-up without explicit facets.
 The [adaptive replay](adaptive-replay.md) separates policy checks, HTTP reads,
 visible fields, internal links and verified quotes.
+The [budget replay](budget-replay.md) separates index deadlines, body reads, historical leads and citations.
 Positive means a source contains evidence about the named
 entity, not just an HTTP 200, a preview, or similar words. No AI writing, browser
 rendering, paid search, proxy changes or TravelRuter changes were involved.

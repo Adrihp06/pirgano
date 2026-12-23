@@ -676,6 +676,160 @@ pub(crate) fn require_local_evidence(page: &mut DocumentPage, entity: &[String],
     }
 }
 
+// Run only after verification. Retain one historical lead with its own
+// named subject, never a date inferred from adjacent text or a page title.
+pub(crate) fn retain_history_lead(page: &mut DocumentPage, query: &str, budget: usize) {
+    use pirgano_core::tokens::{estimate_tokens, truncate_to_tokens};
+    // Search tokenization drops negations and particles. Keep those here.
+    let words = |s: &str| {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(|w| w.chars().map(fold_letter).collect::<String>())
+            .collect::<Vec<_>>()
+    };
+    fn subject(words: &[String]) -> &[String] {
+        match words {
+            [article, rest @ ..]
+                if matches!(article.as_str(), "the" | "el" | "la" | "los" | "las") =>
+            {
+                rest
+            }
+            _ => words,
+        }
+    }
+    let tokens = words(query);
+    let name = subject(&tokens);
+    if name.is_empty() || page.reason != Some(DocumentReason::LocalityUnconfirmed) {
+        return;
+    }
+    let Some(url) = page.final_url.clone() else {
+        return;
+    };
+    let year = |s: &str| s.len() == 4 && s.parse::<u16>().is_ok_and(|y| (1000..=2099).contains(&y));
+    let event = |s: &str| {
+        matches!(
+            s,
+            "opened"
+                | "established"
+                | "founded"
+                | "built"
+                | "constructed"
+                | "inaugurated"
+                | "fundado"
+                | "fundada"
+                | "inaugurado"
+                | "inaugurada"
+                | "construido"
+                | "construida"
+                | "abrio"
+                | "inauguro"
+                | "fundo"
+        )
+    };
+    let paragraph = page
+        .local_blocks
+        .iter()
+        .flat_map(|b| &b.paragraphs)
+        .chain(page.content.iter())
+        .flat_map(|p| p.split_inclusive(['.', '!', '?', ';', '\n']))
+        .take(1024)
+        .map(str::trim)
+        .filter(|s| s.len() <= 360 && !s.contains(['|', '[', ']']))
+        .find(|s| {
+            let sentence = words(s);
+            if sentence.iter().any(|w| {
+                matches!(
+                    w.as_str(),
+                    "not" | "no" | "never" | "nunca" | "neither" | "ni"
+                )
+            }) {
+                return false;
+            }
+            let (prefix, body) = match sentence.as_slice() {
+                [prep, date, rest @ ..] if matches!(prep.as_str(), "in" | "en") && year(date) => {
+                    (true, rest)
+                }
+                rest => (false, rest),
+            };
+            let Some(tail) = subject(body).strip_prefix(name) else {
+                return false;
+            };
+            let tail = match tail {
+                [aux, rest @ ..] if matches!(aux.as_str(), "was" | "fue" | "se") => rest,
+                _ => tail,
+            };
+            // Only admit a direct event/date predicate. A year after
+            // another noun may describe an exhibition or a different venue.
+            match tail {
+                [verb] if prefix => event(verb),
+                [verb, prep, date, ..] if matches!(prep.as_str(), "in" | "en") => {
+                    event(verb) && year(date)
+                }
+                [verb, date, ..] => event(verb) && year(date),
+                _ => false,
+            }
+        })
+        .map(|s| (None, s.to_owned()));
+    let row = || {
+        page.captioned_rows
+            .iter()
+            .find_map(|(caption, label, value)| {
+                if subject(&words(caption)) != name || !year(value.trim()) {
+                    return None;
+                }
+                let key = label
+                    .trim_end_matches(':')
+                    .trim()
+                    .chars()
+                    .map(fold_letter)
+                    .collect::<String>();
+                (event(&key)
+                    || matches!(
+                        key.as_str(),
+                        "date opened"
+                            | "opening year"
+                            | "fundacion"
+                            | "inauguracion"
+                            | "apertura"
+                            | "ano de apertura"
+                    ))
+                .then(|| (Some(caption.clone()), format!("{label}\n{value}")))
+            })
+    };
+    let Some((heading, excerpt)) = paragraph.or_else(row) else {
+        return;
+    };
+    let mut left = budget;
+    for prior in &page.unverified_excerpts {
+        if prior.excerpt.excerpt.contains(&excerpt) {
+            return;
+        }
+        left = left.saturating_sub(estimate_tokens(&prior.excerpt.excerpt));
+    }
+    let cost = estimate_tokens(&excerpt);
+    if left < cost + 24 {
+        return;
+    }
+    if let Some(content) = page.content.as_mut()
+        && estimate_tokens(content) > left - cost
+    {
+        *content = truncate_to_tokens(content, left - cost);
+        page.truncated = true;
+    }
+    page.unverified_excerpts.push(UnverifiedDocumentExcerpt {
+        excerpt: pirgano_core::DocumentEvidence {
+            facet: "history".into(),
+            url,
+            excerpt,
+            heading,
+            contact_block: false,
+            scope_anchor: None,
+            page: None,
+        },
+        reason: DocumentReason::LocalityUnconfirmed,
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

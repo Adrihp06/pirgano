@@ -51,6 +51,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         status, body, ct, headers=200,'','application/json',{}
         if host=='api.mwmbl.org' and url.path=='/api/v1/search/':
             if case.startswith('public-'):
+                if case.startswith('public-budget-'): time.sleep(index_delay)
                 if case=='public-expand' and sum(v['host']==host for v in log[case_start:])==1:
                     body=json.dumps(hits([('http://archive.test/news/'+str(n),'Orchid Library Kenton news '+str(n),'Kenton') for n in range(3)]))
                 else: body=json.dumps(hits(choices))
@@ -111,6 +112,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if case in ('public-default','public-es','public-limit-default','public-expand') and url.path=='/':
                     caption='Cómo llegar' if case=='public-es' else 'Plan a visit'
                     body=body.replace('Manuscripts</a>',caption+'</a>').replace('Orchid Library in Kenton','Orchid Library')
+                if case.startswith('public-budget-'):
+                    body=budget_article
+                    time.sleep(body_delay)
                 if case=='public-load':
                     body='<html><title>Orchid Library</title><article>'+''.join(f'<p>Paragraph {n} of long article</p>' for n in range(38000))+'</article></html>'
                 if case=='public-child' and url.path=='/profile':
@@ -223,6 +227,56 @@ def run(case_,query,locality,scoped=False,extra=None):
     print(case,ms,'ms',out['outcome'],out['warnings'],out['provider_stats'],pub,out.get('structured_places',[]),[(v['host'],v['path']) for v in visits],flush=True)
     assert all(v['host'] in ('archive.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test') and v['cookie'] is None and v['auth'] is None for v in visits), visits
     return out,visits
+
+if os.environ.get('PIRGANO_FIXTURE_BUDGET')=='1':
+    config.write_text(config.read_text()+'\n[documents]\npublic_place_reads=true\n')
+    choices=[('http://publisher.test/','Orchid Library','Kenton')]
+    text='The Orchid Library was founded in 1874.'
+    table='<table><caption>Orchid Library</caption><tr><th>Established</th><td>1856</td></tr></table>'
+    cases=[
+        ('fast',0.05,0.1,text,'1874'),
+        ('medium',1.05,0.1,text,'1874'),
+        ('slow',1.25,0.95,text,'1874'),
+        ('late',1.7,0,text,None),
+        ('read-timeout',1.2,1.9,text,None),
+        ('long-read',0.05,1.8,text,'1874'),
+        ('es',0,0,'La Orchid Library se inauguró en 1910.','1910'),
+        ('front',0,0,'In 1920, Orchid Library opened.','1920'),
+        ('table',0,0,table,'1856'),
+        ('other-table',0,0,table.replace('Orchid','Other'),None),
+        ('unscoped-table',0,0,table.replace('<caption>Orchid Library</caption>',''),None),
+        ('foreign',0,0,'Other Library was founded in 1842.',None),
+        ('negation',0,0,'Orchid Library was not founded in 1909.',None),
+        ('exhibit',0,0,'Orchid Library opened a new exhibition in 1984.',None),
+        ('conflict',0,0,'Orchid Library is located in Dover. '+text,None),
+        ('verified',0,0,'Orchid Library is located in Kenton, United Kingdom.',None),
+    ]
+    for key,index_delay,body_delay,detail,expected in cases:
+        budget_article=('<html><title>Orchid Library</title><article><h1>Orchid Library</h1>'
+            '<p>Visitors from Kenton often ask about the collections and plan their journeys well in advance.</p>'
+            '<p>The reading room welcomes students and provides reference materials on weekdays.</p>'
+            + (detail if detail.startswith('<') else '<p>'+detail+'</p>') + '</article></html>')
+        if key=='verified':
+            budget_article=budget_article.replace('Visitors from Kenton', 'Visitors')
+        o,visits=run('public-budget-'+key,'Orchid Library','Kenton',extra={'facets':{}})
+        assert sum(v['host']=='api.mwmbl.org' for v in visits)==1
+        if build=='beforebudget': continue
+        if key=='late':
+            assert not o['documents'] and not any(v['host']=='publisher.test' for v in visits)
+            continue
+        page=o['documents'][0]['page']
+        if key=='read-timeout':
+            assert page['reason']=='timeout'
+            continue
+        leads=[e['excerpt'] for e in page.get('unverified_excerpts',[]) if e['excerpt']['facet']=='history']
+        assert bool(leads)==bool(expected),(key,leads,page['reason'])
+        if expected:
+            assert expected in leads[0]['excerpt'] and leads[0]['url']==choices[0][0]
+            assert page['place_mentions']['entity_in_title'] and page['place_mentions']['locality_in_body']
+        if key=='verified': assert page['evidence']
+        else: assert not page['evidence'],(key,page['evidence'])
+    print('BUDGET CHECKS PASSED',len(rows))
+    raise SystemExit
 
 if os.environ.get('PIRGANO_FIXTURE_LOAD')=='1':
     config.write_text(config.read_text()+'\n[documents]\npublic_place_reads=true\n')

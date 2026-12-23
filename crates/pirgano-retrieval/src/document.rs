@@ -88,6 +88,14 @@ impl ResearchEngine {
             requested_ms
         });
         let discovery = total / 3;
+        // A slow first result can borrow time from reading. Fast results
+        // still hand back all unused time. Keep a substantial read reserve
+        // even at short deadlines and when catalog work runs in parallel.
+        let index_limit = if public {
+            total - (total * 2 / 3).min(Duration::from_millis(1300))
+        } else {
+            discovery
+        };
         let max_documents = req.max_documents.unwrap_or(2);
         let mut warnings = Vec::new();
         if public {
@@ -210,7 +218,7 @@ impl ResearchEngine {
             self,
             query.filter(|_| use_web),
             req,
-            discovery,
+            index_limit,
             &publishers,
             SEARCH_PROVIDER,
         );
@@ -233,7 +241,7 @@ impl ResearchEngine {
                 .await
         };
         let (search, catalog, indexes, structured) = tokio::join!(
-            timed(discovery, search),
+            timed(index_limit, search),
             timed(discovery, catalog),
             timed(discovery, indexes),
             timed(discovery, structured)
@@ -979,6 +987,24 @@ async fn read_selected(
         let entity = focus_terms(req.query.as_deref().unwrap_or_default(), Some(locality));
         crate::document_locality::require_local_evidence(&mut page, &entity, locality);
     }
+    if let (Some(query), Some(city), Some(body)) =
+        (req.query.as_deref(), locality, page.content.as_deref())
+    {
+        let title = page.metadata.title.as_deref().unwrap_or_default();
+        let name = crate::lexical::tokenize(query);
+        let place = pirgano_core::document_geography::Locality::parse(city);
+        let city = crate::lexical::tokenize(place.as_ref().map_or(city, |p| p.municipality()));
+        page.place_mentions = Some(pirgano_core::PlaceMentions {
+            entity_in_title: entity_match(title, &name),
+            entity_in_body: entity_match(body, &name),
+            locality_in_title: entity_match(title, &city),
+            locality_in_body: entity_match(body, &city),
+        });
+        if req.facets.is_empty() && !known {
+            crate::document_locality::retain_history_lead(&mut page, query, tokens);
+        }
+    }
+    page.captioned_rows.clear();
     page.local_blocks.clear();
     let ready = page.reason.is_none()
         && if scoped.facets.is_empty() {

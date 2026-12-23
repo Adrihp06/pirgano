@@ -290,6 +290,13 @@ pub struct DocumentPage {
     #[serde(skip)]
     #[schemars(skip)]
     pub local_blocks: Vec<DocumentLocalBlock>,
+    /// Visible table caption, row label and value. Never passed to the citation verifier.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub captioned_rows: Vec<(String, String, String)>,
+    /// Lexical observations only. Neither implies a verified location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place_mentions: Option<PlaceMentions>,
     pub reason: Option<DocumentReason>,
     pub render: DocumentRender,
     pub cached: bool,
@@ -304,6 +311,14 @@ pub struct DocumentField {
     pub label: String,
     pub value: String,
     pub element: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PlaceMentions {
+    pub entity_in_title: bool,
+    pub entity_in_body: bool,
+    pub locality_in_title: bool,
+    pub locality_in_body: bool,
 }
 
 impl DocumentPage {
@@ -323,6 +338,8 @@ impl DocumentPage {
             evidence: Vec::new(),
             unverified_excerpts: Vec::new(),
             local_blocks: Vec::new(),
+            captioned_rows: Vec::new(),
+            place_mentions: None,
             reason: None,
             render: DocumentRender::NotUsed,
             cached: false,

@@ -611,6 +611,7 @@ fn error_reason(err: PirganoError) -> DocumentReason {
 
 #[derive(Default)]
 struct HtmlInfo {
+    captioned_rows: Vec<(String, String, String)>,
     fields: Vec<pirgano_core::DocumentField>,
     restricted: bool,
     has_script: bool,
@@ -661,6 +662,65 @@ fn visible_fields(dom: &Html, url: &str) -> Vec<pirgano_core::DocumentField> {
         .collect()
 }
 
+// Keep the table's own subject. A document title cannot identify the
+// subject of a comparison table, sidebar or neighboring section.
+fn captioned_rows(dom: &Html) -> Vec<(String, String, String)> {
+    use crate::document_address::inline_lines;
+    use scraper::ElementRef;
+    static TABLES: OnceLock<Selector> = OnceLock::new();
+    static ROWS: OnceLock<Selector> = OnceLock::new();
+    let mut out = Vec::new();
+    for table in dom
+        .select(TABLES.get_or_init(|| Selector::parse("table").unwrap()))
+        .take(12)
+    {
+        let Some(caption) = table
+            .child_elements()
+            .find(|e| e.value().name() == "caption")
+            .and_then(inline_lines)
+            .map(|s| s.join(" "))
+            .filter(|s| !s.is_empty() && s.len() <= 160)
+        else {
+            continue;
+        };
+        for row in table
+            .select(ROWS.get_or_init(|| Selector::parse("tr").unwrap()))
+            .take(48)
+        {
+            if row
+                .ancestors()
+                .filter_map(ElementRef::wrap)
+                .find(|e| e.value().name() == "table")
+                != Some(table)
+            {
+                continue;
+            }
+            let mut cells = row.child_elements();
+            let (Some(k), Some(v), None) = (cells.next(), cells.next(), cells.next()) else {
+                continue;
+            };
+            if k.value().name() != "th"
+                || v.value().name() != "td"
+                || [k, v].iter().any(|e| {
+                    e.value().attr("rowspan").is_some() || e.value().attr("colspan").is_some()
+                })
+            {
+                continue;
+            }
+            if let (Some(label), Some(value)) = (inline_lines(k), inline_lines(v)) {
+                let (label, value) = (label.join(" "), value.join(" "));
+                if label.len() <= 48 && value.len() <= 80 {
+                    out.push((caption.clone(), label, value));
+                    if out.len() == 32 {
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn inspect_scoped_html(
     html: &str,
     base: &str,
@@ -673,6 +733,7 @@ fn inspect_scoped_html(
     {
         let dom = crate::extract::visible_dom(html);
         info.fields = visible_fields(&dom, base);
+        info.captioned_rows = captioned_rows(&dom);
         info.local_blocks = crate::document_context::local_blocks(&dom);
         match crate::document_address::address_excerpt(&dom, entity, locality) {
             Ok(excerpt) => info.address_excerpt = excerpt,
@@ -829,6 +890,7 @@ fn apply_extraction(
         .collect();
     page.structured_data = info.structured;
     page.local_blocks = info.local_blocks;
+    page.captioned_rows = info.captioned_rows;
     if info.address_conflict && page.reason.is_none() {
         page.reason = Some(DocumentReason::LocalityConflict);
         page.structured_data.clear();
