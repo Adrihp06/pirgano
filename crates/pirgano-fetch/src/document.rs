@@ -328,18 +328,11 @@ impl Fetcher {
         let is_pdf =
             ct.to_ascii_lowercase().contains("application/pdf") || bytes.starts_with(b"%PDF-");
         let is_html = !is_pdf && (ct.is_empty() || ct.to_ascii_lowercase().contains("html"));
-        let pdf_permit = if is_pdf {
-            self.document_pdf.clone().acquire_owned().await.ok()
-        } else {
-            None
-        };
         let schema = req.schema_types.clone();
         let address_scope = req.query.clone().zip(req.locality.clone());
         let extract_url = final_url.clone();
         let extract_ct = ct.clone();
-        // Bounded global permits follow the blocking work even if the request times out.
-        let parsed = tokio::task::spawn_blocking(move || {
-            let _limits = (permit, pdf_permit);
+        let extract = move || {
             let handle = tokio::runtime::Handle::current();
             let mut aux = HtmlInfo::default();
             let doc = if is_html {
@@ -360,10 +353,20 @@ impl Fetcher {
                 ))
             };
             (doc, aux)
-        })
-        .await;
+        };
+        let parsed = if is_pdf {
+            // Has its own limits, and stops when the request times out.
+            crate::pdf::blocking(Some(permit), extract).await.ok()
+        } else {
+            // The permit follows the blocking work even if the request times out.
+            let work = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                extract()
+            });
+            work.await.ok()
+        };
         page.timings.extraction_ms = Some(millis(extraction_start));
-        let Ok((mut doc, mut aux)) = parsed else {
+        let Some((mut doc, mut aux)) = parsed else {
             page.reason = Some(DocumentReason::ExtractionFailed);
             return;
         };

@@ -413,9 +413,10 @@ async fn scrape(
                 .context("PDF input needs a recipe with pdf configured")?;
             let source = base.to_string();
             let parser = plan.clone();
-            let mut row =
-                tokio::task::spawn_blocking(move || parser.read_pdf(&bytes, base.as_str(), chars))
-                    .await??;
+            let mut row = pirgano_fetch::pdf::blocking(None, move || {
+                parser.read_pdf(&bytes, base.as_str(), chars)
+            })
+            .await??;
 
             row.insert(key, source.clone());
             row.insert("_source".into(), source);

@@ -176,15 +176,17 @@ where
                 break;
             }
             let source = base.to_string();
-            let text = tokio::task::spawn_blocking(move || {
+            let text = pirgano_fetch::pdf::blocking(None, move || {
                 pirgano_fetch::extract::extract_pdf_text(&bytes)
-            })
-            .await?;
-            if text.trim().is_empty() {
-                warnings.push("no readable PDF text (scan, encrypted or invalid document)".into());
-            } else {
-                budget.truncated |= text.chars().nth(PDF_CHARS).is_some();
-                pdf_text = Some(text.chars().take(PDF_CHARS).collect::<String>());
+            });
+            match text.await {
+                Err(failure) => warnings.push(failure.to_string()),
+                Ok(text) if text.trim().is_empty() => warnings
+                    .push("no readable PDF text (scan, encrypted or invalid document)".into()),
+                Ok(text) => {
+                    budget.truncated |= text.chars().nth(PDF_CHARS).is_some();
+                    pdf_text = Some(text.chars().take(PDF_CHARS).collect::<String>());
+                }
             }
             budget.push(
                 &mut documents,

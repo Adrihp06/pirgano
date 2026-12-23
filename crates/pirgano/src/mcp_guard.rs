@@ -1,4 +1,4 @@
-//! Answer an MCP request even when its handler panics.
+//! Answer an MCP request even when its handler panics, and drop the work nobody waits for.
 //!
 //! rmcp runs every request on its own task and sends the reply at the end of it. A panic would
 //! end that task alone, and the client would wait for ever for an answer that never comes.
@@ -10,7 +10,11 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
+use std::io;
 use std::panic::AssertUnwindSafe;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use tokio::io::{AsyncRead, ReadBuf, Stdin, Stdout};
 
 /// A server that only offers tools, which are the part that reads foreign content.
 pub struct Guarded<S>(pub S);
@@ -21,15 +25,17 @@ impl<S: ServerHandler> ServerHandler for Guarded<S> {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        AssertUnwindSafe(self.0.call_tool(request, context))
-            .catch_unwind()
-            .await
-            .unwrap_or_else(|_| {
-                Err(ErrorData::internal_error(
-                    "internal error, the call was abandoned; the server is still running",
-                    None,
-                ))
-            })
+        let cancelled = context.ct.clone();
+        let error = |message| Err(ErrorData::internal_error(message, None));
+        tokio::select! {
+            answer = AssertUnwindSafe(self.0.call_tool(request, context)).catch_unwind() => {
+                answer.unwrap_or_else(|_| {
+                    error("internal error, the call was abandoned; the server is still running")
+                })
+            }
+            // rmcp only sets this token. Leaving here drops the call, its downloads and its PDFs.
+            () = cancelled.cancelled() => error("the call was cancelled"),
+        }
     }
 
     async fn list_tools(
@@ -46,6 +52,29 @@ impl<S: ServerHandler> ServerHandler for Guarded<S> {
 
     fn get_info(&self) -> ServerConfig {
         self.0.get_info()
+    }
+}
+
+/// Standard streams for a server. When the client closes the input it is leaving, and a PDF
+/// still being read would only delay the exit.
+pub fn stdio() -> (Input, Stdout) {
+    (Input(tokio::io::stdin()), tokio::io::stdout())
+}
+
+pub struct Input(Stdin);
+
+impl AsyncRead for Input {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let room = buf.remaining();
+        let read = Pin::new(&mut self.0).poll_read(cx, buf);
+        if read.is_ready() && room > 0 && buf.remaining() == room {
+            pirgano_fetch::pdf::stop_all();
+        }
+        read
     }
 }
 

@@ -192,8 +192,10 @@ async fn load(
     let mut data = if let Some(saved) = cached {
         saved.clone()
     } else {
-        tokio::task::spawn_blocking(move || plan.read_pdf(&doc.bytes, doc.url.as_str(), chars))
-            .await??
+        pirgano_fetch::pdf::blocking(None, move || {
+            plan.read_pdf(&doc.bytes, doc.url.as_str(), chars)
+        })
+        .await??
     };
     for (name, value) in [
         ("_pdf_sha256", hash),

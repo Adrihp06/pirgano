@@ -6,12 +6,14 @@ use crate::extract::{
     extract_html_full, extract_jsonld_by_schema, extract_links_from_html, extract_pdf_bytes,
     extract_plain_or_json, rank_outgoing_links, rank_place_subpage_links,
 };
+use crate::pdf;
 use crate::robots::{RobotsCache, RobotsRules};
 use crate::ssrf::SsrfGuard;
 use adaptive::Pacer;
 pub use adaptive::retry_after_duration;
 use chrono::Utc;
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252, X_USER_DEFINED};
+use futures::FutureExt;
 use futures::stream::{self, StreamExt};
 use governor::{Quota, RateLimiter};
 use pirgano_core::tokens::{detect_language, estimate_tokens};
@@ -25,6 +27,7 @@ use reqwest::redirect::Policy;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::num::NonZeroU32;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -76,7 +79,6 @@ pub struct Fetcher {
     pacer: Pacer,
     renderer: Arc<OnceLock<reqwest::Client>>,
     pub(crate) semaphore: Arc<Semaphore>,
-    pub(crate) document_pdf: Arc<Semaphore>,
     scope: Option<Arc<DomainScope>>,
 }
 
@@ -150,7 +152,6 @@ impl Fetcher {
                 .build(),
             robots: RobotsCache::new(),
             document_robots: RobotsCache::new(),
-            document_pdf: Arc::new(Semaphore::new(1)),
             clients: moka::future::Cache::builder()
                 .max_capacity(64)
                 .time_to_idle(Duration::from_secs(60))
@@ -236,7 +237,18 @@ impl Fetcher {
         let pages = stream::iter(req.urls.clone())
             .map(|url| {
                 let opts = opts.clone();
-                async move { self.fetch_one_with_options(&url, &opts).await }
+                async move {
+                    let read = self.fetch_one_with_options(&url, &opts);
+                    // Whatever breaks here, the other pages of the batch are still worth having.
+                    AssertUnwindSafe(read)
+                        .catch_unwind()
+                        .await
+                        .unwrap_or_else(|_| {
+                            let domain = extract_domain(&url);
+                            let reason = "internal error while reading this page";
+                            error_page(&url, &domain, FetchStatus::Error, reason, start)
+                        })
+                }
             })
             .buffered(concurrency)
             .collect::<Vec<_>>()
@@ -247,6 +259,58 @@ impl Fetcher {
             latency_ms: start.elapsed().as_millis() as u64,
             source_trust: SourceTrust::UntrustedWeb,
         }
+    }
+
+    /// Extract a downloaded body on a blocking thread. Large pages take tens of milliseconds of
+    /// CPU, and the pages of one request share a task that would extract them one after another.
+    /// The permit travels with the work: a caller that goes away cannot stop it, so it must keep
+    /// counting towards `max_concurrency` until it ends. A PDF can be stopped and has its own
+    /// limits, so it gives the permit back. The last value tells why a PDF was not read.
+    async fn extract_body(
+        &self,
+        permit: OwnedSemaphorePermit,
+        body: Vec<u8>,
+        content_type: &str,
+        final_url: &str,
+        opts: &FetchOptions,
+    ) -> (
+        crate::extract::ExtractedDocument,
+        Vec<u8>,
+        OwnedSemaphorePermit,
+        Option<String>,
+    ) {
+        let url = final_url.to_owned();
+        if is_pdf(&body, &content_type.to_ascii_lowercase(), final_url) {
+            let read = pdf::blocking(Some(permit), move || (extract_pdf_bytes(&body, &url), body));
+            let (doc, body, error) = match read.await {
+                Ok((doc, body)) => (doc, body, None),
+                Err(failure) => (
+                    extract_pdf_bytes(&[], final_url),
+                    Vec::new(),
+                    Some(failure.to_string()),
+                ),
+            };
+            let permit = self.semaphore.clone().acquire_owned().await;
+            return (doc, body, permit.expect("never closed"), error);
+        }
+        let (content_type, opts) = (content_type.to_owned(), opts.clone());
+        tokio::task::spawn_blocking(move || {
+            let doc = contained(&url, || {
+                extract_bytes(
+                    &body,
+                    &content_type,
+                    &url,
+                    opts.format,
+                    opts.extract_links,
+                    opts.extract_images,
+                    opts.selector.as_deref(),
+                )
+            })
+            .unwrap_or_else(|| empty_document(FetchStatus::Error));
+            (doc, body, permit, None)
+        })
+        .await
+        .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
     }
 
     pub async fn fetch_one(
@@ -486,9 +550,9 @@ impl Fetcher {
                     {
                         if status_code < 400 && !body_bytes.is_empty() {
                             let extracted;
-                            (extracted, _, permit) =
-                                extract_body(permit, body_bytes, &content_type, &final_url, opts)
-                                    .await;
+                            (extracted, _, permit, _) = self
+                                .extract_body(permit, body_bytes, &content_type, &final_url, opts)
+                                .await;
                             if extracted.status == FetchStatus::Ok && extracted.content.len() >= 120
                             {
                                 let mut page = FetchedPage {
@@ -666,8 +730,9 @@ impl Fetcher {
                 let ct_lower = content_type.to_ascii_lowercase();
                 let is_html =
                     ct_lower.contains("html") || ct_lower.contains("xhtml") || ct_lower.is_empty();
-                let (mut extracted, body_bytes, permit) =
-                    extract_body(permit, body_bytes, &content_type, &final_url, opts).await;
+                let (mut extracted, body_bytes, permit, error) = self
+                    .extract_body(permit, body_bytes, &content_type, &final_url, opts)
+                    .await;
 
                 if extracted.status == FetchStatus::UnsupportedContentType {
                     return error_page(
@@ -704,7 +769,8 @@ impl Fetcher {
                                 opts.extract_images,
                                 opts.selector.as_deref(),
                             )
-                        });
+                        })
+                        .unwrap_or_else(|| empty_document(FetchStatus::Error));
                         if pw_doc.content.len() > extracted.content.len() {
                             extracted = pw_doc;
                             render_engine = "playwright".to_string();
@@ -716,7 +782,11 @@ impl Fetcher {
                 let structured_data = if has_schema {
                     html_for_subpages
                         .as_deref()
-                        .map(|h| extract_jsonld_by_schema(h, &opts.extract_schema))
+                        .and_then(|h| {
+                            contained(&final_url, || {
+                                extract_jsonld_by_schema(h, &opts.extract_schema)
+                            })
+                        })
                         .unwrap_or_default()
                 } else {
                     Vec::new()
@@ -746,7 +816,7 @@ impl Fetcher {
                     focus_matched: None,
                     render_engine: Some(render_engine),
                     structured_data,
-                    error: None,
+                    error,
                     source_trust: SourceTrust::UntrustedWeb,
                 };
 
@@ -2212,40 +2282,6 @@ fn is_pdf(body_bytes: &[u8], ct_lower: &str, final_url: &str) -> bool {
         || final_url.to_ascii_lowercase().ends_with(".pdf")
 }
 
-/// Extract a downloaded body on a blocking thread. Large pages take tens of milliseconds of
-/// CPU, and the pages of one request share a task that would extract them one after another.
-/// The permit travels with the work: a caller that goes away cannot stop it, so it must keep
-/// counting towards `max_concurrency` until it ends.
-async fn extract_body(
-    permit: OwnedSemaphorePermit,
-    body: Vec<u8>,
-    content_type: &str,
-    final_url: &str,
-    opts: &FetchOptions,
-) -> (
-    crate::extract::ExtractedDocument,
-    Vec<u8>,
-    OwnedSemaphorePermit,
-) {
-    let (content_type, url, opts) = (content_type.to_owned(), final_url.to_owned(), opts.clone());
-    tokio::task::spawn_blocking(move || {
-        let doc = contained(&url, || {
-            extract_bytes(
-                &body,
-                &content_type,
-                &url,
-                opts.format,
-                opts.extract_links,
-                opts.extract_images,
-                opts.selector.as_deref(),
-            )
-        });
-        (doc, body, permit)
-    })
-    .await
-    .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
-}
-
 /// For callers that already run on a blocking thread and hold their own permit.
 pub(crate) async fn extract_response_bytes(
     body_bytes: &[u8],
@@ -2303,14 +2339,10 @@ fn extract_bytes(
 }
 
 /// A page that makes an extractor panic is one unreadable page, not the end of its batch.
-fn contained(
-    url: &str,
-    extract: impl FnOnce() -> crate::extract::ExtractedDocument,
-) -> crate::extract::ExtractedDocument {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(extract)).unwrap_or_else(|_| {
-        warn!("the extraction of {url} panicked");
-        empty_document(FetchStatus::Error)
-    })
+fn contained<T>(url: &str, extract: impl FnOnce() -> T) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(extract))
+        .inspect_err(|_| warn!("the extraction of {url} panicked"))
+        .ok()
 }
 
 fn empty_document(status: FetchStatus) -> crate::extract::ExtractedDocument {
@@ -2736,8 +2768,9 @@ mod tests {
     }
 
     #[test]
-    fn an_abandoned_read_keeps_its_permit_until_the_extraction_ends() {
-        for kind in ["text/html", "application/pdf"] {
+    fn an_abandoned_page_keeps_its_permit_until_the_extraction_ends() {
+        // A PDF gives it back before the extraction starts.
+        for (kind, free) in [("text/html", 0), ("application/pdf", 1)] {
             let origin = serve_with(move |_| {
                 html_reply("", "<main><p>words</p></main>").replace("text/html", kind)
             });
@@ -2768,7 +2801,7 @@ mod tests {
                 assert!(!read.is_finished());
                 read.abort();
                 assert!(read.await.unwrap_err().is_cancelled());
-                assert_eq!(f.semaphore.available_permits(), 0, "{kind}");
+                assert_eq!(f.semaphore.available_permits(), free, "{kind}");
                 release.send(()).unwrap();
                 let returned = tokio::time::timeout(Duration::from_secs(10), f.semaphore.acquire());
                 drop(returned.await.expect("permit returned").unwrap());
@@ -2778,9 +2811,10 @@ mod tests {
 
     #[test]
     fn a_panicking_extraction_is_one_unreadable_page() {
-        let doc = contained("https://example.org/", || panic!("unexpected markup"));
-        assert_eq!(doc.status, FetchStatus::Error);
-        assert!(doc.content.is_empty());
+        let page = contained("https://example.org/", || -> u8 {
+            panic!("unexpected markup")
+        });
+        assert_eq!(page, None);
     }
 
     #[tokio::test]

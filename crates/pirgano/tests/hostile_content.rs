@@ -7,10 +7,12 @@ mod common;
 
 use common::*;
 use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PAGE: &str = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>/XObject<</X 5 0 R>>>>>>";
 const TEXT: &str = "BT /F1 12 Tf 50 700 Td (some words) Tj ET";
@@ -92,19 +94,68 @@ fn hostile() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     ]
 }
 
+/// Each form draws the next one twice, 60 levels deep. Nothing overflows and nothing ends.
+fn endless() -> Vec<u8> {
+    let mut objects = vec![
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_owned(),
+        PAGE.to_owned(),
+        stream("", "/X Do"),
+    ];
+    for next in 6..66 {
+        let entries = format!(
+            "/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</XObject<</X {next} 0 R>>>>"
+        );
+        objects.push(stream(&entries, "/X Do /X Do"));
+    }
+    let last = "/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<<>>";
+    objects.push(stream(last, "q Q"));
+    pdf_from(&objects)
+}
+
+/// 200 KB that stand for 26 MB of text: the font writes 128 letters for each one.
+fn inflated() -> Vec<u8> {
+    let map = format!(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <61> <{}> endbfchar endcmap end end",
+        "0041".repeat(128)
+    );
+    pdf_from(&[
+        "<</Type/Catalog/Pages 2 0 R>>".into(),
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+        PAGE.into(),
+        stream("", &TEXT.replace("some words", &"a".repeat(200 << 10))),
+        "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 6 0 R>>".into(),
+        stream("", &map),
+    ])
+}
+
 fn site() -> TestServer {
     let files = hostile();
     TestServer::start(move |request| {
         let name = request.path.trim_start_matches('/');
+        let name = name.split('?').next().unwrap();
         if let Some((_, kind, body)) = files.iter().find(|(file, ..)| *file == name) {
             return HttpResponse::new(200, body.clone()).header("Content-Type", *kind);
         }
         match name {
             "good" => HttpResponse::new(200, sample_pdf("12345 and enough words to be a page"))
                 .header("Content-Type", "application/pdf"),
+            "endless" => {
+                HttpResponse::new(200, endless()).header("Content-Type", "application/pdf")
+            }
+            "inflated" => {
+                HttpResponse::new(200, inflated()).header("Content-Type", "application/pdf")
+            }
+            "page" => HttpResponse::new(200, "<main><p>ordinary words</p></main>")
+                .header("Content-Type", "text/html"),
             _ => HttpResponse::new(404, Vec::new()),
         }
     })
+}
+
+// The release workflow points this at the packaged executable.
+fn bin() -> String {
+    std::env::var("PIRGANO_TEST_BIN").unwrap_or_else(|_| BIN.to_owned())
 }
 
 fn pirgano(root: &Path) -> Command {
@@ -114,9 +165,7 @@ fn pirgano(root: &Path) -> Command {
         "[fetch]\nallow_private_ips=true\nper_domain_rps=1000\nmax_concurrency=1\n",
     )
     .unwrap();
-    // The release workflow points this at the packaged executable.
-    let bin = std::env::var("PIRGANO_TEST_BIN").unwrap_or_else(|_| BIN.to_owned());
-    let mut cmd = Command::new(bin);
+    let mut cmd = Command::new(bin());
     isolated_env(&mut cmd, root);
     cmd.env("PIRGANO_KEYLESS", "1")
         .env("PIRGANO_CACHE_DIR", root.join("cache"))
@@ -161,35 +210,163 @@ fn one_shot_reads_report_the_page() {
     assert!(stderr.contains("the PDF reader failed"), "{stderr}");
 }
 
-#[test]
-fn the_http_server_keeps_answering() {
-    let (site, tmp) = (site(), TempDir::new("hostile-serve"));
+/// A server and its address.
+fn serve(root: &Path) -> (ChildGuard, String) {
     let addr = format!("127.0.0.1:{}", free_port());
-    let mut cmd = pirgano(tmp.path());
+    let mut cmd = pirgano(root);
     cmd.args(["serve", "--bind", &addr])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut server = ChildGuard::new(cmd.spawn().unwrap());
+    let server = ChildGuard::new(cmd.spawn().unwrap());
     for _ in 0..200 {
         if http_request(&addr, "GET", "/health", &[], &[]).is_ok() {
             break;
         }
         thread::sleep(Duration::from_millis(50));
     }
-    let read = |name: &str| -> Value {
-        let body = json!({"urls": [site.url(&format!("/{name}"))]}).to_string();
-        let headers = [("Content-Type", "application/json")];
-        let (status, body) =
-            http_response(&addr, "POST", "/v1/fetch", &headers, body.as_bytes()).expect(name);
-        assert_eq!(status, 200, "{name}");
-        serde_json::from_str::<Value>(&body).unwrap()["pages"][0].clone()
-    };
+    (server, addr)
+}
+
+fn fetch(addr: &str, site: &TestServer, name: &str) -> Value {
+    let body = json!({"urls": [site.url(&format!("/{name}"))]}).to_string();
+    let headers = [("Content-Type", "application/json")];
+    let (status, body) =
+        http_response(addr, "POST", "/v1/fetch", &headers, body.as_bytes()).expect(name);
+    assert_eq!(status, 200, "{name}");
+    serde_json::from_str::<Value>(&body).unwrap()["pages"][0].clone()
+}
+
+#[test]
+fn the_http_server_keeps_answering() {
+    let (site, tmp) = (site(), TempDir::new("hostile-serve"));
+    let (mut server, addr) = serve(tmp.path());
+    let read = |name: &str| fetch(&addr, &site, name);
     for (name, kind, _) in hostile() {
         check(name, kind, &read(name));
     }
+    let inflated = read("inflated");
+    assert_eq!(inflated["status"], "error");
+    let error = inflated["error"].as_str().unwrap_or_default();
+    assert!(error.contains("exceeds 16 MB"), "{error}");
     // With a single permit, this also proves that every failed read returned it.
     assert_eq!(read("good")["status"], "ok");
     assert!(server.child_mut().try_wait().unwrap().is_none());
+}
+
+/// Well under the 20 seconds that an endless PDF may take, so somebody stopped it.
+const PROMPT: Duration = Duration::from_secs(10);
+
+#[test]
+fn endless_pdfs_stop_with_the_requests_that_wanted_them() {
+    let (site, tmp) = (site(), TempDir::new("hostile-leave"));
+    let (_server, addr) = serve(tmp.path());
+    // As many as can be read at once.
+    let requests: Vec<_> = (0..2)
+        .map(|n| {
+            let body = json!({"urls": [site.url(&format!("/endless?{n}"))]}).to_string();
+            let mut request = TcpStream::connect(&addr).unwrap();
+            write!(
+                request,
+                "POST /v1/fetch HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            request
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(1500));
+    let start = Instant::now();
+    // The only general permit is free while they are read.
+    assert_eq!(fetch(&addr, &site, "page")["status"], "ok");
+    drop(requests);
+    assert_eq!(fetch(&addr, &site, "good")["status"], "ok");
+    assert!(start.elapsed() < PROMPT, "{:?}", start.elapsed());
+}
+
+#[test]
+fn endless_pdfs_stop_with_the_mcp_call_and_with_its_client() {
+    let (site, tmp) = (site(), TempDir::new("hostile-cancel"));
+    let mut cmd = pirgano(tmp.path());
+    cmd.arg("mcp");
+    let mut client = McpClient::start(&mut cmd, Duration::from_secs(20)).unwrap();
+    let ask = |client: &mut McpClient, id: u64| {
+        let arguments = json!({"url": site.url(&format!("/endless?{id}"))});
+        let params = json!({"name": "web_fetch", "arguments": arguments});
+        client
+            .send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}))
+            .unwrap();
+    };
+    ask(&mut client, 101);
+    ask(&mut client, 102);
+    thread::sleep(Duration::from_millis(1500));
+    let start = Instant::now();
+    for id in [101, 102] {
+        client
+            .send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}}))
+            .unwrap();
+    }
+    let good = client.call_tool("web_fetch", json!({"url": site.url("/good")}));
+    assert!(good.unwrap().contains("12345"));
+    assert!(start.elapsed() < PROMPT, "{:?}", start.elapsed());
+
+    ask(&mut client, 103);
+    thread::sleep(Duration::from_millis(1500));
+    assert!(client.close(PROMPT).is_some(), "still reading for nobody");
+}
+
+#[test]
+fn no_reader_outlives_a_killed_process() {
+    let (site, tmp) = (site(), TempDir::new("hostile-kill"));
+    let mut cmd = pirgano(tmp.path());
+    cmd.args(["fetch", &site.url("/endless")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut process = cmd.spawn().unwrap();
+    thread::sleep(Duration::from_millis(1500));
+    assert!(process.try_wait().unwrap().is_none());
+    process.kill().unwrap();
+    process.wait().unwrap();
+    // The reader inherited this pipe, which ends with the last process that has it.
+    let start = Instant::now();
+    let _ = process.stderr.take().unwrap().read_to_end(&mut Vec::new());
+    assert!(start.elapsed() < PROMPT, "{:?}", start.elapsed());
+}
+
+#[test]
+fn a_reader_limits_itself() {
+    let read = |millis: &str| {
+        let pdf = endless();
+        let mut child = Command::new(bin())
+            .args(["__read-pdf", "text", &pdf.len().to_string(), millis])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(&pdf).unwrap();
+        (child, stdin)
+    };
+    let (mut child, _stdin) = read("300");
+    assert_eq!(child.wait().unwrap().code(), Some(3));
+
+    let (mut child, stdin) = read("60000");
+    thread::sleep(Duration::from_millis(500));
+    assert!(child.try_wait().unwrap().is_none());
+    #[cfg(target_os = "linux")]
+    {
+        let limits = std::fs::read_to_string(format!("/proc/{}/limits", child.id())).unwrap();
+        let has = |name, value| {
+            let line = limits.lines().find(|line| line.starts_with(name)).unwrap();
+            line.split_whitespace()
+                .filter(|word| *word == value)
+                .count()
+                == 2
+        };
+        assert!(has("Max address space", "536870912"), "{limits}");
+        assert!(has("Max core file size", "0"), "{limits}");
+    }
+    drop(stdin);
+    assert_eq!(child.wait().unwrap().code(), Some(1));
 }
 
 #[test]

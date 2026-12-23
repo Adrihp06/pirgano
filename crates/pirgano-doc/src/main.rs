@@ -120,7 +120,7 @@ mod mcp {
             fetcher: Fetcher::new(cfg, CacheStore::open_in_memory()?)?,
             tool_router: Server::tool_router(),
         })
-        .serve(rmcp::transport::stdio())
+        .serve(crate::mcp_guard::stdio())
         .await?
         .waiting()
         .await?;

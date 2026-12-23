@@ -259,7 +259,7 @@ impl Profile {
             axum::serve(tokio::net::TcpListener::bind(addr).await?, app).await?;
         } else {
             Guarded(Server::new(tools))
-                .serve(rmcp::transport::stdio())
+                .serve(crate::mcp_guard::stdio())
                 .await?
                 .waiting()
                 .await?;

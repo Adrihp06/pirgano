@@ -54,7 +54,7 @@ amount = "amount"
 deadline = "date"
 ```
 
-* `fast_pdf` tries lopdf page by page for up to 128 pages. Missing captures or undecodable text trigger the standard reader. Both read embedded text. Tables, columns and reading order can vary. PDF processing runs up to four jobs per listing, deduplicating URLs and retaining row order.
+* `fast_pdf` tries lopdf page by page for up to 128 pages. Missing captures or undecodable text trigger the standard reader. Both read embedded text. Tables, columns and reading order can vary. PDF processing downloads up to four files per listing and reads two at once, deduplicating URLs and retaining row order.
 * `_listing_provenance` and `_provenance` are JSON strings in the flat output. They include the URL, excerpt and, where available, selector or one-based PDF page. A pattern spanning two pages has no single page citation.
 * You can set `provenance = true` without a PDF rule. Each listing field includes a SHA-256 digest of its extracted value. `_listing_sha256` hashes the compact JSON object of sorted listing fields. Presentation changes outside those fields leave this hash unchanged. Watch ignores the added provenance columns during change detection. Treat the underlying values, excerpts and digests as sensitive when the listing contains private information.
 * `types` accepts `amount`, `currency` and `date`. Dates support ISO, day-first numbers and selected English and Spanish month names. Ambiguous numbers use grouping for a single separator followed by three digits. Values stay unchanged. Review `_invalid`, `_conflicts` and `_document_conflicts`. The latter compares typed fields across rows with the same `compare_by` value. Use a separate unique key for watching multiple documents per contract.
@@ -76,4 +76,20 @@ Build `pirgano-doc` alone to omit search engines. It has scrape and watch CLI co
 
 The [local document extension](../extensions/documents/README.md) handles Office, feeds, sitemaps, ZIP and OCR. The [browser extension](../extensions/browser/README.md) is a separate Linux service for the full fetch command. Explicit profiles disable browser rendering. Neither extension runs by default. Keep untrusted document content separate from agent instructions.
 
-A file that breaks its parser is one failed read. `pirgano` and `pirgano-doc` read each PDF in a short-lived child of the same executable, stopped after 60 seconds. On Linux it can use up to 2 GB of address space. macOS and Windows have no memory limit, so add your own for untrusted or very large PDFs. If the system forbids new processes, the PDF is read in the main one with a warning, and only parser panics are contained. HTML nested deeper than 512 levels keeps its text but loses the extra nesting.
+A file that breaks its parser is one failed read. HTML nested deeper than 512 levels is flattened from there on: text, tables, lists and links below that depth can be lost.
+
+`pirgano` and `pirgano-doc` read each PDF in a short-lived child of the same executable, without the environment variables of the main process. The page reports which limit stopped it:
+
+| Limit for each PDF | Value | Linux | macOS | Windows |
+|---|---|---|---|---|
+| Text returned | 16 MB | yes | yes | yes |
+| Reading time | 20 s, or less if the request ends before | yes | yes | yes |
+| Wait and reading together | 30 s | yes | yes | yes |
+| PDFs read at once in the process | 2 | yes | yes | yes |
+| Memory | 512 MB of address space | yes | **no** | **no** |
+| Core dumps | none | yes | yes | not applicable |
+
+* Closing the connection, cancelling the MCP call, reaching the deadline of `documents`, closing the input of `pirgano mcp` or ending the process stops the child at once. A client that pipes its requests must keep the input open until it has the answers about PDFs.
+* On macOS and Windows a small PDF can take gigabytes for up to 20 seconds, twice at once. Set a memory limit for the whole service if it reads untrusted PDFs.
+* On Linux, very large documents can need more than 512 MB. The 25 MB Intel architecture manual needs between 1 and 1.5 GB and is not read. It is also above the default `max_body_bytes` of 5 MB.
+* If the system forbids new processes, the PDF is read in the main one with a warning. Only parser panics are contained there, and none of the limits above but the number of PDFs applies.

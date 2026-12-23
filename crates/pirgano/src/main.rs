@@ -761,14 +761,12 @@ async fn run(args: Args) -> Result<()> {
         let engine = lazy::LazyEngine::spawn(cfg.clone());
         if full {
             let service = mcp_guard::Guarded(mcp::PirganoMcp::new(engine))
-                .serve(rmcp::transport::stdio())
+                .serve(mcp_guard::stdio())
                 .await?;
             service.waiting().await?;
         } else {
             let server = mcp_lite::PirganoMcpLite::new(engine, cfg.clone(), args.config.clone());
-            let service = mcp_guard::Guarded(server)
-                .serve(rmcp::transport::stdio())
-                .await?;
+            let service = mcp_guard::Guarded(server).serve(mcp_guard::stdio()).await?;
             service.waiting().await?;
         }
         return Ok(());
