@@ -88,7 +88,7 @@ impl fmt::Display for Failure {
             Self::TooMuchText => {
                 write!(f, "the text of the PDF exceeds {} MB", MAX_OUTPUT >> 20)
             }
-            Self::OutOfTime => write!(f, "the PDF was not read within {READ_TIME:?}"),
+            Self::OutOfTime => write!(f, "the PDF was not read in time ({READ_TIME:?} at most)"),
             Self::NoTurn => write!(
                 f,
                 "the PDF waited more than {TOTAL_TIME:?} for others to be read"
