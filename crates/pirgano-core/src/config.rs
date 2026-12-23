@@ -22,6 +22,10 @@ pub struct PirganoConfig {
 pub struct DocumentsConfig {
     /// Operator opt-in for public index results on unscoped place queries.
     pub public_place_reads: bool,
+    /// Optional operator-reviewed HTTPS article prefixes, keyed by explicit request language.
+    /// Each accepts a single title segment with underscores for spaces.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub public_title_bases: std::collections::BTreeMap<String, String>,
     /// Operator exclusions apply to publisher hosts and their subdomains before selection.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub excluded_publisher_hosts: Vec<String>,

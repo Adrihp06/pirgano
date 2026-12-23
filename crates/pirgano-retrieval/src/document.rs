@@ -15,6 +15,7 @@ use url::Url;
 
 const MAX_CANDIDATES: usize = 32;
 const SEARCH_PROVIDER: &str = "mwmbl";
+const TITLE_SOURCE: &str = "operator_title_path";
 const ENTITY_CATALOG: &str = "wikidata";
 
 impl ResearchEngine {
@@ -158,6 +159,25 @@ impl ResearchEngine {
                 &publishers,
             ));
         }
+        // A configured title namespace provides a single independent lead
+        // without another search request. Keep the index slot and never
+        // synthesize title, locality or evidence from the request.
+        let title_path = if public
+            && max_documents == 2
+            && let Some(base) = req
+                .language
+                .as_ref()
+                .and_then(|lang| cfg.documents.public_title_bases.get(lang))
+            && let Some(name) = query
+        {
+            let lead = title_candidate(base, name);
+            if lead.is_none() {
+                warnings.push("title_path_unavailable".into());
+            }
+            lead
+        } else {
+            None
+        };
         let tokens = req.max_tokens.unwrap_or(2400) / max_documents.max(1);
         // Explicit and operator-registered sources can start immediately, in parallel
         // with index discovery and public search. They retain their reserved read slots.
@@ -165,6 +185,7 @@ impl ResearchEngine {
             candidates
                 .iter()
                 .filter(|row| row.priority >= 2)
+                .chain(title_path.iter())
                 .cloned()
                 .collect(),
             query,
@@ -411,6 +432,8 @@ impl ResearchEngine {
                 }
             }
         }
+        // Keep generated paths out of index expansion and provider statistics.
+        candidates.extend(title_path);
         let mut candidates = rank(
             candidates,
             query,
@@ -1273,8 +1296,26 @@ fn news_or_listing(raw: &str) -> bool {
     })
 }
 
-// Public mode only reads ordinary query-free web pages from the public
-// index. The fetcher still enforces the DNS, robots and redirect gates.
+// Title lookups use the same query-free public URL and fetch policies as
+// index results. A generated path carries no identity or locality evidence.
+fn title_candidate(base: &str, name: &str) -> Option<Rankable> {
+    let mut url = Url::parse(base).ok()?;
+    // Only the operator controls the origin and namespace. Do not accept
+    // path separators, escapes, namespace switches or dot segments in titles.
+    if url.scheme() != "https"
+        || !public_url(&url)
+        || url.fragment().is_some()
+        || !url.path().ends_with('/')
+        || name.contains(['/', '\\', '%', ':', '?', '#', '@'])
+        || !name.chars().any(char::is_alphabetic)
+    {
+        return None;
+    }
+    let slug = name.split_whitespace().collect::<Vec<_>>().join("_");
+    url.path_segments_mut().ok()?.pop_if_empty().push(&slug);
+    candidate(url.as_str(), None, None, vec![TITLE_SOURCE.into()], &[], 2)
+}
+
 fn public_url(url: &Url) -> bool {
     matches!(url.host(), Some(url::Host::Domain(host)) if host.contains('.'))
         && url.query().is_none()
@@ -1795,7 +1836,7 @@ fn rank(
         c.candidate
             .discovery_sources
             .iter()
-            .any(|s| s == SEARCH_PROVIDER)
+            .any(|s| s == SEARCH_PROVIDER || s == TITLE_SOURCE)
             && Url::parse(&c.candidate.url).is_ok_and(|url| public_url(&url))
     };
     let ambiguous = public.is_some()
@@ -1950,6 +1991,11 @@ fn rank(
             } else if !topical {
                 Some("entity_mismatch")
             } else if ambiguous
+                && !row
+                    .candidate
+                    .discovery_sources
+                    .iter()
+                    .any(|s| s == TITLE_SOURCE)
                 && !geographic_signal(&row.candidate, &locality_terms)
                 && !named_origin(&row.candidate, query.unwrap_or_default())
                 && !Url::parse(&row.candidate.url).is_ok_and(|url| {

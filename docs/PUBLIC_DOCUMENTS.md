@@ -2,7 +2,7 @@
 
 Use `documents` when you need evidence from one or two public publishers, not a
 large list of results. It is an opt-in workflow inspired by URL-to-JSON document
-readers. It does not call Microlink, ask an LLM, or use a paid API. The only
+readers. It does not call Microlink, ask an LLM, or use a paid API. Default
 external discovery uses the Mwmbl JSON index and, for name/locality requests,
 the existing Photon service for OpenStreetMap place records. Wikidata website
 leads require `include_wikidata: true` and an enabled provider. Local source
@@ -44,6 +44,36 @@ web discovery and a read slot are required. No publisher approval is learned
 from search results. The operator policy covers ordinary HTTP(S) domain URLs
 from Mwmbl without credentials, queries or nonstandard ports. The same DNS,
 robots, redirect, access and pacing checks still apply.
+
+### Optional direct discovery by article title
+
+Operators who have reviewed a public article collection can add the
+following table to the public configuration. Use only public place names
+that the configured publisher is authorized to receive.
+
+```toml
+[documents.public_title_bases]
+en = "https://articles.example.org/pages/"
+es = "https://es.example.org/articles/"
+```
+
+An explicit matching request language, a valid locality, two read slots,
+web discovery and unscoped public mode are required. The table defaults
+to empty. A request cannot supply a prefix. Use a query-free HTTPS prefix
+ending in a slash. Each lookup sends the name as a single URL path segment,
+joining words with underscores. The publisher sees the public name even
+if the index returns nothing. No separate locality parameter is sent to
+that publisher. A malformed prefix or unsafe title produces
+`title_path_unavailable`. The usual hostname, network, robots, redirect
+and document checks still apply.
+
+This tentative URL starts in parallel with search and reserves one of the
+two slots. It can displace an index result. Inspect `operator_title_path`
+in `discovery_sources` and the response URL, status and evidence. A guessed
+title is neither proof of identity nor an official source. Index duplicates
+share the same read. See the [paired comparison](../examples/places-documents/title-replay.md).
+
+### Ranking and reading
 
 Selection weighs focused titles, locality, visitor intent, publisher names and
 page purpose. It discounts news, listings and shops, and groups matching

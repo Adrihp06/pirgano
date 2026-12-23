@@ -16,6 +16,7 @@ visible fields, internal links and verified quotes.
 The [budget replay](budget-replay.md) separates index deadlines, body reads, historical leads and citations.
 The [topic replay](topic-replay.md) evaluates dedicated profiles, incidental mentions, dates and quantities.
 The [complementary source replay](complement-replay.md) measures slot reuse after robots failures and extraction of full dates.
+The [title discovery replay](title-replay.md) compares the same eight queries with and without a public article prefix.
 Positive means a source contains evidence about the named
 entity, not just an HTTP 200, a preview, or similar words. No AI writing, browser
 rendering, paid search, proxy changes or TravelRuter changes were involved.

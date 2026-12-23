@@ -86,6 +86,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if case.startswith('public-pair-') and host in denied:
                     body='User-agent: *\nDisallow: /'
                 if case=='public-pair-media' and host=='archive.test': ct='text/html'
+                if case=='public-title-deny' and host=='source.test':
+                    body='User-agent: *\nDisallow: /'
                 if case=='public-redirect-policy':
                     status,headers=301,{'Location':'/other'}
                 if case=='public-deny-policy': status=403
@@ -117,6 +119,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if case in ('public-default','public-es','public-limit-default','public-expand') and url.path=='/':
                     caption='Cómo llegar' if case=='public-es' else 'Plan a visit'
                     body=body.replace('Manuscripts</a>',caption+'</a>').replace('Orchid Library in Kenton','Orchid Library')
+                if case.startswith('public-title-'):
+                    location='Dover' if case=='public-title-wrong' else 'Kenton'
+                    entity='Other Institute' if case=='public-title-foreign' else 'Orchid Library'
+                    body=('<html><title>'+entity+'</title><article><h1>'+entity+'</h1>'
+                          '<p>'+entity+' is located in '+location+', United Kingdom.</p>'
+                          '<p>The collection includes rare books and medieval manuscripts donated to the library by readers.</p>'
+                          '<p>Visitors are welcome to use the catalogue and arrange an appointment with the librarian. Access to study rooms and general reference services is free of charge.</p></article></html>')
                 if case.startswith('public-pair-'):
                     if case=='public-pair-http' and host=='archive.test': status=403
                     detail=pair_detail if host=='source.test' or single else 'There will be further announcements later this year.'
@@ -245,6 +254,44 @@ def run(case_,query,locality,scoped=False,extra=None):
     print(case,ms,'ms',out['outcome'],out['warnings'],out['provider_stats'],pub,out.get('structured_places',[]),[(v['host'],v['path']) for v in visits],flush=True)
     assert all(v['host'] in ('source.test','archive.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test') and v['cookie'] is None and v['auth'] is None for v in visits), visits
     return out,visits
+
+if os.environ.get('PIRGANO_FIXTURE_TITLE')=='1':
+    baseline=build=='beforetitle'
+    cfg=config.read_text()+'\n[documents]\n'
+    for key in ['empty','duplicate','wrong','foreign','deny','off','excluded','scope','lang','limit','unsafe','invalid','disabled','credentials','query','fragment','private','operator']:
+        prefix='http://source.test/pages/' if key=='invalid' else 'https://source.test/pages/'
+        prefix={'credentials':'https://user@source.test/pages/','query':'https://source.test/pages/?q=',
+                'fragment':'https://source.test/pages/#frag','private':'https://127.0.0.1/pages/'}.get(key,prefix)
+        expected='https://source.test/pages/Orchid_Library'
+        settings=cfg+'public_place_reads='+('false' if key=='off' else 'true')+'\n'
+        if key=='excluded': settings+='excluded_publisher_hosts=["source.test"]\n'
+        if key=='operator': settings+='publisher_hosts=["archive.test"]\n'
+        if not baseline: settings+='[documents.public_title_bases]\nen="'+prefix+'"\n'
+        config.write_text(settings)
+        choices=[(expected,'Orchid Library','Kenton')] if key=='duplicate' else []
+        extra={'facets':{},'language':'es' if key=='lang' else 'en','time_budget_ms':1700}
+        if key=='scope': extra['publisher_hosts']=['archive.test']
+        if key=='limit': extra['max_documents']=1
+        if key=='disabled': extra['search_web']=False
+        name='Orchid Library/../Other' if key=='unsafe' else 'Orchid Library'
+        o,visits=run('public-title-'+key,name,'Kenton',extra=extra)
+        paths=[v['path'] for v in visits if v['host']=='source.test']
+        assert all(not v['args'] for v in visits if v['host']=='source.test')
+        if key=='duplicate' or (not baseline and key in ('empty','wrong','foreign')):
+            assert paths==['/robots.txt','/pages/Orchid_Library'],(key,paths)
+            page=o['documents'][0]['page']
+            assert page['final_url']==expected
+            if key in ('wrong','foreign'):
+                assert not page['evidence'] and page['reason'] in ('locality_conflict','entity_unconfirmed')
+            else: assert any(e['url']==expected and e['scope_anchor'] for e in page['evidence'])
+            if not baseline:
+                assert 'operator_title_path' in o['candidates'][0]['discovery_sources']
+                if key=='duplicate': assert 'mwmbl' in o['candidates'][0]['discovery_sources']
+        elif key=='deny' and not baseline:
+            assert paths==['/robots.txt'] and o['documents'][0]['page']['reason']=='robots_denied'
+        else: assert not paths,(key,paths)
+    print('TITLE CHECKS PASSED',len(rows))
+    raise SystemExit
 
 if os.environ.get('PIRGANO_FIXTURE_PAIR')=='1':
     cfg=config.read_text()+'\n[documents]\npublic_place_reads=true\n'

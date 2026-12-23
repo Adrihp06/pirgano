@@ -18,7 +18,7 @@ use std::{
 };
 use url::Url;
 
-pub(crate) const USER_AGENT: &str = "pirgano/1.0";
+pub(crate) const USER_AGENT: &str = "pirgano/1.0 (+https://github.com/Adrihp06/pirgano)";
 const LINKS_MAX: usize = 32;
 const JSON_LD_BYTES: usize = 8_192;
 
