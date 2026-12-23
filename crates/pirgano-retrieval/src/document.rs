@@ -45,6 +45,7 @@ impl ResearchEngine {
                 documents: Vec::new(),
                 provider_stats: Vec::new(),
                 structured_places: Vec::new(),
+                unverified_places: Vec::new(),
                 outcome: DocumentOutcome::Busy,
                 facets_without_evidence: req.facets.keys().cloned().collect(),
                 indexes: Vec::new(),
@@ -198,7 +199,9 @@ impl ResearchEngine {
         let search_ms = use_web.then_some(search.1.max(catalog.1));
         let indexes_ms = (!effective.indexes.is_empty()).then_some(indexes.1);
         let indexes = indexes.0;
-        let (structured_places, stat) = structured_result(structured_query.is_some(), structured);
+        let (lookup, stat) = structured_result(structured_query.is_some(), structured);
+        let structured_places: Vec<_> = lookup.place.into_iter().collect();
+        let unverified_places = lookup.unverified;
         let first_structured_ready_ms = (!structured_places.is_empty())
             .then_some(stat.as_ref().map_or(0, |row| row.latency_ms));
         let mut provider_stats: Vec<_> = stat.into_iter().collect();
@@ -333,6 +336,19 @@ impl ResearchEngine {
             })
             .collect();
         documents.sort_by_key(|row| row.candidate_rank);
+        for document in &documents {
+            use pirgano_core::DocumentReason::{
+                EntityUnconfirmed, LocalityConflict, LocalityUnconfirmed,
+            };
+            if let Some(reason @ (EntityUnconfirmed | LocalityConflict | LocalityUnconfirmed)) =
+                document.page.reason
+                && let Some(candidate) = candidates
+                    .iter_mut()
+                    .find(|row| row.rank == document.candidate_rank)
+            {
+                candidate.unverified_reason = Some(reason);
+            }
+        }
         // Do not return copied passages twice across publishers; preserve first-ranked attribution.
         let mut seen = HashSet::new();
         for item in &mut documents {
@@ -379,6 +395,8 @@ impl ResearchEngine {
             }
         } else if !structured_places.is_empty() {
             DocumentOutcome::StructuredEvidenceOnly
+        } else if !unverified_places.is_empty() && selected == 0 {
+            DocumentOutcome::UnverifiedPlace
         } else if candidates.is_empty() {
             if incomplete {
                 DocumentOutcome::SearchIncomplete
@@ -405,6 +423,7 @@ impl ResearchEngine {
             documents,
             provider_stats,
             structured_places,
+            unverified_places,
             outcome,
             facets_without_evidence,
             indexes: index_reports,
@@ -489,34 +508,35 @@ async fn discover(
     )
 }
 
-type StructuredResult = Option<pirgano_core::Result<Option<pirgano_core::DocumentPlace>>>;
+type StructuredResult = Option<pirgano_core::Result<pirgano_core::DocumentPlaceLookup>>;
 
 fn structured_result(
     requested: bool,
     timed: (Result<StructuredResult, tokio::time::error::Elapsed>, u64),
 ) -> (
-    Vec<pirgano_core::DocumentPlace>,
+    pirgano_core::DocumentPlaceLookup,
     Option<pirgano_core::ProviderStat>,
 ) {
+    use pirgano_core::DocumentPlaceLookup;
     if !requested {
-        return (Vec::new(), None);
+        return (DocumentPlaceLookup::default(), None);
     }
     let (result, elapsed) = timed;
-    let (rows, status, error) = match result {
-        Ok(None) => return (Vec::new(), None),
-        Ok(Some(Ok(place))) => (place.into_iter().collect::<Vec<_>>(), "ok", None),
-        Ok(Some(Err(e))) => (Vec::new(), "error", Some(e.to_string())),
-        Err(_) => (Vec::new(), "late", None),
+    let (found, status, error) = match result {
+        Ok(None) => return (DocumentPlaceLookup::default(), None),
+        Ok(Some(Ok(found))) => (found, "ok", None),
+        Ok(Some(Err(e))) => (DocumentPlaceLookup::default(), "error", Some(e.to_string())),
+        Err(_) => (DocumentPlaceLookup::default(), "late", None),
     };
     let stat = classify_provider(pirgano_core::ProviderStat {
         provider: "osm_photon".into(),
         status: status.into(),
-        hits: rows.len(),
+        hits: usize::from(found.place.is_some()) + found.unverified.len(),
         latency_ms: elapsed,
         error,
         served_by: Vec::new(),
     });
-    (rows, Some(stat))
+    (found, Some(stat))
 }
 
 fn classify_provider(mut stat: pirgano_core::ProviderStat) -> pirgano_core::ProviderStat {
@@ -638,9 +658,9 @@ async fn read_selected(
         .discovery_sources
         .iter()
         .any(|source| source == "supplied_url" || source.starts_with("operator_source_registry:"));
-    let locality = (!known)
-        .then_some(req.locality.as_deref())
-        .flatten()
+    let locality = req
+        .locality
+        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let mut scoped = req.clone();
@@ -681,7 +701,8 @@ async fn read_selected(
     if let Some(locality) = locality
         && page.reason.is_none()
     {
-        require_local_evidence(&mut page, locality);
+        let entity = focus_terms(req.query.as_deref().unwrap_or_default(), Some(locality));
+        crate::document_locality::require_local_evidence(&mut page, &entity, locality);
     }
     let ready = page.reason.is_none()
         && if scoped.facets.is_empty() {
@@ -691,21 +712,6 @@ async fn read_selected(
         };
     let ready_ms = ready.then(|| start.elapsed().as_millis() as u64);
     (page, ready_ms, picked.normalized_url)
-}
-
-fn require_local_evidence(page: &mut pirgano_core::DocumentPage, locality: &str) {
-    let terms = crate::lexical::tokenize(locality);
-    page.evidence.retain(|evidence| {
-        entity_match(&evidence.excerpt, &terms)
-            || evidence
-                .heading
-                .as_ref()
-                .is_some_and(|heading| entity_match(heading, &terms))
-    });
-    if page.evidence.is_empty() {
-        // Static text may still be inspected, but is not evidence for the requested locality.
-        page.reason = Some(pirgano_core::DocumentReason::LocalityUnconfirmed);
-    }
 }
 
 async fn timed<T>(
@@ -872,6 +878,7 @@ fn candidate(
             publisher: order.map(|n| publishers[n].clone()),
             rank: 0,
             selected: false,
+            unverified_reason: None,
         },
     })
 }
@@ -1214,36 +1221,6 @@ mod tests {
             "Museum: souvenirs in town. Lead levels were recorded after sampling local reservoirs; mining is a regional concern.",
             &focus_terms(query.unwrap(), locality)
         ));
-    }
-
-    #[test]
-    fn a_matching_venue_name_is_not_evidence_for_another_locality() {
-        let mut page = pirgano_core::DocumentPage::empty("https://museum.example/");
-        page.evidence.push(pirgano_core::DocumentEvidence {
-            facet: "identity".into(),
-            url: page.original_url.clone(),
-            page: None,
-            heading: None,
-            excerpt: "The Example Museum's Ecuador branch runs a residency program in Cuenca."
-                .into(),
-        });
-        require_local_evidence(&mut page, "Madrid");
-        assert_eq!(
-            page.reason,
-            Some(pirgano_core::DocumentReason::LocalityUnconfirmed)
-        );
-        assert!(page.evidence.is_empty());
-        page.reason = None;
-        page.evidence.push(pirgano_core::DocumentEvidence {
-            facet: "locality".into(),
-            url: page.original_url.clone(),
-            page: None,
-            heading: None,
-            excerpt: "The Madrid museum is located in Calle Antonio Nebrija.".into(),
-        });
-        require_local_evidence(&mut page, "Madrid");
-        assert!(page.reason.is_none());
-        assert_eq!(page.evidence.len(), 1);
     }
 
     #[test]

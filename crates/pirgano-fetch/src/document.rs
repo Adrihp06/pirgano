@@ -566,6 +566,7 @@ struct HtmlInfo {
     canonical: Option<String>,
     structured: Vec<serde_json::Value>,
     address_excerpt: Option<String>,
+    address_conflict: bool,
     truncated: bool,
 }
 
@@ -579,8 +580,10 @@ fn inspect_scoped_html(
     if !info.restricted
         && let Some((entity, locality)) = address_scope
     {
-        info.address_excerpt =
-            crate::document_address::html_address_excerpt(html, entity, locality);
+        match crate::document_address::html_address_excerpt(html, entity, locality) {
+            Ok(excerpt) => info.address_excerpt = excerpt,
+            Err(()) => info.address_conflict = true,
+        }
     }
     info
 }
@@ -713,6 +716,10 @@ fn apply_extraction(
         })
         .collect();
     page.structured_data = info.structured;
+    if info.address_conflict && page.reason.is_none() {
+        page.reason = Some(DocumentReason::LocalityConflict);
+        page.structured_data.clear();
+    }
     page.reason = page.reason.or(match doc.status {
         FetchStatus::Ok if doc.content.trim().is_empty() && info.address_excerpt.is_none() => {
             Some(DocumentReason::EmptyText)
@@ -744,6 +751,7 @@ fn apply_extraction(
                 url: url.into(),
                 excerpt,
                 heading: None,
+                contact_block: true,
                 page: None,
             });
         }
@@ -909,6 +917,7 @@ fn retain_evidence(
                 url: url.into(),
                 excerpt,
                 heading: heading.clone(),
+                contact_block: false,
                 page: *page,
             });
         }

@@ -64,6 +64,9 @@ pub struct DocumentResponse {
     /// Attributed catalog records, not read pages or excerpts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub structured_places: Vec<DocumentPlace>,
+    /// Typed catalog leads that failed verification; never factual place evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverified_places: Vec<UnverifiedDocumentPlace>,
     pub outcome: DocumentOutcome,
     pub facets_without_evidence: Vec<String>,
     pub indexes: Vec<DocumentIndex>,
@@ -78,6 +81,7 @@ pub struct DocumentResponse {
 pub enum DocumentOutcome {
     EvidenceFound,
     StructuredEvidenceOnly,
+    UnverifiedPlace,
     PartialFacetEvidence,
     NoFacetEvidence,
     Busy,
@@ -89,16 +93,46 @@ pub enum DocumentOutcome {
     Deadline,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DocumentPlace {
     pub name: String,
+    /// Matching municipality from the catalog's city field.
     pub locality: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub district: Option<String>,
     pub osm_source_url: String,
     pub attribution: String,
     pub lat: f64,
     pub lon: f64,
     pub street_address: Option<String>,
     pub postal_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DocumentPlaceLookup {
+    pub place: Option<DocumentPlace>,
+    pub unverified: Vec<UnverifiedDocumentPlace>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct UnverifiedDocumentPlace {
+    pub name: String,
+    pub osm_source_url: String,
+    pub attribution: String,
+    pub reported_city: Option<String>,
+    pub reported_district: Option<String>,
+    pub reported_locality: Option<String>,
+    pub reason: PlaceVerificationReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceVerificationReason {
+    CityConflict,
+    CityUnconfirmed,
+    InvalidCoordinates,
+    ConflictingObject,
+    AmbiguousMatch,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -111,7 +145,10 @@ pub struct DocumentCandidate {
     pub discovery_sources: Vec<String>,
     pub publisher: Option<String>,
     pub rank: usize,
+    /// Whether a read was selected, not whether the candidate verified.
     pub selected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unverified_reason: Option<DocumentReason>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -148,6 +185,7 @@ pub enum DocumentReason {
     EmptyText,
     EntityUnconfirmed,
     LocalityUnconfirmed,
+    LocalityConflict,
     JsRequired,
     RendererUnavailable,
     RendererFailed,
@@ -287,6 +325,9 @@ pub struct DocumentEvidence {
     /// An excerpt of extracted text, not an independently verified claim.
     pub excerpt: String,
     pub heading: Option<String>,
+    /// Extracted a venue, street and municipality together from one visible HTML contact block.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub contact_block: bool,
     /// One-based PDF page when embedded text was decoded page by page.
     pub page: Option<u32>,
 }

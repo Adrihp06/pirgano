@@ -28,12 +28,22 @@ fn street(line: &str) -> bool {
     (named_prefix || numbered) && (3..=18).contains(&words(line).len())
 }
 
-fn match_block(lines: &[String], name: &[String], town: &[String]) -> Option<String> {
+fn match_block(
+    lines: &[String],
+    name: &[String],
+    town: &[String],
+    found: &mut Option<(String, Vec<String>, String)>,
+) -> Result<(), ()> {
     for (i, title) in lines.iter().enumerate() {
         let title_words = words(title);
-        if title_words.len() > name.len() + 4
-            || !title_words.windows(name.len()).any(|window| window == name)
-        {
+        let matches = title_words == name
+            || title_words.split_first().is_some_and(|(prefix, rest)| {
+                matches!(
+                    prefix.as_str(),
+                    "museo" | "museum" | "musée" | "biblioteca" | "library"
+                ) && rest == name
+            });
+        if !matches {
             continue;
         }
         let mut next = i + 1;
@@ -53,16 +63,27 @@ fn match_block(lines: &[String], name: &[String], town: &[String]) -> Option<Str
             .next()
             .unwrap_or_default()
             .trim_end_matches([',', ';']);
+        let reported = words(&pieces.collect::<Vec<_>>().join(" "));
         if !street(street_line)
             || !(4..=6).contains(&post.len())
             || !post.bytes().all(|b| b.is_ascii_digit())
-            || words(&pieces.collect::<Vec<_>>().join(" ")) != town
+            || reported.is_empty()
         {
             continue;
         }
-        return Some(lines[i..=next + 1].join("\n"));
+        if reported != town {
+            return Err(());
+        }
+        let address = words(street_line);
+        if let Some((_, previous_address, previous_post)) = found {
+            if *previous_address != address || previous_post != post {
+                return Err(());
+            }
+        } else {
+            *found = Some((lines[i..=next + 1].join("\n"), address, post.to_owned()));
+        }
     }
-    None
+    Ok(())
 }
 
 fn inline_lines(node: ElementRef<'_>) -> Option<Vec<String>> {
@@ -94,11 +115,15 @@ fn inline_lines(node: ElementRef<'_>) -> Option<Vec<String>> {
     )
 }
 
-pub(crate) fn html_address_excerpt(html: &str, entity: &str, locality: &str) -> Option<String> {
+pub(crate) fn html_address_excerpt(
+    html: &str,
+    entity: &str,
+    locality: &str,
+) -> Result<Option<String>, ()> {
     let name = words(entity);
     let town = words(locality);
     if name.is_empty() || town.is_empty() {
-        return None;
+        return Ok(None);
     }
     static CONTAINERS: OnceLock<Selector> = OnceLock::new();
     let selector = CONTAINERS
@@ -124,15 +149,10 @@ pub(crate) fn html_address_excerpt(html: &str, entity: &str, locality: &str) -> 
             blocks.push(lines);
         }
         for lines in blocks {
-            if let Some(excerpt) = match_block(&lines, &name, &town) {
-                if found.as_ref().is_some_and(|other| other != &excerpt) {
-                    return None;
-                }
-                found = Some(excerpt);
-            }
+            match_block(&lines, &name, &town, &mut found)?;
         }
     }
-    found
+    Ok(found.map(|(excerpt, _, _)| excerpt))
 }
 
 #[cfg(test)]
@@ -145,17 +165,40 @@ mod tests {
         let html = "<section><p>LA NEOMUDÉJAR</p><p>C/ Antonio Nebrija, s/n</p><p>28007 Madrid</p></section>\
                     <section><p>Otra sede</p><p>Calle Diferente 5</p><p>16001 Cuenca</p></section>";
         assert_eq!(
-            html_address_excerpt(html, venue, "Madrid").as_deref(),
+            html_address_excerpt(html, venue, "Madrid")
+                .unwrap()
+                .as_deref(),
             Some("LA NEOMUDÉJAR\nC/ Antonio Nebrija, s/n\n28007 Madrid")
         );
-        assert_eq!(html_address_excerpt(html, venue, "Cuenca"), None);
+        assert!(html_address_excerpt(html, venue, "Cuenca").is_err());
         let split = "<section><p>LA NEOMUDÉJAR</p><p>C/ Antonio Nebrija, s/n</p></section><section><p>28007 Madrid</p></section>";
-        assert_eq!(html_address_excerpt(split, venue, "Madrid"), None);
+        assert_eq!(html_address_excerpt(split, venue, "Madrid"), Ok(None));
         let cards =
             "<div><div>LA NEOMUDÉJAR</div><div>C/ Antonio Nebrija, s/n<br>28007 Madrid</div></div>";
-        assert_eq!(html_address_excerpt(cards, venue, "Madrid"), None);
+        assert_eq!(html_address_excerpt(cards, venue, "Madrid"), Ok(None));
         let hidden = "<article><p>LA NEOMUDÉJAR</p><p hidden>C/ Antonio Nebrija, s/n</p><p>28007 Madrid</p></article>";
-        assert_eq!(html_address_excerpt(hidden, venue, "Madrid"), None);
+        assert_eq!(html_address_excerpt(hidden, venue, "Madrid"), Ok(None));
+    }
+
+    #[test]
+    fn conflicting_named_contact_blocks_do_not_establish_a_local_venue() {
+        let local =
+            "<section><p>Example Museum</p><p>Calle Mayor 3</p><p>28007 Madrid</p></section>";
+        let foreign =
+            "<section><p>Example Museum</p><p>Calle Norte 9</p><p>17010 Quito</p></section>";
+        let second =
+            "<section><p>Example Museum</p><p>Calle Este 2</p><p>28009 Madrid</p></section>";
+        assert!(
+            html_address_excerpt(&format!("{local}{foreign}"), "Example Museum", "Madrid").is_err()
+        );
+        assert!(
+            html_address_excerpt(&format!("{local}{second}"), "Example Museum", "Madrid").is_err()
+        );
+        assert!(
+            html_address_excerpt(&format!("{local}{local}"), "Example Museum", "Madrid")
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
@@ -164,6 +207,7 @@ mod tests {
             "<address>Museo Ejemplo<br>Dirección:<br>Calle Mayor 3<br>28007 Madrid</address>";
         assert!(
             html_address_excerpt(html, "Museo Ejemplo", "Madrid")
+                .unwrap()
                 .unwrap()
                 .contains("Calle Mayor 3\n28007 Madrid")
         );

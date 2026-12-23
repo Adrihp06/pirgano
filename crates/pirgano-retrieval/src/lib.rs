@@ -1,5 +1,6 @@
 pub mod chunker;
 mod document;
+mod document_locality;
 pub mod lexical;
 mod place_data;
 pub mod rerank;

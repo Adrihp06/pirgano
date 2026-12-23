@@ -386,7 +386,7 @@ impl SearchEngine {
         &self,
         entity: &str,
         locality: &str,
-    ) -> Option<Result<Option<pirgano_core::DocumentPlace>>> {
+    ) -> Option<Result<pirgano_core::DocumentPlaceLookup>> {
         let osm = self.document_osm.as_ref()?;
         Some(osm.document_place(entity, locality).await)
     }

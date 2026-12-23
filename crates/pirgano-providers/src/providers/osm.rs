@@ -6,7 +6,10 @@ use governor::clock::DefaultClock;
 use governor::state::{InMemoryState, NotKeyed};
 use governor::{Quota, RateLimiter};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
-use pirgano_core::{DocumentPlace, GeoNear, PirganoError, PlaceMetadata, Result};
+use pirgano_core::{
+    DocumentPlace, DocumentPlaceLookup, GeoNear, PirganoError, PlaceMetadata,
+    PlaceVerificationReason, Result, UnverifiedDocumentPlace,
+};
 use reqwest::Client;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -283,7 +286,7 @@ impl OsmNominatimProvider {
         &self,
         entity: &str,
         locality: &str,
-    ) -> Result<Option<DocumentPlace>> {
+    ) -> Result<DocumentPlaceLookup> {
         let _slot = self
             .document_slot
             .try_acquire()
@@ -478,7 +481,7 @@ fn matched_document_place(
     entity: &str,
     locality: &str,
     features: Vec<PhotonFeature>,
-) -> Option<DocumentPlace> {
+) -> DocumentPlaceLookup {
     let normalized = |s: &str| {
         fold_ascii(s)
             .split(|c: char| !c.is_alphanumeric())
@@ -489,12 +492,15 @@ fn matched_document_place(
     let entity = normalized(entity);
     let locality = normalized(locality);
     if entity.is_empty() || locality.is_empty() {
-        return None;
+        return DocumentPlaceLookup::default();
     }
     let clean = |value: &str| {
         value.len() <= 240 && !value.is_empty() && !value.chars().any(char::is_control)
     };
-    let mut matched: Option<DocumentPlace> = None;
+    let mut objects = std::collections::BTreeMap::<
+        String,
+        (UnverifiedDocumentPlace, Option<DocumentPlace>),
+    >::new();
     for feature in features.into_iter().take(10) {
         let p = feature.properties;
         let Some((kind, id)) = element_key(&p) else {
@@ -521,48 +527,89 @@ fn matched_document_place(
         else {
             continue;
         };
-        let Some(town) = [p.city, p.district, p.locality]
-            .into_iter()
-            .flatten()
-            .find(|name| clean(name) && normalized(name) == locality)
-        else {
-            continue;
-        };
-        let Some(geometry) = feature.geometry else {
-            continue;
-        };
-        let [lon, lat, ..] = geometry.coordinates.as_slice() else {
-            continue;
-        };
-        if !(-90.0..=90.0).contains(lat) || !(-180.0..=180.0).contains(lon) {
-            continue;
-        }
+        let city = p.city.filter(|v| clean(v));
+        let district = p.district.filter(|v| clean(v));
+        let reported_locality = p.locality.filter(|v| clean(v));
         let source = format!("https://www.openstreetmap.org/{kind}/{id}");
-        if let Some(previous) = &matched {
-            if previous.osm_source_url != source {
+        let attribution = "© OpenStreetMap contributors (via Photon)";
+        let position = feature.geometry.as_ref().and_then(|geo| {
+            let [lon, lat, ..] = geo.coordinates.as_slice() else {
                 return None;
-            } // ambiguous venue
-            continue;
-        }
-        let street_address = p.street.filter(|v| clean(v)).map(|street| {
-            let mut fields = vec![street];
-            if let Some(number) = p.housenumber.filter(|v| clean(v) && v.len() <= 32) {
-                fields.push(number);
+            };
+            ((-90.0..=90.0).contains(lat) && (-180.0..=180.0).contains(lon)).then_some((*lat, *lon))
+        });
+        let (reason, place) = match (&city, position) {
+            (None, _) => (PlaceVerificationReason::CityUnconfirmed, None),
+            (Some(city), _) if normalized(city) != locality => {
+                (PlaceVerificationReason::CityConflict, None)
             }
-            fields.join(" ")
-        });
-        matched = Some(DocumentPlace {
+            (Some(_), None) => (PlaceVerificationReason::InvalidCoordinates, None),
+            (Some(city), Some((lat, lon))) => {
+                let street_address = p.street.filter(|v| clean(v)).map(|street| {
+                    let mut fields = vec![street];
+                    if let Some(number) = p.housenumber.filter(|v| clean(v) && v.len() <= 32) {
+                        fields.push(number);
+                    }
+                    fields.join(" ")
+                });
+                (
+                    PlaceVerificationReason::AmbiguousMatch,
+                    Some(DocumentPlace {
+                        name: name.clone(),
+                        locality: city.clone(),
+                        district: district.clone(),
+                        osm_source_url: source.clone(),
+                        attribution: attribution.into(),
+                        lat,
+                        lon,
+                        street_address,
+                        postal_code: p.postcode.filter(|v| clean(v) && v.len() <= 24),
+                    }),
+                )
+            }
+        };
+        let candidate = UnverifiedDocumentPlace {
             name,
-            locality: town,
-            osm_source_url: source,
-            attribution: "© OpenStreetMap contributors (via Photon)".into(),
-            lat: *lat,
-            lon: *lon,
-            street_address,
-            postal_code: p.postcode.filter(|v| clean(v) && v.len() <= 24),
-        });
+            osm_source_url: source.clone(),
+            attribution: attribution.into(),
+            reported_city: city,
+            reported_district: district,
+            reported_locality,
+            reason,
+        };
+        match objects.entry(source) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert((candidate, place));
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                let (previous, previous_place) = slot.get_mut();
+                if previous_place != &place
+                    || previous.reported_city != candidate.reported_city
+                    || previous.reported_district != candidate.reported_district
+                    || previous.reported_locality != candidate.reported_locality
+                    || previous.reason != candidate.reason
+                {
+                    previous.reason = PlaceVerificationReason::ConflictingObject;
+                    *previous_place = None;
+                }
+            }
+        }
     }
-    matched
+    // A named object in a demonstrably different city is a disambiguated
+    // homonym. An unresolved municipality can still be the requested venue.
+    let plausible = objects
+        .values()
+        .filter(|(candidate, _)| candidate.reason != PlaceVerificationReason::CityConflict)
+        .count();
+    let mut result = DocumentPlaceLookup::default();
+    for (candidate, place) in objects.into_values() {
+        if plausible == 1 && place.is_some() {
+            result.place = place;
+        } else {
+            result.unverified.push(candidate);
+        }
+    }
+    result
 }
 
 fn photon_feature_to_hits(
@@ -1338,47 +1385,82 @@ mod tests {
     use super::*;
 
     #[test]
-    fn structured_document_places_require_exact_entity_locality_and_unambiguous_object() {
-        let point = |name: &str, city: &str, id: u64| -> PhotonFeature {
+    fn structured_places_require_a_matching_municipality_and_unambiguous_object() {
+        let point = |name: &str,
+                     city: Option<&str>,
+                     district: Option<&str>,
+                     id: u64|
+         -> PhotonFeature {
             serde_json::from_value(
                 serde_json::json!({"geometry":{"coordinates":[-3.68,40.40]},"properties":{
-                    "name": name, "city": city, "osm_id": id, "osm_type": "W", "osm_key": "tourism",
+                    "name": name, "city": city, "district": district, "osm_id": id, "osm_type": "W", "osm_key": "tourism",
                     "osm_value":"museum", "street":"Calle Mayor", "housenumber":"3", "postcode":"28007"
                 }}),
-            )
-            .unwrap()
+            ).unwrap()
         };
-        let facts = matched_document_place(
-            "Museo Ejemplo",
-            "Madrid",
-            vec![
-                point("Museo Ejemplo", "Cuenca", 2),
-                point("Museo Ejemplo", "Madrid", 23),
-            ],
-        )
-        .unwrap();
+        let matching = || point("Museo Ejemplo", Some("Madrid"), Some("Centro"), 23);
+        let conflict = || point("Museo Ejemplo", Some("Cuenca"), Some("Madrid"), 2);
+        let search = |features| matched_document_place("Museo Ejemplo", "Madrid", features);
+        let result = search(vec![conflict(), matching(), matching()]);
+        let facts = result.place.unwrap();
         assert_eq!(facts.osm_source_url, "https://www.openstreetmap.org/way/23");
+        assert_eq!(facts.locality, "Madrid");
+        assert_eq!(facts.district.as_deref(), Some("Centro"));
         assert_eq!(facts.street_address.as_deref(), Some("Calle Mayor 3"));
         assert_eq!(facts.postal_code.as_deref(), Some("28007"));
-        assert!(
-            matched_document_place(
-                "Museo Ejemplo",
-                "Madrid",
-                vec![point("Tienda del Museo Ejemplo", "Madrid", 24)]
-            )
-            .is_none()
+        assert_eq!(
+            result.unverified[0].reason,
+            PlaceVerificationReason::CityConflict
         );
-        assert!(
-            matched_document_place(
-                "Museo Ejemplo",
-                "Madrid",
-                vec![
-                    point("Museo Ejemplo", "Madrid", 23),
-                    point("Museo Ejemplo", "Madrid", 24)
-                ]
-            )
-            .is_none()
+        assert_eq!(
+            result.unverified[0].reported_city.as_deref(),
+            Some("Cuenca")
         );
+        assert_eq!(
+            result.unverified[0].reported_district.as_deref(),
+            Some("Madrid")
+        );
+
+        let district_only = search(vec![conflict()]);
+        assert!(district_only.place.is_none());
+        assert_eq!(
+            district_only.unverified[0].reason,
+            PlaceVerificationReason::CityConflict
+        );
+        let missing_city = search(vec![point("Museo Ejemplo", None, Some("Madrid"), 2)]);
+        assert!(missing_city.place.is_none());
+        assert_eq!(
+            missing_city.unverified[0].reason,
+            PlaceVerificationReason::CityUnconfirmed
+        );
+        let competitors = search(vec![
+            matching(),
+            point("Museo Ejemplo", Some("Madrid"), Some("Centro"), 26),
+        ]);
+        assert!(competitors.place.is_none());
+        assert!(
+            competitors
+                .unverified
+                .iter()
+                .all(|c| c.reason == PlaceVerificationReason::AmbiguousMatch)
+        );
+        let duplicate_conflict = search(vec![
+            matching(),
+            point("Museo Ejemplo", Some("Cuenca"), Some("Madrid"), 23),
+        ]);
+        assert!(duplicate_conflict.place.is_none());
+        assert_eq!(
+            duplicate_conflict.unverified[0].reason,
+            PlaceVerificationReason::ConflictingObject
+        );
+        let wrong_entity = search(vec![point(
+            "Tienda del Museo Ejemplo",
+            Some("Madrid"),
+            None,
+            25,
+        )]);
+        assert!(wrong_entity.place.is_none());
+        assert!(wrong_entity.unverified.is_empty());
     }
 
     #[test]
