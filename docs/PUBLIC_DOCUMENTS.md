@@ -125,9 +125,12 @@ host containing its name. The candidate carries `discovered_from` and
 of two reads stopped at robots before sending any content request, one
 independent eligible publisher may take that slot. Look for
 `alternate_public_publisher`. The replacement goes through all access checks.
-A rejected content GET or an irrelevant body still consumes its slot.
+The same applies once to a content request that returned no page: a refusal,
+an HTTP or network error, an outside redirect, or a redirect to a page about
+something else. The refused site is not asked again, the candidate shows
+`read_failed`, and an irrelevant page that was read still consumes its slot.
 See the [comparison](../examples/places-documents/complement-replay.md).
-Both public modes have two content slots and at most one internal hop.
+Both public modes return at most two pages, with at most one internal hop.
 Omitting `time_budget_ms` in public Places mode keeps the three-second
 default. Set it to `15000` to opt into extended reading. Values above 3000
 activate the extended policy, including previously capped requests.
@@ -258,12 +261,12 @@ deadline, access checks and opt-in rendering policy.
   one visible contact block with venue, street and postal locality, or be
   attributed to the same venue within a bounded visible section. In the last
   case, `scope_anchor` shows the heading or statement that ties venue to place.
-  A location statement needs the venue as its subject and a location verb, a
-  classification such as "is a museum in", or the form "Venue in Town has".
-  The automatic `locality` facet quotes only that sentence. A district before a
-  city ("South Kensington, London") stays unverified, because the same form can
-  name another town. An address row in a table does not verify a place. See the
-  [measurements](../examples/places-documents/verification-replay.md).
+  A location statement needs the venue as its subject and an explicit verb
+  ("is located in", "se encuentra en"). Only names of wider areas may follow
+  the town. Any other wording stays unverified, even when a person would
+  accept it. A notice of a move or closure anywhere in the read text also keeps
+  every passage unverified. Most useful passages are therefore unverified:
+  judge them with `place_signals`, described below.
   A bare city mention or an audience's residence is not such an anchor. Context
   does not carry across cards or sections. Use comma-separated qualifiers such
   as `Madrid, España` to distinguish homonyms: common country aliases are
@@ -320,6 +323,33 @@ may still select a foreign homonym if there is only one matching catalog
 object. `catalog_country_not_requested` flags that case for review. Language,
 a web domain and the user's location never establish the desired country.
 
+## Judge a passage with its signals
+
+A page read with both a name and a locality carries `place_signals`, usually
+around 40 estimated tokens. Each field is a literal observation about the page.
+None of them is a conclusion, changes `evidence` or satisfies a facet.
+
+| Field | What it says |
+|---|---|
+| `name_in_title`, `name_in_h1` | `exact`: a whole segment is the requested name. `contained`: the name is part of a longer title. `absent`: neither. Omitted without a title or H1. |
+| `h1` | The first H1, only when it is not exactly the name. |
+| `locality_text` | Up to two quotes that name the requested municipality. Empty means that the read text never names it. |
+| `other_place_text` | Up to two quotes that state a place other than the requested municipality: after a location verb or a five-digit postcode, or in a location row. It can be another town, a country, a district or the place of something else. |
+| `change_text` | Up to two quotes with a word for moving, closing, demolition or an end date. It can be about something else. Opening hours are left out. |
+
+Quotes are exact visible text, without link targets, emphasis or leading list
+marks, and are taken before the output limit cuts `content`. The word lists
+cover English, Spanish and French, so an empty list is not proof of absence.
+`page.disambiguation` still marks a page that only lists homonyms.
+
+A passage chosen for an address or history facet prefers a street with a
+number, a location row, or an event with its year, and one that names the
+venue. This only decides what to show. Bibliographies, rows of links and
+fragments of linked cards are not offered as passages. Check `heading` too: a
+travel guide can describe a nearby venue on the same page.
+
+See the [measurements](../examples/places-documents/verification-replay.md).
+
 ## Read the result
 
 The response schema is `pirgano.documents/v1`. Each document points back to its
@@ -329,8 +359,12 @@ same-origin `declared_canonical_url` from HTML. A canonical declaration is data,
 not confirmation or permission to visit it. The HTTP object keeps the first and
 last observed status and `Location` headers, whether a second URL answered, and
 the robots decision. `Location` is untrusted and may contain private URL data;
-review before reusing or recording it. The default does **not** follow redirects,
-even a `301` adding a slash. `follow_same_origin: true` opts into same-origin
+review before reusing or recording it. In public Places mode a redirect is
+followed only within the same host, with or without `www.`, and never from
+HTTPS to HTTP. If the robots file itself moved that way, Pírgano reads the page
+at the new address under the rules published there. DNS, SSRF, robots and pacing
+checks run on every hop. Outside that mode the default does **not** follow
+redirects, even a `301` adding a slash. `follow_same_origin: true` opts into same-origin
 redirects only, with a new robots and SSRF check at every hop. A different origin
 needs separate explicit authorization and request.
 

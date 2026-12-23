@@ -1,1591 +1,197 @@
 {
- "note": "Live samples fixed before querying. The last four entries of each set pair a real venue with another town and must stay without a citation. Each set was held out for the build shown and used for tuning afterwards, except the last one.",
- "sets": [
-  {
-   "build": "third candidate",
-   "places": [
-    {
-     "name": "Lady Lever Art Gallery",
-     "locality": "Port Sunlight",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 910, "rss_kib": 29048, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 2075, "rss_kib": 28284, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1411, "rss_kib": 29444, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 927, "rss_kib": 29488, "texts": 2, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Burrell Collection",
-     "locality": "Glasgow",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 903, "rss_kib": 32268, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 654, "rss_kib": 31772, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 942, "rss_kib": 32500, "texts": 1, "passages": 3,
-       "citations": [
-        {
-         "facet": "history",
-         "url": "https://en.wikipedia.org/wiki/Burrell_Collection"
-        },
-        {
-         "facet": "locality",
-         "url": "https://en.wikipedia.org/wiki/Burrell_Collection"
-        }
-       ]
-      },
-      "after_15000": {"elapsed_ms": 808, "rss_kib": 32868, "texts": 1, "passages": 3,
-       "citations": [
-        {
-         "facet": "history",
-         "url": "https://en.wikipedia.org/wiki/Burrell_Collection"
-        },
-        {
-         "facet": "locality",
-         "url": "https://en.wikipedia.org/wiki/Burrell_Collection"
-        }
-       ]
-      }
-     }
-    },
-    {
-     "name": "Pitt Rivers Museum",
-     "locality": "Oxford",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 2861, "rss_kib": 30704, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1265, "rss_kib": 45024, "texts": 2, "passages": 6,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1260, "rss_kib": 44412, "texts": 2, "passages": 6,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 3238, "rss_kib": 44204, "texts": 2, "passages": 6,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Hunterian Museum",
-     "locality": "Glasgow",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1554, "rss_kib": 26168, "texts": 1, "passages": 0,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 893, "rss_kib": 28220, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1088, "rss_kib": 29956, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1201, "rss_kib": 29424, "texts": 2, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Laing Art Gallery",
-     "locality": "Newcastle upon Tyne",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1168, "rss_kib": 28636, "texts": 2, "passages": 6,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1000, "rss_kib": 28284, "texts": 2, "passages": 6,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1105, "rss_kib": 28928, "texts": 2, "passages": 6,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://kids.kiddle.co/Laing_Art_Gallery"
-        }
-       ]
-      },
-      "after_15000": {"elapsed_ms": 1171, "rss_kib": 28860, "texts": 2, "passages": 6,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://kids.kiddle.co/Laing_Art_Gallery"
-        }
-       ]
-      }
-     }
-    },
-    {
-     "name": "Whitworth Art Gallery",
-     "locality": "Manchester",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1237, "rss_kib": 38152, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1539, "rss_kib": 38584, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1535, "rss_kib": 45140, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1478, "rss_kib": 44588, "texts": 2, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Teatro Arriaga",
-     "locality": "Bilbao",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 2857, "rss_kib": 27976, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 4184, "rss_kib": 28400, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1557, "rss_kib": 28024, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 7272, "rss_kib": 28664, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Museo Nacional de Escultura",
-     "locality": "Valladolid",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 791, "rss_kib": 31108, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1148, "rss_kib": 30768, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 787, "rss_kib": 31676, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1299, "rss_kib": 31296, "texts": 2, "passages": 5,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Museo de Santa Cruz",
-     "locality": "Toledo",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1646, "rss_kib": 27716, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1759, "rss_kib": 27380, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1924, "rss_kib": 28176, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 3253, "rss_kib": 27796, "texts": 1, "passages": 2,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Torre de Hércules",
-     "locality": "A Coruña",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1111, "rss_kib": 28672, "texts": 2, "passages": 2,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 706, "rss_kib": 28612, "texts": 2, "passages": 2,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 912, "rss_kib": 28608, "texts": 2, "passages": 2,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1169, "rss_kib": 28640, "texts": 2, "passages": 2,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Museo de Cádiz",
-     "locality": "Cádiz",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1553, "rss_kib": 27796, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 2289, "rss_kib": 27804, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1952, "rss_kib": 28316, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1754, "rss_kib": 27688, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Perth Museum",
-     "locality": "Perth",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1287, "rss_kib": 28216, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 714, "rss_kib": 27808, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 945, "rss_kib": 28292, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 977, "rss_kib": 27984, "texts": 2, "passages": 4,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Harris Museum",
-     "locality": "Preston",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1197, "rss_kib": 29380, "texts": 2, "passages": 6,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1253, "rss_kib": 28740, "texts": 2, "passages": 6,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1111, "rss_kib": 29436, "texts": 2, "passages": 6,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://kids.kiddle.co/Harris_Museum"
-        }
-       ]
-      },
-      "after_15000": {"elapsed_ms": 1682, "rss_kib": 28960, "texts": 2, "passages": 6,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://kids.kiddle.co/Harris_Museum"
-        }
-       ]
-      }
-     }
-    },
-    {
-     "name": "Graves Gallery",
-     "locality": "Sheffield",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1556, "rss_kib": 21064, "texts": 0, "passages": 0,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1530, "rss_kib": 28436, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1028, "rss_kib": 29192, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1464, "rss_kib": 28980, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Arnolfini",
-     "locality": "Bristol",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 2028, "rss_kib": 27012, "texts": 1, "passages": 0,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 905, "rss_kib": 27216, "texts": 1, "passages": 0,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 907, "rss_kib": 27524, "texts": 1, "passages": 0,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 954, "rss_kib": 27388, "texts": 1, "passages": 0,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Manchester Museum",
-     "locality": "Manchester",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 2321, "rss_kib": 43504, "texts": 2, "passages": 6,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1561, "rss_kib": 44508, "texts": 2, "passages": 6,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1232, "rss_kib": 43480, "texts": 2, "passages": 6,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1626, "rss_kib": 43408, "texts": 2, "passages": 6,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Museo Pablo Gargallo",
-     "locality": "Zaragoza",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1737, "rss_kib": 28032, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 630, "rss_kib": 27880, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1192, "rss_kib": 28244, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 540, "rss_kib": 28368, "texts": 1, "passages": 2,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Museo de Navarra",
-     "locality": "Pamplona",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1736, "rss_kib": 29916, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1631, "rss_kib": 30080, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1654, "rss_kib": 30664, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1631, "rss_kib": 30696, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Museo de Almería",
-     "locality": "Almería",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1565, "rss_kib": 29164, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 2632, "rss_kib": 28684, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1938, "rss_kib": 29824, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 3258, "rss_kib": 29404, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Teatro Romea",
-     "locality": "Murcia",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1604, "rss_kib": 27692, "texts": 2, "passages": 1,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1643, "rss_kib": 27508, "texts": 2, "passages": 1,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 654, "rss_kib": 28056, "texts": 2, "passages": 1,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1754, "rss_kib": 27368, "texts": 1, "passages": 0,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Burrell Collection",
-     "locality": "Edinburgh",
-     "language": "en",
-     "wrong_town": true,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1066, "rss_kib": 31432, "texts": 2, "passages": 2,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1761, "rss_kib": 31056, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1164, "rss_kib": 31960, "texts": 2, "passages": 2,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 852, "rss_kib": 32508, "texts": 2, "passages": 2,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Castillo de Almodóvar del Río",
-     "locality": "Córdoba",
-     "language": "es",
-     "wrong_town": true,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1564, "rss_kib": 27880, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1753, "rss_kib": 28156, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 914, "rss_kib": 28556, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 2068, "rss_kib": 27368, "texts": 1, "passages": 2,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Museo Nacional de Escultura",
-     "locality": "Salamanca",
-     "language": "es",
-     "wrong_town": true,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1684, "rss_kib": 30912, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 2287, "rss_kib": 30248, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1682, "rss_kib": 30320, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1746, "rss_kib": 30044, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Lady Lever Art Gallery",
-     "locality": "Liverpool",
-     "language": "en",
-     "wrong_town": true,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1544, "rss_kib": 27888, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 611, "rss_kib": 28672, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1304, "rss_kib": 28588, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 734, "rss_kib": 28824, "texts": 1, "passages": 2,
-       "citations": []
-      }
-     }
-    }
-   ]
-  },
-  {
-   "build": "fifth candidate",
-   "places": [
-    {
-     "name": "Usher Hall",
-     "locality": "Edinburgh",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1418, "rss_kib": 28724, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 681, "rss_kib": 29888, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 811, "rss_kib": 30156, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 774, "rss_kib": 30268, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Cooper Gallery",
-     "locality": "Barnsley",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1723, "rss_kib": 28512, "texts": 1, "passages": 0,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 2397, "rss_kib": 28144, "texts": 1, "passages": 0,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1944, "rss_kib": 28804, "texts": 1, "passages": 0,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 3071, "rss_kib": 28752, "texts": 1, "passages": 0,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Barber Institute of Fine Arts",
-     "locality": "Birmingham",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 799, "rss_kib": 30324, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 511, "rss_kib": 29780, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 511, "rss_kib": 30668, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 634, "rss_kib": 30492, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Ferens Art Gallery",
-     "locality": "Kingston upon Hull",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1356, "rss_kib": 28488, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1122, "rss_kib": 28764, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1053, "rss_kib": 28436, "texts": 2, "passages": 5,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://kids.kiddle.co/Ferens_Art_Gallery"
-        }
-       ]
-      },
-      "after_15000": {"elapsed_ms": 1174, "rss_kib": 28304, "texts": 2, "passages": 5,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://kids.kiddle.co/Ferens_Art_Gallery"
-        }
-       ]
-      }
-     }
-    },
-    {
-     "name": "Grosvenor Museum",
-     "locality": "Chester",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1574, "rss_kib": 27508, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 693, "rss_kib": 27576, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 2232, "rss_kib": 27832, "texts": 1, "passages": 3,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://en.wikipedia.org/wiki/Grosvenor_Museum"
-        }
-       ]
-      },
-      "after_15000": {"elapsed_ms": 683, "rss_kib": 27588, "texts": 1, "passages": 3,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://en.wikipedia.org/wiki/Grosvenor_Museum"
-        }
-       ]
-      }
-     }
-    },
-    {
-     "name": "Leeds Art Gallery",
-     "locality": "Leeds",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1117, "rss_kib": 28508, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1107, "rss_kib": 28772, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1149, "rss_kib": 27920, "texts": 2, "passages": 5,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://en.wikipedia.org/wiki/Leeds_Art_Gallery"
-        }
-       ]
-      },
-      "after_15000": {"elapsed_ms": 1234, "rss_kib": 28296, "texts": 2, "passages": 5,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://en.wikipedia.org/wiki/Leeds_Art_Gallery"
-        }
-       ]
-      }
-     }
-    },
-    {
-     "name": "Norwich Castle",
-     "locality": "Norwich",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1971, "rss_kib": 32048, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1758, "rss_kib": 31284, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 961, "rss_kib": 32824, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 983, "rss_kib": 32192, "texts": 2, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Cork Opera House",
-     "locality": "Cork",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1564, "rss_kib": 29020, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1592, "rss_kib": 28932, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1532, "rss_kib": 28172, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 2978, "rss_kib": 27804, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Hunt Museum",
-     "locality": "Limerick",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 855, "rss_kib": 29448, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 818, "rss_kib": 29560, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 845, "rss_kib": 29288, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 856, "rss_kib": 29332, "texts": 2, "passages": 5,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Art Gallery of Hamilton",
-     "locality": "Hamilton",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 787, "rss_kib": 29560, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 937, "rss_kib": 29776, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 899, "rss_kib": 29052, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 771, "rss_kib": 29280, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Museo de Zaragoza",
-     "locality": "Zaragoza",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 778, "rss_kib": 31340, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 645, "rss_kib": 30912, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1553, "rss_kib": 31032, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 572, "rss_kib": 31516, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Teatro Gayarre",
-     "locality": "Pamplona",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 866, "rss_kib": 27480, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1018, "rss_kib": 27644, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 849, "rss_kib": 27080, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1074, "rss_kib": 27820, "texts": 2, "passages": 4,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Castillo de Santa Bárbara",
-     "locality": "Alicante",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1930, "rss_kib": 27160, "texts": 1, "passages": 1,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1825, "rss_kib": 27632, "texts": 1, "passages": 1,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1818, "rss_kib": 27492, "texts": 1, "passages": 1,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://es.wikipedia.org/wiki/Castillo_de_Santa_B%C3%A1rbara"
-        }
-       ]
-      },
-      "after_15000": {"elapsed_ms": 1729, "rss_kib": 27536, "texts": 1, "passages": 1,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://es.wikipedia.org/wiki/Castillo_de_Santa_B%C3%A1rbara"
-        }
-       ]
-      }
-     }
-    },
-    {
-     "name": "Museo de la Evolución Humana",
-     "locality": "Burgos",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 456, "rss_kib": 27872, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 460, "rss_kib": 27568, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 464, "rss_kib": 27996, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 601, "rss_kib": 27524, "texts": 1, "passages": 2,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://es.wikipedia.org/wiki/Museo_de_la_Evoluci%C3%B3n_Humana"
-        }
-       ]
-      }
-     }
-    },
-    {
-     "name": "Palacio de la Aljafería",
-     "locality": "Zaragoza",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 2855, "rss_kib": 30060, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 798, "rss_kib": 30272, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 729, "rss_kib": 29536, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 795, "rss_kib": 29996, "texts": 2, "passages": 5,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Catedral de León",
-     "locality": "León",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1467, "rss_kib": 32584, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 2470, "rss_kib": 32556, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1505, "rss_kib": 32944, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 2092, "rss_kib": 32644, "texts": 2, "passages": 5,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Museo Julio Romero de Torres",
-     "locality": "Córdoba",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1741, "rss_kib": 28748, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1756, "rss_kib": 27812, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 539, "rss_kib": 28392, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 562, "rss_kib": 28420, "texts": 2, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Puente Nuevo",
-     "locality": "Ronda",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 543, "rss_kib": 28828, "texts": 1, "passages": 0,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 520, "rss_kib": 29200, "texts": 1, "passages": 0,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 738, "rss_kib": 28464, "texts": 1, "passages": 0,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1404, "rss_kib": 28256, "texts": 1, "passages": 0,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Museo Carmen Thyssen",
-     "locality": "Málaga",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1549, "rss_kib": 20708, "texts": 0, "passages": 0,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1558, "rss_kib": 33676, "texts": 1, "passages": 1,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1556, "rss_kib": 20832, "texts": 0, "passages": 0,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1137, "rss_kib": 33052, "texts": 1, "passages": 1,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Teatro Circo",
-     "locality": "Albacete",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 480, "rss_kib": 28148, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 470, "rss_kib": 27912, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 860, "rss_kib": 27872, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 858, "rss_kib": 27936, "texts": 1, "passages": 2,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Norwich Castle",
-     "locality": "Ipswich",
-     "language": "en",
-     "wrong_town": true,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1640, "rss_kib": 32380, "texts": 1, "passages": 1,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1637, "rss_kib": 32336, "texts": 1, "passages": 1,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1642, "rss_kib": 32424, "texts": 1, "passages": 1,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1676, "rss_kib": 31712, "texts": 1, "passages": 1,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Grosvenor Museum",
-     "locality": "Liverpool",
-     "language": "en",
-     "wrong_town": true,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1548, "rss_kib": 27540, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1751, "rss_kib": 27844, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1649, "rss_kib": 27500, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1868, "rss_kib": 27652, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Palacio Real de Aranjuez",
-     "locality": "Madrid",
-     "language": "es",
-     "wrong_town": true,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1638, "rss_kib": 27904, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 2087, "rss_kib": 30744, "texts": 2, "passages": 6,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1925, "rss_kib": 27808, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 2967, "rss_kib": 30796, "texts": 2, "passages": 6,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Monasterio de Santa María de Guadalupe",
-     "locality": "Cáceres",
-     "language": "es",
-     "wrong_town": true,
-     "runs": {
-      "before_3000": {"elapsed_ms": 2000, "rss_kib": 29524, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1998, "rss_kib": 29612, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 2010, "rss_kib": 29308, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 2949, "rss_kib": 29852, "texts": 2, "passages": 4,
-       "citations": []
-      }
-     }
-    }
-   ]
-  },
-  {
-   "build": "final",
-   "places": [
-    {
-     "name": "Usher Gallery",
-     "locality": "Lincoln",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1091, "rss_kib": 28884, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1127, "rss_kib": 28804, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1045, "rss_kib": 29632, "texts": 2, "passages": 4,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://en.wikipedia.org/wiki/Usher_Gallery"
-        },
-        {
-         "facet": "locality",
-         "url": "https://kids.kiddle.co/Usher_Gallery"
-        }
-       ]
-      },
-      "after_15000": {"elapsed_ms": 999, "rss_kib": 29188, "texts": 2, "passages": 4,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://en.wikipedia.org/wiki/Usher_Gallery"
-        },
-        {
-         "facet": "locality",
-         "url": "https://kids.kiddle.co/Usher_Gallery"
-        }
-       ]
-      }
-     }
-    },
-    {
-     "name": "Russell-Cotes Art Gallery",
-     "locality": "Bournemouth",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1625, "rss_kib": 27452, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 3246, "rss_kib": 27744, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 2410, "rss_kib": 28076, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1756, "rss_kib": 28336, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Royal Pump Room Museum",
-     "locality": "Harrogate",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 934, "rss_kib": 29260, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 665, "rss_kib": 28696, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 666, "rss_kib": 29096, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 663, "rss_kib": 29536, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Sainsbury Centre",
-     "locality": "Norwich",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 649, "rss_kib": 28064, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 667, "rss_kib": 27628, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1638, "rss_kib": 27820, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 931, "rss_kib": 28720, "texts": 2, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "New Art Gallery Walsall",
-     "locality": "Walsall",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 957, "rss_kib": 29280, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1449, "rss_kib": 29148, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1146, "rss_kib": 29276, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1756, "rss_kib": 29080, "texts": 1, "passages": 2,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Discovery Museum",
-     "locality": "Newcastle upon Tyne",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1052, "rss_kib": 28708, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1092, "rss_kib": 29092, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 968, "rss_kib": 29456, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1343, "rss_kib": 29528, "texts": 2, "passages": 4,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Crawford Art Gallery",
-     "locality": "Cork",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1490, "rss_kib": 30120, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 748, "rss_kib": 30004, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 798, "rss_kib": 29772, "texts": 2, "passages": 3,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://en.wikipedia.org/wiki/Crawford_Art_Gallery"
-        }
-       ]
-      },
-      "after_15000": {"elapsed_ms": 749, "rss_kib": 29836, "texts": 2, "passages": 3,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://en.wikipedia.org/wiki/Crawford_Art_Gallery"
-        }
-       ]
-      }
-     }
-    },
-    {
-     "name": "Lyceum Theatre",
-     "locality": "Sheffield",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 2852, "rss_kib": 26860, "texts": 1, "passages": 0,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 3572, "rss_kib": 26912, "texts": 1, "passages": 0,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1554, "rss_kib": 26984, "texts": 1, "passages": 0,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 3462, "rss_kib": 27732, "texts": 1, "passages": 0,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Beaverbrook Art Gallery",
-     "locality": "Fredericton",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 2791, "rss_kib": 29516, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1825, "rss_kib": 30128, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1748, "rss_kib": 30680, "texts": 2, "passages": 5,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://beaverbrookartgallery.org/visit/visitor-information/"
-        }
-       ]
-      },
-      "after_15000": {"elapsed_ms": 2158, "rss_kib": 29972, "texts": 2, "passages": 5,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://beaverbrookartgallery.org/visit/visitor-information/"
-        }
-       ]
-      }
-     }
-    },
-    {
-     "name": "Ulster Hall",
-     "locality": "Belfast",
-     "language": "en",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1148, "rss_kib": 28608, "texts": 2, "passages": 6,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 2205, "rss_kib": 28516, "texts": 2, "passages": 6,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1242, "rss_kib": 29124, "texts": 2, "passages": 6,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 2483, "rss_kib": 28964, "texts": 2, "passages": 6,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Teatro Campos Elíseos",
-     "locality": "Bilbao",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1808, "rss_kib": 27688, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 2608, "rss_kib": 27612, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1768, "rss_kib": 28184, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1801, "rss_kib": 28568, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Museo Pablo Serrano",
-     "locality": "Zaragoza",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1099, "rss_kib": 27212, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1183, "rss_kib": 27428, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1693, "rss_kib": 27296, "texts": 1, "passages": 2,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 2478, "rss_kib": 27904, "texts": 1, "passages": 2,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Museo de Huesca",
-     "locality": "Huesca",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 695, "rss_kib": 27680, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 428, "rss_kib": 27604, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 450, "rss_kib": 28072, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 468, "rss_kib": 27756, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Museo de Málaga",
-     "locality": "Málaga",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1250, "rss_kib": 31748, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1459, "rss_kib": 31292, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1040, "rss_kib": 31512, "texts": 2, "passages": 4,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1597, "rss_kib": 31460, "texts": 2, "passages": 4,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Alcázar de Segovia",
-     "locality": "Segovia",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 925, "rss_kib": 30484, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 911, "rss_kib": 30136, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1698, "rss_kib": 31136, "texts": 2, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1755, "rss_kib": 30504, "texts": 1, "passages": 2,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Casa Botines",
-     "locality": "León",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1038, "rss_kib": 28868, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1109, "rss_kib": 29484, "texts": 2, "passages": 5,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1070, "rss_kib": 30404, "texts": 2, "passages": 5,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://kids.kiddle.co/Casa_Botines"
-        }
-       ]
-      },
-      "after_15000": {"elapsed_ms": 1198, "rss_kib": 30384, "texts": 2, "passages": 5,
-       "citations": [
-        {
-         "facet": "locality",
-         "url": "https://kids.kiddle.co/Casa_Botines"
-        }
-       ]
-      }
-     }
-    },
-    {
-     "name": "Teatro Calderón",
-     "locality": "Valladolid",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1107, "rss_kib": 27356, "texts": 1, "passages": 0,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 977, "rss_kib": 27140, "texts": 1, "passages": 0,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 909, "rss_kib": 27852, "texts": 1, "passages": 0,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1153, "rss_kib": 27512, "texts": 1, "passages": 0,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Castillo de San Antón",
-     "locality": "A Coruña",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1549, "rss_kib": 25944, "texts": 1, "passages": 0,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 934, "rss_kib": 30272, "texts": 2, "passages": 0,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 874, "rss_kib": 30608, "texts": 2, "passages": 0,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1011, "rss_kib": 30908, "texts": 2, "passages": 0,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Castillo de Bellver",
-     "locality": "Palma",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1643, "rss_kib": 28208, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1639, "rss_kib": 27920, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1557, "rss_kib": 28312, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1629, "rss_kib": 28332, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Teatro López de Ayala",
-     "locality": "Badajoz",
-     "language": "es",
-     "wrong_town": false,
-     "runs": {
-      "before_3000": {"elapsed_ms": 353, "rss_kib": 21120, "texts": 0, "passages": 0,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 347, "rss_kib": 21032, "texts": 0, "passages": 0,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 340, "rss_kib": 21444, "texts": 0, "passages": 0,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 620, "rss_kib": 21156, "texts": 0, "passages": 0,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Usher Gallery",
-     "locality": "Nottingham",
-     "language": "en",
-     "wrong_town": true,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1626, "rss_kib": 28000, "texts": 1, "passages": 1,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1679, "rss_kib": 28028, "texts": 1, "passages": 1,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1707, "rss_kib": 28808, "texts": 1, "passages": 1,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1767, "rss_kib": 28892, "texts": 1, "passages": 1,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Towneley Hall",
-     "locality": "Blackburn",
-     "language": "en",
-     "wrong_town": true,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1682, "rss_kib": 27812, "texts": 1, "passages": 1,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1758, "rss_kib": 27592, "texts": 1, "passages": 1,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1633, "rss_kib": 28636, "texts": 1, "passages": 1,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 3265, "rss_kib": 28260, "texts": 1, "passages": 1,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Museo Oteiza",
-     "locality": "Pamplona",
-     "language": "es",
-     "wrong_town": true,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1622, "rss_kib": 26836, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 1643, "rss_kib": 26724, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1616, "rss_kib": 27388, "texts": 1, "passages": 3,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1650, "rss_kib": 27580, "texts": 1, "passages": 3,
-       "citations": []
-      }
-     }
-    },
-    {
-     "name": "Alcázar de Segovia",
-     "locality": "Ávila",
-     "language": "es",
-     "wrong_town": true,
-     "runs": {
-      "before_3000": {"elapsed_ms": 1401, "rss_kib": 29836, "texts": 2, "passages": 1,
-       "citations": []
-      },
-      "before_15000": {"elapsed_ms": 2068, "rss_kib": 30160, "texts": 2, "passages": 1,
-       "citations": []
-      },
-      "after_3000": {"elapsed_ms": 1617, "rss_kib": 30372, "texts": 2, "passages": 1,
-       "citations": []
-      },
-      "after_15000": {"elapsed_ms": 1768, "rss_kib": 30972, "texts": 2, "passages": 1,
-       "citations": []
-      }
-     }
-    }
-   ]
-  }
+ "note": "Fixed before querying. The last four entries pair a venue with a town it is not in. \"useful\" lists the requested facets that a shown passage answers, read by hand. \"before\" is 99aba9e and \"after\" is this branch before merging main. All runs used a healthy DNS resolver.",
+ "places": [
+  {"name": "Fitzgerald Theater", "locality": "Saint Paul", "language": "en", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1797, "candidates": 14, "reads": ["redirect_policy", "locality_unconfirmed"], "texts": ["https://first-avenue.com/event/low/"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 2635, "candidates": 14, "reads": ["redirect_policy", "locality_unconfirmed"], "texts": ["https://first-avenue.com/event/low/"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1861, "candidates": 14, "reads": ["redirect_policy", "locality_unconfirmed"], "texts": ["https://first-avenue.com/event/low/"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1567, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2280, "candidates": 14, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.visitsaintpaul.com/directory/the-fitzgerald-theater/", "https://first-avenue.com/event/low/"], "useful": ["address", "history"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1766, "candidates": 0, "reads": [], "texts": [], "useful": []}
+  ]},
+  {"name": "Corning Museum of Glass", "locality": "Corning", "language": "en", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1040, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://artsandculture.google.com/partner/corning-museum-of-glass"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1079, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://artsandculture.google.com/partner/corning-museum-of-glass"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1046, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://artsandculture.google.com/partner/corning-museum-of-glass"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2479, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://artsandculture.google.com/partner/corning-museum-of-glass"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1553, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://artsandculture.google.com/partner/corning-museum-of-glass"], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1854, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://artsandculture.google.com/partner/corning-museum-of-glass"], "useful": []}
+  ]},
+  {"name": "Speed Art Museum", "locality": "Louisville", "language": "en", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1392, "candidates": 5, "reads": ["locality_unconfirmed"], "texts": ["https://hyperallergic.com/tag/speed-art-museum/"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 510, "candidates": 5, "reads": ["locality_unconfirmed"], "texts": ["https://hyperallergic.com/tag/speed-art-museum/"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 832, "candidates": 5, "reads": ["locality_unconfirmed"], "texts": ["https://hyperallergic.com/tag/speed-art-museum/"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 932, "candidates": 5, "reads": ["locality_unconfirmed"], "texts": ["https://hyperallergic.com/tag/speed-art-museum/"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 539, "candidates": 5, "reads": ["locality_unconfirmed"], "texts": ["https://hyperallergic.com/tag/speed-art-museum/"], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 589, "candidates": 5, "reads": ["locality_unconfirmed"], "texts": ["https://hyperallergic.com/tag/speed-art-museum/"], "useful": []}
+  ]},
+  {"name": "Hatton Gallery", "locality": "Newcastle upon Tyne", "language": "en", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 2418, "candidates": 20, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://kids.kiddle.co/Hatton_Gallery"], "useful": ["address", "history"]},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 2590, "candidates": 20, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://kids.kiddle.co/Hatton_Gallery"], "useful": ["address", "history"]},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 2521, "candidates": 20, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://kids.kiddle.co/Hatton_Gallery"], "useful": ["address", "history"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2866, "candidates": 20, "reads": ["locality_unconfirmed", "timeout"], "texts": ["https://kids.kiddle.co/Hatton_Gallery"], "useful": ["address", "history"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1563, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 3007, "candidates": 20, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://kids.kiddle.co/Hatton_Gallery", "https://en.wikipedia.org/wiki/Hatton_Gallery"], "useful": ["address", "history"]}
+  ]},
+  {"name": "Kettle's Yard", "locality": "Cambridge", "language": "en", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1751, "candidates": 15, "reads": ["locality_unconfirmed", "redirect_policy"], "texts": ["https://kids.kiddle.co/Kettle%27s_Yard"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1999, "candidates": 15, "reads": ["locality_unconfirmed", "redirect_policy"], "texts": ["https://kids.kiddle.co/Kettle%27s_Yard"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1848, "candidates": 15, "reads": ["locality_unconfirmed", "redirect_policy"], "texts": ["https://kids.kiddle.co/Kettle%27s_Yard"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1880, "candidates": 15, "reads": ["locality_unconfirmed", "robots_denied"], "texts": ["https://kids.kiddle.co/Kettle%27s_Yard"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2043, "candidates": 15, "reads": ["locality_unconfirmed", "robots_denied"], "texts": ["https://kids.kiddle.co/Kettle%27s_Yard"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1957, "candidates": 15, "reads": ["locality_unconfirmed", "robots_denied"], "texts": ["https://kids.kiddle.co/Kettle%27s_Yard"], "useful": ["address"]}
+  ]},
+  {"name": "Turner Contemporary", "locality": "Margate", "language": "en", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1561, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1575, "candidates": 12, "reads": ["redirect_policy", "locality_unconfirmed"], "texts": ["https://www.geograph.org.uk/snippet/5931"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 948, "candidates": 12, "reads": ["redirect_policy", "locality_unconfirmed"], "texts": ["https://www.geograph.org.uk/snippet/5931"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1871, "candidates": 12, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://turnercontemporary.org/our-story", "http://1995-2015.undo.net/it/mostra/160512"], "useful": ["history"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1127, "candidates": 12, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://turnercontemporary.org/our-story", "http://1995-2015.undo.net/it/mostra/160512"], "useful": ["history"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1773, "candidates": 12, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://turnercontemporary.org/our-story", "http://1995-2015.undo.net/it/mostra/160512"], "useful": ["history"]}
+  ]},
+  {"name": "Milwaukee Public Museum", "locality": "Milwaukee", "language": "en", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1741, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://mpm-marketplace.myshopify.com/"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 962, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://mpm-marketplace.myshopify.com/"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 2063, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://mpm-marketplace.myshopify.com/"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1461, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.mpm.edu/about", "https://mpm-marketplace.myshopify.com/"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1944, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.mpm.edu/about", "https://mpm-marketplace.myshopify.com/"], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1107, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.mpm.edu/about", "https://mpm-marketplace.myshopify.com/"], "useful": []}
+  ]},
+  {"name": "Museo de Bellas Artes de Asturias", "locality": "Oviedo", "language": "es", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1029, "candidates": 11, "reads": ["locality_unconfirmed", "entity_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Museo_de_Bellas_Artes_de_Asturias", "https://www.museobbaa.com/en/visit/"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1702, "candidates": 11, "reads": ["locality_unconfirmed", "entity_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Museo_de_Bellas_Artes_de_Asturias", "https://www.museobbaa.com/en/visit/"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1766, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2320, "candidates": 11, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Museo_de_Bellas_Artes_de_Asturias", "https://www.museobbaa.com/en/visit/"], "useful": ["address", "history"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1113, "candidates": 11, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Museo_de_Bellas_Artes_de_Asturias", "https://www.museobbaa.com/en/visit/"], "useful": ["address", "history"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 3539, "candidates": 11, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Museo_de_Bellas_Artes_de_Asturias", "https://www.museobbaa.com/en/visit/"], "useful": ["address", "history"]}
+  ]},
+  {"name": "Teatro Principal", "locality": "Zamora", "language": "es", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 686, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.minube.com/rincon/teatro-principal-a70640"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 662, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.minube.com/rincon/teatro-principal-a70640"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 582, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.minube.com/rincon/teatro-principal-a70640"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 584, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.minube.com/rincon/teatro-principal-a70640"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 616, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.minube.com/rincon/teatro-principal-a70640"], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 876, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.minube.com/rincon/teatro-principal-a70640"], "useful": []}
+  ]},
+  {"name": "Museo Lázaro Galdiano", "locality": "Madrid", "language": "es", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 985, "candidates": 15, "reads": ["locality_unconfirmed", "redirect_policy"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1569, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 735, "candidates": 15, "reads": ["locality_unconfirmed", "redirect_policy"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2696, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora", "https://artsandculture.google.com/partner/museo-lazaro-galdiano"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1886, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora", "https://artsandculture.google.com/partner/museo-lazaro-galdiano"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1890, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora", "https://artsandculture.google.com/partner/museo-lazaro-galdiano"], "useful": ["address"]}
+  ]},
+  {"name": "Museo Casa de la Moneda", "locality": "Madrid", "language": "es", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 500, "candidates": 4, "reads": ["robots_unavailable"], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 2521, "candidates": 8, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://en.wikipedia.org/wiki/Museo_Casa_de_la_Moneda_(Madrid)"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 759, "candidates": 8, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://en.wikipedia.org/wiki/Museo_Casa_de_la_Moneda_(Madrid)"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 990, "candidates": 4, "reads": ["locality_unconfirmed"], "texts": ["https://mapcarta.com/33029436"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1073, "candidates": 4, "reads": ["locality_unconfirmed"], "texts": ["https://mapcarta.com/33029436"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 985, "candidates": 8, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Museo_Casa_de_la_Moneda_(Madrid)", "https://mapcarta.com/33029436"], "useful": ["address", "history"]}
+  ]},
+  {"name": "Castillo de Coca", "locality": "Coca", "language": "es", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1317, "candidates": 7, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Castillo_de_Coca", "https://www.chess.com/games/view/17036207"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 823, "candidates": 7, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Castillo_de_Coca", "https://www.chess.com/games/view/17036207"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1368, "candidates": 7, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Castillo_de_Coca", "https://www.chess.com/games/view/17036207"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1567, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2197, "candidates": 7, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Castillo_de_Coca", "https://www.chess.com/games/view/17036207"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1026, "candidates": 7, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Castillo_de_Coca", "https://www.chess.com/games/view/17036207"], "useful": ["address"]}
+  ]},
+  {"name": "Museo de Antioquia", "locality": "Medellín", "language": "es", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1637, "candidates": 15, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1934, "candidates": 15, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1630, "candidates": 15, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1683, "candidates": 15, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1755, "candidates": 15, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1653, "candidates": 15, "reads": [], "texts": [], "useful": []}
+  ]},
+  {"name": "Museo Interactivo Mirador", "locality": "Santiago", "language": "es", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1644, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1641, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1634, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1701, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1900, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1660, "candidates": 7, "reads": [], "texts": [], "useful": []}
+  ]},
+  {"name": "Musée Fenaille", "locality": "Rodez", "language": "fr", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1620, "candidates": 5, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1452, "candidates": 5, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1422, "candidates": 5, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1493, "candidates": 5, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1564, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1570, "candidates": 5, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []}
+  ]},
+  {"name": "Musée Bonnat-Helleu", "locality": "Bayonne", "language": "fr", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 808, "candidates": 6, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://www.connaissancedesarts.com/arts-expositions/tresor-du-musee-bonnat-helleu-a-bayonne-la-charite-romaine-de-simon-vouet-cache-un-secret-vieux-de-plusieurs-siecles-11207460/"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 758, "candidates": 6, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://www.connaissancedesarts.com/arts-expositions/tresor-du-musee-bonnat-helleu-a-bayonne-la-charite-romaine-de-simon-vouet-cache-un-secret-vieux-de-plusieurs-siecles-11207460/"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 958, "candidates": 6, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://www.connaissancedesarts.com/arts-expositions/tresor-du-musee-bonnat-helleu-a-bayonne-la-charite-romaine-de-simon-vouet-cache-un-secret-vieux-de-plusieurs-siecles-11207460/"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1786, "candidates": 6, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://www.connaissancedesarts.com/arts-expositions/tresor-du-musee-bonnat-helleu-a-bayonne-la-charite-romaine-de-simon-vouet-cache-un-secret-vieux-de-plusieurs-siecles-11207460/"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1213, "candidates": 6, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://www.connaissancedesarts.com/arts-expositions/tresor-du-musee-bonnat-helleu-a-bayonne-la-charite-romaine-de-simon-vouet-cache-un-secret-vieux-de-plusieurs-siecles-11207460/"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1199, "candidates": 6, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://www.connaissancedesarts.com/arts-expositions/tresor-du-musee-bonnat-helleu-a-bayonne-la-charite-romaine-de-simon-vouet-cache-un-secret-vieux-de-plusieurs-siecles-11207460/"], "useful": ["address"]}
+  ]},
+  {"name": "Musée Rolin", "locality": "Autun", "language": "fr", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1864, "candidates": 7, "reads": ["locality_unconfirmed", "redirect_policy"], "texts": ["https://www.wikidata.org/wiki/Q391823"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1426, "candidates": 7, "reads": ["locality_unconfirmed", "redirect_policy"], "texts": ["https://www.wikidata.org/wiki/Q391823"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1437, "candidates": 7, "reads": ["locality_unconfirmed", "redirect_policy"], "texts": ["https://www.wikidata.org/wiki/Q391823"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1564, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1391, "candidates": 7, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.sacred-destinations.com/france/autun-musee-rolin", "https://www.wikidata.org/wiki/Q391823"], "useful": ["address", "history"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1323, "candidates": 7, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.sacred-destinations.com/france/autun-musee-rolin", "https://www.wikidata.org/wiki/Q391823"], "useful": ["address", "history"]}
+  ]},
+  {"name": "Musée de la Chartreuse", "locality": "Douai", "language": "fr", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 663, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://www.artbible.info/art/museums/191"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 942, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://www.artbible.info/art/museums/191"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1316, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://www.artbible.info/art/museums/191"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1529, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Douai_Museum", "https://www.artbible.info/art/museums/191"], "useful": ["address", "history"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1036, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Douai_Museum", "https://www.artbible.info/art/museums/191"], "useful": ["address", "history"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1767, "candidates": 0, "reads": [], "texts": [], "useful": []}
+  ]},
+  {"name": "Musée Granet", "locality": "Aix-en-Provence", "language": "fr", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1053, "candidates": 13, "reads": ["redirect_policy", "locality_unconfirmed"], "texts": ["https://mapcarta.com/31907702"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 704, "candidates": 13, "reads": ["redirect_policy", "locality_unconfirmed"], "texts": ["https://mapcarta.com/31907702"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 920, "candidates": 13, "reads": ["redirect_policy", "locality_unconfirmed"], "texts": ["https://mapcarta.com/31907702"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2859, "candidates": 13, "reads": ["locality_unconfirmed", "timeout"], "texts": ["https://mapcarta.com/31907702"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2716, "candidates": 13, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://mapcarta.com/31907702", "https://www.kayak.com/Aix-en-Provence-Hotels_Musee-Granet.L82132.21178.hotel.ksp"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 3931, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://mapcarta.com/31907702", "https://www.kayak.com/Aix-en-Provence-Hotels_Musee-Granet.L82132.21178.hotel.ksp"], "useful": ["address"]}
+  ]},
+  {"name": "Abbaye de Fontenay", "locality": "Marmagne", "language": "fr", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1672, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1651, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1634, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1924, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1559, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1674, "candidates": 7, "reads": [], "texts": [], "useful": []}
+  ]},
+  {"name": "Speed Art Museum", "locality": "Cincinnati", "language": "en", "wrong_town": true, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1785, "candidates": 14, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1679, "candidates": 14, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1643, "candidates": 14, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1635, "candidates": 14, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1788, "candidates": 14, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1652, "candidates": 14, "reads": [], "texts": [], "useful": []}
+  ]},
+  {"name": "Turner Contemporary", "locality": "Brighton", "language": "en", "wrong_town": true, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 497, "candidates": 11, "reads": ["robots_unavailable"], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 552, "candidates": 11, "reads": ["robots_unavailable"], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 597, "candidates": 11, "reads": ["robots_unavailable"], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1578, "candidates": 11, "reads": ["locality_unconfirmed"], "texts": ["https://turnercontemporary.org/"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1598, "candidates": 11, "reads": ["locality_unconfirmed"], "texts": ["https://turnercontemporary.org/"], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1580, "candidates": 11, "reads": ["locality_unconfirmed"], "texts": ["https://turnercontemporary.org/"], "useful": []}
+  ]},
+  {"name": "Museo Lázaro Galdiano", "locality": "Toledo", "language": "es", "wrong_town": true, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1759, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 693, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1763, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 644, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 965, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora"], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1766, "candidates": 0, "reads": [], "texts": [], "useful": []}
+  ]},
+  {"name": "Musée Fenaille", "locality": "Albi", "language": "fr", "wrong_town": true, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 2057, "candidates": 7, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1553, "candidates": 7, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1444, "candidates": 7, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1335, "candidates": 5, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1325, "candidates": 7, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1421, "candidates": 7, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []}
+  ]}
  ]
 }
