@@ -5,6 +5,62 @@ use pirgano_core::DocumentLocalBlock;
 use scraper::{ElementRef, Html, Selector};
 use std::sync::OnceLock;
 
+// Allow only a single semantic section split into a title and a body.
+// Both wrappers must be anonymous and exhaust the section. Extra siblings,
+// attributes (including card classes), nested content and free text all
+// prevent this fallback. Read the body once in its ordinary container pass.
+fn wrapped_heading(body: ElementRef<'_>) -> Option<String> {
+    fn children(node: ElementRef<'_>) -> Option<Vec<ElementRef<'_>>> {
+        let mut elements = Vec::new();
+        for (index, child) in node.children().enumerate() {
+            if index >= 128 {
+                return None;
+            }
+            if child
+                .value()
+                .as_text()
+                .is_some_and(|text| text.trim().is_empty())
+            {
+                continue;
+            }
+            elements.push(ElementRef::wrap(child)?);
+        }
+        Some(elements)
+    }
+    let anonymous = |node: ElementRef<'_>| {
+        node.value().name() == "div" && node.value().attrs().next().is_none()
+    };
+    if !anonymous(body) {
+        return None;
+    }
+    let parent = ElementRef::wrap(body.parent()?)?;
+    if !matches!(parent.value().name(), "article" | "section") {
+        return None;
+    }
+    let siblings = children(parent)?;
+    let [title, content] = siblings.as_slice() else {
+        return None;
+    };
+    if *content != body
+        || !anonymous(*title)
+        || !children(body)?.iter().all(|e| e.value().name() == "p")
+    {
+        return None;
+    }
+    let headings = children(*title)?;
+    let [heading] = headings.as_slice() else {
+        return None;
+    };
+    if !matches!(
+        heading.value().name(),
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+    ) {
+        return None;
+    }
+    let text = inline_lines(*heading)?.join(" ");
+    (!text.is_empty() && text.len() <= 220).then_some(text)
+}
+
 pub(crate) fn local_blocks(dom: &Html) -> Vec<DocumentLocalBlock> {
     static CONTAINERS: OnceLock<Selector> = OnceLock::new();
     let selector =
@@ -12,7 +68,7 @@ pub(crate) fn local_blocks(dom: &Html) -> Vec<DocumentLocalBlock> {
     let mut out = Vec::new();
     let mut left = 20 * 1024;
     for node in dom.select(selector).take(512) {
-        let mut heading = None;
+        let mut heading = wrapped_heading(node);
         let mut paragraphs = Vec::new();
         let flush = |out: &mut Vec<DocumentLocalBlock>,
                      heading: &mut Option<String>,
@@ -79,6 +135,32 @@ pub(crate) fn local_blocks(dom: &Html) -> Vec<DocumentLocalBlock> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_single_anonymous_title_and_body_pair_shares_context() {
+        let title = "<div><h2>Example Museum in Madrid</h2></div>";
+        let body = "<div><p>The museum opens at nine.</p></div>";
+        for (content, expected) in [
+            (format!("{title}{body}"), true),
+            (format!("{title}{body}{body}"), false),
+            (format!("{title}Other venue{body}"), false),
+            (
+                format!("{title}<div class='card'><p>Other venue</p></div>"),
+                false,
+            ),
+            (
+                format!("{title}<div><p>First</p><section>Other venue</section></div>"),
+                false,
+            ),
+        ] {
+            let dom = crate::extract::visible_dom(&format!("<article>{content}</article>"));
+            assert_eq!(
+                local_blocks(&dom).iter().any(|b| b.heading.is_some()),
+                expected,
+                "{content}"
+            );
+        }
+    }
 
     #[test]
     fn context_never_flows_into_nested_or_sibling_cards() {

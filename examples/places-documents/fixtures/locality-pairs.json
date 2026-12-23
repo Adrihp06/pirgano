@@ -118,5 +118,29 @@
     "key": "summer",
     "valid": "La Neomudéjar abre los domingos en primavera para visitas guiadas.",
     "invalid": "La Neomudéjar abre los domingos en Primavera 14 Sevilla para visitas guiadas."
+  },
+  {
+    "language": "en",
+    "key": "street",
+    "valid": "The library is open daily at 16 Mill Road Dunblane for guided visits.",
+    "invalid": "The library is open daily at 16 Mill Road Stirling for guided visits."
+  },
+  {
+    "language": "es",
+    "key": "street",
+    "valid": "La Neomudéjar abre los domingos en 12 Calle Mayor Madrid para visitas guiadas.",
+    "invalid": "La Neomudéjar abre los domingos en 12 Calle Mayor Sevilla para visitas guiadas."
+  },
+  {
+    "language": "en",
+    "key": "streetcomma",
+    "valid": "The library is open daily at 16 Mill Road, Dunblane for guided visits.",
+    "invalid": "The library is open daily at 16 Mill Road, Stirling for guided visits."
+  },
+  {
+    "language": "es",
+    "key": "streetcomma",
+    "valid": "La Neomudéjar abre los domingos en 12 Calle Mayor, Madrid para visitas guiadas.",
+    "invalid": "La Neomudéjar abre los domingos en 12 Calle Mayor, Sevilla para visitas guiadas."
   }
 ]

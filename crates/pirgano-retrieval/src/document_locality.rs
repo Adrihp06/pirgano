@@ -303,26 +303,10 @@ fn venue_move(clause: &str, target: &Locality) -> bool {
     const INTERIOR: &[&str] = &[
         "shelf", "shelves", "floor", "room", "piso", "planta", "sala", "estante",
     ];
-    // A site as the object of a destination phrase identifies a move
-    // independently of the verb used to describe it.
-    const SITES: &[&str] = &[
-        "site",
-        "headquarters",
-        "premises",
-        "operations",
-        "operation",
-        "offices",
-        "base",
-        "sede",
-        "instalaciones",
-        "oficinas",
-        "operaciones",
-    ];
     let mut previous = "";
     let mut words = clause.split_whitespace();
     while let Some(word) = words.next() {
-        let site = SITES.contains(&word);
-        if MOVEMENT.contains(&word) || site {
+        if MOVEMENT.contains(&word) {
             // Require both an exhibit as the object and an internal destination.
             let object = OBJECTS.contains(&previous)
                 || words
@@ -331,13 +315,9 @@ fn venue_move(clause: &str, target: &Locality) -> bool {
                     .is_some_and(|w| OBJECTS.contains(&w));
             let mut destination = words.clone();
             if !destination.any(|w| matches!(w, "to" | "a" | "al")) {
-                if site {
-                    previous = word;
-                    continue;
-                }
                 return true;
             }
-            if !site && object && destination.clone().any(|w| INTERIOR.contains(&w)) {
+            if object && destination.clone().any(|w| INTERIOR.contains(&w)) {
                 previous = word;
                 continue;
             }
@@ -353,6 +333,89 @@ fn venue_move(clause: &str, target: &Locality) -> bool {
     false
 }
 
+// A notice can change the location of visitor services without naming
+// the venue. Treat a labelled address separately from a prose destination.
+fn conflicting_notice(clause: &str, target: &Locality) -> bool {
+    if let Some((label, address)) = clause.split_once(':')
+        && label.split_whitespace().any(|word| {
+            matches!(
+                word,
+                "address" | "location" | "direccion" | "ubicacion" | "sede"
+            )
+        })
+    {
+        let town = address.split_once(',').map_or(address, |(_, town)| town);
+        return !Locality::parse(town).is_some_and(|p| target.compare(&p) == LocalityMatch::Match);
+    }
+    const SUBJECTS: &[&str] = &[
+        "service",
+        "services",
+        "building",
+        "premises",
+        "venue",
+        "site",
+        "office",
+        "offices",
+        "operations",
+        "operation",
+        "operaciones",
+        "base",
+        "headquarters",
+        "address",
+        "location",
+        "servicio",
+        "servicios",
+        "edificio",
+        "sede",
+        "oficina",
+        "oficinas",
+        "instalaciones",
+    ];
+    let mut subject = clause.starts_with("la entrada ") || clause.starts_with("the entrance ");
+    let mut words = clause.split_whitespace();
+    while let Some(word) = words.next() {
+        if subject
+            && matches!(
+                word,
+                "from" | "to" | "in" | "at" | "desde" | "a" | "al" | "en"
+            )
+        {
+            let place = words.collect::<Vec<_>>().join(" ");
+            return !temporal(&format!(" {word} "), &place)
+                && !Locality::parse(&place)
+                    .is_some_and(|p| target.compare(&p) == LocalityMatch::Match);
+        }
+        subject |= SUBJECTS.contains(&word);
+    }
+    false
+}
+
+// Without punctuation accept only a numbered street with a bounded name
+// and an explicit street designator. Compare the entire remaining town,
+// never a suffix of an otherwise unknown address.
+fn address_town(place: &str) -> Option<&str> {
+    if !place.starts_with(|c: char| c.is_ascii_digit()) {
+        return Some(place);
+    }
+    if let Some((_, town)) = place.split_once(',') {
+        return Some(town);
+    }
+    let mut words = place.splitn(4, ' ');
+    let number = words.next()?;
+    let first = words.next()?;
+    let second = words.next()?;
+    if !number.chars().all(|c| c.is_ascii_digit())
+        || !(matches!(first, "calle" | "avenida" | "plaza" | "paseo")
+            || matches!(
+                second,
+                "street" | "road" | "avenue" | "lane" | "drive" | "square"
+            ))
+    {
+        return None;
+    }
+    words.next()
+}
+
 // A heading cannot resolve a competing place in an appositive, opening
 // hours or a later sentence. Check these independently of subject parsing:
 // even a pronoun or a verbless clause can change the scope.
@@ -360,7 +423,7 @@ fn incompatible_context(clause: &str, target: &Locality, check_phrases: bool) ->
     if clause
         .split(" and ")
         .flat_map(|part| part.split(" y "))
-        .any(|part| venue_move(part, target))
+        .any(|part| venue_move(part, target) || conflicting_notice(part, target))
     {
         return true;
     }
@@ -421,13 +484,7 @@ fn incompatible_context(clause: &str, target: &Locality, check_phrases: bool) ->
             {
                 continue;
             }
-            // A numbered address needs an explicit municipality after the street.
-            let town = if place.starts_with(|c: char| c.is_ascii_digit()) {
-                place.split_once(',').map(|(_, town)| town)
-            } else {
-                Some(place)
-            };
-            if !town
+            if !address_town(place)
                 .and_then(Locality::parse)
                 .is_some_and(|place| target.compare(&place) == LocalityMatch::Match)
             {
@@ -786,6 +843,24 @@ mod tests {
             ),
             ("Información de contacto para grupos y visitas.", true),
             ("Now based in Durham.", false),
+            (
+                "All public services now operate exclusively from Glasgow.",
+                false,
+            ),
+            (
+                "All visitor services have permanently switched to Perth.",
+                false,
+            ),
+            ("Current address: High Street, Glasgow.", false),
+            (
+                "Our only public building can now be found in Glasgow.",
+                false,
+            ),
+            ("Dirección actual: Calle Real, Burgos.", false),
+            ("Los servicios se prestan desde Valencia.", false),
+            ("La entrada principal se encuentra en Salamanca.", false),
+            ("Current address: Market Lane, York.", true),
+            ("All services operate from York.", true),
             ("The city museum is open every morning.", false),
             ("The library has moved its offices to Durham.", false),
             ("La biblioteca abre tras llevar su sede a Valencia.", false),
@@ -827,6 +902,11 @@ mod tests {
             ("The library is open in winter for local groups.", false),
             ("The library is open in Winter Gardens Leeds.", true),
             ("The library is open at Noon Lane Leeds.", true),
+            ("The library is open at 25 Birch Lane York.", false),
+            ("The library is open at 25 Birch Lane New York.", true),
+            ("The library is open at 25 Unknown York.", true),
+            ("La biblioteca abre en 3 Plaza Mayor York.", false),
+            ("La biblioteca abre en 3 Plaza Mayor Barcelona.", true),
             ("La biblioteca abre en otoño para grupos.", false),
             ("La biblioteca abre en Otoño 8 Salamanca.", true),
             ("La biblioteca abre tras llevar su sede a Salamanca.", true),

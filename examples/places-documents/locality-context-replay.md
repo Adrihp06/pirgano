@@ -1,7 +1,7 @@
 # PR #1: contexto de sede y país
 
 Reproducción de los **36 escenarios** de la revisión independiente de
-`d5e6d89` sobre tres binarios, más **58 controles nuevos** sobre la corrección.
+`d5e6d89` sobre tres binarios, más **67 controles nuevos** sobre la corrección.
 El fixture reconstruye el DOM a partir del encabezado y párrafos públicos
 conservados para Leighton Library, y del contacto de La Neomudéjar. Wanlockhead
 es sintético; no reproduce el cuerpo de la visita histórica.
@@ -41,7 +41,7 @@ Se repitieron los 73 casos anteriores y 14 pares de controles en inglés y
 español con el binario real. Las tres rondas de la corrección coincidieron.
 Los primeros 73 mantuvieron resultados, citas, extractos sin verificar y
 registros de lugares. Los pares están en `fixtures/locality-pairs.json`.
-El replay incluido ejecuta 94 solicitudes y su numeración difiere de la
+El replay incluido ejecuta 103 solicitudes y su numeración difiere de la
 evaluación independiente de 101.
 
 | Casos de la evaluación independiente | Cambio en citas por caso | Contexto |
@@ -55,12 +55,12 @@ evaluación independiente de 101.
 | 82, 86, 94, 98 | 1 → 1 | Horario o actividad local |
 | 75, 77, 79, 81, 87, 89, 91, 93, 99, 101 | 0 → 0 | Negación o ubicación incompatible |
 
-Las direcciones numeradas necesitan un municipio explícito tras la coma.
+En esa versión las direcciones numeradas exigían una coma antes del municipio.
 El filtro usa vocabulario limitado para identificar idiomas, horarios,
 negaciones y traslados. Puede perder citas o atribuirlas mal ante expresiones
 no previstas. Los pares sintéticos no estiman la frecuencia de esos errores.
 
-## Comparación de 121 solicitudes frente a `87bc70f`
+## Comparación histórica de 121 solicitudes de `7fe5e87` frente a `87bc70f`
 
 Con los dos binarios locales y la red limitada a loopback se conservaron los
 101 resultados anteriores, incluidas las citas, las abstenciones, los
@@ -96,6 +96,42 @@ del repositorio incluye la variante con ambos avisos y seis pares nuevos.
 La clasificación de sujetos y destinos sigue siendo heurística. Un aviso
 ambiguo puede ocultar un cambio de sede y una referencia incidental a otra
 localidad puede impedir una cita válida.
+
+## Diagnóstico de Leighton y comparación frente a `7fe5e87`
+
+Las tres respuestas HTTP 200 archivadas de Leighton contienen el mismo
+Markdown truncado (3545 caracteres, prefijo SHA-256 `36902686378d`).
+También coinciden las tres facetas, sus extractos y encabezados. En
+`12ca679` bastaba que el pasaje o el encabezado plano mencionase la localidad.
+En `87bc70f` y `7fe5e87` se requieren una afirmación de sede o una relación
+estructural verificable y los tres extractos quedan sin verificar.
+
+Ninguna de las respuestas conserva el HTML ni los bloques locales, que se
+excluyen de la serialización. El intento de guardar la página agotó los
+tres segundos antes de obtener respuesta de robots y no se pidió la portada.
+No se puede determinar si en vivo faltaba el bloque, la coincidencia del
+pasaje o el sujeto. **No se ha verificado una recuperación en el sitio real.**
+
+En loopback se compararon 13 variantes sintéticas de Leighton. Seis
+reconstrucciones conservaron las tres citas. La séptima pasó de cero a tres
+cuando el encabezado y el cuerpo estaban en dos contenedores anónimos
+contiguos que formaban todo el contenido de un artículo. También se admite
+esta estructura dentro de una sección. Se descartan envoltorios con
+atributos, tarjetas adicionales, texto intermedio y secciones anidadas.
+La estructura real de la página sigue sin conocerse.
+
+De los seis avisos intermedios, el patrono neutro conservó una cita y la
+ubicación explícita incompatible siguió sin cita. Los otros cuatro dejaron
+de atribuir a Dunblane el horario posterior a un cambio de servicios,
+dirección o edificio. Se añadieron variantes en español y controles de
+destinos compatibles. El vocabulario de servicios y destinos es limitado.
+
+En las 121 solicitudes independientes solo cambiaron los positivos 102 y
+104, de cero a una cita cada uno. Se mantuvieron sin cita 103 y 105 y los
+otros negativos de los 24 pares. Sin coma solo se reconoce la forma
+numerada con un nombre de vía de una palabra y un tipo de vía conocido.
+Se compara todo el municipio restante. No se geocodifica ni se comprueba
+que la calle exista. Otras direcciones ambiguas pueden quedar sin verificar.
 
 ## Reproducción sin proveedores
 
@@ -164,7 +200,7 @@ opt-in, diagnósticos y ausencia de lecturas no autorizadas por separado.
 | 35 | wikidata-explicit-block | — | — | — |
 | 36 | wikidata-unknown | — | — | — |
 
-Validación local adicional: **526 pruebas Rust pasaron, una ignorada**, en
+Validación local adicional: **527 pruebas Rust pasaron, una ignorada**, en
 `pirgano`, `pirgano-core`, `pirgano-eval`, `pirgano-fetch`,
 `pirgano-providers` y `pirgano-retrieval`, incluidos los contratos de CLI,
 MCP y REST. Los **54 controles legacy congelados** no cambiaron.

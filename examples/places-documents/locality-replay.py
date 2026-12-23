@@ -87,7 +87,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     body=('<html><title>Leighton Library</title><article><h1>Leighton Library in Dunblane</h1>'
                           '<p>'+html.escape(scope_cases[case][0])+'</p><p>'+filler*4+'</p>'
                           '<p>The library provides access to historical records for researchers and visitors throughout the year.</p></article></html>')
-                elif case=='historical-leighton-notices':
+                elif case in ('historical-leighton-notices','historical-leighton-wrapped'):
                     # Two intervening lines of visible text from the captured page.
                     hours,collection,directions=leighton['paragraphs']
                     paragraphs=[
@@ -98,6 +98,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     ]
                     body=('<html><title>Leighton Library</title><article><h1>'+html.escape(leighton['heading'])+
                           '</h1>'+''.join('<p>'+html.escape(p)+'</p>' for p in paragraphs)+'</article></html>')
+                    if case=='historical-leighton-wrapped':
+                        body=body.replace('<h1>','<div><h1>').replace('</h1>','</h1></div><div>').replace('</article>','</div></article>')
                 elif case=='historical-leighton':
                     # Exact stored heading and substantive paragraphs; DOM reconstructed.
                     body='<html><title>Leighton Library</title><article><h1>'+html.escape(leighton['heading'])+'</h1>'+''.join('<p>'+html.escape(p)+'</p>' for p in leighton['paragraphs'])+'</article></html>'
@@ -297,8 +299,9 @@ if build=='current':
             else:
                 assert not p['evidence'] and p['unverified_excerpts'], p
                 assert o['timings']['first_evidence_ready_ms'] is None
-    notices,_=run('historical-leighton-notices','Leighton Library','Dunblane',True,{'facets':leighton['facets'],'language':'en'})
     def anchored_quotes(result):
         return [(e['facet'],e['excerpt'],e['scope_anchor']) for e in result['documents'][0]['page']['evidence']]
-    assert anchored_quotes(notices)==anchored_quotes(leighton_result), notices
+    for label in ('historical-leighton-notices','historical-leighton-wrapped'):
+        notices,_=run(label,'Leighton Library','Dunblane',True,{'facets':leighton['facets'],'language':'en'})
+        assert anchored_quotes(notices)==anchored_quotes(leighton_result), notices
     print('ALL OFFLINE ASSERTIONS PASSED',len(rows))
