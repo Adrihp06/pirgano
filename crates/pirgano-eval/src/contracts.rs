@@ -116,10 +116,29 @@ impl Mcp {
         Ok(())
     }
     fn schema(&mut self, expected: &[&str]) -> Result<V> {
+        self.schema_accepting_documents(expected, false)
+    }
+
+    // Keep the 0.2.3 snapshot comparable: validate the additive tool separately and
+    // digest the unchanged legacy surface. Profiles must still reject any new tools.
+    fn schema_accepting_documents(
+        &mut self,
+        expected: &[&str],
+        documents_allowed: bool,
+    ) -> Result<V> {
         let msg = self.rpc("tools/list", json!({}))?;
         let mut schemas = json!({});
+        let mut documents = false;
         for tool in msg["result"]["tools"].as_array().context("missing tools")? {
             let name = tool["name"].as_str().context("bad name")?;
+            if documents_allowed && name == "web_documents" {
+                ensure!(
+                    !documents && tool["inputSchema"]["properties"]["urls"].is_object(),
+                    "invalid public document schema"
+                );
+                documents = true;
+                continue;
+            }
             ensure!(
                 expected.contains(&name)
                     && schemas.get(name).is_none()
@@ -133,13 +152,26 @@ impl Mcp {
             "missing tools"
         );
         schemas.sort_all_objects();
+        if documents {
+            let reply = self.call(
+                "web_documents",
+                json!({"urls":["http://127.0.0.1/"],"max_documents":1}),
+                false,
+            )?;
+            ensure!(
+                reply["schema"] == "pirgano.documents/v1"
+                    && reply["documents"][0]["page"]["reason"] == "ssrf_blocked",
+                "public document contract drift"
+            );
+        }
         Ok(schemas)
     }
 }
 pub fn run(runner: &Runner, report: &mut V) -> Result<()> {
     report["inputs"]["contracts"] = json!(1);
     let mut lite = Mcp::start(runner, &["mcp"])?;
-    let schema = lite.schema(&["web_search", "web_fetch", "pirgano_config"])?;
+    let schema =
+        lite.schema_accepting_documents(&["web_search", "web_fetch", "pirgano_config"], true)?;
     ensure!(
         schema["web_search"]["inputSchema"]["required"] == json!(["query"])
             && schema["web_fetch"]["inputSchema"]["required"] == json!(["url"])
@@ -175,15 +207,18 @@ pub fn run(runner: &Runner, report: &mut V) -> Result<()> {
     report["cases"]["mcp/lite"] = schema_digest(&schema, &lite.instructions)?;
     drop(lite);
     let mut full = Mcp::start(runner, &["mcp", "--full"])?;
-    let schema = full.schema(&[
-        "web_search",
-        "web_fetch",
-        "web_scrape",
-        "web_map",
-        "web_research",
-        "web_images",
-        "web_capabilities",
-    ])?;
+    let schema = full.schema_accepting_documents(
+        &[
+            "web_search",
+            "web_fetch",
+            "web_scrape",
+            "web_map",
+            "web_research",
+            "web_images",
+            "web_capabilities",
+        ],
+        true,
+    )?;
     for (name, field) in [
         ("web_search", "queries"),
         ("web_research", "queries"),
