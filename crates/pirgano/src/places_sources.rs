@@ -27,6 +27,8 @@ use url::Url;
 const GROUP: usize = 100;
 /// Times a place marked `retry` is read, the first one included.
 const ATTEMPTS: u64 = 3;
+/// Characters under which a page after the first one says nothing.
+const NOTHING_BELOW: usize = 100;
 /// Pages shared by several places, such as the visitor page of a heritage agency.
 const SHARED_PAGES: usize = 300;
 
@@ -638,8 +640,12 @@ impl Visit<'_> {
                 continue;
             }
             read.push(at);
-            covered.extend(link.topics);
-            out.push(self.page(&page, role, false, point, &mut seen));
+            let page = self.page(&page, role, false, point, &mut seen);
+            // Some pages are nothing but a menu or a form.
+            if page["content"].as_str().unwrap_or("").chars().count() >= NOTHING_BELOW {
+                covered.extend(link.topics);
+                out.push(page);
+            }
         }
         out
     }

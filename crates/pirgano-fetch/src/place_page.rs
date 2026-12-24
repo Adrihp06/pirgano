@@ -119,7 +119,8 @@ impl PlaceNames {
     pub fn has_site(&self, url: &Url) -> bool {
         let towns: BTreeSet<&str> = self.towns.iter().flat_map(|t| t.split(' ')).collect();
         let joining: BTreeSet<&str> = kind_words(&BTreeSet::new()).collect();
-        let mut words: Vec<&str> = kind_words(&self.kinds).collect();
+        let kinds: BTreeSet<&str> = kind_words(&self.kinds).collect();
+        let mut words: Vec<&str> = kinds.iter().copied().collect();
         words.extend(self.names.iter().flat_map(|n| n.split(' ')));
         words.extend(&towns);
         words.retain(|w| w.is_ascii() && w.len() > 1);
@@ -132,7 +133,8 @@ impl PlaceNames {
             if rest.contains(&spelled) {
                 rest = rest.replace(&spelled, " ");
                 own |= word.len() > 3 && !distinctive(word).is_empty();
-                more |= !towns.contains(word) && !joining.contains(word);
+                let town = towns.contains(word) && !kinds.contains(word);
+                more |= !town && !joining.contains(word);
             }
         }
         own && more && rest.trim().is_empty()
@@ -446,7 +448,12 @@ mod tests {
     #[test]
     fn a_site_is_the_place_when_its_name_says_nothing_else() {
         for (name, town, host, own) in [
-            ("Château de Montaigne", "", "chateau-montaigne.com", true),
+            (
+                "Château de Montaigne",
+                "Château Montaigne",
+                "chateau-montaigne.com",
+                true,
+            ),
             ("Residenz München", "München", "residenz-muenchen.de", true),
             ("Brecon Cathedral", "Brecon", "breconcathedral.org.uk", true),
             ("Brecon Cathedral", "Brecon", "brecon.co.uk", false),
