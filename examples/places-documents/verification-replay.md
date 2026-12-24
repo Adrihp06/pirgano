@@ -33,6 +33,27 @@ estaban vistos. `main` sin esta rama leyó los mismos textos que `99aba9e`.
 
 Todas las rondas usaron el DNS del router, no el que tenía entonces el servidor.
 
+## Repetición tras las correcciones
+
+20 lugares elegidos por el segundo revisor y 6 parejas equivocadas, dos rondas de
+3 s alternadas con `main` (`2fc82f4`), con el DNS `192.168.1.1`. Se cuenta un
+pasaje solo si da la calle del propio lugar, o un año o periodo suyo.
+
+| Medida, 20 lugares | `main` | Esta rama |
+|---|---:|---:|
+| Lugares con pasaje útil | 5 y 5 | **8 y 8** |
+| Facetas útiles, de 40 | 5 y 5 | 12 y 12 |
+| Textos leídos | 20 y 19 | 25 y 24 |
+| Citas verificadas, también en parejas | 0 | 0 |
+| Mediana, ms | 1634 y 1710 | 1826 y 1771 |
+| Tiempo interno máximo, ms | 2802 y 2803 | 2804 y 2801 |
+| RSS mediana / máxima, MiB | 26,7 / 36,8 | 28,3 / 52,0 |
+
+El revisor midió de 6 y 6 a 9 y 10 con otros términos de búsqueda en las facetas.
+Hay una pérdida, que él también vio: en Winnipeg, `main` da la historia del museo
+y esta rama elige la de su escuela. En el Musée Fabre, «Construit en 1874» es de
+un edificio anexo y no cuenta.
+
 ## El DNS no era la causa principal
 
 El servidor resolvía nombres en 8 s. Comparé `99aba9e` con ese DNS y con uno
@@ -59,13 +80,15 @@ el índice daba una dirección `http://` y el sitio respondía con una redirecci
 - **Dominio propio.** Se reconoce aunque abrevie el nombre, y se elige antes su
   página para visitantes que la tienda o el buscador.
 - **Pasajes.** Se prefiere una calle con número, una fila de ubicación o un hecho
-  con su año. No se ofrecen bibliografías, filas de enlaces ni tarjetas.
+  con su año. Solo para dirección e historia se descartan bibliografías, filas de
+  enlaces y tarjetas. Quien pide `sources` las sigue recibiendo.
 - **Título.** Es el `<title>` del documento, no el de un icono ni la descripción.
 - **Señales.** `place_signals` dice si el nombre coincide con el título o el H1, y
-  cita el texto que nombra la ciudad, otro lugar o un cambio. Son unos 40 tokens
-  por página. Véase [cómo leerlas](../../docs/PUBLIC_DOCUMENTS.md#judge-a-passage-with-its-signals).
-- **Verificación más estricta** que en `99aba9e`. Un aviso de traslado o cierre en
-  cualquier parte del texto leído deja todo sin verificar.
+  cita el texto que nombra la ciudad. Véase
+  [cómo leerlas](../../docs/PUBLIC_DOCUMENTS.md#judge-a-passage-with-its-signals).
+- **Verificación.** Tras la ciudad solo se admiten nombres de zonas más amplias,
+  como «Alcoy, provincia de Alicante». Una frase que diga que algo se trasladó a
+  otro sitio deja la página sin verificar.
 
 Se conservan de la versión anterior la separación de párrafos, la prioridad de
 las facetas pedidas, las etiquetas repetidas en tablas y el análisis único.
@@ -81,21 +104,64 @@ Servidas como páginas al binario:
 | Versión anterior de esta rama | 57 |
 | Esta | 0 |
 
-Esa versión anterior interpretaba frases con reglas gramaticales. Se retiró:
-`document_locality.rs` crece ahora 55 líneas sobre `99aba9e`, en vez de 2047. A
-cambio, la cita automática de localidad casi nunca aparece.
+Esa versión anterior interpretaba frases con reglas gramaticales, y se retiró.
+
+**El 0 vale para esas 224 frases, no en general.** Con otras 40 de una segunda
+revisión:
+
+| Versión | Falsas citadas, de 24 | Correctas citadas, de 16 |
+|---|---:|---:|
+| `main` (`2fc82f4`) | 6 | 9 |
+| Primera entrega con señales | 5 | 2 |
+| Esta | 5 | 6 |
+
+Las 5 falsas afirman la ubicación y la desmienten en otro párrafo, como «Fue
+pasto de las llamas en 1998». También salen en `main`. De las correctas que
+`main` cita, se pierden 3 por lo que sigue a la ciudad, como «junto al río».
+Distinguirlas de «según una leyenda» exigiría gramática.
+
+## Avisos retirados
+
+La entrega anterior no verificaba nada si la página decía «cerrado» o «traslado»
+en cualquier sitio, y citaba ese texto como señal. Se retiró por estos datos:
+
+- **No evitaba ninguna falsa medida.** Sin ese filtro siguen siendo 0 de 224.
+- **Borraba citas correctas**, por ejemplo por «el jardín está cerrado».
+- **No avisó de nada vigente.** Salió en 8 de las 25 páginas correctas del revisor
+  y en 15 de mis rondas. Ninguna anunciaba un cierre o traslado en curso.
+- La señal de otro lugar casi siempre citaba algo ajeno o equivocado.
+
+Solo queda la detección de traslados que ya existía, aplicada a toda la página.
+Es más simple que decidir de quién habla cada aviso, que exigiría gramática. **Un
+cierre ya no impide la cita**: la ciudad sigue siendo cierta, pero el agente debe
+leer la página antes de dar el lugar por abierto.
+
+## Páginas hostiles
+
+La entrega anterior tardaba un tiempo cuadrático en páginas de una sola línea, y
+en un hilo que atiende otras peticiones. Cuatro lecturas simultáneas con
+`serve`, plazo de 3 s y páginas de 256 KB, 1 MB y 4 MB:
+
+| | `main` | Entrega anterior | Esta |
+|---|---:|---:|---:|
+| Lectura más lenta, s | 2,80 | 20,11 con 256 KB | 2,81 |
+| `/health` más lento, ms | 20 | sin medir en 1 MB | 32 |
+| Memoria máxima, MiB | 227 | sin medir | 223 y 305 |
+
+El cálculo va ahora en un hilo aparte, con un permiso que dura lo que el trabajo:
+las lecturas abandonadas no se acumulan sin límite.
+
+**Plazo de 3 s.** El flujo se corta a los 2,80 s. El arranque y la salida del
+proceso añaden 80 ms de mediana y llegaron a 550 ms con la máquina muy cargada,
+así que una consulta puede pasar de 3 s vista desde fuera. La entrega anterior
+sí rebasaba el plazo por dentro: hasta 6,0 s con 120 KB en una línea.
 
 ## Límites de las señales
 
-- **Una lista vacía no prueba nada.** En 34 de las 224 frases aparece otro lugar o
-  un cambio. De las 36 con ciudad o sujeto equivocado, solo en 6. Las demás hay
-  que leerlas, como «al norte de Alcoy».
-- **Son literales, no pertinentes.** Una puede hablar de otra cosa: «He relocated
-  to Paris» trata de un coleccionista.
+- **`locality_text` vacía no prueba que la ciudad sea otra.** Pasó en 6 de 25
+  páginas correctas del revisor. Tampoco al revés: un museo de Lima nombra Cusco.
 - **Un pasaje puede ser de un vecino.** En una guía de viajes, la dirección puede
   ser de otro local de la misma página.
-- **Parejas equivocadas.** De las 4, se leyó una página en 2. En ambas
-  `locality_text` quedó vacío, que es la señal útil. La otra ciudad no se citó.
 
 ## Lo que queda
 
@@ -108,5 +174,10 @@ cambio, la cita automática de localidad casi nunca aparece.
 
 ## Comprobaciones
 
-Pasan 595 pruebas del repositorio, la evaluación congelada y los 13 modos de
-`locality-replay.py`. El modo `CLAIMS` es el de las 224 frases.
+Pasan 598 pruebas del repositorio y la evaluación congelada. Los 14 modos de `locality-replay.py` pasan con la etiqueta por defecto, `current`,
+que en el modo principal son 103 comprobaciones. **Antes afirmé que pasaban los 13
+modos, y era falso:** usé otra etiqueta, que se saltaba 67 de las 103, y una de
+ellas fallaba. El guion avisa ahora cuando se salta comprobaciones.
+
+`CLAIMS` repite las 224 frases. `SERVE` lee páginas hostiles mientras consulta
+`/health`.

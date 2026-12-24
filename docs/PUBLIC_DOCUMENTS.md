@@ -264,8 +264,10 @@ deadline, access checks and opt-in rendering policy.
   A location statement needs the venue as its subject and an explicit verb
   ("is located in", "se encuentra en"). Only names of wider areas may follow
   the town. Any other wording stays unverified, even when a person would
-  accept it. A notice of a move or closure anywhere in the read text also keeps
-  every passage unverified. Most useful passages are therefore unverified:
+  accept it. A sentence that states a move elsewhere, in the returned text or
+  the first 20 KB of paragraphs, also keeps every passage unverified. A closure
+  does not: read the page before calling a venue open. Most useful passages are
+  therefore unverified:
   judge them with `place_signals`, described below.
   A bare city mention or an audience's residence is not such an anchor. Context
   does not carry across cards or sections. Use comma-separated qualifiers such
@@ -325,27 +327,30 @@ a web domain and the user's location never establish the desired country.
 
 ## Judge a passage with its signals
 
-A page read with both a name and a locality carries `place_signals`, usually
-around 40 estimated tokens. Each field is a literal observation about the page.
+A page read with both a name and a locality carries `place_signals`, a
+few dozen estimated tokens. Each field is a literal observation about the page.
 None of them is a conclusion, changes `evidence` or satisfies a facet.
 
 | Field | What it says |
 |---|---|
 | `name_in_title`, `name_in_h1` | `exact`: a whole segment is the requested name. `contained`: the name is part of a longer title. `absent`: neither. Omitted without a title or H1. |
 | `h1` | The first H1, only when it is not exactly the name. |
-| `locality_text` | Up to two quotes that name the requested municipality. Empty means that the read text never names it. |
-| `other_place_text` | Up to two quotes that state a place other than the requested municipality: after a location verb or a five-digit postcode, or in a location row. It can be another town, a country, a district or the place of something else. |
-| `change_text` | Up to two quotes with a word for moving, closing, demolition or an end date. It can be about something else. Opening hours are left out. |
+| `locality_text` | Up to two quotes that name the requested municipality. |
 
 Quotes are exact visible text, without link targets, emphasis or leading list
-marks, and are taken before the output limit cuts `content`. The word lists
-cover English, Spanish and French, so an empty list is not proof of absence.
-`page.disambiguation` still marks a page that only lists homonyms.
+marks, and are taken before the output limit cuts `content`.
+
+An empty `locality_text` does not prove that the venue is in another town: a
+correct page may never name its own. A quote does not prove the opposite
+either, because a page can mention the town in passing. The signals do not say
+whether a venue moved or closed. `page.disambiguation` still marks a page that
+only lists homonyms.
 
 A passage chosen for an address or history facet prefers a street with a
 number, a location row, or an event with its year, and one that names the
-venue. This only decides what to show. Bibliographies, rows of links and
-fragments of linked cards are not offered as passages. Check `heading` too: a
+venue. This only decides what to show. For these two facets, bibliographies, rows
+of links and fragments of linked cards are left out. Any other facet, such as
+`sources`, can still return them. Check `heading` too: a
 travel guide can describe a nearby venue on the same page.
 
 See the [measurements](../examples/places-documents/verification-replay.md).
