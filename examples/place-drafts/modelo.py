@@ -1,4 +1,4 @@
-"""Llamadas a un modelo configurado con pi-vanilla, sin herramientas, dentro de los límites del plan."""
+"""Llamadas a un modelo configurado en Pi, sin herramientas ni contexto, dentro de los límites del plan."""
 
 import fcntl
 import json
@@ -9,7 +9,19 @@ import threading
 import time
 
 MODELO = os.environ["FICHAS_MODELO"]
-PI = os.environ.get("FICHAS_PI", "pi-vanilla")
+PI = os.environ.get("FICHAS_PI", "pi")
+# Las páginas no son de fiar. Nada del perfil del usuario ni del proyecto llega a la llamada.
+AISLADO = (
+    "--no-tools",
+    "--no-extensions",
+    "--no-mcp",
+    "--no-skills",
+    "--no-prompt-templates",
+    "--no-context-files",
+    "--no-themes",
+    "--no-approve",
+    "--no-session",
+)
 AQUI = os.path.dirname(os.path.abspath(__file__))
 SIMULTANEAS = int(os.environ.get("FICHAS_SIMULTANEAS", "6"))
 POR_MINUTO = int(os.environ.get("FICHAS_POR_MINUTO", "50"))
@@ -68,6 +80,7 @@ def _apunta(**k):
 def llama(sistema, mensaje, nivel, etapa, ident="", intentos=4):
     """Devuelve (texto, uso). El mensaje va por la entrada estándar, que se cierra: no se cuelga."""
     for n in range(intentos):
+        llega = time.time()
         with _Hueco():
             _espera_turno()
             t0 = time.time()
@@ -78,8 +91,7 @@ def llama(sistema, mensaje, nivel, etapa, ident="", intentos=4):
                         "-p",
                         "--mode",
                         "json",
-                        "--no-tools",
-                        "--no-session",
+                        *AISLADO,
                         "--model",
                         MODELO,
                         *(
@@ -142,6 +154,7 @@ def llama(sistema, mensaje, nivel, etapa, ident="", intentos=4):
             nivel=nivel,
             ini=round(t0, 2),
             s=round(time.time() - t0, 2),
+            espera=round(t0 - llega, 2),
             intento=n + 1,
             bien=bien,
             fallo=fallo,

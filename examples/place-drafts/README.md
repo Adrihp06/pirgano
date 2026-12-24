@@ -4,7 +4,7 @@ Este ejemplo experimental para Linux usa Pírgano para localizar páginas y un m
 
 ## Antes de empezar
 
-Necesitas Python 3.11 o posterior, Bash, Pírgano con `places-batch --sources` y un cliente compatible con la interfaz JSON de Pi. El cliente debe aceptar `--no-tools`, `--no-session`, `--thinking` y `--system-prompt`. Usa un perfil aislado sin herramientas, extensiones ni contexto de proyecto. Configura las credenciales mediante el cliente.
+Necesitas Python 3.11 o posterior, Bash, Pírgano con `places-batch --sources` y un cliente compatible con la interfaz JSON de Pi. El cliente debe aceptar `--thinking`, `--system-prompt` y las opciones de aislamiento de `modelo.py`. Cada llamada se hace sin herramientas, extensiones, MCP, habilidades, plantillas, contexto, temas ni sesión, porque el texto de las páginas no es de fiar. La página entra por la entrada estándar, que se cierra al terminar. Configura las credenciales mediante el cliente.
 
 La búsqueda consulta servicios externos, incluidos Wikidata y Overpass. El proveedor del modelo recibe datos del lugar y texto de las páginas. Utiliza únicamente datos que puedas compartir y revisa los límites, costes y condiciones de cada servicio. Configura el agente de usuario y el servidor Overpass en una copia de `ejemplo.toml`.
 
@@ -14,7 +14,7 @@ Desde esta carpeta, indica el identificador de modelo que admite tu cliente y un
 
 ```bash
 export FICHAS_MODELO=proveedor/modelo
-export FICHAS_PI=pi-vanilla
+export FICHAS_PI=pi
 export FICHAS_SIMULTANEAS=2 FICHAS_POR_MINUTO=15
 ./fichas.sh catalogo.jsonl "$HOME/.cache/borradores" 1 ejemplo.toml
 ```

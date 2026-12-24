@@ -82,7 +82,7 @@ def pedir(s, msg, n, e, id, valida):
         cierre = 'The doors shut for good in May.'
         uso = dict(estado='cesado', apoyo='', cierre=cierre) if cierre in msg else dict(estado='vigente', apoyo=c, cierre='')
         nada = dict(estado='no aplica', apoyo='', cierre='')
-        v.update({k: dict(en='', es='', utilidad='', uso=uso if k == 'S2' else nada) for k in items})
+        v.update({k: dict(reparo_en='', reparo_es='', reparo_utilidad='', uso=uso if k == 'S2' else nada) for k in items})
     else:
         v = {'filtro': {'respuesta': 'es del lugar', 'cita': q},
              'extraccion': {'hechos': [dict(tema='identidad', afirmacion=q, cita=q), dict(tema='uso', afirmacion=c, cita=c)], 'practicos': []},

@@ -7,7 +7,7 @@ from dictamen import ACTIVIDAD, IDENTIDAD, citas_ausentes, defecto
 from texto import cifras, del_lote
 from verifica import mismas_cifras
 
-FRASE = {"en", "es", "utilidad", "uso"}
+FRASE = {"reparo_en", "reparo_es", "reparo_utilidad", "uso"}
 PRACTICO = {
     "fuente",
     "vigencia",
@@ -36,9 +36,10 @@ def invalido(k, x):
 
 def valida_revision(v, items, textos=None):
     """Reparo para pedir otra respuesta. Con `textos`, también si alguna cita no es literal."""
-    if not isinstance(v, dict) or set(v) != set(items) | {"identidad"}:
+    if not isinstance(v, dict) or not {"identidad", *items} <= set(v):
         return "faltan controles"
-    for k, x in v.items():
+    for k in ["identidad", *items]:
+        x = v[k]
         if motivo := invalido(k, x):
             return f"{motivo} en {k}"
         if textos is not None and (

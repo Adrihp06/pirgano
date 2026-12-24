@@ -14,7 +14,7 @@ D=$(realpath -m "$2")
 cfg=$(realpath "${4:-$P/ejemplo.toml}")
 bin=$(command -v "${PIRGANO:-pirgano}")
 : "${FICHAS_MODELO:?Indica proveedor/modelo}"
-command -v "${FICHAS_PI:-pi-vanilla}" >/dev/null
+command -v "${FICHAS_PI:-pi}" >/dev/null
 mkdir -p "$D"
 python3 "$P/seleccion.py" "$1" "$D" "$3"
 if [[ -f "$D/fuentes.listas" ]]; then

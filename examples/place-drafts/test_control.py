@@ -94,8 +94,8 @@ class Control(unittest.TestCase):
         self.assertFalse(valida_revision(v, items))
         for k, key in [
             ("identidad", "reparo"),
-            ("S1", "es"),
-            ("S1", "utilidad"),
+            ("S1", "reparo_es"),
+            ("S1", "reparo_utilidad"),
             ("P1", "cierres"),
             ("P1", "temporada"),
         ]:
@@ -245,7 +245,7 @@ class Control(unittest.TestCase):
                         "resultado": {
                             "identidad": IDENTIDAD | {"reparo": tipo},
                             "S1": dict.fromkeys(FRASE, "")
-                            | {"utilidad": utilidad, "uso": NADA},
+                            | {"reparo_utilidad": utilidad, "uso": NADA},
                         },
                     },
                 )

@@ -7,5 +7,5 @@ En uso decide si el texto afirma que HOY hay allí una actividad, un servicio, u
 - "no aplica" si no afirma nada de eso: historia, hechos del pasado con su límite, arquitectura, medidas, situación, naturaleza, protección, propiedad, o la clase del lugar («es una iglesia», «es un museo»).
 - "vigente" si lo afirma, una página dice lo mismo en presente de este mismo lugar y ninguna lo desmiente. Copia en apoyo esa línea, mejor de una página marcada actual.
 - "cesado" si alguna página dice, con cualquier rodeo, que esa actividad o el lugar entero ha acabado, se ha trasladado o está suspendido. Copia esa línea en cierre.
-- "no consta" si lo afirma y las páginas solo lo cuentan en pasado, en futuro, con condiciones, de otro sitio, o no lo cuentan.
+- "no consta" si lo afirma y las páginas solo lo cuentan en pasado, en futuro, con condiciones, de otro sitio, o no lo cuentan. Una temporada, un día o un horario que se repiten no son una condición, y una página propia no necesita llevar fecha para hablar en presente.
 No es un cese lo que cerró otro establecimiento, lo que ya reabrió ni el cierre de otra parte del recinto que el texto no menciona. En esos casos deja cierre vacío. Apoyo y cierre son copias literales de una sola línea o "".

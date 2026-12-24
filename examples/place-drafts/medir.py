@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import sys
+import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -71,6 +72,8 @@ def main(casos, salida, veces=1):
     casos = list(leer_jsonl(casos))
     hechas = {r["clave"]: r for r in leer_jsonl(salida)} if salida.exists() else {}
 
+    cerrojo = threading.Lock()
+
     def uno(par):
         c, n = par
         lugar, ident, pags, items, crudas = montar(c, dia)
@@ -80,7 +83,7 @@ def main(casos, salida, veces=1):
             return c, hechas[clave]
         textos = [t for _, t in pags] + [p["titulo"] for p, _ in pags]
         try:
-            v, _ = pide_json(
+            v, reparo = pide_json(
                 SIS,
                 m,
                 "high",
@@ -90,14 +93,14 @@ def main(casos, salida, veces=1):
             )
         except SinRespuesta:
             return c, None
-        return c, {"clave": clave, "id": c["id"], "vez": n, "dia": dia, "v": v}
+        r = {"clave": clave, "id": c["id"], "vez": n, "dia": dia, "v": v}
+        r["reparo"] = reparo
+        with cerrojo, salida.open("a") as f:  # Se puede cortar y repetir.
+            print(json.dumps(r, ensure_ascii=False), file=f)
+        return c, r
 
     with ThreadPoolExecutor(6) as pool:
         filas = list(pool.map(uno, [(c, n) for n in range(veces) for c in casos]))
-    with salida.open("w") as f:
-        for _, r in filas:
-            if r:
-                print(json.dumps(r, ensure_ascii=False), file=f)
     cuenta = Counter()
     for c, r in filas:
         if not r:
