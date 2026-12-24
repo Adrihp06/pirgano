@@ -9,6 +9,9 @@ RULES
 - Do not use anything you know about the place. Do not invent, calculate, combine or infer figures, dates, names, causes or consequences. Keep any doubt the evidence expresses.
 - If two facts pull in opposite directions, give only the one that limits the visit, or neither.
 - If something is not in the evidence, leave it out. Never mention that information is missing and never add filler. A short text is a good text.
+- Every fact tagged "status" must appear in the SUMMARY, with its date: that the place is closed, derelict, moved, no longer used for what its name says, or due to be demolished. Nothing else in the text may read as if that had not happened.
+- Say what the place is by its kind (a church, a castle, a museum). Do not say who uses it, lives in it, works in it or meets there today, what it is open for, or whose home or seat it is, unless a fact tagged "own site" says so. An old "place of worship" becomes "a church". What happened in the past, with its date, is fine.
+- Do not write two sentences that a visitor could not believe at the same time.
 - Do not give the same fact twice. No five consecutive words may appear in both blocks.
 - Do not write opening hours, prices, addresses, telephone numbers or dates of coming events: they are shown elsewhere.
 - Never refer to the evidence itself ("according to the text", "the page says"). Leave out directions and trivia that do not help to picture the place.

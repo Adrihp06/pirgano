@@ -33,11 +33,11 @@ Una duda razonada no cambia al repetir. Para volver a preguntar por esos lugares
 
 ## Comprobaciones y resultados
 
-1. Pírgano identifica el lugar y busca fuentes. Se apartan las identidades dudosas. Solo se consulta Wikipedia en inglés y español cuando hay identidad.
-2. El modelo filtra cada página, incluso las pendientes de confirmar. Extrae hechos y datos prácticos con citas. Los guiones comprueban cifras y texto y el modelo revisa el contexto.
-3. La auditoría recibe el texto y todas las páginas aceptadas del lugar. El modelo dice qué es el sujeto, con las palabras literales en que se apoya, y si cada actividad mencionada sigue vigente, ha cesado o no consta, con la cita de apoyo y la de cualquier cierre. El código comprueba que las citas existen, que la página nombra el lugar y que un uso actual procede de una página propia leída con el lote. Lo que no se comprueba queda en duda.
+1. Pírgano identifica el lugar y busca fuentes. Se apartan las identidades dudosas. Cuando hay identidad se leen los artículos de Wikipedia: primero el de la lengua de la zona, también la regional, después el inglés y otro si hace falta. La lengua sale de Wikidata. Entre dos lecturas pasan 6,5 segundos, porque Wikipedia bloquea las ráfagas. Se puede cambiar con `FICHAS_RITMO_WIKI`.
+2. El modelo filtra cada página, incluso las pendientes de confirmar. Extrae hechos y datos prácticos con citas. Los guiones comprueban cifras y texto y el modelo revisa el contexto con todas las páginas del lugar delante. Si dos páginas se contradicen no se elige ninguna: los datos salen del borrador y quedan en `discrepancias`. Si el choque solo toca un detalle, sale ese detalle.
+3. La auditoría recibe el texto y todas las páginas aceptadas del lugar. Las frases van en una llamada y los avisos en otras, de cinco en cinco, porque con mucho que decidir el modelo se agota razonando. `FICHAS_AUDITORIA` cambia su nivel de razonamiento, que es `low`. El modelo dice qué es el sujeto, con las palabras literales en que se apoya, y si cada actividad mencionada sigue vigente, ha cesado o no consta, con la cita de apoyo y la de cualquier cierre. El código comprueba que las citas existen, que la página nombra el lugar y que un uso actual procede de una página propia leída con el lote. Lo que no se comprueba queda en duda. También busca frases del borrador que se contradicen y hechos graves que faltan, como un cierre o un derribo previsto. Si el tipo del catálogo no encaja pero el nombre y el punto coinciden, el lugar sigue adelante con un `aviso_tipo`. Otro lugar con el mismo nombre queda fuera.
 4. La redacción recibe únicamente hechos seleccionados. Se revisan las frases, la traducción y las condiciones prácticas contra las páginas. La última comprobación copia el tramo literal de la página guardada o descarta el dato.
-5. Consulta **salida.jsonl** para el resultado en orden. **borradores.jsonl** conserva el estado, la fecha, las fuentes, los fragmentos y las exclusiones de la etapa anterior. Los archivos de `lugares/` y `registro.jsonl` son intermedios. Las páginas en `paginas/` permiten revisar la evidencia. No las redistribuyas. Los registros de uso son `llamadas.jsonl` y `audit-llamadas.jsonl`.
+5. Consulta **salida.jsonl** para el resultado en orden. **borradores.jsonl** conserva el estado, la fecha, las fuentes, los fragmentos y las exclusiones de la etapa anterior. Los archivos de `lugares/` y `registro.jsonl` son intermedios. Las páginas en `paginas/` permiten revisar la evidencia. No las redistribuyas. Los registros de uso son `llamadas.jsonl` y `audit-llamadas.jsonl`. Una respuesta que se alarga razonando sin contestar se corta. Se pide otra vez con menos cosas, o sin razonamiento si ya no se puede dividir. El límite, en caracteres, es `FICHAS_TOPE`.
 
 La literalidad de una cita no garantiza que la interpretación sea correcta. Las revisiones automáticas pueden repetir el mismo error.
 
@@ -50,7 +50,7 @@ python3 -m unittest discover
 
 ## Medir la auditoría
 
-`casos/` contiene lugares inventados en 14 idiomas, con parejas correctas y falsas. Ajusta las instrucciones solo con `desarrollo.jsonl` y reserva `apartados.jsonl` para el final. Cada caso es una llamada al modelo.
+`casos/` contiene lugares inventados en 14 idiomas, con parejas correctas y falsas. Ajusta las instrucciones solo con `desarrollo.jsonl` y reserva para el final los casos que no hayas mirado. `apartados.jsonl` ya se usó y cuenta como desarrollo. `apartados-2.jsonl` se selló después. Cada caso es una llamada al modelo, o dos si lleva avisos.
 
 ```bash
 python3 medir.py casos/desarrollo.jsonl "$HOME/.cache/respuestas.jsonl"

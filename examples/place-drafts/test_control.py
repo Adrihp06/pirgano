@@ -5,13 +5,15 @@ from alcance import firma_auditoria
 from control import (
     FRASE,
     PRACTICO,
+    contradichas,
     motivos,
+    omision,
     revisar_aviso,
     sanear,
     valida_revision,
 )
 
-NADA = {"estado": "no aplica", "apoyo": "", "cierre": ""}
+NADA = {"hoy": "", "estado": "no aplica", "apoyo": "", "cierre": ""}
 IDENTIDAD = {
     "cita": "Blue tower is a tower in Bayside.",
     "sujeto": "Blue tower",
@@ -22,7 +24,9 @@ IDENTIDAD = {
     "mismo": "sí",
     "tipo": "sí",
     "reparo": "",
+    "discrepancias": "",
 }
+LIMPIO = {"contradicciones": [], "omisiones": []}
 
 
 class Control(unittest.TestCase):
@@ -87,6 +91,7 @@ class Control(unittest.TestCase):
     def test_identidad_y_utilidad(self):
         v = {
             "identidad": IDENTIDAD,
+            "borrador": LIMPIO,
             "S1": dict.fromkeys(FRASE, "") | {"uso": NADA},
             "P1": self.v,
         }
@@ -108,7 +113,7 @@ class Control(unittest.TestCase):
 
     def test_control_invalido_por_separado(self):
         frase = dict.fromkeys(FRASE, "") | {"uso": NADA}
-        bueno = {"identidad": IDENTIDAD, "S1": frase, "S2": frase}
+        bueno = {"identidad": IDENTIDAD, "borrador": LIMPIO, "S1": frase, "S2": frase}
         for clave, malo in [
             ("S2", None),
             ("S2", frase | {"uso": NADA | {"estado": "quizá"}}),
@@ -124,9 +129,51 @@ class Control(unittest.TestCase):
                 all("invalido" in x for x in sanear(v, ["S1", "S2"]).values())
             )
 
+    def test_contradicciones_y_omisiones(self):
+        c = {"claves": ["S1", "S2"], "conserva": "S2", "motivo": "cerró"}
+        frase = dict.fromkeys(FRASE, "") | {"uso": NADA}
+        v = {"identidad": IDENTIDAD, "S1": frase, "S2": frase}
+        for malo in (None, {}, {"contradicciones": [c | {"conserva": "S9"}]}):
+            self.assertIn(
+                "invalido", sanear(v | {"borrador": malo}, ["S1", "S2"])["borrador"]
+            )
+        b = LIMPIO | {"contradicciones": [c]}
+        self.assertFalse(valida_revision(v | {"borrador": b}, ["S1", "S2"]))
+        self.assertEqual(set(contradichas(b, {"S1", "S2"})), {"S1"})
+        self.assertEqual(contradichas(b, {"S1"}), {})
+        b = {"contradicciones": [c | {"conserva": ""}]}
+        self.assertEqual(set(contradichas(b, {"S1", "S2"})), {"S1", "S2"})
+        o = {
+            "en": "It closed in 2020.",
+            "es": "Cerró en 2020.",
+            "cita": "È chiuso dal 2020",
+        }
+        self.assertEqual(omision(o, ["Museo.", "È chiuso dal 2020."])["indice"], 1)
+        self.assertIsNone(omision(o, ["È chiuso dal 2021."]))
+        self.assertIsNone(omision(o | {"es": "Cerró."}, ["È chiuso dal 2020."]))
+
+    def test_mes_con_nombre(self):
+        d = self.d | {
+            "valor": "Du 04/04 au 12/07 10:00-18:00",
+            "cita": "Du 04/04 au 12/07 10:00-18:00",
+            "temporada": "Du 04/04 au 12/07",
+            "condiciones": [],
+        }
+        v = self.v | {
+            "aviso_en": "4 April to 12 July: 10:00-18:00",
+            "aviso_es": "Del 4 de abril al 12 de julio: 10:00-18:00",
+        }
+        self.assertFalse(revisar_aviso(d, v, self.hoy))
+        self.assertTrue(
+            revisar_aviso(
+                d, v | {"aviso_en": "4 April to 12 May: 10:00-18:00"}, self.hoy
+            )
+        )
+
     def test_cita_inventada(self):
         v = {
             "identidad": IDENTIDAD,
+            "borrador": LIMPIO,
             "S1": dict.fromkeys(FRASE, "") | {"uso": NADA | {"cierre": "Shut"}},
         }
         self.assertFalse(valida_revision(v, ["S1"]))
@@ -144,6 +191,8 @@ class Control(unittest.TestCase):
         }
         aviso = self.v | {"aviso_en": "Free admission", "aviso_es": "Entrada gratuita"}
         self.assertTrue(revisar_aviso(dato, aviso, self.hoy))
+        dato |= {"valor": "entrada gratuïta", "cita": "entrada gratuïta"}
+        self.assertFalse(revisar_aviso(dato, aviso, self.hoy))
 
     def test_intervalo_y_reserva(self):
         dato = self.d | {
@@ -243,6 +292,7 @@ class Control(unittest.TestCase):
                             json.loads((root / "lugares/a.json").read_text()), root
                         ),
                         "resultado": {
+                            "borrador": LIMPIO,
                             "identidad": IDENTIDAD | {"reparo": tipo},
                             "S1": dict.fromkeys(FRASE, "")
                             | {"reparo_utilidad": utilidad, "uso": NADA},

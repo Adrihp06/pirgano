@@ -14,14 +14,15 @@ from entrada import leer_jsonl
 from texto import casa
 
 
-def nombres(ids):
-    N = {}
+def entidades(ids, props):
+    """Entidades de Wikidata, de 50 en 50 y sin prisa."""
+    E = {}
     for n in range(0, len(ids), 50):
         q = urllib.parse.urlencode(
             {
                 "action": "wbgetentities",
                 "ids": "|".join(ids[n : n + 50]),
-                "props": "labels|aliases|sitelinks|claims",
+                "props": props,
                 "format": "json",
                 "maxlag": 5,
             }
@@ -46,19 +47,25 @@ def nombres(ids):
             raise SystemExit(
                 f"Wikidata no responde: {d}"
             )  # sin esto no se puede seguir: no se da por bueno
-        for i, e in d["entities"].items():
-            p = [
-                c["mainsnak"]["datavalue"]["value"]
-                for c in e.get("claims", {}).get("P625", [])
-                if c["mainsnak"].get("datavalue")
-            ]
-            N[i] = (
-                [x["value"] for x in e.get("labels", {}).values()]
-                + [x["value"] for v in e.get("aliases", {}).values() for x in v]
-                + [s["title"] for s in e.get("sitelinks", {}).values()],
-                (p[0]["latitude"], p[0]["longitude"]) if p else None,
-            )
-        time.sleep(6.5)
+        E |= d["entities"]
+        time.sleep(3)
+    return E
+
+
+def nombres(ids):
+    N = {}
+    for i, e in entidades(ids, "labels|aliases|sitelinks|claims").items():
+        p = [
+            c["mainsnak"]["datavalue"]["value"]
+            for c in e.get("claims", {}).get("P625", [])
+            if c["mainsnak"].get("datavalue")
+        ]
+        N[i] = (
+            [x["value"] for x in e.get("labels", {}).values()]
+            + [x["value"] for v in e.get("aliases", {}).values() for x in v]
+            + [s["title"] for s in e.get("sitelinks", {}).values()],
+            (p[0]["latitude"], p[0]["longitude"]) if p else None,
+        )
     return N
 
 

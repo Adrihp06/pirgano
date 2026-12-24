@@ -7,7 +7,7 @@ y que la página sea del operador y se haya leído con el lote. Todo lo demás e
 import re
 from urllib.parse import unquote, urlsplit
 
-from texto import casa, del_lote, literal, norma
+from texto import casa, del_lote, literal, norma, palabras
 
 NATURALEZA = {
     "objeto físico",
@@ -17,7 +17,7 @@ NATURALEZA = {
     "no consta",
 }
 RESPUESTA = {"sí", "no", "no consta"}
-USO = {"vigente", "cesado", "no consta", "no aplica"}
+USO = {"vigente", "cesado", "cierre anunciado", "no consta", "no aplica"}
 IDENTIDAD = {
     "cita": None,
     "sujeto": None,
@@ -28,8 +28,10 @@ IDENTIDAD = {
     "mismo": RESPUESTA,
     "tipo": RESPUESTA,
     "reparo": None,
+    "discrepancias": None,
 }
-ACTIVIDAD = {"estado": USO, "apoyo": None, "cierre": None}
+ACTIVIDAD = {"hoy": None, "estado": USO, "apoyo": None, "cierre": None}
+CERCA = 1.0  # km entre el punto pedido y el de la entidad
 
 
 def defecto(v, contrato):
@@ -38,6 +40,8 @@ def defecto(v, contrato):
     for k, admitidos in contrato.items():
         if not isinstance(v[k], str) or (admitidos and v[k] not in admitidos):
             return "valor no admitido en " + k
+    if "hoy" in contrato and bool(v["hoy"].strip()) == (v["estado"] == "no aplica"):
+        return "hoy y estado no concuerdan"
     return ""
 
 
@@ -54,6 +58,26 @@ def conocidos(lugar, identidad):
     return [n for n in dict.fromkeys(nombres) if n]
 
 
+def pariente(a, b):
+    """Comparten alguna palabra propia, o `a` es la sigla de `b`."""
+    sigla = "".join(c for c in a if c.isupper())
+    return bool(set(palabras(a)) & set(palabras(b))) or (
+        len(sigla) > 1 and sigla.endswith("".join(w[0] for w in palabras(b)).upper())
+    )
+
+
+def cerca(identidad):
+    d = (identidad or {}).get("distance_km")
+    return isinstance(d, (int, float)) and d <= CERCA
+
+
+def aviso_tipo(lugar, v):
+    """El tipo del catálogo no encaja con lo que dicen las páginas. Se avisa, no bloquea."""
+    if not v or v.get("tipo", "sí") == "sí":
+        return ""
+    return f"el catálogo pide {lugar.get('type')} y las páginas describen: {v.get('clase', '').strip()}"
+
+
 def prueba(lugar, identidad, v, textos, *, titulos=(), registro=None):
     """'' si el dictamen acredita el objeto pedido. Si no, el motivo de la duda."""
     if motivo := defecto(v, IDENTIDAD):
@@ -62,7 +86,6 @@ def prueba(lugar, identidad, v, textos, *, titulos=(), registro=None):
         ("naturaleza", "objeto físico"),
         ("existe", "sí"),
         ("mismo", "sí"),
-        ("tipo", "sí"),
     ):
         if v[campo] != bueno:
             return f"{campo}: {v[campo]}" + (
@@ -70,17 +93,33 @@ def prueba(lugar, identidad, v, textos, *, titulos=(), registro=None):
             )
     if v["reparo"].strip():
         return v["reparo"].strip()
+    if v["tipo"] != "sí" and not cerca(identidad):
+        return "el tipo no encaja y el punto no confirma que sea el mismo lugar"
     if not literal(v["clase"], v["cita"]):
         return "la clase no está en la cita"
     if v["sujeto"].strip() and not literal(v["sujeto"], v["cita"]):
         return "el sujeto no está en la cita"
-    if not any(casa(v["nombre"], n) for n in conocidos(lugar, identidad)):
-        return "la página nombra el lugar de otra forma: " + v["nombre"]
+    nombres = conocidos(lugar, identidad)
+    mismo_nombre = any(casa(v["nombre"], n) for n in nombres)
     for indice, texto in enumerate(textos):
         if not literal(v["cita"], texto):
             continue
-        if not literal(v["nombre"], texto, *titulos[indice : indice + 1]):
+        titulo = titulos[indice : indice + 1]
+        if not literal(v["nombre"], texto, *titulo) and not (
+            # Una página interior puede abreviar el nombre que otra da entero.
+            mismo_nombre
+            and titulo
+            and pariente(titulo[0], v["nombre"])
+            and literal(v["nombre"], *textos, *titulos)
+        ):
             return "la página no contiene el nombre dado"
+        # Una sigla o una variante valen si la misma página da también el nombre pedido.
+        if not mismo_nombre and not any(
+            pariente(v["nombre"], n)
+            and literal(n, texto, *titulos[indice : indice + 1])
+            for n in nombres
+        ):
+            return "la página nombra el lugar de otra forma: " + v["nombre"]
         if registro is not None:
             linea = next(
                 (
@@ -105,6 +144,10 @@ def actividad(v, paginas, hoy):
         return "dictamen de uso inválido: " + motivo
     if v["estado"] == "no aplica":
         return ""
+    if v["estado"] == "cierre anunciado":
+        # El texto ya advierte del cierre. Basta que una página lo diga.
+        todo = ["\n".join(p["lineas"].values()) for p in paginas.values()]
+        return "" if literal(v["apoyo"], *todo) else "cierre sin cita"
     if v["estado"] == "cesado" or v["cierre"].strip():
         return "uso cesado o contradicho: " + v["cierre"].strip()
     if v["estado"] != "vigente":
@@ -149,7 +192,10 @@ def contexto_fuentes(l, pags, hoy, identidad=None):
                     p.get("nombra_el_lugar") is True
                     or any(n in cuerpo for n in nombres)
                 )
-                and not p.get("varios_lugares")
+                and (
+                    not p.get("varios_lugares")
+                    or any(casa(p.get("titulo"), n) for n in conocidos(l, identidad))
+                )
                 and not p.get("cortada")
             ),
             "lineas": {f"{clave}:{j}": s for j, s in enumerate(t.split("\n"), 1)},

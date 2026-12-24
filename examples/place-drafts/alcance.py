@@ -88,6 +88,8 @@ def vincular(r):
             "identidad_dudosa",
             "exclusiones",
             "vetos",
+            "aviso_tipo",
+            "discrepancias",
         )
         if k in r
     }
@@ -118,7 +120,16 @@ def proteger(entrada, salida):
         salida = salida | {"estado": entrada["estado"]}
     return salida | {
         k: entrada[k]
-        for k in ("id", "tipo", "identidad", "alcance", "vinculo", "nombre")
+        for k in (
+            "id",
+            "tipo",
+            "identidad",
+            "alcance",
+            "vinculo",
+            "nombre",
+            "aviso_tipo",
+            "discrepancias",
+        )
         if k in entrada
     }
 
@@ -151,37 +162,18 @@ def comprobar_contexto(item, r, a, previo):
 
 
 def incompatible(tipo, identidad):
-    """Solo contradicciones explícitas en la clase del sujeto. Nunca acredita por sí sola."""
+    """La entidad asignada es un suceso. Que su clase no encaje con el tipo solo merece un aviso."""
     descripcion = ((identidad or {}).get("description") or "").strip().casefold()
-    if tipo == "nature.trail" and re.match(
-        r"^(?:laguna|lago|lake|lagoon)\b", descripcion
-    ):
-        return "masa de agua frente a sendero"
-    if (
-        tipo == "attraction.castle"
-        and re.match(r"^(?:palace|palacio|palazzo|palais) (?:and|y|et|e) ", descripcion)
-        and not re.search(r"castle|castillo|chateau", descripcion)
-    ):
-        return "palacio sin prueba de castillo"
     sujeto = re.split(
         r"\s+(?:in|of|en|on|located|situado|situada|near|de)\s+",
         descripcion,
         maxsplit=1,
     )[0]
-    natural = r"lake|lagoon|river|island|peninsula|mountain|hill|canal|valley|lago|laguna|río|isla|península|montaña|cerro|valle"
-    if tipo == "attraction.historic_site":
-        patron = natural + r"|accident|disaster|battle|event|accidente|desastre|batalla"
-    elif tipo in {"nature.trail", "nature.park_garden"}:
-        patron = natural
-    elif tipo == "attraction.castle":
-        patron = r"palace|palacio|palazzo|palais"
-    else:
-        return ""
-    if re.fullmatch(rf"(?:[\w]+\s+)*(?:{patron})", sujeto) and not re.search(
-        r"\b(?:trail|park|garden|site|monument|castle|castillo|parque|sendero|yacimiento)\b",
+    if re.fullmatch(
+        r"(?:[\w]+\s+)*(?:accident|disaster|battle|event|accidente|desastre|batalla)",
         sujeto,
     ):
-        return "clase incompatible con el objeto pedido: " + sujeto
+        return "la entidad es un suceso, no un lugar: " + sujeto
     return ""
 
 

@@ -6,6 +6,7 @@ import unicodedata
 from texto import cifras, literal, norma
 
 TEMAS = {
+    "estado",
     "identidad",
     "historia",
     "arquitectura",

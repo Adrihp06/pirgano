@@ -23,7 +23,12 @@ class Reproduccion(unittest.TestCase):
                     "es": "Dato",
                     "en": "Fact",
                     "citas": [],
-                    "uso": {"estado": "no aplica", "apoyo": "", "cierre": ""},
+                    "uso": {
+                        "hoy": "",
+                        "estado": "no aplica",
+                        "apoyo": "",
+                        "cierre": "",
+                    },
                 }
             },
         }
@@ -45,6 +50,7 @@ class Reproduccion(unittest.TestCase):
                 "mismo": "sí",
                 "tipo": "sí",
                 "reparo": "",
+                "discrepancias": "",
             },
             "paginas": {},
             "opciones": [],
@@ -105,7 +111,7 @@ class Reproduccion(unittest.TestCase):
                 def pedir(
                     prompt, data, nivel, nombre, carpeta, valida, en=en, cierre=cierre
                 ):
-                    uso = {"estado": "vigente", "apoyo": en, "cierre": ""}
+                    uso = {"hoy": en, "estado": "vigente", "apoyo": en, "cierre": ""}
                     if cierre:
                         uso["cierre"] = "Elm Abbey closed permanently."
                     v = (

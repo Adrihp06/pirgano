@@ -1,6 +1,6 @@
 import unittest
 
-from dictamen import actividad, conocidos, contexto_fuentes, prueba
+from dictamen import actividad, aviso_tipo, conocidos, contexto_fuentes, prueba
 
 
 class Identidad(unittest.TestCase):
@@ -27,6 +27,7 @@ class Identidad(unittest.TestCase):
             "mismo": "sí",
             "tipo": "sí",
             "reparo": "",
+            "discrepancias": "",
         }
 
     def test_pronombre_y_verbo_cualquiera(self):
@@ -52,7 +53,6 @@ class Identidad(unittest.TestCase):
             {"existe": "no"},
             {"existe": "si"},
             {"mismo": "no consta"},
-            {"tipo": "no"},
             {"reparo": "Podría ser el de otra localidad."},
         ):
             self.assertTrue(
@@ -74,6 +74,31 @@ class Identidad(unittest.TestCase):
                 titulos=["Castillo del Río", ""],
             )
         )
+        for titulo, ok in (("Visita - Castillo Río", True), ("Hotel Sol", False)):
+            r = prueba(self.lugar, self.ident, self.v, textos, titulos=[titulo, "Otra"])
+            self.assertEqual(not r, ok, titulo)
+
+    def test_el_tipo_avisa_pero_no_bloquea(self):
+        v = self.v | {"tipo": "no", "discrepancias": "Dos fechas."}
+        for km, ok in ((0.2, True), (3, False), (None, False)):
+            i = self.ident | {"distance_km": km}
+            self.assertEqual(prueba(self.lugar, i, v, [self.t]) == "", ok)
+        self.assertIn("fortaleza", aviso_tipo(self.lugar, v))
+        self.assertEqual(aviso_tipo(self.lugar, self.v), "")
+        self.assertTrue(
+            prueba(
+                self.lugar,
+                self.ident | {"distance_km": 0},
+                v | {"mismo": "no"},
+                [self.t],
+            )
+        )
+
+    def test_sigla(self):
+        v = self.v | {"nombre": "l'CR"}
+        t = self.t + "\nVen a l'CR en mayo."
+        self.assertTrue(prueba({"name": "Otro"}, {}, v, [t]))
+        self.assertEqual(prueba(self.lugar, self.ident, v, [t]), "")
 
     def test_nombres(self):
         self.assertEqual(
@@ -94,6 +119,7 @@ class Actividad(unittest.TestCase):
         }
         self.texto = "# Elm Abbey\nVespers fill the nave at dusk."
         self.uso = {
+            "hoy": "Vespers fill the nave",
             "estado": "vigente",
             "apoyo": "Vespers fill the nave at dusk.",
             "cierre": "",
@@ -110,14 +136,30 @@ class Actividad(unittest.TestCase):
         self.assertEqual(self.juzga(dia="2030-07-02"), "")
 
     def test_no_aplica(self):
-        uso = {"estado": "no aplica", "apoyo": "", "cierre": ""}
+        uso = {"hoy": "", "estado": "no aplica", "apoyo": "", "cierre": ""}
         self.assertEqual(self.juzga(uso, fuente="wikipedia"), "")
+
+    def test_varios_lugares_con_su_nombre(self):
+        self.assertEqual(self.juzga(varios_lugares=True, titulo="Elm Abbey, hours"), "")
+
+    def test_cierre_anunciado(self):
+        uso = {
+            "hoy": "is closed",
+            "estado": "cierre anunciado",
+            "apoyo": "Shut since 2020.",
+            "cierre": "",
+        }
+        texto = self.texto + "\nShut since 2020."
+        self.assertEqual(self.juzga(uso, texto, fuente="wikipedia"), "")
+        self.assertTrue(self.juzga(uso, fuente="wikipedia"))
 
     def test_dudas(self):
         for uso in (
             {"estado": "cesado"},
             {"estado": "no consta"},
             {"estado": "activo"},
+            {"estado": "no aplica"},
+            {"hoy": ""},
             {"cierre": "The abbey is shut."},
             {"apoyo": "Vespers are sung daily."},
             {"apoyo": ""},
@@ -132,7 +174,7 @@ class Actividad(unittest.TestCase):
             {"fuente": "wikipedia"},
             {"fuente": "unproven"},
             {"nombra_el_lugar": False},
-            {"varios_lugares": True},
+            {"varios_lugares": True, "titulo": "Our network"},
             {"cortada": True},
             {"texto": self.texto.replace("Elm", "Oak")},
         ):

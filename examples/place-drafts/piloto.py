@@ -3,6 +3,7 @@
 LUGARES es la salida de entrada.py. Se puede cortar y repetir: lo terminado no se rehace."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -25,7 +26,7 @@ ap.add_argument("--pirgano", default=os.environ.get("PIRGANO", "pirgano"))
 ap.add_argument("--config", default=AQUI + "/ejemplo.toml")
 ap.add_argument(
     "--niveles",
-    default="low,low,high,high,low,high,low",
+    default="low,none,low,low,low,low,none",
     help="filtro,extraccion,contexto,seleccion,redaccion,revision,traduccion",
 )
 A = ap.parse_args()
@@ -36,7 +37,7 @@ os.environ["FICHAS_REGISTRO"] = D + "/llamadas.jsonl"
 import filtro
 import verifica
 from modelo import SinRespuesta, SinSaldo, pide_json
-from texto import limpia
+from texto import exacta, limpia, tramo
 
 N = dict(
     zip(
@@ -73,14 +74,22 @@ def duda_previa(l, a):
 
 
 paginas, votos = ThreadPoolExecutor(24), ThreadPoolExecutor(24)
-fin = threading.Event()
-wiki_cerrojo = threading.Lock()
+wiki_cerrojo, log_cerrojo = threading.Lock(), threading.Lock()
 MAX_WIKI = 20000
+INGLES = {"AU", "CA", "GB", "IE", "NZ", "US"}
+RITMO = float(os.environ.get("FICHAS_RITMO_WIKI", "6.5"))
+POR_LECTURA = 25  # datos que se contrastan en una llamada
+ultima = [0.0]
 
 
-def lee_wiki(url, espera=1):
-    with wiki_cerrojo:  # de una en una
-        time.sleep(espera)
+def lee_wiki(url, espera=0):
+    """Un artículo. Lo leído queda en `wiki/` y no se vuelve a pedir."""
+    copia = Path(D, "wiki", hashlib.sha256(url.encode()).hexdigest()[:20] + ".json")
+    if copia.exists():
+        return json.loads(copia.read_text())
+    with wiki_cerrojo:  # de una en una y con pausa: Wikipedia bloquea las ráfagas
+        time.sleep(max(espera, ultima[0] + RITMO - time.time(), 0))
+        ultima[0] = time.time()
         try:
             r = subprocess.run(
                 [A.pirgano, "-c", A.config, "fetch", "--json", url],
@@ -100,7 +109,7 @@ def lee_wiki(url, espera=1):
     if d.get("status") != "ok" or len(c) < 200:
         return None
     corta = len(c) > MAX_WIKI
-    return {
+    x = {
         "url": url,
         "final_url": d.get("final_url") or url,
         "title": d.get("title"),
@@ -110,6 +119,9 @@ def lee_wiki(url, espera=1):
         "retrieved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "fuente": "wikipedia",
     }
+    copia.parent.mkdir(exist_ok=True)
+    copia.write_text(json.dumps(x, ensure_ascii=False))
+    return x
 
 
 def lee_pagina(l, ident, p, n):
@@ -131,6 +143,7 @@ def lee_pagina(l, ident, p, n):
         "varios_lugares": p.get("several_places"),
         "nombra_el_lugar": p.get("names_the_place"),
         "cortada": p.get("cut", False),
+        "idioma": p.get("idioma", ""),
         "hechos": [],
         "practicos": [],
         "rechazados": [],
@@ -195,6 +208,19 @@ def texto_pagina(l, s):
     return Path(f"{D}/paginas/{l['id']}/{s['n']}.md").read_text().split("\n---\n", 1)[1]
 
 
+def repetido(x, prac):
+    """El mismo teléfono o la misma dirección, escritos de otra forma en otra página."""
+
+    def esencia(y):
+        if y["campo"] == "telefono":
+            return re.sub(r"\D", "", y["valor"])[-8:]
+        return sorted(set(verifica.norma(y["valor"]).split()))
+
+    return x["campo"] in ("telefono", "direccion") and any(
+        y["campo"] == x["campo"] and esencia(y) == esencia(x) for y in prac
+    )
+
+
 def buenas(pags):
     return [s for s in pags if s["filtro"]["respuesta"] == "es del lugar"]
 
@@ -206,103 +232,92 @@ def en_bloque(l, P):
     )
 
 
+def condicion(x, falta, falta_en, textos):
+    """Añade al dato práctico la condición que le falta. Devuelve el motivo si no se puede."""
+    puestas = x.setdefault("condiciones", [])
+    for t in textos:
+        # El modelo salta a veces una marca de formato: se copia de la página el trozo entero.
+        if q := exacta(falta, t) or tramo(falta, t):
+            falta = q
+            break
+    mal = verifica.condicion(falta, falta_en, [k["cita"] for k in puestas], *textos)
+    if not mal:
+        puestas.append({"cita": falta, "en": falta_en})
+    return "" if mal == "repetida" else mal
+
+
 def contrasta(l, pags, nombres):
-    """Paso 4, segunda parte: dos lecturas independientes de cada dato con la página entera delante. Hace falta el sí de las dos.
-    La segunda ve además las otras páginas del lugar, para cazar las contradicciones entre ellas."""
+    """Paso 4, segunda parte: cada dato, con todas las páginas del lugar delante.
+    Devuelve las contradicciones entre páginas, que se apartan sin elegir ninguna versión."""
+    B = buenas(pags)
+    datos = [(s, c, x) for s in B for c in ("hechos", "practicos") for x in s[c]]
+    textos = {s["n"]: texto_pagina(l, s) for s in B}
+    choques = []
+    cabeza = (
+        f"Hoy es {time.strftime('%Y-%m-%d')}.\nLugar pedido: {l['name']} ({l['type']}, {l['country']})\nOtros nombres del lugar: {', '.join(n for n in nombres[1:] if n) or '-'}\n\n"
+        + "\n\n".join(
+            f"PÁGINA {s['n']}\nDirección: {s['url']}\nTítulo: {s['titulo']}; publicada: {s['publicada'] or 'no lo dice'}\n<<<\n{textos[s['n']]}\n>>>"
+            for s in B
+        )
+        + "\n\nDATOS\n"
+    )
 
-    def contexto(s):
-        ids = {
-            f"D{i}": (c, x)
-            for i, (c, x) in enumerate(
-                [("hechos", x) for x in s["hechos"]]
-                + [("practicos", x) for x in s["practicos"]],
-                1,
+    def lectura(grupo):
+        ids = {f"D{i}": g for i, g in enumerate(grupo, 1)}
+        m = cabeza + "\n".join(
+            f"{i}. [página {s['n']}] "
+            + (
+                x["afirmacion"]
+                if c == "hechos"
+                else f"{x['campo']}; se aplica a: {x['que'] or '-'}; valor: {x['valor_en']}; temporada: {x['temporada'] or '-'}"
             )
-        }
-        if not ids:
-            return
-        t = texto_pagina(l, s)
-        otras = [o for o in buenas(pags) if o is not s]
-        m = (
-            f"Hoy es {time.strftime('%Y-%m-%d')}. Página publicada: {s['publicada'] or 'no lo dice'}\nLugar pedido: {l['name']} ({l['type']}, {l['country']})\nOtros nombres del lugar: {', '.join(n for n in nombres[1:] if n) or '-'}\n\n"
-            f"PÁGINA\nDirección: {s['url']}\nTítulo: {s['titulo']}\n<<<\n{t}\n>>>\n\n⟦OTRAS⟧DATOS\n"
-            + "\n".join(
-                f"{i}. "
-                + (
-                    x["afirmacion"]
-                    if c == "hechos"
-                    else f"{x['campo']}; se aplica a: {x['que'] or '-'}; valor: {x['valor_en']}; temporada: {x['temporada'] or '-'}"
-                )
-                + f"\n   Cita: {x['cita']}"
-                for i, (c, x) in ids.items()
-            )
+            + f"\n   Cita: {x['cita']}"
+            for i, (s, c, x) in ids.items()
         )
-        forma = lambda d: (
-            ""
-            if all(
-                isinstance(d.get(i), dict)
-                and d[i].get("vale") in ("si", "sí", "no", "incompleto")
-                for i in ids
-            )
-            else "faltan identificadores"
+
+        def forma(d):
+            for i in ids:
+                if not isinstance(d.get(i), dict) or d[i].get("vale") not in (
+                    "si",
+                    "sí",
+                    "no",
+                    "contradicho",
+                    "incompleto",
+                ):
+                    return "faltan identificadores"
+            return ""
+
+        return ids, *pide_json(
+            I["contexto"], m, N["contexto"], "contexto", l["id"], forma
         )
-        V = [
-            f.result()
-            for f in [
-                votos.submit(
-                    pide_json,
-                    I["contexto"],
-                    m.replace("⟦OTRAS⟧", x, 1),
-                    N["contexto"],
-                    "contexto",
-                    f"{l['id']}/{s['n']}",
-                    forma,
-                )
-                for x in (
-                    "",
-                    "OTRAS PÁGINAS DEL MISMO LUGAR\n" + en_bloque(l, otras) + "\n\n"
-                    if otras
-                    else "",
-                )
-            ]
-        ]
-        for i, (c, x) in ids.items():
-            no = [
-                str(d[i].get("motivo", ""))
-                for d, rep in V
-                if not rep and d[i]["vale"] == "no"
-            ] + ["sin comprobar" for d, rep in V if rep]
-            for d, rep in V:
-                if rep or d[i]["vale"] != "incompleto":
+
+    grupos = [datos[n : n + POR_LECTURA] for n in range(0, len(datos), POR_LECTURA)]
+    for ids, d, rep in list(votos.map(lectura, grupos)):
+        for i, (s, c, x) in ids.items():
+            v = {"vale": "no", "motivo": "sin comprobar"} if rep else d[i]
+            vale, motivo = v["vale"], str(v.get("motivo") or "")
+            if vale in ("si", "sí"):
+                continue
+            if vale == "incompleto" and c == "practicos":
+                falta = [str(v.get(k) or "") for k in ("falta", "falta_en")]
+                if not (motivo := condicion(x, *falta, textos.values())):
                     continue
-                q, e = str(d[i].get("falta") or ""), str(d[i].get("falta_en") or "")
-                z = x.setdefault("condiciones", []) if c == "practicos" else []
-                mal = (
-                    verifica.condicion(
-                        q,
-                        e,
-                        [k["cita"] for k in z],
-                        t,
-                        *(texto_pagina(l, o) for o in otras),
-                    )
-                    if c == "practicos"
-                    else "incompleto"
-                )
-                if not mal:
-                    z.append({"cita": q, "en": e})
-                elif mal != "repetida":
-                    no.append(f"{mal}: {d[i].get('motivo') or q}")
-            if no:
-                s[c].remove(x)
-                s["rechazados"].append(
-                    {
-                        "motivo": f"contexto ({len(no)} de 2): " + " / ".join(no),
-                        "clase": c[:-1],
-                        "dato": x,
-                    }
-                )
-
-    list(paginas.map(contexto, pags))
+            elif vale == "contradicho":
+                dato = x.get("afirmacion") or f"{x['campo']}: {x['valor_en']}"
+                choques.append(f"{dato} ({s['url']}): {motivo}")
+                resto = str(v.get("resto") or "").strip()
+                if (
+                    c == "hechos"
+                    and resto
+                    and verifica.cifras(resto) < verifica.cifras(dato)
+                ):
+                    x["sin_discrepancia"], x["afirmacion"] = dato, resto
+                    continue
+            s[c].remove(x)
+            s["rechazados"].append(
+                {"motivo": f"contexto: {vale}: {motivo}", "clase": c[:-1], "dato": x}
+            )
+    return choques
 
 
 CLASES = {"motivo": "reason", "limite": "limit", "fondo": "background"}
@@ -332,13 +347,24 @@ def selecciona(l, hechos, prac):
     d, rep = pide_json(I["seleccion"], m, N["seleccion"], "seleccion", l["id"], forma)
     if rep:
         raise ValueError("selección: " + rep)
-    fuera = {i: "promoción" for i in hechos if d["clases"][i] == "promocion"}
+    fuera = {
+        i: "promoción"
+        for i in hechos
+        if d["clases"][i] == "promocion" and hechos[i]["tema"] != "estado"
+    }
+    choques = []
     for c in d["contradicciones"]:
         vivos = [
             i for i in c["datos"] if i not in fuera
         ]  # si el otro dato ya no está, no hay contradicción
         if len(vivos) < 2:
             continue
+        dichos = [
+            hechos[i]["afirmacion"] if i in hechos else prac[int(i[1:]) - 1]["valor_en"]
+            for i in vivos
+            if i in hechos or (i[1:].isdigit() and 0 < int(i[1:]) <= len(prac))
+        ]
+        choques.append(" / ".join(dichos) + f": {c.get('motivo', '')}")
         for i in vivos:
             if i == c["conserva"]:
                 continue
@@ -377,53 +403,8 @@ def selecciona(l, hechos, prac):
         },
         [{"id": i, "motivo": t, "dato": hechos[i]} for i, t in fuera.items()],
         cerrado,
+        choques,
     )
-
-
-def repasa(l, b, prac, pags):
-    """Paso 6b: cada frase y cada dato práctico terminados contra todas las páginas del lugar. Lo que no se sostenga entero se quita."""
-    F = b.get("frases") or []
-    quitados = []
-    X = {f"S{n}": f["frase"] for n, f in enumerate(F, 1)}
-    X |= {
-        f"P{n}": f"{x['campo']}; applies to: {x['que'] or '-'}; {x['valor_en']}"
-        + (f"; season: {x['temporada']}" if x["temporada"] else "")
-        + "".join(f"; condition: {c['en']}" for c in x.get("condiciones", []))
-        for n, x in enumerate(prac, 1)
-    }
-    if not X:
-        return quitados
-    m = (
-        f"Hoy es {time.strftime('%Y-%m-%d')}. Lugar: {l['name']} ({l['type']}, {l['country']})\n\n{en_bloque(l, buenas(pags))}\n\nFRASES Y DATOS PRÁCTICOS\n"
-        + "\n".join(f"{i}. {t}" for i, t in X.items())
-    )
-    v, rep = pide_json(
-        I["repaso"],
-        m,
-        N["contexto"],
-        "repaso",
-        l["id"],
-        lambda v: (
-            ""
-            if all(v[i]["vale"] in ("si", "sí", "no") for i in X)
-            else "faltan identificadores"
-        ),
-    )
-    mal = {
-        i: "repaso: " + (rep or str(v[i].get("motivo", "")))
-        for i in X
-        if rep or v[i]["vale"] == "no"
-    }
-    for n, f in enumerate(F, 1):
-        if f"S{n}" in mal:
-            f["reparos"].append(mal[f"S{n}"])
-    for n, x in list(enumerate(prac, 1)):
-        if f"P{n}" in mal:
-            quitados.append({"id": f"P{n}", "motivo": mal[f"P{n}"], "dato": x})
-    prac[:] = [x for n, x in enumerate(prac, 1) if f"P{n}" not in mal]
-    if F:
-        limpia_borrador(b)
-    return quitados
 
 
 def limpia_borrador(b):
@@ -438,7 +419,7 @@ def redacta(l, hechos, nombres):
         "EVIDENCE\n"
         + f"Place requested: {l['name']} ({l['type']}, {l['country']})\n"
         + "\n".join(
-            f"{i} [{h['tema']}; {CLASES[h['clase']]}] {h['afirmacion']}\n   Quote: {h['cita']}"
+            f"{i} [{'status' if h['tema'] == 'estado' else h['tema']}; {CLASES[h['clase']]}; {'own site' if h['fuente'] in ('official', 'site') else 'reference work'}] {h['afirmacion']}\n   Quote: {h['cita']}"
             for i, h in hechos.items()
         )
     )
@@ -627,30 +608,37 @@ def ficha(l, a):
     if not ident or a["status"] in ("ambiguous", "none", "error") or duda_previa(l, a):
         P = []
     else:
-        w = ident.get("wikipedia") or {}
-        for i in ("en", "es"):
-            if w.get(i):
-                for intento, espera in enumerate((1, 15, 40), 1):
-                    x = lee_wiki(w[i], espera)
-                    with wiki_cerrojo, open(D + "/wiki.jsonl", "a") as log:
-                        print(
-                            json.dumps(
-                                {
-                                    "id": l["id"],
-                                    "url": w[i],
-                                    "intento": intento,
-                                    "ok": bool(x),
-                                    "utc": time.strftime("%FT%TZ", time.gmtime()),
-                                }
-                            ),
-                            file=log,
-                        )
-                    if x:
-                        break
+        for w in a.get("articulos") or []:
+            for intento, espera in enumerate((0, 15, 40), 1):
+                x = lee_wiki(w["url"], espera)
+                with log_cerrojo, open(D + "/wiki.jsonl", "a") as log:
+                    print(
+                        json.dumps(
+                            {
+                                "id": l["id"],
+                                "url": w["url"],
+                                "intento": intento,
+                                "ok": bool(x),
+                                "utc": time.strftime("%FT%TZ", time.gmtime()),
+                            }
+                        ),
+                        file=log,
+                    )
                 if x:
-                    P.append(x)
-                else:
-                    sin_leer.append(w[i])
+                    break
+            if x:
+                P.append({**x, "idioma": w["idioma"], "local": w["local"]})
+            else:
+                sin_leer.append(w["url"])
+        # Primero lo propio y lo local. Las versiones inglesas y lo general completan.
+        P.sort(
+            key=lambda p: (
+                p["fuente"] == "wikipedia" and not p["local"],
+                "/en/" in (p.get("final_url") or p["url"])
+                and l["country"] not in INGLES,
+                p["fuente"] == "wikipedia",
+            )
+        )
     al = l.get("aliases") or {}
     nombres = list(
         dict.fromkeys(
@@ -670,7 +658,7 @@ def ficha(l, a):
     if dud:
         for s in pags:
             s["hechos"], s["practicos"] = [], []
-    contrasta(l, pags, nombres)
+    choques = contrasta(l, pags, nombres)
     t2 = time.time()
     hechos, prac, vistas = {}, [], set()
     for s in pags:
@@ -688,7 +676,7 @@ def ficha(l, a):
             }
         for x in s["practicos"]:
             k = (x["campo"], verifica.norma(x["valor"]), x["que"].casefold())
-            if k in vistas:
+            if k in vistas or repetido(x, prac):
                 continue
             vistas.add(k)
             anos = sorted(
@@ -716,15 +704,14 @@ def ficha(l, a):
                     ),
                 }
             )
-    hechos, descartados, cerrado = (
-        selecciona(l, hechos, prac) if hechos or prac else ({}, [], [])
+    hechos, descartados, cerrado, mas = (
+        selecciona(l, hechos, prac) if hechos or prac else ({}, [], [], [])
     )
     b, hist = (
         redacta(l, hechos, nombres)
         if hechos
         else ({"resumen": "", "por_que_ir": "", "frases": [], "avisos": []}, [])
     )
-    descartados += repasa(l, b, prac, pags)
     es = traduce(l, b, hechos)
     web = [s for s in pags if s["fuente"] != "wikipedia"]
     r = {
@@ -738,6 +725,7 @@ def ficha(l, a):
         "hechos": hechos,
         "descartados": descartados,
         "cerrado": cerrado,
+        "discrepancias": choques + mas,
         "paginas": pags,
         "historial": hist,
         "a_revisar": (
@@ -801,6 +789,14 @@ def uno(l, a):
 
 t0 = time.time()
 sources = {a["id"]: a for a in leer_jsonl(S) if a.get("id")}
+if os.path.exists(D + "/articulos.json"):
+    for k, v in json.loads(Path(D + "/articulos.json").read_text()).items():
+        a = sources[k]
+        a["articulos"] = v
+        # El título local es otro nombre conocido del lugar.
+        a["identity"]["wikipedia"] = (a["identity"].get("wikipedia") or {}) | {
+            x["idioma"]: x["url"] for x in v
+        }
 with ThreadPoolExecutor(12) as pool:
     jobs = []
     for k, l in L.items():

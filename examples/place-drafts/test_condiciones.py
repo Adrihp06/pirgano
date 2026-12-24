@@ -198,7 +198,12 @@ class Condiciones(unittest.TestCase):
             "contraste-final": {
                 k: {
                     "reparo": "",
-                    "uso": {"estado": "no aplica", "apoyo": "", "cierre": ""},
+                    "uso": {
+                        "hoy": "",
+                        "estado": "no aplica",
+                        "apoyo": "",
+                        "cierre": "",
+                    },
                 }
                 for k in ("S1", "P1")
             },

@@ -54,6 +54,53 @@ def cifras(t):
     return {str(int(x)) for x in re.findall(r"\d+", t)}
 
 
+MESES = (
+    "january enero",
+    "february febrero",
+    "march marzo",
+    "april abril",
+    "may mayo",
+    "june junio",
+    "july julio",
+    "august agosto",
+    "september septiembre setiembre",
+    "october octubre",
+    "november noviembre",
+    "december diciembre",
+)
+
+
+def con_meses(t):
+    """El texto con el número de cada mes que nombra: «4 April» también dice 4/4."""
+    # «may» en minúscula suele ser el verbo inglés.
+    hay = set(re.findall(r"[a-z]+", (t or "").replace(" may ", " ").casefold()))
+    return f"{t or ''} " + " ".join(
+        str(n) for n, m in enumerate(MESES, 1) if hay & set(m.split())
+    )
+
+
+def tramo(q, t):
+    """El trozo de página, copiado entero, que contiene las palabras de `q` en su orden y poco más. '' si no lo hay."""
+    a = [w.casefold() for w in re.findall(r"\w+", q or "")]
+    b = [(m[0].casefold(), m.start(), m.end()) for m in re.finditer(r"\w+", t)]
+    if len(a) < 3:
+        return ""
+    for i, (w, ini, _) in enumerate(b):
+        if w != a[0]:
+            continue
+        n = j = i
+        for w2 in a:
+            while j < len(b) and b[j][0] != w2 and b[j][1] - ini < 2 * len(q) + 40:
+                j += 1
+            if j >= len(b) or b[j][0] != w2:
+                break
+            n, j = j, j + 1
+        else:
+            if b[n][2] - ini <= 1.5 * len(q) + 30:
+                return t[ini : b[n][2]]
+    return ""
+
+
 def normal(s):
     """Solo palabras, sin acentos ni puntuación."""
     s = unicodedata.normalize("NFKD", s.casefold())

@@ -26,7 +26,8 @@ for l in map(json.loads, sys.stdin):
     if os.getenv('SIN_FECHA'):
         pg.pop('retrieved_at')
     filas.append(dict(id=l['id'], status='official', pages=[pg],
-                      identity=dict(label=n, wikidata='Q-' + l['id'], distance_km=0)))
+                      identity=dict(label=n, wikidata='Q-' + l['id'], distance_km=0,
+                                    description=os.getenv('DESCRIPCION', ''))))
 out.write_text(''.join(json.dumps(f) + '\\n' for f in filas))
 if os.getenv('LEIDA'):
     t = datetime.datetime.fromisoformat(dia).timestamp()
@@ -41,8 +42,9 @@ from pathlib import Path
 m = types.ModuleType('modelo')
 class SinSaldo(Exception): pass
 class SinRespuesta(Exception): pass
-m.SinSaldo, m.SinRespuesta = SinSaldo, SinRespuesta
-def pedir(s, msg, n, e, id, valida):
+class Agotada(SinRespuesta): pass
+m.SinSaldo, m.SinRespuesta, m.Agotada = SinSaldo, SinRespuesta, Agotada
+def pedir(s, msg, n, e, id, valida, rescate=True):
     ident = id.split('/')[0]
     nombre = ident.capitalize() + ' Abbey'
     q = os.getenv('PRIMERA', '{} is an abbey in Bayside.').format(nombre)
@@ -68,6 +70,8 @@ def pedir(s, msg, n, e, id, valida):
             extra = v | {'es': 'El recorrido no es apto para personas con movilidad limitada.',
                          'en': 'The path is unsuitable for people with limited mobility.'}
         v = [v, extra] if os.getenv('INVERTIR') else [extra, v]
+    elif e == 'revision-avisos':
+        v = dict.fromkeys(json.loads(msg.partition('\\n')[0]), os.getenv('REPARO', ''))
     elif e == 'validar-condiciones':
         if os.getenv('CORTAR'):
             sys.exit(42)
@@ -75,13 +79,14 @@ def pedir(s, msg, n, e, id, valida):
     elif e == 'auditoria':
         lugar, entidad, items = json.loads(msg.partition('\\n')[0])
         v = {'identidad': dict(cita=q, sujeto=nombre, nombre=nombre, clase='abbey', naturaleza='objeto físico',
-                               existe='sí', mismo='sí', tipo='sí', reparo='')}
+                               existe='sí', mismo='sí', tipo='sí', reparo='', discrepancias='')}
         v['identidad'].update(json.loads(os.getenv('IDENTIDAD', '{}')))
         if os.getenv('DUDA_HASTA') and veces <= int(os.getenv('DUDA_HASTA')):
             v['identidad']['mismo'] = 'no consta'
         cierre = 'The doors shut for good in May.'
-        uso = dict(estado='cesado', apoyo='', cierre=cierre) if cierre in msg else dict(estado='vigente', apoyo=c, cierre='')
-        nada = dict(estado='no aplica', apoyo='', cierre='')
+        uso = dict(hoy=c, estado='cesado', apoyo='', cierre=cierre) if cierre in msg else dict(hoy=c, estado='vigente', apoyo=c, cierre='')
+        nada = dict(hoy='', estado='no aplica', apoyo='', cierre='')
+        v['borrador'] = json.loads(os.getenv('BORRADOR', '{"contradicciones": [], "omisiones": []}'))
         v.update({k: dict(reparo_en='', reparo_es='', reparo_utilidad='', uso=uso if k == 'S2' else nada) for k in items})
     else:
         v = {'filtro': {'respuesta': 'es del lugar', 'cita': q},
@@ -89,7 +94,7 @@ def pedir(s, msg, n, e, id, valida):
              'contexto': {k: {'vale': 'si'} for k in ('D1', 'D2')},
              'seleccion': {'clases': {'F1': 'fondo', 'F2': 'motivo'}, 'contradicciones': []},
              'redaccion': {'resumen': [dict(frase=q, hechos=['F1']), dict(frase=c, hechos=['F2'])], 'por_que_ir': []},
-             'revision': {'S1': ok, 'S2': ok}, 'repaso': {'S1': {'vale': 'si'}, 'S2': {'vale': 'si'}},
+             'revision': {'S1': ok, 'S2': ok},
              'traduccion': {'S1': 'La abadía está en Bayside.', 'S2': os.getenv('ACT_ES', 'La abadía acoge conciertos.')},
              'revision-traduccion': {'S1': ok, 'S2': ok}}[e]
     return v, valida(v)
@@ -204,6 +209,32 @@ class Ordinario(Base):
         )
         self.assertIn("S2", self.salida()["oak"]["incluidos"])
 
+    def test_contradiccion_y_omision(self):
+        cierre = "The doors shut for good in May."
+        falta = {
+            "en": "The abbey is closed.",
+            "es": "La abadía está cerrada.",
+            "cita": cierre,
+        }
+        borrador = {
+            "contradicciones": [
+                {"claves": ["S1", "S2"], "conserva": "S1", "motivo": "cerró"}
+            ],
+            "omisiones": [],
+        }
+        self.lanzar("a", BORRADOR=json.dumps(borrador))
+        self.assertNotIn("S2", self.salida("a")["oak"]["incluidos"])
+        borrador = {"contradicciones": [], "omisiones": [falta]}
+        for d, reparo in (("b", ""), ("c", "no lo dice")):
+            self.lanzar(d, CIERRE="1", BORRADOR=json.dumps(borrador), REPARO=reparo)
+            textos = {x["en"] for x in self.salida(d)["oak"]["incluidos"].values()}
+            self.assertEqual("The abbey is closed." in textos, not reparo)
+        borrador["omisiones"][0]["cita"] = "It burned down."
+        self.lanzar("d", BORRADOR=json.dumps(borrador))
+        self.assertEqual(
+            set(self.salida("d")["oak"]["incluidos"]), {"S1", "S2", "C-movilidad"}
+        )
+
     def test_empate_entre_avisos(self):
         for d, invertir in (("lote", ""), ("otro", "1")):
             self.lanzar(d, EMPATE="1", INVERTIR=invertir)
@@ -232,6 +263,8 @@ class IdentidadFalsa(Base):
             [
                 ({}, True),
                 ({"PRIMERA": obra, "IDENTIDAD": {"naturaleza": "obra"}}, False),
+                ({"IDENTIDAD": {"tipo": "no"}}, True),
+                ({"DESCRIPCION": "railway accident"}, False),
                 ({"IDENTIDAD": {"existe": "no"}}, False),
                 ({"IDENTIDAD": {"mismo": "no consta"}}, False),
                 ({"IDENTIDAD": {"cita": "Oak Abbey is an abbey in Kent."}}, False),
@@ -246,6 +279,7 @@ class IdentidadFalsa(Base):
             y = self.salida(str(j))["oak"]
             self.assertEqual(y["estado"], "con borrador" if ok else "dudoso", env)
             self.assertEqual(bool(y["incluidos"]), ok)
+            self.assertEqual(bool(y["aviso_tipo"]), "tipo" in env.get("IDENTIDAD", ""))
 
 
 class Pendientes(Base):

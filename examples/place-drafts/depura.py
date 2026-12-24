@@ -10,8 +10,8 @@ from pathlib import Path
 from afirmaciones import revisar_par
 from alcance import anteriores, comprobar_contexto, firma_auditoria, vinculo
 from contraste import comprobar_registro, restricciones
-from control import motivos, revisar_aviso
-from dictamen import actividad, contexto_fuentes
+from control import contradichas, motivos, revisar_aviso
+from dictamen import actividad, aviso_tipo, contexto_fuentes
 from dictamen import prueba as prueba_identidad
 from entrada import leer_jsonl
 from texto import exacta, norma
@@ -202,6 +202,42 @@ with open(D / "borradores.partial", "w") as out:
                 else:
                     avisos.add(clave)
                     datos.append(p)
+        # Dos textos ya aprobados que no pueden ser ciertos a la vez.
+        cuerpo = V.get("borrador", {})
+        vivas = {f"S{i}": s for i, s in enumerate(F, 1) if any(s is x for x in frases)}
+        vivas |= {f"P{i}": p for i, p in enumerate(P, 1) if any(p is x for x in datos)}
+        for key, motivo in contradichas(cuerpo, vivas).items():
+            fallos[key] = [motivo]
+            frases = [s for s in frases if s is not vivas[key]]
+            datos = [p for p in datos if p is not vivas[key]]
+        if frases:
+            for n, o in enumerate(cuerpo.get("omisiones", []), 1):
+                if o.get("reparo", "sin segunda lectura"):
+                    fallos[f"O{n}"] = [o.get("reparo", "sin segunda lectura")]
+                    continue
+                pag = pags[o["indice"]][0]
+                H[f"O{n}"] = {
+                    "cita": o["cita"],
+                    "url": pag["url"],
+                    "pagina": pag["n"],
+                    "fecha_lectura": (pag["leida"] or "")[:10],
+                }
+                frases.append(
+                    {
+                        "bloque": "resumen",
+                        "frase": o["en"],
+                        "es": o["es"],
+                        "hechos": [f"O{n}"],
+                        "reparos": [],
+                        "uso": {
+                            "hoy": o["en"],
+                            "estado": "cierre anunciado",
+                            "apoyo": o["cita"].strip().split("\n")[0],
+                            "cierre": "",
+                        },
+                    }
+                )
+                C["omisiones"] += 1
         if dudas and (
             F
             or P
@@ -228,6 +264,15 @@ with open(D / "borradores.partial", "w") as out:
         )
         a["vinculo"] = vinculo(a)
         a["prueba_identidad"] = V.get("identidad", {})
+        a["aviso_tipo"] = aviso_tipo(item, a["prueba_identidad"])
+        a["discrepancias"] = [
+            x
+            for x in [
+                a["prueba_identidad"].get("discrepancias", ""),
+                *r.get("discrepancias", []),
+            ]
+            if x
+        ]
         if falta or any("invalido" in x for x in V.values()):
             a["reintentar"] = True
         if soporte:

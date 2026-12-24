@@ -3,7 +3,7 @@ Recibes datos ya comprobados sobre un lugar, sacados de una o varias páginas. S
 A cada dato con identificador F ponle una clase:
 - "promocion": invita a visitar, elogia, promete sensaciones o dice algo que valdría para casi cualquier sitio. No informa de nada concreto. Por ejemplo, «un castillo con historia que hay que descubrir».
 - "motivo": cuenta algo concreto que un viajero puede ver, recorrer o hacer allí hoy, o algo señalado que ocurrió en ese punto exacto. Las medidas, la capacidad, los materiales de la obra, los trámites y los servicios (cafetería, aparcamiento, tienda) no son un motivo.
-- "limite": prohíbe, impide o condiciona la visita (cierres, épocas sin acceso, solo con reserva, solo por fuera).
+- "limite": prohíbe, impide o condiciona la visita (cierres, épocas sin acceso, solo con reserva, solo por fuera), también que esté cerrado, abandonado, trasladado o a punto de derribarse, o que haya dejado de usarse para lo que dice su nombre.
 - "fondo": todo lo demás: qué es, dónde está, historia, medidas, propiedad, gestión.
 Si dudas entre "motivo" y "fondo", "fondo".
 

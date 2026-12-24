@@ -25,6 +25,8 @@ AISLADO = (
 AQUI = os.path.dirname(os.path.abspath(__file__))
 SIMULTANEAS = int(os.environ.get("FICHAS_SIMULTANEAS", "6"))
 POR_MINUTO = int(os.environ.get("FICHAS_POR_MINUTO", "50"))
+# Caracteres de razonamiento a partir de los que una respuesta casi nunca llega a escribirse.
+TOPE = int(os.environ.get("FICHAS_TOPE", "90000"))
 if min(SIMULTANEAS, POR_MINUTO) < 1:
     raise ValueError("Los límites deben ser positivos")
 REGISTRO = os.environ.get("FICHAS_REGISTRO", os.path.join(AQUI, "llamadas.jsonl"))
@@ -35,6 +37,10 @@ _cerrojo = threading.Lock()
 
 class SinRespuesta(Exception):
     pass
+
+
+class Agotada(SinRespuesta):
+    """Se pasó de razonar. Quien llama puede pedir menos cosas a la vez."""
 
 
 class SinSaldo(Exception):
@@ -77,68 +83,116 @@ def _apunta(**k):
         f.write(json.dumps(k, ensure_ascii=False) + "\n")
 
 
-def llama(sistema, mensaje, nivel, etapa, ident="", intentos=4):
-    """Devuelve (texto, uso). El mensaje va por la entrada estándar, que se cierra: no se cuelga."""
+def _pregunta(orden, mensaje, tope):
+    """Ejecuta el cliente y lee sus sucesos. Lo corta si pasa de `tope` caracteres de razonamiento."""
+    vistos, lineas, fin = 0, [], ""
+    with subprocess.Popen(
+        orden,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+        cwd="/",
+    ) as p:
+        reloj = threading.Timer(300, p.kill)
+        reloj.start()
+
+        def escribe():
+            try:
+                with p.stdin:
+                    p.stdin.write(mensaje)
+            except BrokenPipeError:
+                pass
+
+        hilos = [
+            threading.Thread(target=escribe),
+            threading.Thread(target=lambda: lineas.append(p.stderr.read())),
+        ]
+        for h in hilos:
+            h.start()
+        t0 = time.time()
+        for l in p.stdout:
+            if l.startswith('{"type":"agent_end"'):
+                fin = l
+            elif '"thinking_delta"' in l:
+                try:
+                    vistos += len(json.loads(l)["assistantMessageEvent"]["delta"])
+                except (ValueError, KeyError):
+                    continue
+                if tope and vistos > tope:
+                    p.kill()
+                    break
+        p.wait()
+        reloj.cancel()
+        for h in hilos:
+            h.join()
+    err = "".join(lineas)
+    if not fin and time.time() - t0 >= 299:
+        err = "timeout 300 s"
+    return fin, err, vistos, bool(tope and vistos > tope)
+
+
+def llama(
+    sistema, mensaje, nivel, etapa, ident="", intentos=4, tope=TOPE, rescate=True
+):
+    """Devuelve (texto, uso). El mensaje va por la entrada estándar, que se cierra: no se cuelga.
+    Una respuesta que se agota razonando se corta y, con `rescate`, se pide sin razonamiento."""
     for n in range(intentos):
         llega = time.time()
         with _Hueco():
             _espera_turno()
             t0 = time.time()
-            try:
-                r = subprocess.run(
-                    [
-                        PI,
-                        "-p",
-                        "--mode",
-                        "json",
-                        *AISLADO,
-                        "--model",
-                        MODELO,
-                        *(
-                            [
-                                "--thinking",
-                                "off",
-                                "-e",
-                                os.path.join(AQUI, "sin-razonar.mjs"),
-                            ]
-                            if nivel == "none"
-                            else ["--thinking", nivel]
-                        ),
-                        "--system-prompt",
-                        sistema,
-                    ],
-                    input=mensaje,
-                    capture_output=True,
-                    check=False,
-                    text=True,
-                    timeout=300,
-                    cwd="/",
-                )
-                salida, err = r.stdout, r.stderr
-            except subprocess.TimeoutExpired:
-                salida, err = "", "timeout 300 s"
-        fin = None
-        for l in salida.split("\n"):  # splitlines cortaría en U+2028
-            if l.startswith('{"type":"agent_end"'):
-                try:
-                    fin = json.loads(l)
-                except ValueError:
-                    continue
-        ms = [
-            m for m in (fin or {}).get("messages", []) if m.get("role") == "assistant"
-        ]
+            salida, err, vistos, corte = _pregunta(
+                [
+                    PI,
+                    "-p",
+                    "--mode",
+                    "json",
+                    *AISLADO,
+                    "--model",
+                    MODELO,
+                    *(
+                        [
+                            "--thinking",
+                            "off",
+                            "-e",
+                            os.path.join(AQUI, "sin-razonar.mjs"),
+                        ]
+                        if nivel == "none"
+                        else ["--thinking", nivel]
+                    ),
+                    "--system-prompt",
+                    sistema,
+                ],
+                mensaje,
+                tope,
+            )
+        try:
+            fin = json.loads(salida) if salida else {}
+        except ValueError:
+            fin = {}
+        ms = [m for m in fin.get("messages", []) if m.get("role") == "assistant"]
         m = ms[-1] if ms else {}
         u = {
             k: sum((x.get("usage") or {}).get(k) or 0 for x in ms)
             for k in ("input", "output", "reasoning", "cacheRead")
         }
+        if (
+            corte
+        ):  # El cliente no llega a dar la cuenta. Se estima a 3,5 caracteres por token.
+            u["input"] = len(sistema + mensaje) * 2 // 7
+            u["output"] = u["reasoning"] = vistos * 2 // 7
         texto = "".join(
             c.get("text", "") for c in m.get("content", []) if c.get("type") == "text"
         ).strip()
         bien = m.get("stopReason") == "stop" and bool(texto)
+        agotada = corte or (not bien and u["output"] and u["output"] == u["reasoning"])
         fallo = (
             ""
             if bien
+            else "agotada razonando"
+            if agotada
             else next(
                 (
                     k
@@ -163,6 +217,13 @@ def llama(sistema, mensaje, nivel, etapa, ident="", intentos=4):
         )
         if bien:
             return texto, u
+        if agotada:
+            if nivel == "none":
+                break
+            if not rescate:
+                raise Agotada(f"{etapa} {ident}: {fallo}")
+            nivel = "none"
+            continue
         if "402" in fallo or "insufficient_balance" in fallo:
             raise SinSaldo(fallo)
         if "429" in fallo:
@@ -179,7 +240,7 @@ def saca_json(t):
     return json.JSONDecoder(strict=False).raw_decode(t[a:])[0]
 
 
-def pide_json(sistema, mensaje, nivel, etapa, ident="", valida=None):
+def pide_json(sistema, mensaje, nivel, etapa, ident="", valida=None, rescate=True):
     """Una repetición si el JSON no vale o `valida(d)` devuelve un reparo. Devuelve (dato, reparo)."""
     reparo, d = "", None
     for n in range(2):
@@ -194,6 +255,7 @@ def pide_json(sistema, mensaje, nivel, etapa, ident="", valida=None):
             nivel,
             etapa,
             ident,
+            rescate=rescate,
         )
         try:
             d = saca_json(t)

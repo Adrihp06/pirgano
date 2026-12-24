@@ -77,9 +77,7 @@ class Alcance(unittest.TestCase):
         from alcance import incompatible
 
         for descripcion in [
-            "canal in a city",
-            "coastal hill",
-            "island of the north",
+            "mining disaster",
             "railway accident",
             "batalla en el valle",
         ]:
@@ -88,6 +86,9 @@ class Alcance(unittest.TestCase):
             )
         for descripcion in [
             "historic site on an island",
+            "canal in a city",
+            "island of the north",
+            "palace",
             "fortress near canal",
             "monument in a valley",
             "archaeological site",
@@ -97,7 +98,6 @@ class Alcance(unittest.TestCase):
         self.assertFalse(
             incompatible("nature.trail", {"description": "mountain trail"})
         )
-        self.assertTrue(incompatible("nature.trail", {"description": "crater lake"}))
 
     def test_vacio_no_se_rellena(self):
         r = proteger(self.a | {"estado": "sin información"}, {"incluidos": {"N1": {}}})
@@ -123,6 +123,7 @@ class Alcance(unittest.TestCase):
             "mismo": "sí",
             "tipo": "sí",
             "reparo": "",
+            "discrepancias": "",
         }
         previo = abstencion(base)
 

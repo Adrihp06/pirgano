@@ -44,6 +44,10 @@ if [[ ! -f "$D/dudosas.json" || ! -f "$D/fuentes.listas" ]]; then
   python3 "$P/identidad.py" "$D/todos.jsonl" "$D/fuentes.jsonl" "$D/dudosas.partial"
   mv "$D/dudosas.partial" "$D/dudosas.json"
 fi
+if [[ ! -f "$D/articulos.json" || ! -f "$D/fuentes.listas" ]]; then
+  python3 "$P/idiomas.py" "$D/fuentes.jsonl" "$D/articulos.partial"
+  mv "$D/articulos.partial" "$D/articulos.json"
+fi
 faltan=0
 paso() { # Una respuesta pendiente no detiene los demás lugares.
   local rc=0

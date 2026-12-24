@@ -123,7 +123,12 @@ class TestSalida(unittest.TestCase):
                 {
                     "S1": {
                         "reparo": "sin prueba",
-                        "uso": {"estado": "no aplica", "apoyo": "", "cierre": ""},
+                        "uso": {
+                            "hoy": "",
+                            "estado": "no aplica",
+                            "apoyo": "",
+                            "cierre": "",
+                        },
                     }
                 },
             ]
