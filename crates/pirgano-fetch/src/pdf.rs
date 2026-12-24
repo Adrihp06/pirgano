@@ -3,35 +3,32 @@
 //! The parser is third-party code that answers a malformed file with a panic, unbounded recursion,
 //! an endless loop or an allocation of many gigabytes. Only the first can be caught, so the
 //! executables read each PDF in a short-lived child: the same binary, started with `CHILD_ARG`.
-//! Library users that never call [`run_child_if_requested`] parse in their own process, where
+//! Library users that never call [`crate::init_process`] parse in their own process, where
 //! only panics are contained.
 //!
 //! Async code reads PDFs inside [`blocking`], which bounds the readers of the whole process and
 //! stops the child as soon as its caller goes away.
 
+use crate::process;
 use pdf_extract::Document;
 use std::cell::RefCell;
 use std::fmt;
 use std::io::{Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio, exit};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::process::{Child, Stdio, exit};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 
-const CHILD_ARG: &str = "__read-pdf";
+pub(crate) const CHILD_ARG: &str = "__read-pdf";
 /// Time to read one PDF. The files that fit in the default `max_body_bytes` need under 2 s.
 const READ_TIME: Duration = Duration::from_secs(20);
 /// Time for the wait and the read together: a good file behind two endless ones still has a turn.
 const TOTAL_TIME: Duration = Duration::from_secs(30);
 /// Address space of a child. A few kilobytes of PDF can inflate to any size.
-#[cfg(unix)]
-const CHILD_MEMORY: libc::rlim_t = 512 << 20;
+const CHILD_MEMORY: u64 = 512 << 20;
 /// Answer of a child. A few kilobytes can also describe any amount of text.
 const MAX_OUTPUT: u64 = 16 << 20;
-/// Same stack as the threads that used to parse these files.
-const CHILD_STACK: usize = 8 << 20;
 /// Exit status of a child that ran out of time.
 const OUT_OF_TIME: i32 = 3;
 
@@ -40,7 +37,6 @@ static READERS: Semaphore = Semaphore::const_new(2);
 /// Downloaded PDFs that may wait for a reader without a permit of their caller. They are in
 /// memory, so the ones after them keep that permit and slow the downloads down.
 static QUEUE: Semaphore = Semaphore::const_new(32);
-static READER: OnceLock<PathBuf> = OnceLock::new();
 
 thread_local! {
     /// The job that [`blocking`] runs on this thread.
@@ -98,35 +94,20 @@ impl fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
-/// Call first in `main`. In a child it reads one PDF from stdin and exits; otherwise it
-/// makes this executable the one that [`read`] starts.
-pub fn run_child_if_requested() {
-    let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == CHILD_ARG) {
-        let mut arg = || args.next()?.into_string().ok();
-        let mode = match arg().as_deref() {
-            Some("text") => Mode::Text,
-            Some("pages") => Mode::Pages,
-            Some("fast") => Mode::Fast,
-            _ => exit(2),
-        };
-        let mut number = || arg()?.parse().ok();
-        let (Some(size), Some(millis)) = (number(), number()) else {
-            exit(2)
-        };
-        child(mode, size, Duration::from_millis(millis));
-    }
-    // This name still works after an upgrade replaces the file under a running server.
-    #[cfg(target_os = "linux")]
-    let exe = std::io::Result::Ok(PathBuf::from("/proc/self/exe"));
-    #[cfg(not(target_os = "linux"))]
-    let exe = std::env::current_exe();
-    match exe {
-        Ok(exe) => {
-            let _ = READER.set(exe);
-        }
-        Err(error) => tracing::warn!(%error, "PDFs will be read without isolation"),
-    }
+/// In a child: read one PDF from stdin and exit.
+pub(crate) fn run_child(args: impl Iterator<Item = std::ffi::OsString>) -> ! {
+    let mut args = args.map_while(|arg| arg.into_string().ok());
+    let mode = match args.next().as_deref() {
+        Some("text") => Mode::Text,
+        Some("pages") => Mode::Pages,
+        Some("fast") => Mode::Fast,
+        _ => exit(2),
+    };
+    let mut number = || args.next()?.parse().ok();
+    let (Some(size), Some(millis)) = (number(), number()) else {
+        exit(2)
+    };
+    child(mode, size, Duration::from_millis(millis))
 }
 
 /// Read a PDF of `size` bytes from stdin, which the parent keeps open for as long as it wants
@@ -150,7 +131,7 @@ fn child(mode: Mode, size: u64, time: Duration) -> ! {
         stdout.flush()
     };
     let worker = std::thread::Builder::new()
-        .stack_size(CHILD_STACK)
+        .stack_size(process::STACK)
         .spawn(move || {
             let done = catch_unwind(AssertUnwindSafe(work));
             exit(i32::from(!matches!(done, Ok(Ok(())))))
@@ -161,25 +142,14 @@ fn child(mode: Mode, size: u64, time: Duration) -> ! {
     exit(1)
 }
 
-/// Failing to set a limit only means not having it. Windows has none of these.
 fn restrict_child() {
-    #[cfg(unix)]
-    for (resource, value) in [(libc::RLIMIT_AS, CHILD_MEMORY), (libc::RLIMIT_CORE, 0)] {
-        let limit = libc::rlimit {
-            rlim_cur: value,
-            rlim_max: value,
-        };
-        // SAFETY: a plain system call with a valid pointer.
-        unsafe { libc::setrlimit(resource, &limit) };
-    }
-    // The kernel sends the first signal when the *thread* that started this child ends. That is
-    // the one that waits for it in `Job::read`, so it cannot be recycled during a read. The
-    // second call covers systems that send core dumps to a program, whatever RLIMIT_CORE says.
+    process::restrict(CHILD_MEMORY);
+    // The kernel sends this signal when the *thread* that started this child ends. That is
+    // the one that waits for it in `Job::read`, so it cannot be recycled during a read.
     #[cfg(target_os = "linux")]
-    // SAFETY: plain system calls without pointers.
+    // SAFETY: a plain system call without pointers.
     unsafe {
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
-        libc::prctl(libc::PR_SET_DUMPABLE, 0 as libc::c_ulong);
     }
 }
 
@@ -226,26 +196,18 @@ impl Job {
     }
 
     fn ask_child(&self, bytes: &[u8], mode: Mode) -> Result<Option<Vec<String>>, Failure> {
-        let Some(reader) = READER.get() else {
+        let Some(mut command) = process::command(CHILD_ARG) else {
             return parse_here(bytes, mode);
         };
         let time = self.deadline.saturating_duration_since(Instant::now());
         if time.is_zero() {
             return Err(Failure::OutOfTime);
         }
-        let mut command = Command::new(reader);
         command
-            .args([CHILD_ARG, mode.name()])
+            .arg(mode.name())
             .args([bytes.len().to_string(), time.as_millis().to_string()])
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .env_clear();
-        // Only what the system may need to start it. The rest can hold credentials.
-        for name in CHILD_ENV {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
+            .stdout(Stdio::piped());
         let mut child = match command.spawn() {
             Ok(child) => child,
             // Some sandboxes forbid new processes. Reading the file is still worth it.
@@ -298,16 +260,6 @@ impl Job {
         Err(failure)
     }
 }
-
-/// Library folders of unusual installations, and what Windows needs to load its own.
-#[cfg(not(windows))]
-const CHILD_ENV: &[&str] = &[
-    "LD_LIBRARY_PATH",
-    "DYLD_LIBRARY_PATH",
-    "DYLD_FALLBACK_LIBRARY_PATH",
-];
-#[cfg(windows)]
-const CHILD_ENV: &[&str] = &["SystemRoot", "PATH"];
 
 /// Stops the reader when its caller is dropped: a closed connection, a deadline, a cancellation.
 struct StopOnDrop(Arc<Job>);

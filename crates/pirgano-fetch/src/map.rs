@@ -1,9 +1,11 @@
 use crate::fetcher::Fetcher;
+use crate::html::{Job, Work};
 use pirgano_core::tokens::fold_letter;
 use pirgano_core::{MapRequest, MapResponse, MappedUrl, SourceTrust};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 use std::time::Instant;
@@ -77,7 +79,19 @@ pub async fn map_domain(fetcher: &Fetcher, req: &MapRequest) -> MapResponse {
             );
         };
         page.set_fragment(None);
-        let mut urls = page_links(&page, &body, &req.filter, &mut warnings);
+        let Ok(permit) = site.semaphore.clone().acquire_owned().await else {
+            return empty(domain, "fetch queue closed");
+        };
+        let job = DirectoryJob {
+            page: page.clone(),
+            filter: req.filter.clone(),
+        };
+        let (read, _) = site.readers.read(job, body.into_bytes(), permit).await;
+        let (mut urls, found) = match read {
+            Ok(read) => read,
+            Err(failure) => return empty(domain, &failure.to_string()),
+        };
+        warnings.extend(found);
         if let Some(q) = query {
             rank_site(&mut urls, &domain, q);
         }
@@ -471,6 +485,29 @@ pub fn sphinx_pages(body: &str, index: &Url) -> Vec<MappedUrl> {
             })
         })
         .collect()
+}
+
+/// The links of a directory page, and the warnings about them.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct DirectoryJob {
+    page: Url,
+    filter: Option<String>,
+}
+
+impl From<DirectoryJob> for Job {
+    fn from(job: DirectoryJob) -> Self {
+        Self::Directory(job)
+    }
+}
+
+impl Work for DirectoryJob {
+    type Answer = (Vec<MappedUrl>, Vec<String>);
+
+    fn run(&self, body: &[u8]) -> Self::Answer {
+        let (html, mut warnings) = (String::from_utf8_lossy(body), Vec::new());
+        let links = page_links(&self.page, &html, &self.filter, &mut warnings);
+        (links, warnings)
+    }
 }
 
 /// Extract link labels without fetching a single target. Unlike the 120-link

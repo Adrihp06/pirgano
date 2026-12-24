@@ -446,7 +446,7 @@ pub struct DocumentPageTimings {
     pub render_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocumentLocalBlock {
     pub heading: Option<String>,
     pub paragraphs: Vec<String>,

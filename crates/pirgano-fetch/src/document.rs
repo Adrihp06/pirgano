@@ -3,7 +3,10 @@ use crate::Fetcher;
 use crate::extract::{
     ExtractedDocument, extract_jsonld_by_schema, extract_public_dom, extract_public_pdf, is_pdf,
 };
-use crate::fetcher::{Follow, SafeHttpResponse, decode_text, extract_response_bytes};
+use crate::fetcher::{
+    Follow, RENDERED_HTML, SafeHttpResponse, decode_text, extract_response_bytes,
+};
+use crate::html::{Job, Work};
 use crate::robots::RobotsRules;
 use pirgano_core::tokens::{estimate_tokens, truncate_to_tokens};
 use pirgano_core::{
@@ -11,6 +14,7 @@ use pirgano_core::{
     FetchStatus, PirganoError, document_url_key,
 };
 use scraper::{ElementRef, Html, Selector};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::OnceLock,
@@ -340,23 +344,20 @@ impl Fetcher {
         };
         let is_pdf = is_pdf(&bytes, &ct, &final_url);
         let is_html = !is_pdf && (ct.is_empty() || ct.to_ascii_lowercase().contains("html"));
-        let schema = req.schema_types.clone();
-        let address_scope = req.query.clone().zip(req.locality.clone());
-        let extract_url = final_url.clone();
-        let extract_ct = ct.clone();
-        let extract = move || {
-            let handle = tokio::runtime::Handle::current();
-            let mut aux = HtmlInfo::default();
-            let doc = if is_html {
-                let html = decode_text(&bytes, &extract_ct);
-                let (doc, info) =
-                    read_public_html(&html, &extract_url, &schema, address_scope.as_ref());
-                aux = info;
-                doc
-            } else if is_pdf {
-                extract_public_pdf(&bytes, &extract_url)
-            } else {
-                handle.block_on(extract_response_bytes(
+        let (extract_url, extract_ct) = (final_url.clone(), ct.clone());
+        // HTML and PDFs are read in other processes, that stop when the request times out.
+        let parsed = if is_html {
+            let job = DocumentJob::new(&ct, &final_url, req);
+            self.readers.read(job, bytes, permit).await.0.ok()
+        } else if is_pdf {
+            let extract = move || extract_public_pdf(&bytes, &extract_url);
+            let doc = crate::pdf::blocking(Some(permit), extract).await.ok();
+            doc.map(|doc| (doc, HtmlInfo::default()))
+        } else {
+            // The permit follows the blocking work even if the request times out.
+            let work = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                tokio::runtime::Handle::current().block_on(extract_response_bytes(
                     &bytes,
                     &extract_ct,
                     &extract_url,
@@ -365,19 +366,8 @@ impl Fetcher {
                     false,
                     None,
                 ))
-            };
-            (doc, aux)
-        };
-        let parsed = if is_pdf {
-            // Has its own limits, and stops when the request times out.
-            crate::pdf::blocking(Some(permit), extract).await.ok()
-        } else {
-            // The permit follows the blocking work even if the request times out.
-            let work = tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                extract()
             });
-            work.await.ok()
+            work.await.ok().map(|doc| (doc, HtmlInfo::default()))
         };
         page.timings.extraction_ms = Some(millis(extraction_start));
         let Some((mut doc, mut aux)) = parsed else {
@@ -401,14 +391,9 @@ impl Fetcher {
                             page.reason = Some(DocumentReason::Transport);
                             return;
                         };
-                        let rendered_url = final_url.clone();
-                        let schema = req.schema_types.clone();
-                        let address_scope = req.query.clone().zip(req.locality.clone());
-                        let parsed = tokio::task::spawn_blocking(move || {
-                            let _permit = permit;
-                            read_public_html(&html, &rendered_url, &schema, address_scope.as_ref())
-                        })
-                        .await;
+                        let job = DocumentJob::new(RENDERED_HTML, &final_url, req);
+                        let read = self.readers.read(job, html.into_bytes(), permit);
+                        let (parsed, _) = read.await;
                         *page.timings.extraction_ms.get_or_insert(0) +=
                             millis(extract_render_start);
                         let Ok((rendered, info)) = parsed else {
@@ -638,8 +623,8 @@ fn error_reason(err: PirganoError) -> DocumentReason {
     }
 }
 
-#[derive(Default)]
-struct HtmlInfo {
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct HtmlInfo {
     table: Option<pirgano_core::DocumentTable>,
     captioned_rows: Vec<(String, String, String)>,
     fields: Vec<pirgano_core::DocumentField>,
@@ -1024,6 +1009,42 @@ fn scoped_table(dom: &Html, url: &str, entity: &str, locality: &str, info: &mut 
             return;
         }
         info.table = Some(table);
+    }
+}
+
+/// Reading a page as a public document.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct DocumentJob {
+    content_type: String,
+    url: String,
+    schemas: Vec<String>,
+    /// A name and its locality.
+    address_scope: Option<(String, String)>,
+}
+
+impl DocumentJob {
+    fn new(content_type: &str, url: &str, req: &DocumentRequest) -> Self {
+        Self {
+            content_type: content_type.to_owned(),
+            url: url.to_owned(),
+            schemas: req.schema_types.clone(),
+            address_scope: req.query.clone().zip(req.locality.clone()),
+        }
+    }
+}
+
+impl From<DocumentJob> for Job {
+    fn from(job: DocumentJob) -> Self {
+        Self::Document(job)
+    }
+}
+
+impl Work for DocumentJob {
+    type Answer = (ExtractedDocument, HtmlInfo);
+
+    fn run(&self, body: &[u8]) -> Self::Answer {
+        let html = decode_text(body, &self.content_type);
+        read_public_html(&html, &self.url, &self.schemas, self.address_scope.as_ref())
     }
 }
 
@@ -1675,6 +1696,18 @@ mod tests {
             let left = deadline.saturating_duration_since(Instant::now());
             assert!(finished.recv_timeout(left).is_ok(), "only {n} pages ended");
         }
+    }
+
+    /// The extractors recurse into the page, and overflowing the stack ends the process.
+    #[test]
+    fn public_pages_are_cut_at_a_readable_depth() {
+        let html = format!("<main>{}<p>Some ordinary words.", "<b><i>".repeat(20_000));
+        let dom = crate::extract::visible_dom(&html);
+        let nodes = dom.tree.root().descendants();
+        let depth = nodes.map(|node| node.ancestors().take(600).count());
+        assert!(depth.max().unwrap() < 600);
+        let (doc, _) = read_public_html(&html, "https://example.com/", &[], None);
+        assert!(doc.content.contains("ordinary words"));
     }
 
     /// The whole way of a public page: its fields, text, signals and passages.

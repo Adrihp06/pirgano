@@ -41,7 +41,7 @@ pirgano-providers = { path = "crates/pirgano-providers", default-features = fals
 pirgano-retrieval = { path = "crates/pirgano-retrieval" }
 
 # Async & networking
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "signal", "io-std"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "signal", "io-std", "process", "io-util"] }
 tokio-stream = "0.1"
 futures = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "gzip", "brotli", "deflate", "stream", "http2", "query", "hickory-dns"] }

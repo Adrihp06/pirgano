@@ -14,12 +14,14 @@ mod document_passages;
 mod document_signals;
 pub mod extract;
 pub mod fetcher;
+mod html;
 pub mod map;
 mod markdown;
 #[cfg_attr(not(feature = "pdf"), path = "pdf_off.rs")]
 pub mod pdf;
 pub mod place_page;
 pub mod place_text;
+mod process;
 pub mod robots;
 pub mod ssrf;
 
@@ -27,8 +29,14 @@ pub use cache::CacheStore;
 pub use fetcher::{FetchOptions, Fetcher};
 pub use ssrf::SsrfGuard;
 
-/// Executables call this first in `main`, so that they read PDFs in a separate process.
+/// Executables call this first in `main`, so that they read PDFs and HTML in separate
+/// processes: the same executable, which in that case does not return from here.
 pub fn init_process() {
-    #[cfg(feature = "pdf")]
-    pdf::run_child_if_requested();
+    let mut args = std::env::args_os().skip(1);
+    match args.next() {
+        Some(kind) if kind == html::CHILD_ARG => html::child(),
+        #[cfg(feature = "pdf")]
+        Some(kind) if kind == pdf::CHILD_ARG => pdf::run_child(args),
+        _ => process::remember_executable(),
+    }
 }
