@@ -48,6 +48,8 @@ const TOWNS: [&str; 2] = ["P131", "P276"];
 const OPERATORS: [&str; 3] = ["P137", "P127", "P126"];
 /// Properties whose values need a name, and countries their code; the last one is "instance of".
 const ABOUT: [&str; 7] = ["P131", "P276", "P137", "P127", "P126", "P17", "P31"];
+/// An item whose own point is further than this from the given one does not explain it.
+const ANOTHER_POINT_KM: f64 = 0.3;
 /// A given identifier further than this from the given point contradicts it.
 const CONFLICT_KM: f64 = 25.0;
 
@@ -412,11 +414,44 @@ fn names_a_thing_instead(entity: &Value) -> bool {
         .any(|no| ids.iter().any(|id| id == no))
 }
 
+/// The host of an address, however it is written.
+fn site_host(url: &str) -> Option<String> {
+    let url = url.trim();
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#', ':']).next()?.to_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    (!host.is_empty()).then(|| host.to_owned())
+}
+
 fn round(km: f64) -> f64 {
     (km * 100.0).round() / 100.0
 }
 
 impl Candidate<'_> {
+    /// The given name, point and website are all of something else: only an alias and the country
+    /// led here, and they may be the ones of the place next door. Each alone means little, since
+    /// names change, big places have many points and websites move.
+    fn is_next_door(&self, place: &PlaceInput) -> bool {
+        let Some(entity) = self.entity else {
+            return false;
+        };
+        let given = place.website.as_deref().and_then(site_host);
+        let own_sites = claims(entity, "P856").into_iter().filter_map(Value::as_str);
+        let mapped_sites = self.osm.iter().filter_map(|e| e.website());
+        let sites: Vec<_> = own_sites
+            .chain(mapped_sites)
+            .filter_map(site_host)
+            .collect();
+        let another_site = !sites.is_empty() && given.is_some_and(|given| !sites.contains(&given));
+        let mut names = entity_names(entity);
+        names.extend(self.osm.iter().flat_map(|e| e.names()));
+        let another_name = names.iter().all(|n| name_score(&place.name, n) == 0);
+        let another_point = extract_p625(entity)
+            .zip(place.point())
+            .is_some_and(|((lat, lon), at)| at.distance_km(lat, lon) > ANOTHER_POINT_KM);
+        another_site && another_name && another_point
+    }
+
     fn identity(&self) -> Identity {
         let mut evidence = vec![match self.score {
             3.. => "same name".to_owned(),
@@ -938,7 +973,7 @@ impl PlaceIdentifier {
         };
         let chosen = choose(&candidates).filter(|i| {
             let c = &candidates[*i];
-            !doubtful(c) || alone(c)
+            (!doubtful(c) || alone(c)) && !c.is_next_door(place)
         });
         out.alternatives = candidates
             .iter()
@@ -1228,6 +1263,35 @@ mod tests {
         );
         let far = settle(&place, &[item("Another name", "", 45.0)], &[]);
         assert!(far.identity.is_none() && far.ambiguous);
+    }
+
+    #[test]
+    fn a_name_a_point_and_a_website_of_somewhere_else_name_no_neighbour() {
+        let mut park = item("Alder National Park", "national park", 40.03);
+        let site = json!([{"mainsnak": {"datavalue": {"value": "https://alder.example/en"}}}]);
+        park["claims"]["P856"] = site;
+        let given = |name: &str, website: &str, lat| PlaceInput {
+            name: name.into(),
+            aliases: vec!["Alder National Park".into()],
+            r#type: Some("park".into()),
+            website: Some(website.into()),
+            lat: Some(lat),
+            lon: Some(1.0),
+            ..PlaceInput::default()
+        };
+        let (rowan, theirs) = ("Rowan National Park", "https://www.rowan.example/");
+        for (place, found) in [
+            (given(rowan, theirs, 40.0), false),
+            // Any of the three is enough.
+            (given("Alder National Park", theirs, 40.0), true),
+            (given(rowan, "http://www.alder.example", 40.0), true),
+            (given(rowan, theirs, 40.029), true),
+            (given(rowan, "", 40.0), true),
+        ] {
+            let got = settle(&place, std::slice::from_ref(&park), &[]);
+            assert_eq!((got.identity.is_some(), got.ambiguous), (found, !found));
+            assert_eq!(got.alternatives.len(), usize::from(!found));
+        }
     }
 
     #[test]
