@@ -1,6 +1,7 @@
 import unittest
 from datetime import date
 
+from alcance import firma_auditoria
 from control import FRASE, IDENTIDAD, PRACTICO, motivos, revisar_aviso, valida_revision
 
 
@@ -134,10 +135,21 @@ class Control(unittest.TestCase):
             def escribir(path, x):
                 (root / path).write_text(json.dumps(x) + "\n")
 
-            escribir("registro.jsonl", {"id": "a", "estado": "con ficha", "motivo": ""})
-            escribir("lugares.jsonl", {"id": "a"})
+            escribir(
+                "registro.jsonl",
+                {
+                    "id": "a",
+                    "tipo": "tower",
+                    "alcance": "",
+                    "identidad": "q",
+                    "estado": "con ficha",
+                    "motivo": "",
+                },
+            )
+            item = {"id": "a", "type": "tower", "name": "Blue"}
+            escribir("lugares.jsonl", item)
             frase = {
-                "frase": "Blue tower.",
+                "frase": "Blue tower is a tower.",
                 "es": "Torre azul.",
                 "bloque": "resumen",
                 "hechos": ["F1"],
@@ -151,33 +163,43 @@ class Control(unittest.TestCase):
                 "fuente": "site",
                 "filtro": {"respuesta": "es del lugar"},
             }
-            (root / "paginas/a/1.md").write_text("header\n---\nBlue tower.")
+            (root / "paginas/a/1.md").write_text("header\n---\nBlue tower is a tower.")
             escribir(
                 "lugares/a.json",
                 {
                     "id": "a",
-                    "lugar": {},
-                    "identidad": {"label": "Tower"},
+                    "lugar": item,
+                    "identidad": {"label": "Tower", "wikidata": "q"},
                     "identidad_dudosa": False,
                     "estado_pirgano": "site",
                     "paginas": [page],
                     "practicos": [],
-                    "hechos": {"F1": {"cita": "Blue tower."}},
+                    "hechos": {"F1": {"cita": "Blue tower is a tower."}},
                     "en": {"frases": [frase]},
                 },
             )
             for tipo, utilidad, esperado in [
                 ("", "", "con borrador"),
-                ("otro tipo", "", "dudoso"),
                 ("", "publicidad", "sin información"),
+                ("otro tipo", "", "dudoso"),
+                ("", "", "dudoso"),
             ]:
                 escribir(
                     "auditoria/a.json",
                     {
+                        "contexto": firma_auditoria(
+                            json.loads((root / "lugares/a.json").read_text()), root
+                        ),
                         "resultado": {
-                            "identidad": {"tipo": tipo, "objeto": ""},
+                            "identidad": {
+                                "tipo": tipo,
+                                "objeto": "",
+                                "categoria": "tower",
+                                "alcance": "mismo objeto",
+                                "cita": "Blue tower is a tower.",
+                            },
                             "S1": dict.fromkeys(FRASE, "") | {"utilidad": utilidad},
-                        }
+                        },
                     },
                 )
                 with patch.object(sys, "argv", ["depura.py", carpeta]):

@@ -1,6 +1,18 @@
 import unittest
 
+from alcance import vinculo
 from contraste import comprobar_par, comprobar_registro, restricciones
+
+BASE = {
+    "id": "a",
+    "tipo": "museo",
+    "identidad": "q",
+    "estado": "con borrador",
+    "nombre": "Museo de prueba",
+}
+
+
+BASE["vinculo"] = vinculo(BASE)
 
 
 class TestContraste(unittest.TestCase):
@@ -64,6 +76,7 @@ class TestSalida(unittest.TestCase):
         from contraste import aplicar
 
         entrada = {
+            **BASE,
             "items": {
                 "S1": ["Se fundó en 1800", "Founded in 1800", ["1800"]],
                 "S2": ["Funciona como escuela", "It operates as a school", ["school"]],
@@ -81,6 +94,7 @@ class TestSalida(unittest.TestCase):
         from contraste import cerrar
 
         r = {
+            **BASE,
             "incluidos": {
                 "N1": {"es": "Cierre", "en": "Closed"},
                 "P1": {"es": "Abierto", "en": "Open"},
@@ -99,6 +113,7 @@ class TestSalida(unittest.TestCase):
         from revisar_pares import revisar
 
         a = {
+            **BASE,
             "nombre": "Museo de prueba",
             "tipo": "museo",
             "items": {"S1": ["Texto", "Text", ["Text"]]},

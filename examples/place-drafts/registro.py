@@ -50,6 +50,17 @@ def estado(l):
         or bool(r and r["sin_leer"])
         or (a["status"] == "no_site" and any(map(de_red, c)))
     )
+    if a["status"] == "ambiguous":
+        return "dudoso", "identidad ambigua", r, red
+    if r and r.get("identidad_dudosa"):
+        return (
+            "dudoso",
+            r["identidad_dudosa"]
+            if isinstance(r["identidad_dudosa"], str)
+            else "identidad dudosa heredada o por alias distante",
+            r,
+            red,
+        )
     if r and (r["en"].get("frases") or r["practicos"]):
         return (
             "con ficha",
@@ -57,10 +68,6 @@ def estado(l):
             r,
             red,
         )
-    if a["status"] == "ambiguous":
-        return "dudoso", "identidad ambigua", r, red
-    if r and r.get("identidad_dudosa"):
-        return "dudoso", "identidad solo por un alias y lejos del punto", r, red
     if red:
         return (
             "error técnico pendiente de reintento",
@@ -122,6 +129,8 @@ with open(D + "/registro.jsonl", "w") as o:
                 {
                     "id": l["id"],
                     "nombre": l["name"],
+                    "tipo": l["type"],
+                    "alcance": l.get("alcance", ""),
                     "estado": e,
                     "motivo": m,
                     "reintentar": bool(red),

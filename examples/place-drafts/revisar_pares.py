@@ -1,6 +1,6 @@
 """Revisión de capturas locales. Uso: revisar_pares.py entradas.jsonl DIA carpeta_nueva
 
-Cada línea tiene nombre, tipo, items (clave S/P -> [es,en,citas]) y paginas
+Cada línea conserva id, identidad, estado, motivo, alcance y vinculo del exportador, nombre, tipo, items (clave S/P -> [es,en,citas]) y paginas
 (clave -> url, fecha ISO, actual, lineas). Marcar actual solo con identidad,
 autoridad y fecha comprobadas. Las claves de línea son pagina:numero.
 """
@@ -10,6 +10,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
+from alcance import bloqueo, proteger
 from contraste import aplicar, cerrar
 from entrada import leer_jsonl
 
@@ -36,6 +37,9 @@ def validar(v, entrada):
 
 
 def revisar(a, hoy, pedir, carpeta):
+    if bloqueo(a):
+        return proteger(a, {})
+
     def llamar(nombre, data, nivel, valida):
         prompt = (
             Path(__file__).parent / "instrucciones" / (nombre + ".txt")
@@ -69,7 +73,9 @@ def revisar(a, hoy, pedir, carpeta):
         )
 
     datos = {"nombre": a["nombre"], "tipo": a["tipo"], "incluidos": items}
-    return cerrar(salida, llamar("contraste-final", datos, "low", verificar))
+    return proteger(
+        a, cerrar(salida, llamar("contraste-final", datos, "low", verificar))
+    )
 
 
 if __name__ == "__main__":
@@ -86,6 +92,6 @@ if __name__ == "__main__":
             out = (
                 revisar(a, fecha, pide_json, d)
                 if a["paginas"]
-                else {"duda": "sin fuentes", "incluidos": {}}
+                else proteger(a, {"duda": "sin fuentes", "incluidos": {}})
             )
             print(json.dumps(out, ensure_ascii=False), file=f, flush=True)

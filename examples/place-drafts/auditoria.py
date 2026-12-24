@@ -5,6 +5,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from alcance import firma_auditoria
 from control import motivos, valida_revision
 
 D = Path(sys.argv[1]).resolve()
@@ -35,7 +36,8 @@ def audita(f):
             if p["filtro"]["respuesta"] == "es del lugar"
         )
     )
-    k = hashlib.sha256((sis + segundo + m).encode()).hexdigest()
+    contexto = firma_auditoria(r, D)
+    k = hashlib.sha256((sis + segundo + m + contexto).encode()).hexdigest()
     out = A / f.name
     if out.exists() and json.loads(out.read_text())["hash"] == k:
         return
@@ -73,7 +75,11 @@ def audita(f):
         for key in avisos:
             v[key]["traduccion"] = error or revision[key]
     out.write_text(
-        json.dumps({"hash": k, "resultado": v}, ensure_ascii=False, indent=1)
+        json.dumps(
+            {"hash": k, "resultado": v, "contexto": contexto},
+            ensure_ascii=False,
+            indent=1,
+        )
     )
     print(r["lugar"]["name"], sum(bool(motivos(x)) for x in v.values()), flush=True)
 

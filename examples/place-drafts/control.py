@@ -6,7 +6,7 @@ from contraste import restricciones
 from texto import cifras
 from verifica import mismas_cifras
 
-IDENTIDAD = {"objeto", "tipo"}
+IDENTIDAD = {"objeto", "tipo", "categoria", "alcance", "cita"}
 FRASE = {"en", "es", "utilidad", "vigencia"}
 PRACTICO = {
     "fuente",
@@ -42,7 +42,9 @@ def motivos(v):
     return [
         f"{k}: {s.strip()}"
         for k, s in v.items()
-        if not k.startswith("aviso_") and s.strip()
+        if ("objeto" not in v or k not in {"categoria", "alcance", "cita"})
+        and not k.startswith("aviso_")
+        and s.strip()
     ]
 
 

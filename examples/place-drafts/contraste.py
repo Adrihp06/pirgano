@@ -2,6 +2,7 @@
 
 import re
 
+from alcance import bloqueo, proteger
 from texto import cifras
 from verifica import romanos
 
@@ -103,6 +104,8 @@ def comprobar_par(x, paginas, hoy):
 
 def aplicar(entrada, propuesta, hoy):
     """Genera a la vez texto y registro por clave. Conserva los motivos fuera del texto."""
+    if bloqueo(entrada):
+        return proteger(entrada, {})
     incluidos = {}
     descartes = {}
     duda = propuesta["duda"].strip()
@@ -134,16 +137,21 @@ def aplicar(entrada, propuesta, hoy):
             citas=[p["lineas"][k] for k in x["pruebas"]],
         )
     comprobar_registro(incluidos, descartes)
-    return {
-        "incluidos": incluidos,
-        "descartes": descartes,
-        "duda": duda,
-        "pendiente": propuesta["pendiente"],
-    }
+    return proteger(
+        entrada,
+        {
+            "incluidos": incluidos,
+            "descartes": descartes,
+            "duda": duda,
+            "pendiente": propuesta["pendiente"],
+        },
+    )
 
 
 def cerrar(resultado, control):
     """Aplica el segundo pase. El registro sale de los pares supervivientes."""
+    if bloqueo(resultado):
+        return proteger(resultado, resultado)
     actuales = resultado["incluidos"]
     if set(control) != set(actuales) or not all(
         isinstance(s, str) for s in control.values()

@@ -3,7 +3,6 @@
 LUGARES es la salida de entrada.py. Se puede cortar y repetir: lo terminado no se rehace."""
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -14,6 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from alcance import anteriores, huella, incompatible, pendiente, retencion
 from entrada import leer_jsonl
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
@@ -35,7 +35,6 @@ os.makedirs(D + "/paginas", exist_ok=True)
 os.environ["FICHAS_REGISTRO"] = D + "/llamadas.jsonl"
 import filtro
 import verifica
-from identidad import palabras
 from modelo import SinRespuesta, SinSaldo, pide_json
 from texto import limpia
 
@@ -63,6 +62,19 @@ DUDOSAS = (
     if os.path.exists(D + "/dudosas.json")
     else {}
 )
+PREVIOS = anteriores(Path(D) / "borradores.jsonl")
+
+
+def duda_previa(l, a):
+    return (
+        retencion(PREVIOS.get(l["id"], {}))
+        or retencion(l)
+        or pendiente(Path(D), l["id"])
+        or DUDOSAS.get(l["id"])
+        or incompatible(l["type"], a.get("identity"))
+    )
+
+
 paginas, votos = ThreadPoolExecutor(24), ThreadPoolExecutor(24)
 fin = threading.Event()
 wiki_cerrojo = threading.Lock()
@@ -615,7 +627,7 @@ def ficha(l, a):
         for p in (a.get("pages") or []) + (a.get("unproven_pages") or [])
         if p.get("content")
     ]
-    if not ident or a["status"] in ("ambiguous", "none", "error") or l["id"] in DUDOSAS:
+    if not ident or a["status"] in ("ambiguous", "none", "error") or duda_previa(l, a):
         P = []
     else:
         w = ident.get("wikipedia") or {}
@@ -657,15 +669,7 @@ def ficha(l, a):
     pags = list(
         paginas.map(lambda np: lee_pagina(l, ident, np[1], np[0]), enumerate(P, 1))
     )
-    dud = DUDOSAS.get(
-        l["id"]
-    )  # solo por un alias y lejos del punto: vale si el título de una página aceptada lleva el nombre pedido
-    if dud and any(
-        s["filtro"]["respuesta"] == "es del lugar"
-        and set(palabras(l["name"])) <= set(palabras(s["titulo"]))
-        for s in pags
-    ):
-        dud = None
+    dud = duda_previa(l, a)
     if dud:
         for s in pags:
             s["hechos"], s["practicos"] = [], []
@@ -756,7 +760,7 @@ def ficha(l, a):
             "leer": round(t2 - t1, 1),
             "redactar": round(time.time() - t2, 1),
         },
-        "fuentes_sha": huella(a),
+        "fuentes_sha": huella(l, a, duda_previa(l, a)),
     }
     tmp = f"{D}/lugares/{l['id']}.tmp"
     with open(tmp, "w") as f:
@@ -768,28 +772,14 @@ def ficha(l, a):
     )
 
 
-def huella(a):
-    return hashlib.sha256(
-        json.dumps(
-            [
-                a["status"],
-                a.get("identity"),
-                DUDOSAS.get(a.get("id")),
-                [
-                    (p["url"], p.get("content"))
-                    for p in (a.get("pages") or []) + (a.get("unproven_pages") or [])
-                ],
-            ]
-        ).encode()
-    ).hexdigest()[:16]
-
-
 def hecho(l, a):
     f = f"{D}/lugares/{l['id']}.json"
     if not os.path.exists(f):
         return False
     r = json.loads(Path(f).read_text())
-    return r.get("fuentes_sha") == huella(a) and not r.get("sin_leer")
+    return r.get("fuentes_sha") == huella(l, a, duda_previa(l, a)) and not r.get(
+        "sin_leer"
+    )
 
 
 L = {l["id"]: l for l in leer_jsonl(A.lugares)}

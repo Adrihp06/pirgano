@@ -4,6 +4,8 @@ import json
 import sys
 from pathlib import Path
 
+from alcance import retencion
+
 
 def leer_jsonl(ruta, *, omitir_vacias=False):
     """Los separadores Unicode dentro de cadenas JSON son parte del texto."""
@@ -20,6 +22,8 @@ def lugar(r):
         "name": r["nombre"],
         "country": r["pais"],
         "type": r["tipo"],
+        **({"alcance": r["alcance"]} if r.get("alcance") else {}),
+        **({"identidad_dudosa": True} if retencion(r) else {}),
         "lat": r["lat"],
         "lon": r["lon"],
         "locality": r.get("localidad") or "",

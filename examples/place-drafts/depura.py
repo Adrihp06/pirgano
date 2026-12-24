@@ -7,6 +7,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from alcance import anteriores, comprobar_contexto, firma_auditoria, vinculo
+from alcance import prueba as prueba_identidad
 from contraste import comprobar_registro, restricciones
 from control import motivos, revisar_aviso
 from entrada import leer_jsonl
@@ -43,6 +45,7 @@ def exacta(q, t):
     return ""
 
 
+previos = anteriores(D / "borradores.jsonl")
 reg = {r["id"]: r for r in leer_jsonl(D / "registro.jsonl")}
 with open(D / "borradores.partial", "w") as out:
     for item in leer_jsonl(D / "lugares.jsonl"):
@@ -53,11 +56,13 @@ with open(D / "borradores.partial", "w") as out:
         a = reg[k]
         F = r["en"]["frases"]
         P = r["practicos"]
-        V = (
-            json.loads((D / "auditoria" / f.name).read_text())["resultado"]
-            if F or P
-            else {}
-        )
+        auditoria = json.loads((D / "auditoria" / f.name).read_text()) if F or P else {}
+        V = auditoria.get("resultado", {})
+        if r["id"] != item["id"]:
+            raise ValueError("id distinto")
+        anterior = comprobar_contexto(item, r, a, previos.get(k, {}))
+        if (F or P) and auditoria.get("contexto") != firma_auditoria(r, D):
+            raise ValueError("auditoría obsoleta")
         pags = [
             (p, (D / "paginas" / k / f"{p['n']}.md").read_text().split("\n---\n", 1)[1])
             for p in r["paginas"]
@@ -101,6 +106,18 @@ with open(D / "borradores.partial", "w") as out:
         dudas = dudas or ("es de otro sitio" in wiki and "es del lugar" in wiki)
         fallos = {}
         conflicto = motivos(V["identidad"]) if V else []
+        if anterior:
+            conflicto.append(anterior)
+        if (F or P) and (
+            razon := prueba_identidad(
+                item.get("type"),
+                item.get("name", ""),
+                V.get("identidad", {}),
+                [t for _, t in pags],
+                [r["identidad"].get("label", "") if r.get("identidad") else ""],
+            )
+        ):
+            conflicto.append(razon)
         if conflicto:
             dudas = True
             fallos["identidad"] = conflicto
@@ -149,7 +166,13 @@ with open(D / "borradores.partial", "w") as out:
                 else:
                     avisos.add(clave)
                     datos.append(p)
-        if dudas and (F or P):
+        if dudas and (
+            F
+            or P
+            or anterior
+            or r["identidad_dudosa"]
+            or r["estado_pirgano"] == "ambiguous"
+        ):
             a.update(
                 estado="dudoso",
                 motivo=" / ".join(conflicto)
@@ -167,6 +190,8 @@ with open(D / "borradores.partial", "w") as out:
             + [f"P{i}" for i, p in enumerate(P, 1) if any(p is t for t in datos)],
             fallos,
         )
+        a["vinculo"] = vinculo(a)
+        a["prueba_identidad"] = V.get("identidad", {})
         C[a["estado"]] += 1
         C["frases"] += len(frases)
         C["prácticos"] += len(datos)
