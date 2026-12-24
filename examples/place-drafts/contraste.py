@@ -2,8 +2,9 @@
 
 import re
 
+from afirmaciones import filtrar, huellas
 from alcance import bloqueo, proteger
-from texto import cifras
+from texto import cifras, norma
 from verifica import romanos
 
 
@@ -108,6 +109,7 @@ def aplicar(entrada, propuesta, hoy):
         return proteger(entrada, {})
     incluidos = {}
     descartes = {}
+    vetos = set(entrada.get("vetos", []))
     duda = propuesta["duda"].strip()
     for key, (es, en, citas) in entrada["items"].items():
         errores = restricciones(en, es, " ".join(citas))
@@ -115,8 +117,20 @@ def aplicar(entrada, propuesta, hoy):
             errores.append(propuesta["quitar"][key] or "retirado en contraste")
         if duda or errores:
             descartes[key] = [duda] if duda else errores
+            vetos.update(huellas({"es": es, "en": en}))
         else:
             incluidos[key] = {"es": es, "en": en, "citas": citas}
+            if key.startswith("P") and citas:
+                urls = {
+                    p["url"]
+                    for p in entrada["paginas"].values()
+                    if p.get("actual")
+                    and all(
+                        norma(c) in norma(" ".join(p["lineas"].values())) for c in citas
+                    )
+                }
+                if len(urls) == 1:
+                    incluidos[key]["url"] = urls.pop()
     for i, x in enumerate(propuesta["agregar"], 1):
         key = f"N{i}"
         if re.search(
@@ -144,11 +158,12 @@ def aplicar(entrada, propuesta, hoy):
             "descartes": descartes,
             "duda": duda,
             "pendiente": propuesta["pendiente"],
+            "vetos": sorted(vetos),
         },
     )
 
 
-def cerrar(resultado, control):
+def cerrar(resultado, control, paginas=None):
     """Aplica el segundo pase. El registro sale de los pares supervivientes."""
     if bloqueo(resultado):
         return proteger(resultado, resultado)
@@ -168,9 +183,17 @@ def cerrar(resultado, control):
         for k in bajas
     ):
         for k, x in actuales.items():
-            if k.startswith("P") or x.get("bloque") == "aviso":
+            if (k.startswith("P") or x.get("bloque") == "aviso") and re.search(
+                r"horario|abre |abierto|open(?:s|ing)? |last entry|última entrada|\bopen\b",
+                x["en"] + " " + x["es"],
+                re.IGNORECASE,
+            ):
                 bajas.setdefault(k, ["recomprobar al retirar un cierre"])
     incluidos = {k: x for k, x in actuales.items() if k not in bajas}
     registro = resultado["descartes"] | bajas
+    vetos = set(resultado.get("vetos", []))
+    for k in bajas:
+        vetos.update(huellas(actuales[k]))
+    resultado = resultado | {"vetos": sorted(vetos)}
     comprobar_registro(incluidos, registro)
-    return resultado | {"incluidos": incluidos, "descartes": registro}
+    return filtrar(resultado | {"incluidos": incluidos, "descartes": registro}, paginas)

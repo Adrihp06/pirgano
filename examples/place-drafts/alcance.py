@@ -85,6 +85,7 @@ def vincular(r):
             "duda",
             "identidad_dudosa",
             "exclusiones",
+            "vetos",
         )
         if k in r
     }

@@ -72,9 +72,18 @@ def revisar(a, hoy, pedir, carpeta):
             else "control incompleto"
         )
 
-    datos = {"nombre": a["nombre"], "tipo": a["tipo"], "incluidos": items}
+    datos = {
+        "nombre": a["nombre"],
+        "tipo": a["tipo"],
+        "incluidos": items,
+        "pendiente": salida["pendiente"],
+        "paginas": a["paginas"],
+    }
     return proteger(
-        a, cerrar(salida, llamar("contraste-final", datos, "low", verificar))
+        a,
+        cerrar(
+            salida, llamar("contraste-final", datos, "low", verificar), a["paginas"]
+        ),
     )
 
 

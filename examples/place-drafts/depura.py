@@ -7,6 +7,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from afirmaciones import revisar_par
 from alcance import anteriores, comprobar_contexto, firma_auditoria, vinculo
 from alcance import prueba as prueba_identidad
 from contraste import comprobar_registro, restricciones
@@ -132,6 +133,13 @@ with open(D / "borradores.partial", "w") as out:
                 s["es"] or "",
                 " ".join(H[k]["cita"] for k in s["hechos"] if k in H),
             )
+            motivo += revisar_par(
+                {
+                    "en": s["frase"],
+                    "es": s["es"] or "",
+                    "citas": [H[k]["cita"] for k in s["hechos"] if k in H],
+                }
+            )
             if not s["es"] or not s["hechos"] or not set(s["hechos"]) <= H.keys():
                 motivo.append("sin traducción o prueba")
             if motivo:
@@ -141,6 +149,15 @@ with open(D / "borradores.partial", "w") as out:
         for i, p in enumerate(P, 1):
             key = f"P{i}"
             motivo = revisar_aviso(p, V[key], datetime.now(timezone.utc).date())
+            if not motivo:
+                motivo += revisar_par(
+                    {
+                        "en": p["aviso_en"],
+                        "es": p["aviso_es"],
+                        "citas": [p["cita"]]
+                        + [q["cita"] for q in p.get("condiciones", [])],
+                    }
+                )
             if (
                 p["campo"] == "horario"
                 and "all year" in p["valor_en"].lower()
