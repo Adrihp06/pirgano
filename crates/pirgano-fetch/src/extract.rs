@@ -2091,6 +2091,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_reader_keeps_a_timetable() {
+        // The library leaves the table out of a shorter page.
+        let words = "The museum opens every day of the week, except on holidays. ".repeat(5);
+        let html = &format!(
+            "<main><h1>Hours</h1><p>{words}</p>\
+            <table><thead><tr><td>Day</td><th>Hours</th></tr></thead>\
+            <tbody><tr><th>Mon</th><td>9-17</td></tr><tr><th>Tue</th><td>10-14</td></tr></tbody>\
+            <tfoot><tr><td>Sun</td><td>closed</td></tr></tfoot></table></main>"
+        );
+        let url = "https://example.com/hours";
+        let read = |css| extract_html_with_selector(html, url, FetchFormat::Markdown, false, css);
+        for doc in [
+            read(None),
+            read(Some("table")),
+            read(Some("main")),
+            extract_public_html(html, url),
+        ] {
+            let table =
+                "| Day | Hours |\n| --- | --- |\n| Mon | 9-17 |\n| Tue | 10-14 |\n| Sun | closed |";
+            assert!(doc.content.contains(table), "{}", doc.content);
+        }
+    }
+
     /// In every format, because the library makes the plain text of a page first.
     #[test]
     fn huge_spans_cost_nothing() {

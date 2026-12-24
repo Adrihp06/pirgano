@@ -1,12 +1,14 @@
-//! HTML to Markdown, with tables that grow with the page and not with its widest cell.
+//! HTML to Markdown, with the same tables in both converters.
 //!
-//! Both converters fill every cell with spaces up to the longest one of its column, and every
-//! row with empty cells up to the longest row, so a page of 1 MB could need gigabytes. Here
-//! `quick_html2md` never sees a table and `htmd` is told not to fill.
+//! `quick_html2md` and `htmd` fill every cell with spaces up to the longest one of its column, and
+//! every row up to the longest row, so a page of 1 MB could need gigabytes. They also lose cells
+//! of rows that mix `th` and `td`, of a second header row or of `tfoot`. Here neither writes a table.
 
 use dom_query::{Document, NodeRef, Selection};
-use htmd::element_handler::{Element, HandlerResult, Handlers};
+use htmd::element_handler::{Context, Element, Handlers};
+use htmd::node::Node;
 use quick_html2md::{MarkdownOptions, to_markdown_with_options};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// Takes the place of a line ending inside a table cell, which would end its row.
 pub(crate) const CELL_LINE: char = '\u{2028}';
@@ -17,10 +19,6 @@ pub(crate) const CELL_LINE: char = '\u{2028}';
 pub(crate) fn repeat_limit(html: &str) -> usize {
     8 * html.len() + (1 << 20)
 }
-
-/// `htmd` completes short rows. A table that would need more empty cells than this for each
-/// cell it has is written as one paragraph per cell.
-const MAX_EMPTY_PER_CELL: usize = 16;
 
 /// The Markdown of an article, whose table cells are plain text with [`CELL_LINE`].
 pub(crate) fn from_article(html: &str) -> String {
@@ -97,47 +95,17 @@ fn take_tables(doc: &Document, mut repeats: usize) -> Vec<NodeRef<'_>> {
     outer
 }
 
-/// The same cells in the same order as `quick_html2md`, one line per row.
-fn table_rows(table: &Selection) -> String {
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    let mut rules: Vec<&str> = Vec::new();
-    for (row, cell) in [("thead tr", "th"), ("tbody tr, table > tr", "td, th")] {
-        for tr in table.select(row).iter() {
-            let mut cells = Vec::new();
-            for (i, cell) in tr.select(cell).iter().enumerate() {
-                // The first row decides the alignment, and the second one that of its extra cells.
-                if i >= rules.len() && rows.len() < 2 {
-                    let align = cell.attr("align").unwrap_or_default().to_lowercase();
-                    rules.push(match align.as_str() {
-                        "left" => " :-- |",
-                        "center" => " :-: |",
-                        "right" => " --: |",
-                        _ => " --- |",
-                    });
-                }
-                let mut text = String::new();
-                for line in cell.text().lines() {
-                    for (i, word) in line.split_whitespace().enumerate() {
-                        if !text.is_empty() {
-                            text.push(if i == 0 { CELL_LINE } else { ' ' });
-                        }
-                        text.push_str(&word.replace('|', r"\|"));
-                    }
-                }
-                cells.push(text);
-            }
-            if !cells.is_empty() {
-                rows.push(cells);
-            }
-        }
-    }
+/// The text of a cell and its `align`.
+type Cell = (String, String);
 
+/// One line per row, with every cell of the row in its order.
+fn write_table(rows: &[Vec<Cell>]) -> String {
     // A header with fewer cells than a row would hide the rest. Rows may be shorter.
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     let mut out = String::new();
     for (i, row) in rows.iter().enumerate() {
         out.push('|');
-        for cell in row {
+        for (cell, _) in row {
             out.push(' ');
             out.push_str(cell);
             out.push_str(" |");
@@ -146,7 +114,15 @@ fn table_rows(table: &Selection) -> String {
             out.push_str(&"  |".repeat(columns - row.len()));
             out.push_str("\n|");
             for column in 0..columns {
-                out.push_str(rules.get(column).unwrap_or(&" --- |"));
+                // The first row decides, and the second one for its extra cells.
+                let cell = rows.iter().take(2).find_map(|row| row.get(column));
+                let align = cell.map(|(_, align)| align.to_lowercase());
+                out.push_str(match align.as_deref() {
+                    Some("left") => " :-- |",
+                    Some("center") => " :-: |",
+                    Some("right") => " --: |",
+                    _ => " --- |",
+                });
             }
         }
         out.push('\n');
@@ -154,43 +130,112 @@ fn table_rows(table: &Selection) -> String {
     out
 }
 
+/// The text of a cell without what would end the cell or its row.
+fn cell_text(text: &str, line_end: char) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        for (i, word) in line.split_whitespace().enumerate() {
+            if !out.is_empty() {
+                out.push(if i == 0 { line_end } else { ' ' });
+            }
+            out.push_str(&word.replace('|', r"\|"));
+        }
+    }
+    out
+}
+
+fn table_rows(table: &Selection) -> String {
+    let mut rows = Vec::new();
+    for tr in table.select("tr").iter() {
+        let cell = |cell: Selection| {
+            let align = cell.attr("align").unwrap_or_default();
+            (cell_text(&cell.text(), CELL_LINE), align.to_string())
+        };
+        let row: Vec<Cell> = tr.select("td, th").iter().map(cell).collect();
+        if !row.is_empty() {
+            rows.push(row);
+        }
+    }
+    write_table(&rows)
+}
+
 /// The Markdown of any HTML, whose table cells keep their links.
 pub(crate) fn from_html(html: &str) -> std::io::Result<String> {
+    let in_cell = AtomicBool::new(false);
     htmd::HtmlToMarkdown::builder()
-        .options(htmd::options::Options {
-            pad_table_cells: false,
-            ..Default::default()
-        })
-        .add_handler(vec!["table"], even_table)
+        .add_handler(
+            vec!["table"],
+            move |handlers: &dyn Handlers, table: &Element| {
+                // Inside a cell there are no tables, only their text.
+                if in_cell.load(Relaxed) || is_layout(table.node) {
+                    return Some(handlers.walk_children(table.node, table.context));
+                }
+                in_cell.store(true, Relaxed);
+                let content = html_table(handlers, table.node);
+                in_cell.store(false, Relaxed);
+                Some(content.into())
+            },
+        )
         .build()
         .convert(html)
 }
 
-fn even_table(handlers: &dyn Handlers, element: &Element) -> Option<HandlerResult> {
-    let (mut rows, mut cells, mut columns) = (0, 0, 0);
-    let mut row = |node: &htmd::node::Node| {
-        let cell = |tag: Option<&str>| matches!(tag, Some("td" | "th"));
-        let len = node
-            .children()
-            .iter()
-            .filter(|c| cell(c.tag_name()))
-            .count();
-        (rows, cells, columns) = (rows + 1, cells + len, columns.max(len));
+fn html_table(handlers: &dyn Handlers, table: &Node) -> String {
+    let markdown = |node: &Node| {
+        let result = handlers.handle(node, Context::BLOCK);
+        result.map(|result| result.content).unwrap_or_default()
     };
-    for child in element.node.children().iter() {
-        match child.tag_name() {
-            Some("tr") => row(&child),
-            _ => child
-                .children()
-                .iter()
-                .filter(|node| node.tag_name() == Some("tr"))
-                .for_each(|node| row(&node)),
+    let (mut captions, mut rows) = (String::new(), Vec::new());
+    for part in table.children().iter() {
+        if part.tag_name() == Some("caption") {
+            captions.push_str(markdown(&part).trim());
+            captions.push_str("\n\n");
+        }
+        for tr in part.children().iter() {
+            let mut row: Vec<Cell> = Vec::new();
+            for cell in tr.children().iter().filter(is_cell) {
+                let align = cell.attr("align").map(|align| align.to_string());
+                row.push((cell_text(&markdown(&cell), ' '), align.unwrap_or_default()));
+            }
+            if !row.is_empty() {
+                rows.push(row);
+            }
         }
     }
-    if rows * columns - cells > cells * MAX_EMPTY_PER_CELL {
-        return Some(handlers.walk_children(element.node, element.context));
+    format!("\n\n{captions}{}\n", write_table(&rows))
+}
+
+fn is_cell(node: &Node) -> bool {
+    matches!(node.tag_name(), Some("td" | "th"))
+}
+
+/// Whether a table only places things on the page: it has no `th`, and it has a single row or
+/// column, or other tables or headings inside. Its cells are written as paragraphs.
+fn is_layout(table: &Node) -> bool {
+    let (mut rows, mut columns) = (0, 0);
+    for part in table.children().iter() {
+        for tr in part.children().iter() {
+            let cells = tr.children();
+            if cells.iter().any(|cell| cell.tag_name() == Some("th")) {
+                return false;
+            }
+            let len = cells.iter().filter(is_cell).count();
+            rows += usize::from(len > 0);
+            columns = columns.max(len);
+        }
     }
-    handlers.fallback(element)
+    let block = |node: &Node| {
+        matches!(
+            node.tag_name(),
+            Some("table" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+        )
+    };
+    rows < 2
+        || columns < 2
+        || table
+            .children()
+            .iter()
+            .any(|part| part.find(block).is_some())
 }
 
 #[cfg(test)]
@@ -207,14 +252,69 @@ mod tests {
             "before\n\n| Día | Precio |  |\n| --- | --: | --- |\n| Lunes a \\| b | 3 € |\n\
              | Cerrado\u{2028}en enero |\n| 月曜日 |  | extra |\n\n\\*after\\*\n"
         );
-        let selected = from_html(html).unwrap();
-        for row in [
-            "| Día | Precio |   |",
-            "| - | - | - |",
-            "| 月曜日 |   | extra |",
-        ] {
-            assert!(selected.contains(row), "{row}: {selected}");
+        assert_eq!(
+            from_html(html).unwrap(),
+            "before\n\n| Día | Precio |  |\n| --- | --: | --- |\n| Lunes a \\| b | 3 € |\n\
+             | Cerrado en **enero** |\n| 月曜日 |  | extra |\n\n\\*after\\*"
+        );
+    }
+
+    /// A lost cell moves the hours of one day to another.
+    #[test]
+    fn rows_keep_their_headers_and_cells() {
+        let cases = [
+            (
+                "header first",
+                "<tr><th>Mon</th><td>9-17</td></tr><tr><th>Tue</th><td>10-14</td></tr>",
+                "Mon,9-17/Tue,10-14",
+            ),
+            (
+                "any order",
+                "<tr><td>9-17</td><th>Mon</th><td>x</td></tr><tr><th>Tue</th><td>10-14</td><th>y</th></tr>",
+                "9-17,Mon,x/Tue,10-14,y",
+            ),
+            (
+                "no headers",
+                "<tr><td>Mon</td><td>9-17</td></tr><tr><td>Tue</td><td>10-14</td></tr>",
+                "Mon,9-17/Tue,10-14",
+            ),
+            (
+                "sections",
+                "<thead><tr><td></td><th>Summer</th></tr><tr><td>Day</td><td>Hours</td></tr></thead>\
+                 <tbody><tr><th>Mon</th><td>9-17</td></tr></tbody><tbody><tr><td>Tue</td><td></td></tr></tbody>\
+                 <tfoot><tr><th>Sun</th><td>closed</td></tr></tfoot>",
+                ",Summer/Day,Hours/Mon,9-17/Tue,/Sun,closed",
+            ),
+            (
+                "spans",
+                "<tr><th colspan=2>Hours</th></tr><tr><th rowspan=2>Mon</th><td>9-12</td></tr>\
+                 <tr><td>15-18</td></tr><tr><th>Tue</th><td>10-14</td></tr>",
+                "Hours,/Mon,9-12/15-18/Tue,10-14",
+            ),
+        ];
+        for (name, rows, expected) in cases {
+            let html = format!("<table>{rows}</table>");
+            for out in [from_article(&html), from_html(&html).unwrap()] {
+                let mut lines: Vec<_> = out.lines().collect();
+                assert!(lines.remove(1).starts_with("| ---"), "{name}: {out}");
+                let row = |line: &str| {
+                    let cells = line.trim_matches('|').split('|').map(str::trim);
+                    cells.collect::<Vec<_>>().join(",")
+                };
+                let read: Vec<_> = lines.into_iter().map(row).collect();
+                assert_eq!(read.join("/"), expected, "{name}: {out}");
+            }
         }
+    }
+
+    #[test]
+    fn layout_tables_stay_paragraphs() {
+        let html = "<table><tr><td><h1>Museum</h1><p>one</p><p>two</p></td><td>menu</td></tr>\
+            <tr><td><table><tr><th>Mon</th><td>9-17<table><tr><th>until</th><td>May</td></tr></table></td></tr></table></td><td>end</td></tr></table>";
+        assert_eq!(
+            from_html(html).unwrap(),
+            "Museum\n\none\n\ntwo\n\nmenu\n\n| Mon | 9-17 until May |\n| --- | --- |\n\nend"
+        );
     }
 
     #[test]

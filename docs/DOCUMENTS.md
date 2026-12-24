@@ -78,10 +78,10 @@ The [local document extension](../extensions/documents/README.md) handles Office
 
 A file that breaks its parser is one failed read. HTML nested deeper than 512 levels is flattened from there on: text, tables, lists and links below that depth can be lost.
 
-Markdown tables are not aligned with spaces, so their size follows that of the page. An absurd table loses its shape, not its text:
+Markdown tables are not aligned with spaces, so their size follows that of the page. Every row keeps its `th` and `td` cells in their order. Spans are not expanded, so the cells after one can be under another column. Some tables lose their shape, not their text:
 
 * A table inside another one is written inside its cell and again as rows. Once that repeats more than eight times the page plus 1 MB, the remaining nested tables are only text in their cell. With a CSS selector, matches inside other matches stop repeating at the same point.
-* With a CSS selector, a table whose rows would need more than 16 empty cells for each real one is written as one paragraph per cell.
+* With a CSS selector, a table that only places things on the page is written as paragraphs: one without `th` that has a single row or column, or other tables or headings inside.
 * A `colspan` over 1,000, or one that would repeat more than 4 MB of text in a page, counts as 1. This only shows in the plain text format.
 
 `pirgano` and `pirgano-doc` read each PDF in a short-lived child of the same executable, without the environment variables of the main process. The page reports which limit stopped it:
