@@ -2,6 +2,7 @@
 
 import re
 
+from actividad import actividad
 from afirmaciones import filtrar, huellas
 from alcance import bloqueo, proteger
 from condiciones import vigilar
@@ -11,6 +12,8 @@ from verifica import romanos
 
 def restricciones(en, es, evidencia):
     errores = []
+    if motivo := actividad(en, es):
+        errores.append(motivo)
     cita = evidencia.casefold()
     # Un uso continuado exige comprobación institucional aparte. Retener para revisión.
     uso = r"\b(?:has (?:since |subsequently )?(?:operated|served|functioned)|(?:operates|functions|serves) as|currently houses|works as|funciona como|alberga actualmente|sirve de|se utiliza como|is now a|es actualmente)\b"

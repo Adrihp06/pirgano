@@ -125,14 +125,14 @@ class Sujeto(unittest.TestCase):
             self.acepta(
                 "Blue Peak",
                 "nature.mountain",
-                "Blue Peak is a mountain near a village.",
+                "Blue Peak is a mountain near a village in Westport.",
             )
         )
         self.assertTrue(
             self.acepta(
                 "Jardins del Port",
                 "nature.park_garden",
-                "Els Jardins del Port son jardins municipals.",
+                "Els Jardins del Port son jardins municipals en Westport.",
             )
         )
         self.assertTrue(
@@ -144,7 +144,7 @@ class Sujeto(unittest.TestCase):
 
     def test_sujeto_no_es_actividad(self):
         lugar = {"name": "Pine Church", "type": "culture.worship"}
-        q = "Pine Church is a medieval church on the hill."
+        q = "Pine Church is a medieval church in Westport."
         registro = {}
         v = {"categoria": lugar["type"], "alcance": "mismo objeto", "cita": q}
         self.assertFalse(
@@ -188,7 +188,7 @@ class Sujeto(unittest.TestCase):
         t = (
             "# Casa Museo Elena Verde\n"
             + q
-            + "\nSe reconstruye la casa de Elena Verde."
+            + "\nSe reconstruye la casa de Elena Verde.\n12345 Valle."
         )
         for texto, ok in [
             (t, True),
@@ -257,6 +257,8 @@ class Sujeto(unittest.TestCase):
             ),
         ]:
             with self.subTest(tipo=tipo):
+                self.assertFalse(self.acepta(nombre, tipo, q))
+                q = q[:-1] + " in Westport."
                 self.assertTrue(self.acepta(nombre, tipo, q))
                 for prefix in [
                     "# Other places\n",
@@ -276,10 +278,10 @@ class Sujeto(unittest.TestCase):
             "The building was deconsecrated in 1990.",
             "It is now a museum.",
             "Ya no se utiliza para el culto.",
-            "It is not a church.",
             "This is a former parish church.",
         ]:
-            self.assertFalse(self.acepta("Pine Church", tipo, q, texto=q + " " + aviso))
+            self.assertTrue(self.acepta("Pine Church", tipo, q, texto=q + " " + aviso))
+        for aviso in ["It is not a church.", "Pine Church is actually a hotel."]:
             self.assertTrue(
                 prueba(
                     tipo,
@@ -295,7 +297,7 @@ class Sujeto(unittest.TestCase):
             "label": "North Castle",
             "wikipedia": {"es": "https://es.wikipedia.org/wiki/Castillo_del_Norte"},
         }
-        q = "El Castillo del Norte es una fortaleza medieval."
+        q = "El Castillo del Norte es una fortaleza medieval en Valle."
         self.assertTrue(self.acepta("North Castle", "attraction.castle", q, entidad=i))
         self.assertFalse(self.acepta("South Castle", "attraction.castle", q, entidad=i))
         for s in [
@@ -315,7 +317,7 @@ class Sujeto(unittest.TestCase):
             )
 
     def test_predecesor(self):
-        q = "La iglesia del Puerto es una iglesia barroca."
+        q = "La iglesia del Puerto es una iglesia barroca en Valle."
         self.assertTrue(
             self.acepta(
                 "Iglesia del Puerto",
@@ -324,11 +326,73 @@ class Sujeto(unittest.TestCase):
                 texto=q + " Hay restos de la antigua mezquita.",
             )
         )
-        self.assertFalse(
+        self.assertTrue(
             self.acepta(
                 "Iglesia del Puerto",
                 "culture.worship",
                 q,
                 texto=q + " El edificio fue desacralizado.",
+            )
+        )
+
+    def test_conflictos_de_otro_sujeto(self):
+        q = "Cedar Castle is a castle in Westport."
+        for detalle, ok in [
+            ("The chapel is not a castle.", True),
+            ("The tower of Cedar Castle is not a castle.", True),
+            ("Cedar Castle is not in Westport.", False),
+            ("Cedar Castle is actually a replica.", False),
+            ("It was closed for repairs in 1900.", True),
+        ]:
+            self.assertEqual(
+                self.acepta(
+                    "Cedar Castle",
+                    "attraction.castle",
+                    q,
+                    localidad="Westport",
+                    texto=q + "\n" + detalle,
+                ),
+                ok,
+            )
+        self.assertFalse(
+            self.acepta(
+                "Cedar Castle",
+                "attraction.castle",
+                "Cedar Castle is a castle in Southport, not in Westport.",
+                localidad="Westport",
+            )
+        )
+
+    def test_ubicacion_necesaria(self):
+        for q in [
+            "North Castle is a historic castle.",
+            "North Castle is a castle near Westport.",
+            "North Castle is a castle in the region.",
+        ]:
+            self.assertFalse(self.acepta("North Castle", "attraction.castle", q))
+        self.assertFalse(
+            self.acepta(
+                "North Castle",
+                "attraction.castle",
+                "North Castle is a fortress in Bayside.",
+                localidad="Southport",
+            )
+        )
+
+    def test_localidad_en_el_nombre_no_basta(self):
+        self.assertFalse(
+            self.acepta(
+                "Castle of Westport",
+                "attraction.castle",
+                "Castle of Westport is a castle in Bayside.",
+                localidad="Westport",
+            )
+        )
+        self.assertFalse(
+            self.acepta(
+                "North Castle",
+                "attraction.castle",
+                "North Castle is a castle in Bayside.",
+                entidad={"wikidata": "test", "description": "hotel in Bayside"},
             )
         )

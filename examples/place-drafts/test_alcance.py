@@ -31,7 +31,7 @@ class Alcance(unittest.TestCase):
         self.a["vinculo"] = vinculo(self.a)
 
     def test_fuente_positiva(self):
-        q = "Piedra Blanca es un yacimiento de época medieval."
+        q = "Piedra Blanca es un yacimiento de época medieval en Valle."
         v = {"categoria": self.tipo, "alcance": "mismo objeto", "cita": q}
         self.assertFalse(prueba(self.tipo, "Piedra Blanca", v, [q]))
         for texto in [

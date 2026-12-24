@@ -149,7 +149,7 @@ class Control(unittest.TestCase):
             item = {"id": "a", "type": "attraction.historic_site", "name": "Blue"}
             escribir("lugares.jsonl", item)
             frase = {
-                "frase": "Blue tower is a tower.",
+                "frase": "Blue tower is a tower in Bayside.",
                 "es": "Torre azul.",
                 "bloque": "resumen",
                 "hechos": ["F1"],
@@ -163,7 +163,9 @@ class Control(unittest.TestCase):
                 "fuente": "site",
                 "filtro": {"respuesta": "es del lugar"},
             }
-            (root / "paginas/a/1.md").write_text("header\n---\nBlue tower is a tower.")
+            (root / "paginas/a/1.md").write_text(
+                "header\n---\nBlue tower is a tower in Bayside."
+            )
             escribir(
                 "lugares/a.json",
                 {
@@ -174,7 +176,7 @@ class Control(unittest.TestCase):
                     "estado_pirgano": "site",
                     "paginas": [page],
                     "practicos": [],
-                    "hechos": {"F1": {"cita": "Blue tower is a tower."}},
+                    "hechos": {"F1": {"cita": "Blue tower is a tower in Bayside."}},
                     "en": {"frases": [frase]},
                 },
             )
@@ -196,7 +198,7 @@ class Control(unittest.TestCase):
                                 "objeto": "",
                                 "categoria": "attraction.historic_site",
                                 "alcance": "mismo objeto",
-                                "cita": "Blue tower is a tower.",
+                                "cita": "Blue tower is a tower in Bayside.",
                             },
                             "S1": dict.fromkeys(FRASE, "") | {"utilidad": utilidad},
                         },

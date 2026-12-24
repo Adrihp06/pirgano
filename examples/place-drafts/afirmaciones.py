@@ -3,6 +3,7 @@
 import re
 from urllib.parse import urlsplit
 
+from actividad import actividad
 from alcance import firma
 from texto import norma
 
@@ -21,6 +22,8 @@ def revisar_par(par, pendiente="", operadores=(), tablas=()):
         return bool(re.search(patron, s))
 
     errores = []
+    if motivo := actividad(en, es):
+        errores.append(motivo)
     if hay(r"visita (?:libera|libre|lliure)|self.guided|unguided", q) and hay(
         r"free visits?|free tours?|visitas? gratuitas?|visitas? gratis"
     ):

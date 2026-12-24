@@ -369,7 +369,8 @@ def evidencia(l, i, texto, linea):
     if (
         dato
         and principal(l, i, texto, linea, dato)
-        and clase_independiente(l, i, linea, dato)
+        and clase_independiente(l, i, linea, dato, texto)
+        and ubicacion(l, i, texto, linea, dato)
     ):
         return dato
 
@@ -379,31 +380,149 @@ def contradiccion(l, i, textos):
     tipo = l["type"]
     if tipo not in CLASE:
         return "categoría sin verificador"
+    descripcion = normal(i.get("description") or "")
+    cabecera = re.split(r"\b(?:in|en|de|of|at|near)\b", descripcion, maxsplit=1)[
+        0
+    ].strip()
+    if re.fullmatch(
+        r"(?:[a-z]+ ){0,3}(?:hotel|shop|restaurant|village|town|municipality|painting|novel|book|company|railway station|bus stop|city|pueblo|municipio|empresa|estacion|libro|novela|cuadro)",
+        cabecera,
+    ):
+        return "entidad de clase ajena"
     for campo in ("wikidata", "osm"):
         if i.get(campo) and l.get(campo) and i[campo] != l[campo]:
             return "identificadores discordantes"
     for texto in textos:
-        t = normal(texto)
-        if re.search(
-            r"\b(?:not to be confused with|no confundir con|not the same (?:as|site)|different (?:building|site) from|no corresponde a|no es el mismo|homonimo de)\b",
-            t,
-        ):
-            return "riesgo de homonimia o alcance"
-        if tipo == "culture.worship" and re.search(
-            r"\b(?:no longer a place of worship|no longer open for worship|now (?:operates|functions) as a museum|has been converted into|converted to a museum|reconverted into|deconsecrated|desacralizad[oa]|desecrated|secularised|secularized|no longer (?:used|serves|functions|a church)|last (?:mass|religious service)|worship ceased|closed for worship|cerrad[oa] al culto|dejo de (?:ser|celebrar)|ya no (?:se utiliza|es|acoge)|(?:now|currently|hoy|actualmente) (?:serves as |used as |houses |es |alberga )?(?:an? |un |una )?(?:museum|museo|event venue|concert hall)|(?:is an? former|fue un[ao]?|es un[ao]? antigu[ao]|the former) (?:\w+ ){0,3}(?:"
-            + CLASE[tipo]
-            + r"))\b",
-            t,
-        ):
-            return "uso religioso anterior o contradictorio"
-        if re.search(
-            r"\b(?:is not|isn t|no es|never was|nunca fue) (?:an? |the |un |una |el |la )?(?:"
-            + CLASE[tipo]
-            + r")\b",
-            t,
-        ):
-            return "negación de la categoría"
+        for frase in re.split(r"(?<=[.!?])\s+|\n", texto):
+            t = normal(frase)
+            if not t:
+                continue
+            sujeto = re.split(
+                r"\b(?:is|es|was|fue|stands|lies|never|not to be confused|no confundir)\b",
+                t,
+                maxsplit=1,
+            )[0].strip()
+            vinculado = any(
+                contiene(sujeto, n) for n, _ in nombres(l, i, t)
+            ) or sujeto in {
+                "it",
+                "this",
+                "this building",
+                "el edificio",
+                "este edificio",
+                "este lugar",
+                "the building",
+                "the site",
+                "this site",
+                "este sitio",
+            }
+            if not vinculado:
+                continue
+            if re.search(
+                r"\b(?:shop|chapel of|tower of|restaurant|parking|cafeteria|aparcamiento|tienda|torre de|capilla de)\b",
+                sujeto,
+            ) and not contiene(normal(l["name"]), sujeto):
+                continue
+            local = normal(l.get("locality") or "")
+            if local and re.search(
+                r"\b(?:not in|no (?:esta )?en|outside|fuera de) "
+                + re.escape(local)
+                + r"\b",
+                t,
+            ):
+                return "localidad contradicha"
+            if re.search(
+                r"\b(?:not the same (?:as|site)|different (?:building|site) from|no corresponde a|no es el mismo|homonimo de|not to be confused with|no confundir con)\b",
+                t,
+            ):
+                return "riesgo de homonimia o alcance"
+            if re.search(
+                r"\b(?:is not|isn t|no es|never was|nunca fue) (?:an? |the |un |una |el |la )?(?:"
+                + CLASE[tipo]
+                + r")\b",
+                t,
+            ):
+                return "negación de la categoría"
+            if re.search(
+                r"\b(?:is actually|is instead|is in fact|es en realidad|is|es) (?:an? |the |un |una |el |la )?(?:town|hotel|village|fictional|replica|replica de|pueblo|municipio|estacion|restaurant|shop|bus stop)\b",
+                t,
+            ):
+                return "otro objeto en el contexto"
     return ""
+
+
+def ubicacion(l, i, texto, linea, dato):
+    local = normal(l.get("locality") or "")
+    if local:
+        t = normal(linea)
+        t = re.split(r"\b(?:" + VERBO + r"|e)\b", t, maxsplit=1)[-1]
+        if re.search(
+            r"\b(?:in|en) (?!"
+            + re.escape(local)
+            + r"\b)(?:[a-z]+ ){1,2}(?:rather than|not in|no en|instead of|y no en) ",
+            t,
+        ):
+            return False
+        if not re.search(
+            r"\b(?:in|en|at|dans|a|bei) (?:the (?:city|town) of |la ciudad de )?"
+            + re.escape(local)
+            + r"\b",
+            t,
+        ):
+            return False
+        return not re.search(
+            r"\b(?:near|outside|from|cerca de|junto a|desde|fuera de) "
+            + re.escape(local)
+            + r"\b",
+            t,
+        )
+    if dato["via"] in {
+        "descripción explícita de sala y conjunto",
+        "artículo de entidad y dos descripciones de la sede",
+    }:
+        return True
+    if dato["via"] == "dedicación y contenido del museo":
+        return bool(re.search(r"\b\d{4,6} [A-ZÀ-Þ]", texto))
+    descripcion = normal(i.get("description") or "")
+    t = normal(linea)
+    # La clase o el alias aislados no sitúan el objeto.
+    atributo = re.split(r"\b(?:" + VERBO + r"|e)\b", t, maxsplit=1)[-1]
+    geografia = re.split(
+        r"\b(?:in|en|de|of|at|near|located in)\b", descripcion, maxsplit=1
+    )
+    if len(geografia) == 2 and any(
+        len(w) > 3 and contiene(t, w)
+        for w in geografia[-1].split()
+        if w
+        not in {
+            "with",
+            "from",
+            "city",
+            "region",
+            "country",
+            "area",
+            "province",
+            "town",
+            "municipality",
+            "located",
+        }
+    ):
+        return True
+    if re.search(
+        r"\b(?:near|outside|next to|cerca de|junto a)\b", atributo
+    ) and not re.search(r"\b(?:in|en|at|within) ", atributo):
+        return False
+    # Solo topónimos en la descripción, no enlaces, coordenadas ni encabezados.
+    return bool(
+        re.search(
+            r"\b(?:in|en|at|within|of|entre|de|da|del|della|sobre|dans|bei|from|above|near|along|im|der) (?:[a-zà-ÿ]+ ){0,6}[A-ZÀ-ÞĀ-Ž][^\W\d_]{2,}",
+            linea,
+        )
+        and re.search(
+            r"\b(?:in|en|at|within|of|entre|de|da|del|della|sobre|dans|bei|from|above|near|along|im|der) ",
+            atributo,
+        )
+    )
 
 
 def principal(l, i, texto, linea, dato):
@@ -447,7 +566,7 @@ def principal(l, i, texto, linea, dato):
     return True
 
 
-def clase_independiente(l, i, linea, dato):
+def clase_independiente(l, i, linea, dato, texto):
     tipo = l["type"]
     if dato["via"] in {
         "descripción explícita de sala y conjunto",
@@ -478,6 +597,53 @@ def clase_independiente(l, i, linea, dato):
         atributo,
     ):
         return False
+    # Admitir una segunda descripción solo en el mismo bloque expositivo.
+    # No buscar confirmación en una lista de otros lugares o en el pie de página.
+    bloque = []
+    for fragmento in texto.partition(linea)[2].split("\n"):
+        if fragmento.lstrip().startswith(("#", "*", "[", ">", "|")) or len(bloque) >= 4:
+            break
+        if fragmento.strip():
+            bloque.append(fragmento)
+    apoyo = normal(" ".join([linea, *bloque]))
+    if (
+        tipo == "attraction.museum"
+        and re.match(
+            r"(?:a cent(?:er|re) dedicated to|un centro (?:para|de))", atributo
+        )
+        and re.search(
+            r"\b(?:it is (?:one of the )?(?:national |regional |local )?museums?|el museo (?:ofrece|conserva|expone))\b",
+            apoyo,
+        )
+    ):
+        return True
+    if (
+        tipo == "attraction.castle"
+        and re.search(
+            r"^(?:es un palacio castillo|it is a castle palace)\b",
+            normal(" ".join(bloque)),
+        )
+        and re.search(
+            r"castle palace|castillo palacio", normal(i.get("description") or "")
+        )
+    ):
+        return True
+    if tipo == "culture.worship" and re.search(
+        r"\b"
+        + re.escape(dato["nombre"])
+        + r" (?:was|is|fue|es) (?:\w+ ){0,6}(?:monastic house|monastic complex|monasterio|abadia)\b",
+        apoyo,
+    ):
+        return True
+    if (
+        tipo == "nature.park_garden"
+        and re.search(r"\b(?:jardines|gardens|jardins)\b", t)
+        and re.search(
+            r"\b(?:(?:se ampliaron|se crearon|se inauguraron|se plantaron) los jardines|los jardines se ampliaron|the gardens were expanded|els jardins es van ampliar)\b",
+            apoyo,
+        )
+    ):
+        return True
     if re.search(
         r"\b(?:about|named after|in honour of|dedicated to a |sobre|en honor de|llamado como)\b",
         cabeza,
@@ -491,7 +657,7 @@ def clase_independiente(l, i, linea, dato):
         (i.get("wikidata") or i.get("osm"))
         and re.search(r"\b(?:" + CLASE[tipo] + r")\b", descripcion)
         and re.match(
-            r"(?:located|situad[oa]|ubicad[oa]|built|fundad[oa]|en |in |malerisch|racchiuso|on |el nombre de|a cent(?:er|re) dedicated to the conservation)",
+            r"(?:located|situad[oa]|ubicad[oa]|built|fundad[oa]|en |in |malerisch|racchiuso|on |el nombre de)",
             atributo,
         )
     )
