@@ -50,8 +50,8 @@ pasaje solo si da la calle del propio lugar, o un año o periodo suyo.
 | RSS mediana / máxima, MiB | 26,7 / 36,8 | 28,3 / 52,0 |
 
 El revisor midió de 6 y 6 a 9 y 10 con otros términos de búsqueda en las facetas.
-Hay una pérdida, que él también vio: en Winnipeg, `main` da la historia del museo
-y esta rama elige la de su escuela. En el Musée Fabre, «Construit en 1874» es de
+La pérdida de Winnipeg que vio él está corregida: véase «Piezas que se quedan».
+En el Musée Fabre, «Construit en 1874» es de
 un edificio anexo y no cuenta.
 
 ## El DNS no era la causa principal
@@ -163,10 +163,33 @@ sí rebasaba el plazo por dentro: hasta 6,0 s con 120 KB en una línea.
 - **Un pasaje puede ser de un vecino.** En una guía de viajes, la dirección puede
   ser de otro local de la misma página.
 
+## Piezas que se quedan, y por qué
+
+El segundo revisor propuso quitar cuatro piezas que no cambiaban nada en sus 32
+páginas. Repetí la prueba quitando cada una sobre 38 páginas reales guardadas,
+incluidas las suyas, y con las mismas facetas llamadas también `where` y `when`.
+
+| Pieza | Al quitarla | Decisión |
+|---|---|---|
+| Preferir el pasaje que nombra el lugar | [Fondation Bemberg](https://www.fondation-bemberg.fr/visiter/acces) da las calles de cuatro estaciones de bicicletas. Pero en [Winnipeg](https://kids.kiddle.co/Winnipeg_Art_Gallery) mejora la historia | Solo para direcciones |
+| Elegir la localidad al final | [Casa de las Conchas](https://en.wikipedia.org/wiki/Casa_de_las_Conchas) deja `when` sin respuesta. Con `address` y `history` no se nota, porque van antes por orden alfabético | Se queda |
+| Título de la página | [Una página oficial](https://www.fondation-bemberg.fr/ressources) se rechaza como de otra entidad, y `name_in_title` dice `absent` en falso en las de Wikipedia | Se queda |
+| Separar bloques | [Museo Sorolla](https://www.cntraveler.com/activities/madrid/museo-sorolla) recibe la dirección de un hotel | Se queda, con 37 líneas menos |
+
+Tras el recorte, de las 38 páginas cambian dos pasajes: Winnipeg recupera la
+historia del museo y Hallwyl da otro igual de útil.
+
 ## Lo que queda
 
 - **El índice.** Es la mayor pérdida: contesta tarde o no conoce el lugar. En
   algunos solo devuelve hoteles.
+- **Proceso caído con texto japonés.** Un párrafo de 2 MB sin espacios aborta en
+  `rs-trafilatura`. Con `serve` cae el servicio entero. También pasa en `main`.
+- **Traslados ajenos.** «El pintor se mudó a París» impide citar el museo. El
+  pasaje sigue saliendo sin verificar.
+- **Memoria.** Ocho páginas de 4,9 MB a la vez llegan a 2,4 GB; en `main`, 1,9 GB.
+- **Bucles dentro de un sitio.** Hasta 7 peticiones antes de agotar el plazo.
+- **Bibliografías con URL propias.** `history: ["founded"]` no las devuelve.
 - **Páginas propias pobres.** Varias portadas oficiales no dan dirección ni fecha
   en su texto.
 - **«Downtown» y similares.** «Is located in downtown Fredericton» sale como
@@ -174,8 +197,9 @@ sí rebasaba el plazo por dentro: hasta 6,0 s con 120 KB en una línea.
 
 ## Comprobaciones
 
-Pasan 598 pruebas del repositorio y la evaluación congelada. Los 14 modos de `locality-replay.py` pasan con la etiqueta por defecto, `current`,
-que en el modo principal son 103 comprobaciones. **Antes afirmé que pasaban los 13
+Pasan 598 pruebas del repositorio y la evaluación congelada. Los 14 modos de
+`locality-replay.py` pasan con la etiqueta por defecto, `current`, que en el modo
+principal son 103 comprobaciones. **Antes afirmé que pasaban los 13
 modos, y era falso:** usé otra etiqueta, que se saltaba 67 de las 103, y una de
 ellas fallaba. El guion avisa ahora cuando se salta comprobaciones.
 

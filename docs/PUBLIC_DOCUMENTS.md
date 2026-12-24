@@ -347,8 +347,8 @@ whether a venue moved or closed. `page.disambiguation` still marks a page that
 only lists homonyms.
 
 A passage chosen for an address or history facet prefers a street with a
-number, a location row, or an event with its year, and one that names the
-venue. This only decides what to show. For these two facets, bibliographies, rows
+number, a location row, or an event with its year. For an address it also
+prefers one that names the venue. This only decides what to show. For these two facets, bibliographies, rows
 of links and fragments of linked cards are left out. Any other facet, such as
 `sources`, can still return them. Check `heading` too: a
 travel guide can describe a nearby venue on the same page.
