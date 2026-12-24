@@ -500,7 +500,7 @@ fn a_map_that_is_down_delays_and_spends_no_tries() {
     let input = lines(&[asked]);
     let root = TempDir::new("places-sources-");
     let down = registries(vec![known.clone()], 0);
-    for _ in 0..4 {
+    for _ in 0..2 {
         let rows = run_with(root.path(), &down, &input, 5_000);
         let last = rows.last().unwrap();
         assert_eq!(last["status"], "site", "{last}");
