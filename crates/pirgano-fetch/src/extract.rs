@@ -433,10 +433,11 @@ pub(crate) fn extract_public_dom(raw_html: &str, dom: Html, final_url: &str) -> 
 }
 
 /// Minified pages leave nothing between two blocks ("…Kingdom.</p><p>The…"),
-/// and the text extractor joins them into one sentence. Add a line break.
+/// and the text extractor joins them into one sentence. Add a line break. The Markdown writer
+/// keeps cells apart by itself, and a break in each one would double the memory of a table.
 fn separate_blocks(html: &str) -> String {
     static END: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"</(?:p|li|h[1-6]|div|t[dhr]|d[dt]|blockquote|section|article|header|footer|figcaption|[uo]l|table|caption)>").unwrap()
+        Regex::new(r"</(?:p|li|h[1-6]|div|d[dt]|blockquote|section|article|header|footer|figcaption|[uo]l|table|caption)>").unwrap()
     });
     END.replace_all(html, |tag: &regex::Captures<'_>| {
         let end = tag.get(0).map_or(0, |m| m.end());

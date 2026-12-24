@@ -1677,6 +1677,45 @@ mod tests {
         }
     }
 
+    /// The whole way of a public page: its fields, text, signals and passages.
+    #[test]
+    fn tables_of_public_documents_reserve_memory_in_proportion_to_the_page() {
+        const ALONE: &str = "PIRGANO_TEST_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            // It counts every allocation, so no other test can run at the same time.
+            let name = "tables_of_public_documents_reserve_memory_in_proportion_to_the_page";
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    &format!("document::tests::{name}"),
+                    "--nocapture",
+                ])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{output:?}");
+            assert!(text.contains("1 passed"), "{text}");
+            return;
+        }
+        let request = hostile_request();
+        let scope = request.query.clone().zip(request.locality.clone());
+        let url = "https://example.com/";
+        for (i, html) in crate::counted::pages_with_tables().iter().enumerate() {
+            let size = html.len() + (1 << 17);
+            let (memory, output) = crate::counted::peak(|| {
+                let (doc, info) = read_public_html(html, url, &[], scope.as_ref());
+                let output = doc.content.len();
+                let mut page = DocumentPage::empty(url);
+                apply_extraction(&mut page, doc, info, "text/html", url, &request, 1200);
+                assert!(page.place_signals.is_some());
+                output
+            });
+            let sizes = format!("{i} {} {memory} {output}", html.len());
+            assert!(memory < 100 * size && output < 4 * size, "{sizes}");
+        }
+    }
+
     #[test]
     fn hostile_reads_leave_the_async_threads_free() {
         let (done, finished) = std::sync::mpsc::channel();

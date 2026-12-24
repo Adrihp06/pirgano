@@ -183,11 +183,10 @@ historia del museo y Hallwyl da otro igual de útil.
 
 - **El índice.** Es la mayor pérdida: contesta tarde o no conoce el lugar. En
   algunos solo devuelve hoteles.
-- **Proceso caído con texto japonés.** Un párrafo de 2 MB sin espacios aborta en
-  `rs-trafilatura`. Con `serve` cae el servicio entero. También pasa en `main`.
 - **Traslados ajenos.** «El pintor se mudó a París» impide citar el museo. El
   pasaje sigue saliendo sin verificar.
-- **Memoria.** Ocho páginas de 4,9 MB a la vez llegan a 2,4 GB; en `main`, 1,9 GB.
+- **Memoria.** Ocho listas de 4,9 MB a la vez llegaban a 2,4 GB, y en `main` a
+  1,9 GB. Medido antes de unir los límites de tablas y PDF de `main`.
 - **Bucles dentro de un sitio.** Hasta 7 peticiones antes de agotar el plazo.
 - **Bibliografías con URL propias.** `history: ["founded"]` no las devuelve.
 - **Páginas propias pobres.** Varias portadas oficiales no dan dirección ni fecha

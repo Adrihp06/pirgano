@@ -2,6 +2,10 @@
 #[cfg(panic = "abort")]
 compile_error!("Pírgano reads untrusted content and needs `panic = \"unwind\"`");
 
+#[cfg(test)]
+#[path = "../tests/counted/mod.rs"]
+mod counted;
+
 pub mod cache;
 pub mod document;
 mod document_address;
