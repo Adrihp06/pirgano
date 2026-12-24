@@ -21,3 +21,5 @@ RULES
 Write each block as a list of sentences. Any sentence may be removed later, so each must make sense on its own: use the full name of the place once per block at most, and otherwise say "the castle", "the museum", "the island"; do not start with a bare "It" that depends on the sentence before. For every sentence give the identifiers of all the facts it rests on.
 
 Format, JSON only: {"resumen": [{"frase": "", "hechos": ["F1"]}], "por_que_ir": [{"frase": "", "hechos": ["F2"]}]}
+
+Prioritise one distinctive, well-supported feature over inventories or promotional claims. Keep reports, legends, proposals and former uses explicitly qualified. Omit current services, access promises, safety advice, route instructions, undated statistics and potentially outdated records. Do not equate the surrounding area with a specific attraction.

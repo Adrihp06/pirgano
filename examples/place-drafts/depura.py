@@ -4,8 +4,10 @@ import collections
 import json
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
+from control import motivos, revisar_aviso
 from entrada import leer_jsonl
 from texto import norma
 from verifica import dentro
@@ -97,11 +99,16 @@ with open(D / "borradores.partial", "w") as out:
         }
         dudas = dudas or ("es de otro sitio" in wiki and "es del lugar" in wiki)
         fallos = {}
+        conflicto = motivos(V["identidad"]) if V else []
+        if conflicto:
+            dudas = True
+            fallos["identidad"] = conflicto
         frases = []
         datos = []
+        avisos = set()
         for i, s in enumerate(F, 1):
             key = f"S{i}"
-            motivo = [x for x in V[key].values() if x] + s["reparos"]
+            motivo = motivos(V[key]) + s["reparos"]
             if not s["es"] or not s["hechos"] or not set(s["hechos"]) <= H.keys():
                 motivo.append("sin traducción o prueba")
             if motivo:
@@ -110,7 +117,7 @@ with open(D / "borradores.partial", "w") as out:
                 frases.append(s)
         for i, p in enumerate(P, 1):
             key = f"P{i}"
-            motivo = [x for x in V[key].values() if x]
+            motivo = revisar_aviso(p, V[key], datetime.now(timezone.utc).date())
             if (
                 p["campo"] == "horario"
                 and "all year" in p["valor_en"].lower()
@@ -130,11 +137,17 @@ with open(D / "borradores.partial", "w") as out:
             if motivo:
                 fallos[key] = motivo
             elif not dudas:
-                datos.append(p)
+                clave = (p["campo"], norma(p["aviso_en"]), norma(p["aviso_es"]))
+                if clave in avisos:
+                    fallos[key] = ["aviso repetido"]
+                else:
+                    avisos.add(clave)
+                    datos.append(p)
         if dudas and (F or P):
             a.update(
                 estado="dudoso",
-                motivo="identidad sin confirmar o filtros de Wikipedia en conflicto",
+                motivo=" / ".join(conflicto)
+                or "identidad sin confirmar o filtros de Wikipedia en conflicto",
             )
         elif (F or P) and not frases:
             a.update(

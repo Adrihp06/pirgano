@@ -1,0 +1,187 @@
+import unittest
+from datetime import date
+
+from control import FRASE, IDENTIDAD, PRACTICO, motivos, revisar_aviso, valida_revision
+
+
+class Control(unittest.TestCase):
+    def setUp(self):
+        self.hoy = date(2030, 1, 1)
+        self.d = {
+            "campo": "horario",
+            "que": "museum",
+            "valor": "10-18",
+            "temporada": "2030",
+            "consultado": "2030-01-01",
+            "fuente": "official",
+            "cita": "2030 Museum 10-18",
+            "condiciones": [
+                {
+                    "cita": "Closed Mondays. Last entry 17.",
+                    "en": "Closed Mondays. Last entry 17.",
+                }
+            ],
+        }
+        self.v = dict.fromkeys(PRACTICO, "")
+        self.v.update(
+            aviso_en="2030 Museum 10-18. Closed Mondays. Last entry 17.",
+            aviso_es="2030 Museo 10-18. Lunes cerrado. Última entrada 17.",
+        )
+
+    def test_cierre_y_acceso(self):
+        self.assertFalse(revisar_aviso(self.d, self.v, self.hoy))
+        self.v["aviso_en"] = self.v["aviso_en"].replace("Closed Mondays. ", "")
+        self.assertTrue(revisar_aviso(self.d, self.v, self.hoy))
+
+    def test_vigencia_servicio_y_fuente(self):
+        for cambio in [
+            {"temporada": "2031"},
+            {"que": "restaurant"},
+            {"que": "Mass"},
+            {"consultado": "2020-01-01"},
+            {"fuente": "unproven"},
+        ]:
+            self.assertTrue(revisar_aviso(self.d | cambio, self.v, self.hoy))
+
+    def test_tarifa(self):
+        d = self.d | {
+            "campo": "precio",
+            "que": "adult",
+            "valor": "8 €",
+            "cita": "Adult 8 €",
+            "temporada": "",
+            "condiciones": [],
+        }
+        v = self.v | {"aviso_en": "Adult 8 €", "aviso_es": "Adulto 8 €"}
+        self.assertFalse(revisar_aviso(d, v, self.hoy))
+        for cambio in [
+            {"alcance": "descuento solo con tarjeta"},
+            {"aviso_es": "Adulto 9 €"},
+            {"aviso_es": "Adulto 8 £"},
+            {"requisitos": "falta reserva previa"},
+        ]:
+            self.assertTrue(revisar_aviso(d, v | cambio, self.hoy))
+        self.assertTrue(revisar_aviso(d | {"que": ""}, v, self.hoy))
+
+    def test_identidad_y_utilidad(self):
+        v = {
+            "identidad": dict.fromkeys(IDENTIDAD, ""),
+            "S1": dict.fromkeys(FRASE, ""),
+            "P1": self.v,
+        }
+        items = ["S1", "P1"]
+        self.assertFalse(valida_revision(v, items))
+        for k, key in [
+            ("identidad", "tipo"),
+            ("identidad", "objeto"),
+            ("S1", "es"),
+            ("S1", "utilidad"),
+            ("P1", "cierres"),
+            ("P1", "temporada"),
+        ]:
+            self.assertTrue(motivos(v[k] | {key: "duda"}))
+            self.assertTrue(
+                valida_revision(
+                    v | {k: {a: b for a, b in v[k].items() if a != key}}, items
+                )
+            )
+
+    def test_sin_prueba_de_gratuidad(self):
+        dato = self.d | {
+            "campo": "precio",
+            "que": "self-guided",
+            "valor": "visita lliure",
+            "cita": "visita lliure",
+            "temporada": "",
+            "condiciones": [],
+        }
+        aviso = self.v | {"aviso_en": "Free admission", "aviso_es": "Entrada gratuita"}
+        self.assertTrue(revisar_aviso(dato, aviso, self.hoy))
+
+    def test_intervalo_y_reserva(self):
+        dato = self.d | {
+            "campo": "reserva",
+            "que": "tour",
+            "valor": "7 days",
+            "cita": "Book 7 days ahead",
+            "temporada": "",
+            "condiciones": [{"cita": "Groups of 6–10", "en": "Groups of 6–10"}],
+        }
+        aviso = self.v | {
+            "aviso_en": "Book 7 days ahead",
+            "aviso_es": "Reservar con 7 días de antelación",
+        }
+        self.assertTrue(revisar_aviso(dato, aviso, self.hoy))
+        aviso.update(
+            aviso_en="Groups of 6–10. Book 7 days ahead",
+            aviso_es="Grupos de 6–10. Reservar con 7 días de antelación",
+        )
+        self.assertFalse(revisar_aviso(dato, aviso, self.hoy))
+
+    def test_salida_sintetica(self):
+        import json
+        import runpy
+        import sys
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as carpeta:
+            root = Path(carpeta)
+            for path in ["lugares", "auditoria", "paginas/a"]:
+                (root / path).mkdir(parents=True)
+
+            def escribir(path, x):
+                (root / path).write_text(json.dumps(x) + "\n")
+
+            escribir("registro.jsonl", {"id": "a", "estado": "con ficha", "motivo": ""})
+            escribir("lugares.jsonl", {"id": "a"})
+            frase = {
+                "frase": "Blue tower.",
+                "es": "Torre azul.",
+                "bloque": "resumen",
+                "hechos": ["F1"],
+                "reparos": [],
+            }
+            page = {
+                "n": 1,
+                "url": "https://example.org/",
+                "leida": "2030-01-01",
+                "titulo": "Tower",
+                "fuente": "site",
+                "filtro": {"respuesta": "es del lugar"},
+            }
+            (root / "paginas/a/1.md").write_text("header\n---\nBlue tower.")
+            escribir(
+                "lugares/a.json",
+                {
+                    "id": "a",
+                    "lugar": {},
+                    "identidad": {"label": "Tower"},
+                    "identidad_dudosa": False,
+                    "estado_pirgano": "site",
+                    "paginas": [page],
+                    "practicos": [],
+                    "hechos": {"F1": {"cita": "Blue tower."}},
+                    "en": {"frases": [frase]},
+                },
+            )
+            for tipo, utilidad, esperado in [
+                ("", "", "con borrador"),
+                ("otro tipo", "", "dudoso"),
+                ("", "publicidad", "sin información"),
+            ]:
+                escribir(
+                    "auditoria/a.json",
+                    {
+                        "resultado": {
+                            "identidad": {"tipo": tipo, "objeto": ""},
+                            "S1": dict.fromkeys(FRASE, "") | {"utilidad": utilidad},
+                        }
+                    },
+                )
+                with patch.object(sys, "argv", ["depura.py", carpeta]):
+                    runpy.run_path(str(Path(__file__).with_name("depura.py")))
+                salida = json.loads((root / "borradores.jsonl").read_text())
+                self.assertEqual(salida["estado"], esperado)
+                self.assertEqual(bool(salida["frases"]), esperado == "con borrador")

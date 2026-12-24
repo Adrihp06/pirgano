@@ -24,3 +24,5 @@ Una cita es un solo trozo seguido: no juntes trozos separados ni pases por encim
 Piensa poco: lee la página una vez, elige y copia. Un programa comprueba después cada cita, así que no las repases ni las cuentes.
 
 Formato, solo JSON: {"hechos": [{"tema": "", "afirmacion": "", "cita": "", "fecha": ""}], "practicos": [{"campo": "", "que": "", "valor": "", "valor_en": "", "cita": "", "temporada": ""}]}
+
+Trata cada horario como una única regla con sede, servicio, días, intervalo, temporada, excepciones, cierres y última admisión. Si faltan condiciones en la cita, no des una apertura general. Distingue entrada de visita guiada, transporte, culto y restauración. En precios, conserva moneda, beneficiario, canal y producto exactos. No extrapoles tarifas antiguas, ni llames gratis a una visita sin guía.
