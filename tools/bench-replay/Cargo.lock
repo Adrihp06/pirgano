@@ -2036,6 +2036,7 @@ name = "pirgano-fetch"
 version = "0.2.3"
 dependencies = [
  "chrono",
+ "dom_query",
  "encoding_rs",
  "futures",
  "governor",
@@ -2048,6 +2049,7 @@ dependencies = [
  "percent-encoding",
  "pirgano-core",
  "quick-xml",
+ "quick_html2md",
  "regex",
  "reqwest",
  "rs-trafilatura",
