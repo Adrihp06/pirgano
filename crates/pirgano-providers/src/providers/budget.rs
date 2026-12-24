@@ -28,7 +28,7 @@ impl RequestBudget {
         Self::with_quota(name, quota)
     }
 
-    pub(super) fn with_quota(name: &'static str, quota: Quota) -> Self {
+    pub(crate) fn with_quota(name: &'static str, quota: Quota) -> Self {
         Self::with_limiter(name, Arc::new(RateLimiter::direct(quota)))
     }
 
@@ -159,6 +159,41 @@ impl RequestBudget {
                 .and_then(|v| v.to_str().ok()),
         )?;
         Ok(resp)
+    }
+
+    /// For batches, where a late answer is better than none: sleep through a cooldown (up to five
+    /// minutes) and insist for about a minute after a refusal or a transport failure.
+    pub async fn send_patiently(
+        &self,
+        request: impl Fn(u32) -> RequestBuilder,
+    ) -> Result<Response> {
+        let mut attempt = 1;
+        loop {
+            let resume = *self.resume.lock().unwrap();
+            if let Some(wait) = resume.and_then(|at| at.checked_duration_since(Instant::now())) {
+                if wait > Duration::from_secs(300) {
+                    self.check()?;
+                }
+                tokio::time::sleep(wait).await;
+            }
+            self.limiter.until_ready().await;
+            let result = match request(attempt).send().await {
+                Ok(resp) => {
+                    let retry = resp.headers().get(RETRY_AFTER);
+                    self.pause(resp.status(), retry.and_then(|v| v.to_str().ok()))
+                        .map(|()| resp)
+                }
+                Err(e) => Err(self.error(e.without_url().to_string())),
+            };
+            if let Err(e) = &result {
+                tracing::warn!("{e} (attempt {attempt})");
+            }
+            if result.is_ok() || attempt == 5 {
+                return result;
+            }
+            tokio::time::sleep(Duration::from_secs(5 * u64::from(attempt))).await;
+            attempt += 1;
+        }
     }
 }
 

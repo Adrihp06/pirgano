@@ -1,0 +1,240 @@
+//! Comparing place names across languages: folding, generic words and kinds of place.
+
+use pirgano_core::tokens::fold_letter;
+use std::collections::BTreeSet;
+
+/// Lowercase words without accents or punctuation, joined by single spaces.
+pub fn fold(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let c = match fold_letter(c) {
+            'ß' => {
+                out.push_str("ss");
+                continue;
+            }
+            'æ' => {
+                out.push_str("ae");
+                continue;
+            }
+            'œ' => {
+                out.push_str("oe");
+                continue;
+            }
+            'ā' | 'ă' | 'ą' => 'a',
+            'ē' | 'ę' | 'ě' => 'e',
+            'ī' => 'i',
+            'ō' | 'ő' => 'o',
+            'ū' | 'ů' | 'ű' => 'u',
+            'ț' | 'ţ' => 't',
+            'ș' | 'ş' => 's',
+            'ð' => 'd',
+            'ý' => 'y',
+            'ń' | 'ň' => 'n',
+            'ř' => 'r',
+            'ά' => 'α',
+            'έ' => 'ε',
+            'ή' => 'η',
+            'ί' | 'ϊ' | 'ΐ' => 'ι',
+            'ό' => 'ο',
+            'ύ' | 'ϋ' | 'ΰ' => 'υ',
+            'ώ' => 'ω',
+            'ς' => 'σ',
+            '\u{300}'..='\u{36f}' => continue,
+            c => c,
+        };
+        if c.is_alphanumeric() || c == 'ー' {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+    out.truncate(out.trim_end().len());
+    out
+}
+
+/// Kinds that share a name with the sight next to them but are never the sight itself, unless
+/// the caller asked for one.
+const NEIGHBOURS: &[&str] = &["transport", "lodging", "food", "town", "street", "other"];
+
+/// Folded words per kind. They also stop a shared kind from counting as a shared name.
+const KINDS: &[(&str, &str)] = &[
+    (
+        "worship",
+        "church churches iglesia chiesa igreja eglise kirche pfarrkirche klosterkirche stiftskirche \
+         kyrka kyrkan kirke kirken kirkja kerk εκκλησια ναοσ chapel capilla cappella capela chapelle kapelle \
+         ermita eremo sanctuary santuario sanctuaire basilica basilique basilika cathedral \
+         catedral cattedrale cathedrale dom duomo domkirke minster temple templo tempio tempel \
+         shrine santuari mosque mezquita moschea mosquee synagogue sinagoga sinagoga parish \
+         parroquia parrocchia stave stavkirke stavkyrkje abbey abadia abbazia abbaye abtei stift \
+         kloster monastery monasterio monastero mosteiro monastere μονη convent convento couvent \
+         klooster priory priorat religious buddhist 寺 神社 大社 神宮 教会",
+    ),
+    (
+        "castle",
+        "castle castillo castello castelo castell chateau burg schloss slott slot slottet borg \
+         kasteel castel fort forte fortress fortaleza fortezza forteresse festung festning fastning \
+         palace palacio palazzo palais palast alcazar rocca citadel ciudadela citadelle cittadella \
+         κασιερο καστρο φρουριο residence villa mansion manor 城",
+    ),
+    (
+        "museum",
+        "museum museo museu musee muzeul muzeu museet museer μουσειο gallery galeria galleria \
+         galerie pinacoteca 博物館 美術館 資料館",
+    ),
+    (
+        "nature",
+        "beach playa praia spiaggia plage strand παραλια cala cove cave caves cavern cueva cuevas \
+         gruta grotta grotte hohle eishohle σπηλαιο grottan grotten waterfall waterfalls cascada cascata \
+         cascade cascades wasserfall falls foss park parque parco parc national reserve reserva riserva gorge \
+         gorges garganta gola klamm canyon canon lake lago lac see lagoon laguna valley valle \
+         vallee tal glen mountain monte montana montagne berg volcano volcan island isla isola ile \
+         insel garden gardens jardin jardines jardim giardino giardini garten nature natural 公園 滝 海岸 洞窟 庭園",
+    ),
+    // Wide enough to have no single point.
+    (
+        "land",
+        "park parque parco parc reserve reserva riserva valley valle vallee tal glen lake lago lac see \
+         mountain monte montana montagne berg volcano volcan island isla isola ile insel 公園",
+    ),
+    (
+        "ruins",
+        "archaeological arqueologico archeologico archeologique archaologisch yacimiento site sito \
+         sitio ruins ruinas rovine ruines ruine ancient antiguo antico roman romano romana neolithic \
+         prehistoric megalithic tomb tumba tomba dolmen burial chamber αρχαιολογικοσ χωροσ αρχαιο 遺跡 古墳",
+    ),
+    (
+        "building",
+        "bridge puente ponte pont brucke bro stadium estadio stadio stade stadion arena theatre \
+         theater teatro θεατρο opera auditorium tower torre tour turm tarn library biblioteca biblioteca \
+         bibliothek market mercado mercato marche markt mine mina miniera mines gruva bunker ship \
+         barco nave lighthouse faro phare monument monumento house casa maison haus hall bookshop \
+         bookstore libreria livraria librairie zoo aquarium acuario acquario memorial",
+    ),
+    (
+        "transport",
+        "station estacion stazione estacao gare bahnhof haltestelle stop parada fermata metro \
+         tram tramway subway underground railway junction airport aeropuerto parking depot 駅 停留所",
+    ),
+    (
+        "lodging",
+        "hotel hostel hostal albergo pension guesthouse apartments apartamentos resort camping ホテル 旅館",
+    ),
+    (
+        "food",
+        "restaurant restaurante ristorante trattoria cafe bar gastronomie gasthaus pub taverna レストラン",
+    ),
+    (
+        "town",
+        "town village city municipality settlement hamlet neighbourhood neighborhood quarter \
+         district locality commune comune comuna concelho freguesia gemeinde ortsteil stadtteil \
+         pueblo ciudad municipio localidad barrio frazione citta aldeia vila cidade suburb census",
+    ),
+    (
+        "street",
+        "street road avenue square calle avenida carretera plaza via piazza corso rue place strasse platz rua praca",
+    ),
+    (
+        "other",
+        "school escuela colegio scuola ecole schule company empresa azienda football club association organization family",
+    ),
+];
+
+const STOP: &str = "the a an of and de del della delle dei degli di da do dos das du des d l la las el los le les \
+     il lo i gli der die das dem den von vom zu zum zur am im in an auf bei on at to y e et und og och av i \
+     saint san santa santo sankt st ste sainte sao sant s hagios agia agios";
+
+/// Words too common to tell two places apart, one per line of meaning rather than per kind.
+fn is_generic(word: &str) -> bool {
+    STOP.split_ascii_whitespace().any(|w| w == word)
+        || KINDS
+            .iter()
+            .any(|(_, words)| words.split_whitespace().any(|w| w == word))
+}
+
+/// The words that name this place and not just its kind.
+pub fn distinctive(text: &str) -> BTreeSet<String> {
+    fold(text)
+        .split(' ')
+        .filter(|w| !w.is_empty() && !is_generic(w))
+        .map(str::to_owned)
+        .collect()
+}
+
+pub fn is_cjk(text: &str) -> bool {
+    text.chars().any(|c| c as u32 >= 0x3040)
+}
+
+/// Which kinds of place a name, type or short description mentions.
+pub fn kinds(text: &str) -> BTreeSet<&'static str> {
+    let folded = fold(text);
+    let cjk = is_cjk(&folded);
+    KINDS
+        .iter()
+        .filter(|(_, words)| {
+            words.split_whitespace().any(|w| {
+                if is_cjk(w) {
+                    cjk && folded.contains(w)
+                } else {
+                    folded.split(' ').any(|part| part == w)
+                }
+            })
+        })
+        .map(|(kind, _)| *kind)
+        .collect()
+}
+
+/// Something that borrows the name of the place: its station, a hotel, the village around it.
+pub fn is_neighbour(found: &BTreeSet<&str>, wanted: &BTreeSet<&str>) -> bool {
+    !found.is_empty() && found.iter().all(|k| NEIGHBOURS.contains(k)) && found.is_disjoint(wanted)
+}
+
+/// 3: the same name. 2: the same distinctive words. 0: neither.
+pub fn name_score(wanted: &str, found: &str) -> u8 {
+    let (a, b) = (fold(wanted), fold(found));
+    if a.is_empty() || b.is_empty() {
+        return 0;
+    }
+    if a == b {
+        return 3;
+    }
+    let (a, b) = (distinctive(wanted), distinctive(found));
+    if !a.is_empty() && a == b { 2 } else { 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_match_across_articles_and_kinds_only() {
+        for (a, b, score) in [
+            ("Kōchi Castle", "Kochi castle", 3),
+            ("Monastery of Varlaam", "Varlaam Monastery", 2),
+            (
+                "Santa Maria delle Grazie",
+                "Chiesa di Santa Maria delle Grazie",
+                2,
+            ),
+            ("Museo de Coca", "Castillo de Coca", 2),
+            (
+                "Santa Maria delle Grazie",
+                "Santa Maria delle Grazie al Naviglio",
+                0,
+            ),
+            ("Αρχαιολογικό Μουσείο", "ΑΡΧΑΙΟΛΟΓΙΚΟ ΜΟΥΣΕΙΟ", 3),
+            ("Museum", "Castle", 0),
+        ] {
+            assert_eq!(name_score(a, b), score, "{a} / {b}");
+        }
+    }
+
+    #[test]
+    fn a_neighbour_is_accepted_only_when_asked_for() {
+        let church = kinds("iglesia");
+        assert!(is_neighbour(&kinds("metro station"), &church));
+        assert!(!is_neighbour(&kinds("church"), &church));
+        assert!(!is_neighbour(&kinds("village"), &kinds("pueblo")));
+        assert!(!is_neighbour(&kinds("something else"), &church));
+        assert!(kinds("清水寺").contains("worship"));
+    }
+}

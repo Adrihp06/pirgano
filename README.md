@@ -826,6 +826,54 @@ can be a directory listing. Separate `opening_hours_hints` can include text abou
 other establishments on the same page. Confirm the venue before using those hints.
 Without `fetch_top` the search does not open result pages.
 
+### Place batches: official sources
+
+`places-batch --sources` answers another question: which site belongs to each place, and what
+does it say about hours, prices, booking and access? It needs no search engine and no key.
+
+```bash
+pirgano places-batch --sources --output sources.jsonl <<'JSONL'
+{"id":"a","name":"Burg Eltz","type":"castle","country":"DE","lat":50.2052,"lon":7.3366}
+{"id":"b","name":"Museo Egizio","type":"museo","country":"Italia","lat":45.0684,"lon":7.6843,"website":"https://www.museoegizio.it/"}
+JSONL
+```
+
+`id` and `name` are required, together with `lat` and `lon`, `wikidata` (`Q…`) or `osm`
+(`way/123`). `country` (a code or a name), `type`, `locality` and `website` are optional. A
+`website` is an unverified candidate and passes the same checks as any other address.
+
+1. Places are identified in groups of 50 with Wikidata and OpenStreetMap (Overpass). The name,
+   kind of place, distance and country must fit. When two places fit, the status is `ambiguous`.
+   Without an identity there are no sources, and the given address is listed under `candidates`.
+2. The official site must name the place. Addresses that belong to a hotel, a tour seller, a
+   foundation or a namesake in another town are refused, with the cause under `failures`.
+3. Up to three pages of that site with visitor information are read, and short passages are
+   copied from them. Each has its `kind`, heading, address, retrieval date and, when the page
+   gives one, `period`. Only white space and Markdown marks are changed. Passages about parking,
+   the shop, the restaurant, lodging, offices, events, groups or another venue are kept apart in
+   `other_passages`, with `about`. `outdated` marks years that have passed.
+
+| `status` | Meaning |
+| --- | --- |
+| `official` | The place's own site or its operator's page. It may still hold no hours. |
+| `tourism` | Only a visitor bureau's page could be confirmed. |
+| `description` | Only the opening of its Wikipedia article (role `description`), never a source of hours or prices. |
+| `ambiguous`, `none`, `error` | No sources. |
+
+`hints.osm` holds OpenStreetMap tags such as `opening_hours`, with their edit date. They are
+under the ODbL and nobody at the place has confirmed them.
+
+Each answer is written as soon as its place is finished, in no particular order. Run the same
+command again to continue an interrupted batch: answered places are skipped and the ones marked
+`retry` (a timeout, a server error, a 429) are read again. The last line for an `id` is the valid
+one.
+
+Up to 10 requests run at once and never two to the same site. A site that answers 429 is not
+asked again in that run. robots.txt is always checked, and this command waits longer for it
+(`[places_batch]` in `config.example.toml`). Wikimedia allows 10 requests a minute to clients
+that do not say how to reach them: a `[general] user_agent` with a contact address makes
+identification much faster.
+
 ### Places: the town at `near`
 
 A places search with `near` coordinates looks up the municipality at that point (Nominatim reverse

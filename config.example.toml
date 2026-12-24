@@ -39,12 +39,22 @@ max_body_bytes = 5242880 # 5 MiB
 max_redirects = 5
 max_concurrency = 8
 respect_robots = true
+robots_timeout_ms = 2500 # Longest wait for robots.txt. An unanswered one leaves the page unread.
 scrape_retries = 0  # Extra attempts for transient scrape/watch failures, capped at 2.
 per_domain_rps = 2
 # per_domain_burst = 3  # Optional for short batches where permitted. Defaults to per_domain_rps.
 cache_ttl_secs = 3600
 # Allow private IPs ONLY for local testing (keep false in production!)
 allow_private_ips = false
+
+# `pirgano places-batch --sources`
+[places_batch]
+concurrency = 10          # Requests in flight at once, never more than one per site.
+robots_timeout_ms = 9000  # Replaces [fetch] robots_timeout_ms in this command only.
+# Point these at mirrors if you run them.
+# wikidata_url = "https://www.wikidata.org/w/api.php"
+# overpass_url = "https://overpass-api.de/api/interpreter"
+# wikipedia_url = "https://{lang}.wikipedia.org/w/api.php"
 
 [search]
 provider_timeout_ms = 2800
