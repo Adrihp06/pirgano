@@ -929,9 +929,6 @@ impl PlaceIdentifier {
             let here = distance.is_some_and(|km| km <= HERE_KM);
             let score = names.iter().map(|n| place.score(n)).max();
             let score = score.unwrap_or(0);
-            // "Rowan Castle and Gardens (Lakeside)" is Rowan Castle when it stands right there.
-            let short = here && score < 3 && names.iter().any(|n| place.is_short_for(n));
-            let score = if short { 3 } else { score };
             let (mut found, classes) = self.kinds_of(entity);
             // "Library of the monastery" shares its words, and says what it is.
             let fits_item = !found.is_disjoint(&wanted);
@@ -939,61 +936,73 @@ impl PlaceIdentifier {
             found.extend(own.iter().flat_map(|e| e.kinds()));
             // "Historic site" and "family attraction" may be anything.
             let vague = wanted.iter().all(|kind| matches!(*kind, "ruins" | "other"));
-            // Whatever else a town is, it is not the ruin or the church that bears its name, unless
-            // its item says so.
-            // A walled quarter or an old housing estate may be the sight itself, if it goes by that
-            // very name on that very point and the kind asked for does not say otherwise.
-            let quarter = score == 3
-                && here
-                && vague
-                && (is_quarter(&classes) || own.iter().any(|e| e.is_quarter()));
-            let town = !quarter
-                && !own.is_empty()
-                && own.iter().all(|e| e.is_town())
-                && !wanted.contains("town")
-                && !fits_item;
-            // A square may be the sight itself. The station and the hotel by it never are.
-            let neighbour = is_neighbour(&found, &wanted);
-            let square = score == 3 && found.iter().all(|k| matches!(*k, "street" | "other"));
-            let unknown = found.is_empty() && own.is_empty();
-            found.extend(
-                names
-                    .iter()
-                    .filter(|n| place.score(n) == score)
-                    .flat_map(|n| kinds(n)),
-            );
-            let fits_kind = !found.is_disjoint(&wanted);
-            let reach = reach_km(&wanted, score == 3);
-            // The map sometimes links a namesake's item: the item has to stand here too, give or
-            // take a coarse point, or anywhere within what the map draws for it.
-            let within = |(lat, lon): (f64, f64)| {
-                let at = GeoNear {
-                    lat,
-                    lon,
-                    radius_km: 1.0,
+            // "Rowan Castle and Gardens (Lakeside)" is Rowan Castle when it stands right there. Only
+            // what the whole name does not find is looked for by the shorter one.
+            let short = here && score < 3 && names.iter().any(|n| place.is_short_for(n));
+            let own_kinds = found;
+            for (score, short) in [(score, false), (3, true)]
+                .into_iter()
+                .take(1 + usize::from(short))
+            {
+                let mut found = own_kinds.clone();
+                // Whatever else a town is, it is not the ruin or the church that bears its name, unless
+                // its item says so.
+                // A walled quarter or an old housing estate may be the sight itself, if it goes by that
+                // very name on that very point and the kind asked for does not say otherwise.
+                let quarter = score == 3
+                    && here
+                    && vague
+                    && (is_quarter(&classes) || own.iter().any(|e| e.is_quarter()));
+                let town = !quarter
+                    && !own.is_empty()
+                    && own.iter().all(|e| e.is_town())
+                    && !wanted.contains("town")
+                    && !fits_item;
+                // A square may be the sight itself. The station and the hotel by it never are.
+                let neighbour = is_neighbour(&found, &wanted);
+                let square = score == 3 && found.iter().all(|k| matches!(*k, "street" | "other"));
+                let unknown = found.is_empty() && own.is_empty();
+                found.extend(
+                    names
+                        .iter()
+                        .filter(|n| place.score(n) == score)
+                        .flat_map(|n| kinds(n)),
+                );
+                let fits_kind = !found.is_disjoint(&wanted);
+                let reach = reach_km(&wanted, score == 3);
+                // The map sometimes links a namesake's item: the item has to stand here too, give or
+                // take a coarse point, or anywhere within what the map draws for it.
+                let within = |(lat, lon): (f64, f64)| {
+                    let at = GeoNear {
+                        lat,
+                        lon,
+                        radius_km: 1.0,
+                    };
+                    own.iter()
+                        .filter_map(|e| e.km_from(&at))
+                        .any(|km| km <= ELSEWHERE_KM)
                 };
-                own.iter()
-                    .filter_map(|e| e.km_from(&at))
-                    .any(|km| km <= ELSEWHERE_KM)
-            };
-            let close = distance.is_some_and(|km| km <= reach)
-                && (wanted.contains("land")
-                    || own_point
-                        .is_none_or(|km| km <= reach.max(ELSEWHERE_KM) || at.is_some_and(within)));
-            // The same words under another kind may be the town, or the museum by the castle.
-            let sure = score == 3
-                || score == 2 && !another && kinds(&place.name).is_subset(&found) && fits_kind;
-            if given || sure && !town && close && (!neighbour || square || quarter) {
-                out.push(Candidate {
-                    qid: Some(id.clone()),
-                    score: score + u8::from(score == 3 && !short && is_label(entity, place)),
-                    short,
-                    fits_kind,
-                    doubtful: !given && (neighbour || !fits_kind && (unknown || !vague)),
-                    distance,
-                    entity: Some(entity),
-                    osm: own,
-                });
+                let close = distance.is_some_and(|km| km <= reach)
+                    && (wanted.contains("land")
+                        || own_point.is_none_or(|km| {
+                            km <= reach.max(ELSEWHERE_KM) || at.is_some_and(within)
+                        }));
+                // The same words under another kind may be the town, or the museum by the castle.
+                let sure = score == 3
+                    || score == 2 && !another && kinds(&place.name).is_subset(&found) && fits_kind;
+                if given || sure && !town && close && (!neighbour || square || quarter) {
+                    out.push(Candidate {
+                        qid: Some(id.clone()),
+                        score: score + u8::from(score == 3 && !short && is_label(entity, place)),
+                        short,
+                        fits_kind,
+                        doubtful: !given && (neighbour || !fits_kind && (unknown || !vague)),
+                        distance,
+                        entity: Some(entity),
+                        osm: own.clone(),
+                    });
+                    break;
+                }
             }
         }
         out
@@ -1239,6 +1248,9 @@ impl PlaceIdentifier {
         out: &mut Identified,
     ) {
         let mut candidates = self.candidates(place, ids, entities, osm);
+        if candidates.iter().any(|c| !c.short && !c.doubtful) {
+            candidates.retain(|c| !c.short);
+        }
         // Something mapped under this very name that has no item. Only the name and the point tie
         // them, so ask for the kind too: a bicycle stand is named after the church beside it.
         let short = |e: &OsmElement| {
@@ -1406,12 +1418,13 @@ fn closest<'a>(
 ) -> Vec<String> {
     let own: Vec<_> = place.names().map(|n| distinctive(n)).collect();
     let mut best: BTreeMap<&str, usize> = BTreeMap::new();
+    // Whatever could be meant by the shorter name has to be weighed.
+    let mut namesakes = BTreeSet::new();
     for (id, name) in found {
-        let score = place
-            .score(name)
-            // Whatever could be meant by the shorter name has to be weighed.
-            .max(2 * u8::from(place.shares_short_name(name).is_some()));
-        let closeness = match score {
+        if place.shares_short_name(name).is_some() {
+            namesakes.insert(id);
+        }
+        let closeness = match place.score(name) {
             0 => {
                 let words = distinctive(name);
                 let shared = own.iter().map(|own| {
@@ -1432,7 +1445,11 @@ fn closest<'a>(
         .filter(|(_, closeness)| *closeness >= 200)
         .count();
     best.truncate(if sure > 0 { sure.min(IDS) } else { CANDIDATES });
-    best.into_iter().map(|(id, _)| id.to_owned()).collect()
+    for (id, _) in &best {
+        namesakes.remove(id);
+    }
+    let best = best.into_iter().map(|(id, _)| id);
+    best.chain(namesakes).take(IDS).map(str::to_owned).collect()
 }
 
 fn known_ids(place: &PlaceInput, elements: &[OsmElement]) -> Vec<String> {
