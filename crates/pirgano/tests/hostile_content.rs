@@ -1,0 +1,515 @@
+//! A page or PDF that breaks its parser is one failed read, never the end of the process.
+//!
+//! CI runs this file against an executable built with the release profile, because `panic` is
+//! a profile setting: with `abort` these reads pass in a debug build and end a release one.
+
+mod common;
+
+use common::*;
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const PAGE: &str = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>/XObject<</X 5 0 R>>>>>>";
+const TEXT: &str = "BT /F1 12 Tf 50 700 Td (some words) Tj ET";
+
+fn stream(entries: &str, data: &str) -> String {
+    format!(
+        "<<{entries}/Length {}>>stream\n{data}\nendstream",
+        data.len()
+    )
+}
+
+fn hostile() -> Vec<(&'static str, &'static str, Vec<u8>)> {
+    let pdf = |page: &str, contents: &str, rest: &[String]| {
+        let mut objects = vec![
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_owned(),
+            page.to_owned(),
+            stream("", contents),
+        ];
+        objects.extend_from_slice(rest);
+        pdf_from(&objects)
+    };
+    let font = |entries: &str| format!("<</Type/Font{entries}>>");
+    let nested = "[".repeat(100_000);
+    let words = "<p>some ordinary words</p>".repeat(20);
+    let japanese = "長い段落です。".repeat(50_000);
+    let wide = format!(
+        "<tr><th>a</th></tr><tr><td>{}</td></tr>{}",
+        "long ".repeat(6000),
+        "<tr><td>b</td></tr>".repeat(3000)
+    );
+    let spans = "<tr><td>a</td><td>b</td></tr><tr><td colspan=9999999999>c</td></tr>";
+    let merged =
+        "<tr><td rowspan=65534>x</td><td colspan=1000 rowspan=0>9-17</td></tr>".repeat(5000);
+    let gaps = format!(
+        "<tr>{}<td rowspan=65534>z</td></tr>{}",
+        "<td>a".repeat(10_000),
+        "<tr><td>a".repeat(10_000)
+    );
+    vec![
+        // Tables that need memory for cells they do not have.
+        (
+            "wide-table",
+            "text/html",
+            format!("<main>{words}<table>{wide}</table></main>").into_bytes(),
+        ),
+        (
+            "wide-span",
+            "text/html",
+            format!("<main>{words}<table>{spans}</table></main>").into_bytes(),
+        ),
+        (
+            "merged-cells",
+            "text/html",
+            format!("<main>{words}<table>{merged}</table></main>").into_bytes(),
+        ),
+        (
+            "gaps-before-a-merged-cell",
+            "text/html",
+            format!("<main>{words}<table>{gaps}</table></main>").into_bytes(),
+        ),
+        // Panics.
+        (
+            "long-japanese-paragraph",
+            "text/html",
+            format!("<main>{words}<p>{japanese}</p></main>").into_bytes(),
+        ),
+        (
+            "no-media-box",
+            "application/pdf",
+            pdf("<</Type/Page/Parent 2 0 R/Contents 4 0 R>>", "", &[]),
+        ),
+        (
+            "composite-font",
+            "application/pdf",
+            pdf(PAGE, TEXT, &[font("/Subtype/Type0/BaseFont/X")]),
+        ),
+        (
+            "font-widths",
+            "application/pdf",
+            pdf(
+                PAGE,
+                TEXT,
+                &[font(
+                    "/Subtype/Type1/BaseFont/X/FirstChar 1/LastChar 9/Widths[1 2]",
+                )],
+            ),
+        ),
+        // Unbounded recursion.
+        (
+            "form-in-itself",
+            "application/pdf",
+            pdf(
+                PAGE,
+                "/X Do",
+                &[stream(
+                    "/Type/XObject/Subtype/Form/Resources<</XObject<</X 5 0 R>>>>",
+                    "/X Do",
+                )],
+            ),
+        ),
+        (
+            "nested-character-map",
+            "application/pdf",
+            pdf(
+                PAGE,
+                TEXT,
+                &[
+                    font("/Subtype/Type1/BaseFont/Helvetica/ToUnicode 6 0 R"),
+                    stream("", &nested),
+                ],
+            ),
+        ),
+        (
+            "nested-inline",
+            "text/html",
+            format!("<main>{words}{}{words}", "<b><i>".repeat(20_000)).into_bytes(),
+        ),
+    ]
+}
+
+/// Each form draws the next one twice, 60 levels deep. Nothing overflows and nothing ends.
+fn endless() -> Vec<u8> {
+    let mut objects = vec![
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_owned(),
+        PAGE.to_owned(),
+        stream("", "/X Do"),
+    ];
+    for next in 6..66 {
+        let entries = format!(
+            "/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</XObject<</X {next} 0 R>>>>"
+        );
+        objects.push(stream(&entries, "/X Do /X Do"));
+    }
+    let last = "/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<<>>";
+    objects.push(stream(last, "q Q"));
+    pdf_from(&objects)
+}
+
+/// 200 KB that stand for 26 MB of text: the font writes 128 letters for each one.
+fn inflated() -> Vec<u8> {
+    let map = format!(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <61> <{}> endbfchar endcmap end end",
+        "0041".repeat(128)
+    );
+    pdf_from(&[
+        "<</Type/Catalog/Pages 2 0 R>>".into(),
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+        PAGE.into(),
+        stream("", &TEXT.replace("some words", &"a".repeat(200 << 10))),
+        "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 6 0 R>>".into(),
+        stream("", &map),
+    ])
+}
+
+fn site() -> TestServer {
+    let files = hostile();
+    TestServer::start(move |request| {
+        let name = request.path.trim_start_matches('/');
+        let name = name.split('?').next().unwrap();
+        if let Some((_, kind, body)) = files.iter().find(|(file, ..)| *file == name) {
+            return HttpResponse::new(200, body.clone()).header("Content-Type", *kind);
+        }
+        match name {
+            "good" => HttpResponse::new(200, sample_pdf("12345 and enough words to be a page"))
+                .header("Content-Type", "application/pdf"),
+            "shifted.pdf" => {
+                let pdf = sample_pdf("12345 and enough words to be a page");
+                HttpResponse::new(200, [b"\n\n".to_vec(), pdf].concat())
+                    .header("Content-Type", "application/octet-stream")
+            }
+            "endless" => {
+                HttpResponse::new(200, endless()).header("Content-Type", "application/pdf")
+            }
+            "inflated" => {
+                HttpResponse::new(200, inflated()).header("Content-Type", "application/pdf")
+            }
+            "page" => HttpResponse::new(200, "<main><p>ordinary words</p></main>")
+                .header("Content-Type", "text/html"),
+            _ => HttpResponse::new(404, Vec::new()),
+        }
+    })
+}
+
+// The release workflow points this at the packaged executable.
+fn bin() -> String {
+    std::env::var("PIRGANO_TEST_BIN").unwrap_or_else(|_| BIN.to_owned())
+}
+
+fn pirgano(root: &Path) -> Command {
+    let config = root.join("config.toml");
+    std::fs::write(
+        &config,
+        "[fetch]\nallow_private_ips=true\nper_domain_rps=1000\nmax_concurrency=1\n",
+    )
+    .unwrap();
+    let mut cmd = Command::new(bin());
+    isolated_env(&mut cmd, root);
+    cmd.env("PIRGANO_KEYLESS", "1")
+        .env("PIRGANO_CACHE_DIR", root.join("cache"))
+        .arg("-c")
+        .arg(config);
+    cmd
+}
+
+/// Broken files are reported as such. Nested pages are cut to a readable depth.
+fn check(name: &str, kind: &str, page: &Value) {
+    let content = page["content"].as_str().unwrap_or_default();
+    if kind == "application/pdf" {
+        assert_eq!(page["status"], "error", "{name}: {page}");
+    } else {
+        assert_eq!(page["status"], "ok", "{name}: {:?}", page["error"]);
+        assert!(content.contains("ordinary words"), "{name}");
+        assert!(content.len() < 2 << 20, "{name}: {}", content.len());
+    }
+}
+
+#[test]
+fn one_shot_reads_report_the_page() {
+    let (site, tmp) = (site(), TempDir::new("hostile-fetch"));
+    let mut cmd = pirgano(tmp.path());
+    cmd.args(["fetch", "--json"]);
+    let files = hostile();
+    for (name, ..) in &files {
+        cmd.arg(site.url(&format!("/{name}")));
+    }
+    let output = cmd.arg(site.url("/good")).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{}: {stderr}", output.status);
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let pages = answer["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), files.len() + 1);
+    for ((name, kind, _), page) in files.iter().zip(pages) {
+        check(name, kind, page);
+    }
+    let last = pages.last().unwrap();
+    assert_eq!(last["status"], "ok", "{last}");
+    assert!(last["content"].as_str().unwrap().contains("12345"));
+    // The failures leave a trace.
+    assert!(stderr.contains("the PDF reader failed"), "{stderr}");
+}
+
+/// A server and its address.
+fn serve(root: &Path) -> (ChildGuard, String) {
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut cmd = pirgano(root);
+    cmd.args(["serve", "--bind", &addr])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let server = ChildGuard::new(cmd.spawn().unwrap());
+    for _ in 0..200 {
+        if http_request(&addr, "GET", "/health", &[], &[]).is_ok() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    (server, addr)
+}
+
+fn fetch(addr: &str, site: &TestServer, name: &str) -> Value {
+    let body = json!({"urls": [site.url(&format!("/{name}"))]}).to_string();
+    let headers = [("Content-Type", "application/json")];
+    let (status, body) =
+        http_response(addr, "POST", "/v1/fetch", &headers, body.as_bytes()).expect(name);
+    assert_eq!(status, 200, "{name}");
+    serde_json::from_str::<Value>(&body).unwrap()["pages"][0].clone()
+}
+
+#[test]
+fn the_http_server_keeps_answering() {
+    let (site, tmp) = (site(), TempDir::new("hostile-serve"));
+    let (mut server, addr) = serve(tmp.path());
+    let read = |name: &str| fetch(&addr, &site, name);
+    for (name, kind, _) in hostile() {
+        check(name, kind, &read(name));
+    }
+    let inflated = read("inflated");
+    assert_eq!(inflated["status"], "error");
+    let error = inflated["error"].as_str().unwrap_or_default();
+    assert!(error.contains("exceeds 16 MB"), "{error}");
+    // With a single permit, this also proves that every failed read returned it.
+    assert_eq!(read("good")["status"], "ok");
+    assert!(server.child_mut().try_wait().unwrap().is_none());
+}
+
+/// Well under the 20 seconds that an endless PDF may take, so somebody stopped it.
+const PROMPT: Duration = Duration::from_secs(10);
+
+#[test]
+fn endless_pdfs_stop_with_the_requests_that_wanted_them() {
+    let (site, tmp) = (site(), TempDir::new("hostile-leave"));
+    let (_server, addr) = serve(tmp.path());
+    // As many as can be read at once.
+    let requests: Vec<_> = (0..2)
+        .map(|n| {
+            let body = json!({"urls": [site.url(&format!("/endless?{n}"))]}).to_string();
+            let mut request = TcpStream::connect(&addr).unwrap();
+            write!(
+                request,
+                "POST /v1/fetch HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            request
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(1500));
+    let start = Instant::now();
+    // The only general permit is free while they are read.
+    assert_eq!(fetch(&addr, &site, "page")["status"], "ok");
+    drop(requests);
+    assert_eq!(fetch(&addr, &site, "good")["status"], "ok");
+    assert!(start.elapsed() < PROMPT, "{:?}", start.elapsed());
+}
+
+#[test]
+fn endless_pdfs_stop_with_the_mcp_call_and_with_its_client() {
+    let (site, tmp) = (site(), TempDir::new("hostile-cancel"));
+    let mut cmd = pirgano(tmp.path());
+    cmd.arg("mcp");
+    let mut client = McpClient::start(&mut cmd, Duration::from_secs(20)).unwrap();
+    let ask = |client: &mut McpClient, id: u64| {
+        let arguments = json!({"url": site.url(&format!("/endless?{id}"))});
+        let params = json!({"name": "web_fetch", "arguments": arguments});
+        client
+            .send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}))
+            .unwrap();
+    };
+    ask(&mut client, 101);
+    ask(&mut client, 102);
+    thread::sleep(Duration::from_millis(1500));
+    let start = Instant::now();
+    for id in [101, 102] {
+        client
+            .send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}}))
+            .unwrap();
+    }
+    let good = client.call_tool("web_fetch", json!({"url": site.url("/good")}));
+    assert!(good.unwrap().contains("12345"));
+    assert!(start.elapsed() < PROMPT, "{:?}", start.elapsed());
+
+    ask(&mut client, 103);
+    thread::sleep(Duration::from_millis(1500));
+    assert!(client.close(PROMPT).is_some(), "still reading for nobody");
+}
+
+/// A script that sends its requests and closes the input still gets the answers.
+#[test]
+fn piped_mcp_requests_are_answered_after_the_input_ends() {
+    let (site, tmp) = (site(), TempDir::new("hostile-pipe"));
+    let call = |id: u64, name: &str| {
+        let arguments = json!({"url": site.url(&format!("/{name}"))});
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "web_fetch", "arguments": arguments}})
+    };
+    let hello = json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "pipe", "version": "1"}});
+    let requests = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": hello}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        call(2, "endless"),
+        call(3, "good"),
+    ];
+    let mut process = pirgano(tmp.path())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let mut stdin = process.stdin.take().unwrap();
+    for request in requests {
+        writeln!(stdin, "{request}").unwrap();
+    }
+    drop(stdin);
+    // This waits for the end of stderr too, which the readers inherit.
+    let output = process.wait_with_output().unwrap();
+    assert!(start.elapsed() < PROMPT, "{:?}", start.elapsed());
+    let answers = String::from_utf8_lossy(&output.stdout);
+    let good = answers
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|answer| answer["id"] == 3)
+        .unwrap_or_else(|| panic!("no answer: {answers}"));
+    assert!(good.to_string().contains("12345"), "{good}");
+}
+
+#[test]
+fn no_reader_outlives_a_killed_process() {
+    let (site, tmp) = (site(), TempDir::new("hostile-kill"));
+    let mut cmd = pirgano(tmp.path());
+    cmd.args(["fetch", &site.url("/endless")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut process = cmd.spawn().unwrap();
+    thread::sleep(Duration::from_millis(1500));
+    assert!(process.try_wait().unwrap().is_none());
+    process.kill().unwrap();
+    process.wait().unwrap();
+    // The reader inherited this pipe, which ends with the last process that has it.
+    let start = Instant::now();
+    let _ = process.stderr.take().unwrap().read_to_end(&mut Vec::new());
+    assert!(start.elapsed() < PROMPT, "{:?}", start.elapsed());
+}
+
+#[test]
+fn a_reader_limits_itself() {
+    let read = |millis: &str| {
+        let pdf = endless();
+        let mut child = Command::new(bin())
+            .args(["__read-pdf", "text", &pdf.len().to_string(), millis])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(&pdf).unwrap();
+        (child, stdin)
+    };
+    let (mut child, _stdin) = read("300");
+    assert_eq!(child.wait().unwrap().code(), Some(3));
+
+    let (mut child, stdin) = read("60000");
+    thread::sleep(Duration::from_millis(500));
+    assert!(child.try_wait().unwrap().is_none());
+    #[cfg(target_os = "linux")]
+    {
+        let limits = std::fs::read_to_string(format!("/proc/{}/limits", child.id())).unwrap();
+        let has = |name, value| {
+            let line = limits.lines().find(|line| line.starts_with(name)).unwrap();
+            line.split_whitespace()
+                .filter(|word| *word == value)
+                .count()
+                == 2
+        };
+        assert!(has("Max address space", "536870912"), "{limits}");
+        assert!(has("Max core file size", "0"), "{limits}");
+    }
+    drop(stdin);
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+}
+
+#[test]
+fn the_mcp_server_keeps_answering() {
+    let (site, tmp) = (site(), TempDir::new("hostile-mcp"));
+    let mut cmd = pirgano(tmp.path());
+    cmd.arg("mcp");
+    let mut client = McpClient::start(&mut cmd, Duration::from_secs(20)).unwrap();
+    for (name, kind, _) in hostile() {
+        let answer = client.call_tool("web_fetch", json!({"url": site.url(&format!("/{name}"))}));
+        match answer {
+            Ok(text) => assert!(
+                kind == "text/html" && text.contains("ordinary words"),
+                "{name}"
+            ),
+            Err(ToolCallError::Tool(_)) => assert_eq!(kind, "application/pdf", "{name}"),
+            Err(error) => panic!("{name}: {error}"),
+        }
+    }
+    let good = client.call_tool("web_fetch", json!({"url": site.url("/good")}));
+    assert!(good.unwrap().contains("12345"));
+}
+
+#[cfg(feature = "scrape")]
+#[test]
+fn scraping_reports_the_document() {
+    let (site, tmp) = (site(), TempDir::new("hostile-scrape"));
+    let recipe = tmp.path().join("recipe.toml");
+    std::fs::write(
+        &recipe,
+        "item='li'\npdf='doc'\nfast_pdf=true\n[fields]\ndoc='a@href'\n[captures]\ntotal='Total: ([0-9]+)'\n",
+    )
+    .unwrap();
+    let run = |name: &str, args: &[&str]| {
+        let mut cmd = pirgano(tmp.path());
+        cmd.args(["scrape", &site.url(&format!("/{name}"))])
+            .args(args);
+        let output = cmd.output().unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8_lossy(&text).into_owned();
+        (output.status.code(), text)
+    };
+    let recipe = ["--recipe", recipe.to_str().unwrap()];
+    for (name, kind, _) in hostile() {
+        let (code, text) = run(name, &["--auto"]);
+        assert_eq!(code, Some(0), "{name}: {text}");
+        if kind == "application/pdf" {
+            assert!(text.contains("no readable PDF text"), "{name}: {text}");
+            let (code, text) = run(name, &recipe);
+            assert_eq!(code, Some(1), "{name}: {text}");
+            assert!(text.contains("no readable PDF text"), "{name}: {text}");
+        }
+    }
+    // The second one has other bytes before its header.
+    for name in ["good", "shifted.pdf"] {
+        let (code, text) = run(name, &recipe);
+        assert_eq!(code, Some(0), "{name}: {text}");
+        assert!(text.contains("\"total\":\"12345\""), "{name}: {text}");
+    }
+}

@@ -1,11 +1,16 @@
+use crate::markdown;
 use chrono::{DateTime, Utc};
 use pirgano_core::tokens::{detect_language, estimate_tokens};
 use pirgano_core::url_norm::extract_domain;
 use pirgano_core::{ExtractedLink, FetchFormat, FetchStatus, PageImage};
 use regex::Regex;
+use rs_trafilatura::page_type::PageType;
+use rs_trafilatura::{ExtractResult, Options};
 use scraper::node::Element;
 use scraper::{Html, Selector};
+use std::borrow::Cow;
 use std::collections::HashSet;
+use std::panic::catch_unwind;
 use std::sync::LazyLock;
 use url::Url;
 
@@ -21,6 +26,8 @@ static BASE64_MD_IMG_RE: LazyLock<Regex> =
 static TIME_PATTERN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:[01]?\d|2[0-3])(?:[:h\.][0-5]\d|\s*(?:am|pm)|時)\b").unwrap()
 });
+static SPANS: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse("[colspan], [rowspan]").unwrap());
 static MULTI_NL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
 static WIKI_EDIT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\\?\[(?:\[(?:edit|editar)\]\([^)]+\)|(?:edit|editar))\\?\]\s*").unwrap()
@@ -52,13 +59,109 @@ pub fn sanitize_hidden_html(html: &str) -> String {
     visible_dom(html).html()
 }
 
+/// Deepest element kept in place. The extractors recurse once or more per level, and a stack
+/// overflow ends the process. Chromium stops at the same depth.
+const MAX_DEPTH: usize = 512;
+
+/// Parse a page, making the nodes below [`MAX_DEPTH`] siblings in document order.
+fn parse_page(html: &str) -> Html {
+    let mut doc = Html::parse_document(html);
+    let mut node = doc.tree.root();
+    let (mut depth, mut last, mut below) = (0, node.id(), Vec::new());
+    let mut nested = false;
+    'walk: loop {
+        if depth == MAX_DEPTH {
+            last = node.id();
+        } else if depth > MAX_DEPTH {
+            nested |= depth > MAX_DEPTH + 1;
+            below.push((last, node.id()));
+        }
+        if let Some(child) = node.first_child() {
+            node = child;
+            depth += 1;
+            continue;
+        }
+        while node.next_sibling().is_none() {
+            let Some(parent) = node.parent() else {
+                break 'walk;
+            };
+            node = parent;
+            depth -= 1;
+        }
+        node = node.next_sibling().expect("checked above");
+    }
+    if nested {
+        for (parent, id) in below {
+            if let Some(mut parent) = doc.tree.get_mut(parent) {
+                parent.append_id(id);
+            }
+        }
+    }
+    doc
+}
+
 /// Parse once for downstream CSS extraction without exposing hidden descendants.
 pub fn visible_dom(html: &str) -> Html {
-    let mut doc = Html::parse_document(html);
+    let mut doc = parse_page(html);
     remove_hidden(&mut doc);
     doc
 }
 
+/// rs-trafilatura reserves memory for each column that a cell spans and repeats its text in all
+/// of them and in the rows below. Cells that ask for too much span one.
+fn limit_spans(doc: &mut Html) {
+    // The most that a browser accepts.
+    const MAX_COLUMNS: usize = 1000;
+    let mut repeats: usize = 4 << 20;
+    let mut spans = Vec::new();
+    for cell in doc.select(&SPANS) {
+        let span = |name| cell.attr(name).and_then(|v| v.trim().parse::<usize>().ok());
+        let columns = span("colspan").unwrap_or(1).max(1);
+        if columns > MAX_COLUMNS {
+            spans.push((cell.id(), 1, 1));
+            continue;
+        }
+        let mut rows = span("rowspan").unwrap_or(1);
+        // A cell ends with its `thead`, `tbody` or `tfoot`, and 0 stands for that.
+        if rows != 1
+            && let Some(tr) = cell.parent()
+        {
+            let below = tr.next_siblings().filter(|n| n.value().is_element());
+            // Enough to see that it is too much.
+            let limit = if rows == 0 { usize::MAX } else { rows - 1 };
+            rows = 1 + below.take(limit.min(repeats + 1)).count();
+        }
+        let copies = columns.saturating_mul(rows) - 1;
+        let mut size = copies;
+        let fits = size <= repeats
+            && cell.text().all(|text| {
+                size += text.len() * copies;
+                size <= repeats
+            });
+        if fits {
+            repeats -= size;
+            spans.push((cell.id(), columns, rows));
+        } else {
+            repeats = 0;
+            spans.push((cell.id(), 1, 1));
+        }
+    }
+    for (id, columns, rows) in spans {
+        if let Some(mut node) = doc.tree.get_mut(id)
+            && let scraper::Node::Element(cell) = node.value()
+        {
+            for (name, value) in cell.attrs.iter_mut() {
+                match &*name.local {
+                    "colspan" => *value = columns.to_string().into(),
+                    "rowspan" => *value = rows.to_string().into(),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// Every reader of a page goes through here, so this limits the spans too.
 fn remove_hidden(doc: &mut Html) {
     let mut drop_ids = Vec::new();
     for node in doc.tree.nodes() {
@@ -82,6 +185,7 @@ fn remove_hidden(doc: &mut Html) {
             node.detach();
         }
     }
+    limit_spans(doc);
 }
 
 fn element_is_non_rendered(el: &Element) -> bool {
@@ -337,7 +441,7 @@ fn extract_html_policy(
     use_data_island: bool,
 ) -> ExtractedDocument {
     // Extract data islands, images, and links from one parse BEFORE sanitization strips tags.
-    let mut doc = Html::parse_document(raw_html);
+    let mut doc = parse_page(raw_html);
     let data_island = use_data_island.then(|| extract_data_island(&doc)).flatten();
     let images = if want_images {
         extract_images(&doc, final_url, data_island.as_ref())
@@ -363,33 +467,35 @@ fn extract_html_policy(
         {
             sel_doc.images = images;
             sel_doc.opening_hours_hints =
-                extract_opening_hours(data_island.as_ref(), &sel_doc.content);
+                take_cell_lines(&mut sel_doc.content, data_island.as_ref());
+            sel_doc.token_count = estimate_tokens(&sel_doc.content);
             return sel_doc;
         }
     }
 
-    let opts = rs_trafilatura::Options {
+    let opts = Options {
         url: Some(final_url.to_string()),
         include_tables: true,
         include_links: true,
         include_formatting: true,
         deduplicate: true,
-        output_markdown: matches!(format, FetchFormat::Markdown),
-        ..rs_trafilatura::Options::default()
+        ..Options::default()
     };
 
-    let traf = rs_trafilatura::extract_with_options(&cleaned_html, &opts).ok();
+    let traf = read_article(&cleaned_html, opts);
 
     let (mut title, mut author, mut published_at, mut lang, page_type, mut quality, mut content) =
         if let Some(res) = traf {
             let body = match format {
+                // Not the Markdown of the library, whose tables may need gigabytes.
                 FetchFormat::Markdown => res
-                    .content_markdown
+                    .content_html
+                    .as_deref()
+                    .map(markdown::from_article)
                     .filter(|m| !m.trim().is_empty())
                     .or_else(|| {
-                        res.content_html
-                            .as_deref()
-                            .and_then(|h| htmd::convert(h).ok())
+                        let html = res.content_html.as_deref()?;
+                        markdown::html_converter(html).convert(html).ok()
                     })
                     .unwrap_or(res.content_text),
                 FetchFormat::Text => res.content_text,
@@ -436,7 +542,7 @@ fn extract_html_policy(
         content = body.trim_start().to_owned();
     }
     content = normalize_whitespace(&content);
-    let opening_hours_hints = extract_opening_hours(data_island.as_ref(), &content);
+    let opening_hours_hints = take_cell_lines(&mut content, data_island.as_ref());
 
     // Detect JS-only shells or anti-bot block pages cleanly
     let status = if content.len() < 100 {
@@ -465,6 +571,23 @@ fn extract_html_policy(
         images,
         opening_hours_hints,
     }
+}
+
+/// rs-trafilatura 0.2.2 cuts text at fixed byte positions and panics when one falls inside a
+/// character, which is common in any script but Latin.
+fn read_article(html: &str, mut opts: Options) -> Option<ExtractResult> {
+    // The cut of long texts happens here instead, at the same place.
+    let max_len = std::mem::replace(&mut opts.max_extracted_len, usize::MAX);
+    let mut article = catch_unwind(|| rs_trafilatura::extract_with_options(html, &opts))
+        .unwrap_or_else(|_| {
+            // The other cut only happens in pages of type `Category`. `Listing` is read alike.
+            opts.page_type = Some(PageType::Listing);
+            rs_trafilatura::extract_with_options(html, &opts)
+        })
+        .ok()?;
+    let end = article.content_text.floor_char_boundary(max_len);
+    article.content_text.truncate(end);
+    Some(article)
 }
 
 pub fn extract_plain_or_json(body: &str, content_type: &str, final_url: &str) -> ExtractedDocument {
@@ -512,16 +635,11 @@ pub fn extract_plain_or_json(body: &str, content_type: &str, final_url: &str) ->
 /// copies the PDF bytes. Parser failures and panics yield an empty string.
 #[cfg(feature = "pdf")]
 pub fn extract_pdf_text(bytes: &[u8]) -> String {
-    if !pdf_header_present(bytes) {
+    if pdf_start(bytes).is_none() {
         return String::new();
     }
-    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        pdf_extract::extract_text_from_mem(bytes)
-    }));
-    let mut text = match parsed {
-        Ok(Ok(text)) => text,
-        _ => return String::new(),
-    };
+    let pages = crate::pdf::read(bytes, crate::pdf::Mode::Text);
+    let mut text = pages.unwrap_or_default().concat();
     text.retain(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'));
     text
 }
@@ -531,10 +649,20 @@ pub fn extract_pdf_text(_bytes: &[u8]) -> String {
     String::new()
 }
 
-#[cfg(feature = "pdf")]
-fn pdf_header_present(bytes: &[u8]) -> bool {
+/// Where a PDF starts. Some have a few other bytes first, and the parser skips them.
+pub(crate) fn pdf_start(bytes: &[u8]) -> Option<usize> {
     let head = &bytes[..bytes.len().min(1024)];
-    head.windows(5).any(|window| window == b"%PDF-")
+    head.windows(5).position(|window| window == b"%PDF-")
+}
+
+/// The only test of whether a download is read as a PDF. A page that talks about the format can
+/// have its header near the start, so a later one only counts at an address that ends in `.pdf`.
+pub(crate) fn is_pdf(bytes: &[u8], content_type: &str, url: &str) -> bool {
+    content_type
+        .to_ascii_lowercase()
+        .contains("application/pdf")
+        || pdf_start(bytes)
+            .is_some_and(|start| start == 0 || url.to_ascii_lowercase().ends_with(".pdf"))
 }
 
 /// Extract clean text from a PDF byte buffer (pure Rust, panic-guarded).
@@ -547,9 +675,8 @@ pub fn extract_pdf_bytes(bytes: &[u8], final_url: &str) -> ExtractedDocument {
 #[cfg(feature = "pdf")]
 pub(crate) fn extract_public_pdf(bytes: &[u8], final_url: &str) -> ExtractedDocument {
     let mut pages = Vec::new();
-    if pdf_header_present(bytes)
-        && let Ok(Ok(text)) =
-            std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem_by_pages(bytes))
+    if pdf_start(bytes).is_some()
+        && let Some(text) = crate::pdf::read(bytes, crate::pdf::Mode::Pages)
     {
         pages = text
             .into_iter()
@@ -571,7 +698,7 @@ pub(crate) use extract_pdf_bytes as extract_public_pdf;
 
 #[cfg(feature = "pdf")]
 fn pdf_document(content: String, final_url: &str) -> ExtractedDocument {
-    let opening_hours_hints = extract_opening_hours(None, &content);
+    let opening_hours_hints = extract_opening_hours(None, content.lines().map(Cow::Borrowed));
     let token_count = estimate_tokens(&content);
     let lang = if content.is_empty() {
         None
@@ -652,15 +779,23 @@ fn extract_by_css_selector(
         .map(|el| el.text().collect::<String>().trim().to_string())
         .filter(|s| !s.is_empty());
 
-    // Code is not something the page says.
-    let markdown = htmd::HtmlToMarkdown::builder()
-        .skip_tags(vec!["script", "style", "noscript", "template", "svg"])
-        .build();
     let mut parts = Vec::new();
+    // Each match has the text of those inside it.
+    let converter = markdown::html_converter(cleaned_html);
+    let (mut matched, mut repeated) = (HashSet::new(), 0);
     for el in doc.select(&sel) {
+        matched.insert(el.id());
+        if el.ancestors().any(|a| matched.contains(&a.id())) {
+            if repeated <= markdown::repeat_limit(cleaned_html) {
+                repeated += el.html().len();
+            }
+            if repeated > markdown::repeat_limit(cleaned_html) {
+                continue;
+            }
+        }
         let fragment = match format {
-            FetchFormat::Markdown => markdown
-                .convert(el.html())
+            FetchFormat::Markdown => converter
+                .convert(el.html().as_str())
                 .unwrap_or_else(|_| el.text().collect::<Vec<_>>().join(" ")),
             FetchFormat::Text => el.text().collect::<Vec<_>>().join(" "),
         };
@@ -1328,9 +1463,50 @@ fn is_noisy_image_url(url: &str, alt: Option<&str>) -> bool {
     false
 }
 
+/// The hours of a page, with each line of a table cell apart. Then the cells become one line.
+fn take_cell_lines(content: &mut String, island: Option<&DataIsland>) -> Vec<String> {
+    let hours = extract_opening_hours(island, content.lines().flat_map(cell_lines));
+    *content = content.replace(markdown::CELL_LINE, " ");
+    hours
+}
+
+/// The lines of a table row. Each one starts with what the first cell says before it: whose hours
+/// or which dates they are.
+fn cell_lines(row: &str) -> impl Iterator<Item = Cow<'_, str>> {
+    let first = row.find("| ").map_or(0, |start| start + 2);
+    let end = row[first..]
+        .find(" | ")
+        .map_or(row.len(), |end| first + end);
+    let mut next = 0;
+    row.split(markdown::CELL_LINE).map(move |line| {
+        let start = next;
+        next += line.len() + markdown::CELL_LINE.len_utf8();
+        let (name, separator) = if start > end {
+            (row[first..end].trim(), " | ")
+        } else if start > first && start + line.len() > end {
+            (row[first..start].trim_end_matches(markdown::CELL_LINE), " ")
+        } else {
+            ("", "")
+        };
+        let fits = name.len() + separator.len() + line.len() <= MAX_HOURS_LINE;
+        // Hours in the first cell are not a name.
+        if name.is_empty() || !fits || start <= end && TIME_PATTERN_RE.is_match(name) {
+            return Cow::Borrowed(line);
+        }
+        let name = name.replace(markdown::CELL_LINE, " ");
+        Cow::Owned(format!("{name}{separator}{line}"))
+    })
+}
+
+/// Longer lines are prose.
+const MAX_HOURS_LINE: usize = 220;
+
 /// Extracts opening hours from JSON-LD (`openingHours` / `openingHoursSpecification`) AND
 /// multilingual text lines containing both hours/day cues and concrete times.
-fn extract_opening_hours(island: Option<&DataIsland>, content: &str) -> Vec<String> {
+fn extract_opening_hours<'a>(
+    island: Option<&DataIsland>,
+    lines: impl Iterator<Item = Cow<'a, str>>,
+) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<String> = Vec::new();
 
@@ -1398,7 +1574,7 @@ fn extract_opening_hours(island: Option<&DataIsland>, content: &str) -> Vec<Stri
         "sábado",
     ];
 
-    for line in content.lines() {
+    for line in lines {
         if out.len() >= 8 {
             break;
         }
@@ -1406,7 +1582,7 @@ fn extract_opening_hours(island: Option<&DataIsland>, content: &str) -> Vec<Stri
             .trim()
             .trim_start_matches(['-', '*', '•', '#', '|', ' '])
             .trim();
-        if clean.len() < 8 || clean.len() > 220 {
+        if clean.len() < 8 || clean.len() > MAX_HOURS_LINE {
             continue;
         }
         if !TIME_PATTERN_RE.is_match(clean) {
@@ -1869,6 +2045,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn long_and_category_texts_are_cut_between_characters() {
+        let url = "https://example.org/";
+        for pad in ["", "x", "xx"] {
+            let text = format!("{pad}{}", "長い段落です。".repeat(20));
+            let opts = || Options {
+                max_extracted_len: 100,
+                ..Options::default()
+            };
+            let html = format!("<article><p>{text}</p></article>");
+            let cut = read_article(&html, opts()).unwrap().content_text;
+            assert!((98..=100).contains(&cut.len()), "{cut}");
+            assert!(text.starts_with(&cut), "{cut}");
+
+            let html = format!(
+                "<title>Store</title><div class='category-description'>{pad}{}</div><main><p>{}</p></main>",
+                "寺院の 地図 ".repeat(20),
+                "ordinary words ".repeat(40)
+            );
+            let opts = Options {
+                page_type: Some(PageType::Category),
+                url: Some(url.into()),
+                ..Options::default()
+            };
+            let page = read_article(&html, opts).unwrap();
+            assert!(page.content_text.contains("ordinary words"), "{page:?}");
+        }
+    }
+
+    #[test]
     fn repaired_formatting_keeps_hidden_siblings_out_of_visible_content() {
         // HTML tree repair can move a whole group of siblings to a new parent.
         // Both pruning and later selector matching must see the repaired tree.
@@ -1897,6 +2102,146 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_reader_keeps_a_timetable() {
+        // The library leaves the table out of a shorter page.
+        let words = "The museum opens every day of the week, except on holidays. ".repeat(5);
+        let html = &format!(
+            "<main><h1>Hours</h1><p>{words}</p>\
+            <table><thead><tr><td>Day</td><th>Hours</th></tr></thead>\
+            <tbody><tr><th>Mon</th><td>9-17</td></tr><tr><th>Tue</th><td>10-14</td></tr></tbody>\
+            <tfoot><tr><td>Sun</td><td>closed</td></tr></tfoot></table></main>"
+        );
+        let url = "https://example.com/hours";
+        let read = |css| extract_html_with_selector(html, url, FetchFormat::Markdown, false, css);
+        for doc in [
+            read(None),
+            read(Some("table")),
+            read(Some("main")),
+            extract_public_html(html, url),
+        ] {
+            let table =
+                "| Day | Hours |\n| --- | --- |\n| Mon | 9-17 |\n| Tue | 10-14 |\n| Sun | closed |";
+            assert!(doc.content.contains(table), "{}", doc.content);
+        }
+    }
+
+    #[test]
+    fn hours_of_a_cell_are_found_with_and_without_a_selector() {
+        let words = "The museum opens every day of the week, except on holidays. ".repeat(5);
+        let days = [
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday",
+        ];
+        let hours = days.map(|day| format!("{day}: from 9:00 to 14:00 and from 16:00 to 20:00"));
+        for (start, end) in [("", "<br>"), ("<p>", "</p>")] {
+            let cell: String = hours
+                .iter()
+                .map(|line| format!("{start}{line}{end}"))
+                .collect();
+            let html = format!(
+                "<main><h1>Hours</h1><p>{words}</p><table><tr><td>Address</td><td>Main St</td></tr>\
+                 <tr><td>Opening hours</td><td>{cell}</td></tr></table></main>"
+            );
+            for css in [None, Some("table"), Some("main")] {
+                let url = "https://example.com/hours";
+                let doc = extract_html_with_selector(&html, url, FetchFormat::Markdown, false, css);
+                assert_eq!(
+                    doc.opening_hours_hints.len(),
+                    7,
+                    "{css:?} {:?}",
+                    doc.opening_hours_hints
+                );
+                assert!(
+                    doc.content.contains("20:00 Tuesday: from"),
+                    "{}",
+                    doc.content
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hours_of_a_cell_keep_the_name_of_their_row() {
+        let html = "<table><tr><th>Date</th><th>Hours</th></tr>\
+            <tr><td>1-9 May</td><td>Special nights<br>Open until 9:30 PM</td></tr>\
+            <tr><td></td><td>Every day<br>Open until 6:00 PM</td></tr>\
+            <tr><td>Villa<br>(closed on Tuesday)</td><td>9:00</td></tr></table>";
+        let url = "https://example.com/hours";
+        let table = Some("table");
+        let doc = extract_html_with_selector(html, url, FetchFormat::Markdown, false, table);
+        assert_eq!(
+            doc.opening_hours_hints,
+            [
+                "1-9 May | Open until 9:30 PM |",
+                "Open until 6:00 PM |",
+                "Villa (closed on Tuesday) | 9:00 |"
+            ]
+        );
+    }
+
+    /// Whoever cleans a page also has to limit its spans: the library gets it from several places.
+    #[test]
+    fn a_visible_page_has_no_absurd_spans() {
+        let html = "<table><tr><td colspan=9999999999>a</td><td rowspan=0>b</td><td rowspan=9>c</td></tr>\
+            <tr><td colspan=2>d</td></tr></table>";
+        let dom = visible_dom(html).html();
+        for span in [
+            r#"colspan="1">a"#,
+            r#"rowspan="2">b"#,
+            r#"rowspan="2">c"#,
+            r#"colspan="2">d"#,
+        ] {
+            assert!(dom.contains(span), "{span}: {dom}");
+        }
+        let html = format!(
+            "<article><p>{}</p>{html}</article>",
+            "Some ordinary words. ".repeat(20)
+        );
+        assert!(
+            extract_public_html(&html, "https://example.com/")
+                .content
+                .contains("| a | b | c |")
+        );
+    }
+
+    /// In every format, because the library makes the plain text of a page first.
+    #[test]
+    fn huge_spans_cost_nothing() {
+        let words = "Open every day from nine to five. ".repeat(20);
+        let page = |span: &str, text: &str| {
+            format!(
+                "<article><h1>Hours</h1><p>{words}</p><table><tr><td>Monday</td><td>9:00</td></tr>\
+                 <tr><td colspan={span} rowspan={span}>{text}</td></tr></table></article>"
+            )
+        };
+        let long = "closed ".repeat(20_000);
+        for (span, text) in [("99999999999", "closed"), ("1000", &long)] {
+            for format in [FetchFormat::Markdown, FetchFormat::Text] {
+                let html = page(span, text);
+                let doc = extract_html(&html, "https://example.com/hours", format, false);
+                assert!(doc.content.len() < 2 * html.len(), "{}", doc.content.len());
+                assert_eq!(
+                    doc.content.matches("closed").count(),
+                    text.matches("closed").count()
+                );
+            }
+        }
+        // An ordinary one is left as it was.
+        let doc = extract_html(
+            &page("3", "closed"),
+            "https://example.com/hours",
+            FetchFormat::Text,
+            false,
+        );
+        assert_eq!(doc.content.matches("closed").count(), 3);
     }
 
     #[test]
@@ -2013,6 +2358,26 @@ mod tests {
         ] {
             assert!(cleaned.contains(kept), "missing {kept:?} in {cleaned}");
         }
+    }
+
+    #[test]
+    fn deep_nodes_become_siblings_in_document_order() {
+        let depth = |doc: &Html| {
+            let nodes = doc.tree.root().descendants();
+            nodes.map(|node| node.ancestors().count()).max().unwrap()
+        };
+        let text = |doc: &Html| doc.root_element().text().collect::<String>();
+        let nested = |n: usize| {
+            let open: String = (0..n).map(|i| format!("<div>{i} ")).collect();
+            format!("{open}<p>end</p>{}<p>after</p>", "</div>tail ".repeat(n))
+        };
+        let page = nested(MAX_DEPTH - 10);
+        assert_eq!(parse_page(&page).html(), Html::parse_document(&page).html());
+        let page = nested(3 * MAX_DEPTH);
+        let (cut, whole) = (parse_page(&page), Html::parse_document(&page));
+        assert_eq!(depth(&cut), MAX_DEPTH + 1);
+        assert_eq!(text(&cut), text(&whole));
+        assert!(depth(&Html::parse_document(&cut.html())) <= MAX_DEPTH + 1);
     }
 
     #[test]
@@ -2345,6 +2710,18 @@ mod tests {
         assert!(flat.contains("Pirgano PDF fast path"));
         assert!(doc.token_count > 0);
         assert!(doc.language.is_some());
+    }
+
+    #[test]
+    fn pdfs_are_told_from_pages_about_them() {
+        let shifted = b"\n\n%PDF-1.4";
+        assert!(is_pdf(b"%PDF-1.4", "text/html", "https://example.org/a"));
+        assert!(is_pdf(b"", "Application/PDF", "https://example.org/a"));
+        assert!(is_pdf(shifted, "", "https://example.org/a.PDF"));
+        assert!(!is_pdf(shifted, "", "https://example.org/a"));
+        // An error page at the address of a missing file is still a page.
+        let page = b"<p>Not found</p>";
+        assert!(!is_pdf(page, "text/html", "https://example.org/a.pdf"));
     }
 
     #[cfg(feature = "pdf")]

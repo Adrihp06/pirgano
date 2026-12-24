@@ -6,7 +6,7 @@ use pirgano_core::config::StackExchangeConfig;
 use pirgano_core::{PirganoError, Result, SearchCategory};
 use reqwest::Client;
 use serde::Deserialize;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -22,6 +22,10 @@ pub struct StackExchangeProvider {
     // The provider is already shared in an Arc by the engine.
     quota_until: Mutex<Option<Instant>>,
     backoff_until: Mutex<Option<Instant>>,
+}
+
+fn lock(at: &Mutex<Option<Instant>>) -> MutexGuard<'_, Option<Instant>> {
+    at.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl StackExchangeProvider {
@@ -48,24 +52,17 @@ impl StackExchangeProvider {
     fn observe_quota(&self, remaining: u32) {
         // A daily limit is temporary. Do not rely on a particular UTC reset
         // hour, or let a concurrent, older response reopen the gate.
-        if remaining <= 5
-            && let Ok(mut next) = self.quota_until.lock()
-        {
-            *next = Some(Instant::now() + Duration::from_secs(86_400));
+        if remaining <= 5 {
+            *lock(&self.quota_until) = Some(Instant::now() + Duration::from_secs(86_400));
         }
     }
 
     fn available_at(&self, now: Instant) -> Result<()> {
-        if self
-            .quota_until
-            .lock()
-            .is_ok_and(|at| at.is_some_and(|t| t > now))
-        {
+        if lock(&self.quota_until).is_some_and(|t| t > now) {
             return Err(self.paced("daily Stack Exchange quota nearly exhausted"));
         }
-        if let Ok(mut until) = self.backoff_until.lock()
-            && let Some(at) = *until
-        {
+        let mut until = lock(&self.backoff_until);
+        if let Some(at) = *until {
             if now < at {
                 return Err(self.paced("Stack Exchange backoff active"));
             }
@@ -80,13 +77,8 @@ impl StackExchangeProvider {
         }
         let wait = wait.min(Duration::from_secs(86_400));
         let target = Instant::now() + wait;
-        if let Ok(mut until) = self.backoff_until.lock() {
-            let current = *until;
-            *until = Some(match current {
-                Some(old) if old > target => old,
-                _ => target,
-            });
-        }
+        let mut until = lock(&self.backoff_until);
+        *until = (*until).max(Some(target));
     }
 
     fn set_backoff_secs(&self, secs: u64) {

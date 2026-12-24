@@ -3,7 +3,7 @@ use moka::future::Cache;
 use pirgano_core::{FetchedPage, PirganoError, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// Expired pages stay this long, because their ETag can still save a download.
@@ -15,6 +15,8 @@ pub struct CachedPageEntry {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub expires_at: i64,
+    /// Whether the read looked for links, so that an empty list means there are none.
+    pub links_extracted: bool,
 }
 
 #[derive(Clone)]
@@ -24,6 +26,11 @@ pub struct CacheStore {
     page_l1: Cache<String, CachedPageEntry>,
     kv_l1: Cache<String, (String, i64)>,
     db: Arc<Mutex<Connection>>,
+}
+
+/// SQLite keeps its own state consistent, so a panic elsewhere must not disable the cache.
+fn lock(db: &Mutex<Connection>) -> MutexGuard<'_, Connection> {
+    db.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl CacheStore {
@@ -52,6 +59,8 @@ impl CacheStore {
              );",
         )
         .map_err(|e| PirganoError::Cache(format!("init schema: {e}")))?;
+        Self::add_links_column(&conn)
+            .map_err(|e| PirganoError::Cache(format!("update schema: {e}")))?;
 
         Ok(Self {
             directory: Some(cache_dir.to_owned()),
@@ -87,6 +96,8 @@ impl CacheStore {
              );",
         )
         .map_err(|e| PirganoError::Cache(format!("init in-memory schema: {e}")))?;
+        Self::add_links_column(&conn)
+            .map_err(|e| PirganoError::Cache(format!("update in-memory schema: {e}")))?;
 
         Ok(Self {
             directory: None,
@@ -101,6 +112,25 @@ impl CacheStore {
                 .build(),
             db: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    /// Files from earlier versions lack this column, and those versions can still use the file:
+    /// they name the columns they write, and the default is what they know, "not extracted".
+    fn add_links_column(conn: &Connection) -> rusqlite::Result<()> {
+        let missing = || {
+            conn.prepare("SELECT links_extracted FROM page_cache")
+                .is_err()
+        };
+        if missing()
+            && let Err(error) = conn.execute_batch(
+                "ALTER TABLE page_cache ADD COLUMN links_extracted INTEGER NOT NULL DEFAULT 0",
+            )
+            // Another process may have added it in between.
+            && missing()
+        {
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Profiles can coordinate request pacing without sharing cached content.
@@ -145,22 +175,23 @@ impl CacheStore {
         let db = self.db.clone();
         let key = canonical_url.to_string();
         let res = tokio::task::spawn_blocking(move || -> Option<CachedPageEntry> {
-            let conn = db.lock().ok()?;
-            let row: Option<(String, Option<String>, Option<String>, i64)> = conn
+            let conn = lock(&db);
+            let row: Option<(String, Option<String>, Option<String>, i64, bool)> = conn
                 .query_row(
-                    "SELECT page_json, etag, last_modified, expires_at FROM page_cache WHERE url = ?1",
+                    "SELECT page_json, etag, last_modified, expires_at, links_extracted FROM page_cache WHERE url = ?1",
                     params![key],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()
                 .ok()?;
-            let (json, etag, last_modified, expires_at) = row?;
+            let (json, etag, last_modified, expires_at, links_extracted) = row?;
             let page: FetchedPage = serde_json::from_str(&json).ok()?;
             Some(CachedPageEntry {
                 page,
                 etag,
                 last_modified,
                 expires_at,
+                links_extracted,
             })
         })
         .await
@@ -180,6 +211,7 @@ impl CacheStore {
         page: &FetchedPage,
         etag: Option<String>,
         last_modified: Option<String>,
+        links_extracted: bool,
         ttl_secs: u64,
     ) {
         let now = Utc::now().timestamp();
@@ -189,6 +221,7 @@ impl CacheStore {
             etag: etag.clone(),
             last_modified: last_modified.clone(),
             expires_at,
+            links_extracted,
         };
         self.page_l1.insert(canonical_url.to_string(), entry).await;
 
@@ -198,11 +231,12 @@ impl CacheStore {
         let db = self.db.clone();
         let key = canonical_url.to_string();
         let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(conn) = db.lock() {
+            {
+                let conn = lock(&db);
                 let _ = conn.execute(
-                    "INSERT OR REPLACE INTO page_cache (url, page_json, etag, last_modified, expires_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![key, json, etag, last_modified, expires_at, now],
+                    "INSERT OR REPLACE INTO page_cache (url, page_json, etag, last_modified, expires_at, updated_at, links_extracted)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![key, json, etag, last_modified, expires_at, now, links_extracted],
                 );
                 let _ = Self::prune(&conn, now);
             }
@@ -221,7 +255,7 @@ impl CacheStore {
         let db = self.db.clone();
         let k = key.to_string();
         let val = tokio::task::spawn_blocking(move || -> Option<(String, i64)> {
-            let conn = db.lock().ok()?;
+            let conn = lock(&db);
             conn.query_row(
                 "SELECT value, expires_at FROM kv_cache WHERE key = ?1 AND expires_at > ?2",
                 params![k, now],
@@ -250,15 +284,14 @@ impl CacheStore {
         let k = key.to_string();
         let v = value.to_string();
         let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(conn) = db.lock() {
-                if let Err(error) = conn.execute(
-                    "INSERT OR REPLACE INTO kv_cache (key, value, expires_at) VALUES (?1, ?2, ?3)",
-                    params![k, v, expires_at],
-                ) {
-                    tracing::warn!(%error, "Could not persist cache entry");
-                }
-                let _ = Self::prune(&conn, Utc::now().timestamp());
+            let conn = lock(&db);
+            if let Err(error) = conn.execute(
+                "INSERT OR REPLACE INTO kv_cache (key, value, expires_at) VALUES (?1, ?2, ?3)",
+                params![k, v, expires_at],
+            ) {
+                tracing::warn!(%error, "Could not persist cache entry");
             }
+            let _ = Self::prune(&conn, Utc::now().timestamp());
         })
         .await;
     }
@@ -276,6 +309,51 @@ mod tests {
         assert!(cache.get_kv("a").await.is_none());
     }
 
+    #[tokio::test]
+    async fn a_panic_elsewhere_does_not_disable_the_cache() {
+        let cache = CacheStore::open_in_memory().unwrap();
+        let db = cache.db.clone();
+        let broken = std::thread::spawn(move || {
+            let _conn = db.lock().unwrap();
+            panic!("while holding the lock")
+        });
+        assert!(broken.join().is_err() && cache.db.is_poisoned());
+        cache.put_kv("a", "kept", 60).await;
+        cache.kv_l1.invalidate_all();
+        assert_eq!(cache.get_kv("a").await.as_deref(), Some("kept"));
+    }
+
+    #[tokio::test]
+    async fn caches_from_earlier_versions_are_kept_and_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = r#"{"url":"https://a.example/","final_url":"https://a.example/","domain":"a.example","status":"ok","extraction_quality":1.0,"content":"words","token_count":1,"cached":false,"latency_ms":1,"source_trust":"untrusted_web"}"#;
+        let old_write = "INSERT OR REPLACE INTO page_cache (url, page_json, etag, last_modified, expires_at, updated_at)
+             VALUES (?1, ?2, 'v1', NULL, 9999999999, 0)";
+        let conn = Connection::open(dir.path().join("pirgano_cache.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE page_cache (url TEXT PRIMARY KEY, page_json TEXT NOT NULL, etag TEXT,
+                 last_modified TEXT, expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+        )
+        .unwrap();
+        conn.execute(old_write, params!["before", page]).unwrap();
+        for _ in 0..2 {
+            CacheStore::open(dir.path()).unwrap();
+        }
+        // An earlier version still running writes to the new file too.
+        conn.execute(old_write, params!["after", page]).unwrap();
+        let cache = CacheStore::open(dir.path()).unwrap();
+        for key in ["before", "after"] {
+            let entry = cache.get_page(key).await.expect(key);
+            assert_eq!(entry.etag.as_deref(), Some("v1"));
+            assert!(!entry.links_extracted);
+            cache
+                .put_page(key, &entry.page, entry.etag, None, true, 60)
+                .await;
+        }
+        let reopened = CacheStore::open(dir.path()).unwrap();
+        assert!(reopened.get_page("before").await.unwrap().links_extracted);
+    }
+
     #[test]
     fn daily_pruning_keeps_live_entries_and_pages_that_can_be_revalidated() {
         let cache = CacheStore::open_in_memory().unwrap();
@@ -289,7 +367,7 @@ mod tests {
                 )
                 .unwrap();
                 conn.execute(
-                    "INSERT INTO page_cache VALUES (?1, '', NULL, NULL, ?2, 0)",
+                    "INSERT INTO page_cache VALUES (?1, '', NULL, NULL, ?2, 0, 0)",
                     params![format!("{name}{tag}"), expires],
                 )
                 .unwrap();
@@ -316,7 +394,7 @@ mod tests {
         let conn = cache.db.lock().unwrap();
         conn.execute_batch(
             "INSERT INTO kv_cache VALUES ('old', '', 0);
-             INSERT INTO page_cache VALUES ('old', '', NULL, NULL, 0, 0);
+             INSERT INTO page_cache VALUES ('old', '', NULL, NULL, 0, 0, 0);
              CREATE TRIGGER busy BEFORE DELETE ON page_cache
              BEGIN SELECT RAISE(ABORT, 'busy'); END;",
         )

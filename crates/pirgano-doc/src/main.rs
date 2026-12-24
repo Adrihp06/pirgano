@@ -23,6 +23,7 @@ enum Command {
     Mcp,
 }
 fn main() -> Result<()> {
+    pirgano_fetch::init_process();
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         // Nested pages are parsed by recursion on these threads.
@@ -51,6 +52,10 @@ async fn run() -> Result<()> {
         Command::Mcp => mcp::serve(cfg).await,
     }
 }
+
+#[cfg(feature = "mcp")]
+#[path = "../../pirgano/src/mcp_guard.rs"]
+mod mcp_guard;
 
 #[cfg(feature = "mcp")]
 mod mcp {
@@ -111,10 +116,10 @@ mod mcp {
         }
     }
     pub async fn serve(cfg: Arc<PirganoConfig>) -> Result<()> {
-        Server {
+        crate::mcp_guard::Guarded(Server {
             fetcher: Fetcher::new(cfg, CacheStore::open_in_memory()?)?,
             tool_router: Server::tool_router(),
-        }
+        })
         .serve(rmcp::transport::stdio())
         .await?
         .waiting()

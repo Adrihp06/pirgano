@@ -54,7 +54,7 @@ amount = "amount"
 deadline = "date"
 ```
 
-* `fast_pdf` tries lopdf page by page for up to 128 pages. Missing captures or undecodable text trigger the standard reader. Both read embedded text. Tables, columns and reading order can vary. PDF processing runs up to four jobs per listing, deduplicating URLs and retaining row order.
+* `fast_pdf` tries lopdf page by page for up to 128 pages. Missing captures or undecodable text trigger the standard reader. Both read embedded text. Tables, columns and reading order can vary. PDF processing downloads up to four files per listing and reads two at once, deduplicating URLs and retaining row order.
 * `_listing_provenance` and `_provenance` are JSON strings in the flat output. They include the URL, excerpt and, where available, selector or one-based PDF page. A pattern spanning two pages has no single page citation.
 * You can set `provenance = true` without a PDF rule. Each listing field includes a SHA-256 digest of its extracted value. `_listing_sha256` hashes the compact JSON object of sorted listing fields. Presentation changes outside those fields leave this hash unchanged. Watch ignores the added provenance columns during change detection. Treat the underlying values, excerpts and digests as sensitive when the listing contains private information.
 * `types` accepts `amount`, `currency` and `date`. Dates support ISO, day-first numbers and selected English and Spanish month names. Ambiguous numbers use grouping for a single separator followed by three digits. Values stay unchanged. Review `_invalid`, `_conflicts` and `_document_conflicts`. The latter compares typed fields across rows with the same `compare_by` value. Use a separate unique key for watching multiple documents per contract.
@@ -76,4 +76,28 @@ Build `pirgano-doc` alone to omit search engines. It has scrape and watch CLI co
 
 The [local document extension](../extensions/documents/README.md) handles Office, feeds, sitemaps, ZIP and OCR. The [browser extension](../extensions/browser/README.md) is a separate Linux service for the full fetch command. Explicit profiles disable browser rendering. Neither extension runs by default. Keep untrusted document content separate from agent instructions.
 
-The release build uses abort-on-panic. For untrusted or very large PDFs, run extraction in a supervised process with OS limits. PDF parsers can use significantly more memory than the downloaded bytes.
+A file that breaks its parser is one failed read. HTML nested deeper than 512 levels is flattened from there on: text, tables, lists and links below that depth can be lost.
+
+Markdown tables are not aligned with spaces, so their size follows that of the page. Every row keeps its `th` and `td` cells, each under the column where the page shows it. A merged cell repeats its text in every row and column it covers, so "Closed" across Monday and Tuesday is under both. An empty cell stays empty. Some tables lose their shape, not their text:
+
+* A table inside another one is written inside its cell and again as rows. Once that repeats more than eight times the page plus 1 MB, the remaining nested tables are only text in their cell. With a CSS selector, matches inside other matches stop repeating at the same point.
+* With a CSS selector, a table that only places things on the page is written as paragraphs: one without `th` that has a single row or column, or other tables or headings inside.
+* A merged text over 300 characters, without counting links or styles, is written once, and so is a title over 60 characters that fills a whole row. The other cells they cover are empty.
+* A `colspan` over 1,000 counts as 1, and a `rowspan` ends with its `thead`, `tbody` or `tfoot`. Past 4 MB of repeated text in a page, the remaining cells count as not merged.
+* What merged cells add, in memory, is at most eight times the page plus 1 MB. That includes their copies and the gaps in the rows they cover. A table that does not fit is written without merging. If only the texts do not fit, the other cells they cover are empty.
+
+`pirgano` and `pirgano-doc` read each PDF in a short-lived child of the same executable, without the environment variables of the main process. The page reports which limit stopped it:
+
+| Limit for each PDF | Value | Linux | macOS | Windows |
+|---|---|---|---|---|
+| Text returned | 16 MB | yes | yes | yes |
+| Reading time | 20 s, or less if the request ends before | yes | yes | yes |
+| Wait and reading together | 30 s | yes | yes | yes |
+| PDFs read at once in the process | 2 | yes | yes | yes |
+| Memory | 512 MB of address space | yes | **no** | **no** |
+| Core dumps | none | yes | yes | not applicable |
+
+* Closing the connection, cancelling the MCP call, reaching the deadline of `documents` or ending the process stops the child at once. When the input of `pirgano mcp` ends, pending calls have 5 more seconds to answer.
+* On macOS and Windows a small PDF can take gigabytes for up to 20 seconds, twice at once. Set a memory limit for the whole service if it reads untrusted PDFs.
+* On Linux, very large documents can need more than 512 MB. The 25 MB Intel architecture manual needs between 1 and 1.5 GB and is not read. It is also above the default `max_body_bytes` of 5 MB.
+* If the system forbids new processes, the PDF is read in the main one with a warning. Only parser panics are contained there, and none of the limits above but the number of PDFs applies.

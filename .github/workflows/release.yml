@@ -90,6 +90,13 @@ jobs:
             echo "::error::The default wheel unexpectedly includes the optional social extractor"
             exit 1
           fi
+      - name: Read broken pages and PDFs with the packaged executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -x .venv-smoke/bin/pirgano ]; then pirgano=.venv-smoke/bin/pirgano; else pirgano=.venv-smoke/Scripts/pirgano.exe; fi
+          PIRGANO_TEST_BIN="$(pwd -W 2>/dev/null || pwd)/$pirgano" cargo test --locked --target-dir eval-target -p pirgano \
+            --no-default-features --features scrape --test hostile_content
       # Clean install: pack the launcher and this platform package, install both tarballs into an
       # empty project, and run the launcher exactly as npm would.
       - name: Smoke test the npm launcher

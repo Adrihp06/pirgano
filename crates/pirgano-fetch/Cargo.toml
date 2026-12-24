@@ -6,12 +6,14 @@ license.workspace = true
 
 [features]
 default = ["pdf"]
-pdf = ["dep:pdf-extract"]
+pdf = ["dep:pdf-extract", "dep:libc"]
 
 [dependencies]
 encoding_rs = "0.8"
 pirgano-core.workspace = true
 chrono.workspace = true
+# The version that quick_html2md uses.
+dom_query = "0.24"
 futures.workspace = true
 governor.workspace = true
 hickory-resolver.workspace = true
@@ -21,6 +23,8 @@ moka.workspace = true
 percent-encoding.workspace = true
 pdf-extract = { workspace = true, optional = true }
 quick-xml.workspace = true
+# The converter of rs-trafilatura, without its tables.
+quick_html2md = "0.2"
 regex.workspace = true
 reqwest.workspace = true
 rs-trafilatura.workspace = true
@@ -31,3 +35,9 @@ serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
