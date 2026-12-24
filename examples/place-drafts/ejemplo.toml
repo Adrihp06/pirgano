@@ -1,0 +1,6 @@
+[general]
+# Pon un nombre y un contacto tuyos: Wikimedia y Overpass atienden mejor a quien se identifica.
+user_agent = "research-fetch/1.0"
+[places_batch]
+# Usa un servidor Overpass que permita lotes.
+overpass_url = "https://maps.vk.com/osm/tools/overpass/api/interpreter"

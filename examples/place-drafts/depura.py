@@ -1,0 +1,173 @@
+"""Conserva la salida bruta y genera solo borradores con pruebas literales y revisión completa."""
+
+import collections
+import json
+import re
+import sys
+from pathlib import Path
+
+from texto import norma
+from verifica import dentro
+
+D = Path(sys.argv[1])
+C = collections.Counter()
+
+
+def exacta(q, t):
+    if not q:
+        return ""
+    if q in t:
+        return q
+
+    # Acotar por caracteres visibles, comprobar el tramo entero y copiarlo de la página.
+    def indice(s):
+        return [(c.lower(), i) for i, c in enumerate(s) if c.isalnum() or c in "$€£¥%"]
+
+    a, b = indice(q), indice(t)
+    if not a:
+        return ""
+    patron = "".join(c for c, i in a)
+    texto = "".join(c for c, i in b)
+    n = texto.find(patron)
+    while n >= 0:
+        ini, fin = b[n][1], b[n + len(a) - 1][1] + 1
+        for i in range(ini, max(-1, ini - 10), -1):
+            for j in range(fin, min(len(t) + 1, fin + 10)):
+                if norma(t[i:j]) == norma(q):
+                    return t[i:j]
+        n = texto.find(patron, n + 1)
+    return ""
+
+
+reg = {
+    r["id"]: r
+    for r in map(json.loads, Path(D / "registro.jsonl").read_text().splitlines())
+}
+with open(D / "borradores.partial", "w") as out:
+    for item in map(json.loads, Path(D / "lugares.jsonl").read_text().splitlines()):
+        f = D / "lugares" / (item["id"] + ".json")
+        r = json.loads(f.read_text())
+        k = r["id"]
+        l = r["lugar"]
+        a = reg[k]
+        F = r["en"]["frases"]
+        P = r["practicos"]
+        V = (
+            json.loads((D / "auditoria" / f.name).read_text())["resultado"]
+            if F or P
+            else {}
+        )
+        pags = [
+            (p, (D / "paginas" / k / f"{p['n']}.md").read_text().split("\n---\n", 1)[1])
+            for p in r["paginas"]
+            if p["filtro"]["respuesta"] == "es del lugar"
+        ]
+
+        def prueba(h, pags=pags):
+            for p, t in pags:
+                if h.get("url", p["url"]) != p["url"] or not p["leida"]:
+                    continue
+                q = exacta(h["cita"], t) or exacta(h["cita"], p["titulo"] or "")
+                if q:
+                    C["recuperadas" if q != h["cita"] else "literales"] += 1
+                    for campo in ("temporada", "fecha"):
+                        if h.get(campo):
+                            orig = exacta(h[campo], t) or exacta(
+                                h[campo], p["titulo"] or ""
+                            )
+                            if not orig:
+                                return False
+                            h[campo] = orig
+                    h.update(
+                        cita=q,
+                        url=p["url"],
+                        pagina=p["n"],
+                        fecha_lectura=p["leida"][:10],
+                    )
+                    return True
+            C["sin tramo"] += 1
+            return False
+
+        H = {i: h for i, h in r["hechos"].items() if prueba(h)}
+        dudas = (
+            not r["identidad"]
+            or r["identidad_dudosa"]
+            or r["estado_pirgano"] in ("ambiguous", "error", "none")
+        )
+        wiki = {
+            p["filtro"]["respuesta"] for p in r["paginas"] if p["fuente"] == "wikipedia"
+        }
+        dudas = dudas or ("es de otro sitio" in wiki and "es del lugar" in wiki)
+        fallos = {}
+        frases = []
+        datos = []
+        for i, s in enumerate(F, 1):
+            key = f"S{i}"
+            motivo = [x for x in V[key].values() if x] + s["reparos"]
+            if not s["es"] or not s["hechos"] or not set(s["hechos"]) <= H.keys():
+                motivo.append("sin traducción o prueba")
+            if motivo:
+                fallos[key] = motivo
+            elif not dudas:
+                frases.append(s)
+        for i, p in enumerate(P, 1):
+            key = f"P{i}"
+            motivo = [x for x in V[key].values() if x]
+            if (
+                p["campo"] == "horario"
+                and "all year" in p["valor_en"].lower()
+                and not re.search(
+                    r"daily|every day|days? of the week|(?:mon|tues|wednes|thurs|fri|satur|sun)days?",
+                    p["valor_en"],
+                    re.IGNORECASE,
+                )
+            ):
+                motivo.append("temporada sin días de apertura")
+            if (
+                not prueba(p)
+                or not dentro(p["valor"], p["cita"])
+                or not all(prueba(c) for c in p.get("condiciones", []))
+            ):
+                motivo.append("sin prueba literal")
+            if motivo:
+                fallos[key] = motivo
+            elif not dudas:
+                datos.append(p)
+        if dudas and (F or P):
+            a.update(
+                estado="dudoso",
+                motivo="identidad sin confirmar o filtros de Wikipedia en conflicto",
+            )
+        elif (F or P) and not frases:
+            a.update(
+                estado="solo datos" if datos else "sin información",
+                motivo="sin texto tras la revisión",
+            )
+        elif frases:
+            a.update(estado="con borrador", motivo="")
+        C[a["estado"]] += 1
+        C["frases"] += len(frases)
+        C["prácticos"] += len(datos)
+        bloques = {
+            lang: {
+                b: " ".join(s[c] for s in frases if s["bloque"] == b)
+                for b in ("resumen", "por_que_ir")
+            }
+            for lang, c in [("en", "frase"), ("es", "es")]
+        }
+        out.write(
+            json.dumps(
+                dict(
+                    **a,
+                    **bloques,
+                    frases=frases,
+                    hechos={i: H[i] for s in frases for i in s["hechos"]},
+                    practicos=datos,
+                    exclusiones=fallos,
+                ),
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
+(D / "borradores.partial").replace(D / "borradores.jsonl")
+print(dict(C))

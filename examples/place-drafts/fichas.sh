@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# fichas.sh catálogo.jsonl salida número [configuración.toml]
+set -euo pipefail
+umask 077
+export TMPDIR="${XDG_CACHE_HOME:-$HOME/.cache}/place-drafts/tmp"
+mkdir -p "$TMPDIR"
+export PYTHONDONTWRITEBYTECODE=1
+P=$(dirname "$(realpath "$0")")
+D=$(realpath -m "$2")
+cfg=$(realpath "${4:-$P/ejemplo.toml}")
+bin=$(command -v "${PIRGANO:-pirgano}")
+: "${FICHAS_MODELO:?Indica proveedor/modelo}"
+command -v "${FICHAS_PI:-pi-vanilla}" >/dev/null
+mkdir -p "$D"
+python3 "$P/seleccion.py" "$1" "$D" "$3"
+for intento in 1 2 3; do
+  "$bin" -c "$cfg" places-batch --sources --output "$D/fuentes.jsonl" < "$D/todos.jsonl"
+  if python3 - "$D/fuentes.jsonl" <<'PY'
+import json, sys
+rows = {r['id']: r for r in map(json.loads, open(sys.argv[1])) if r.get('id')}
+sys.exit(any(r.get('retry') for r in rows.values()))
+PY
+  then break; fi
+done
+python3 "$P/identidad.py" "$D/todos.jsonl" "$D/fuentes.jsonl" "$D/dudosas.json"
+rc=0
+python3 "$P/piloto.py" "$D/lugares.jsonl" "$D" --fuentes "$D/fuentes.jsonl" --pirgano "$bin" --config "$cfg" || rc=$?
+python3 "$P/registro.py" "$D"
+if ((rc)); then exit "$rc"; fi
+python3 "$P/auditoria.py" "$D"
+python3 "$P/depura.py" "$D"
