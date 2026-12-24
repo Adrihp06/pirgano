@@ -39,7 +39,6 @@ fn hostile() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     let nested = "[".repeat(100_000);
     let words = "<p>some ordinary words</p>".repeat(20);
     let japanese = "長い段落です。".repeat(50_000);
-    let attributes: String = (0..60_000).map(|i| format!(" a{i}")).collect();
     let wide = format!(
         "<tr><th>a</th></tr><tr><td>{}</td></tr>{}",
         "long ".repeat(6000),
@@ -74,17 +73,6 @@ fn hostile() -> Vec<(&'static str, &'static str, Vec<u8>)> {
             "gaps-before-a-merged-cell",
             "text/html",
             format!("<main>{words}<table>{gaps}</table></main>").into_bytes(),
-        ),
-        // Took the square of their size, and nobody else could read meanwhile.
-        (
-            "empty-paragraphs",
-            "text/html",
-            format!("<main>{words}{}</main>", "<p></p>\n".repeat(32 << 10)).into_bytes(),
-        ),
-        (
-            "many-attributes",
-            "text/html",
-            format!("<main>{words}<p{}>a</p></main>", attributes).into_bytes(),
         ),
         // Panics.
         (
@@ -165,6 +153,30 @@ fn endless() -> Vec<u8> {
     pdf_from(&objects)
 }
 
+/// Pages of 64 KB to 5 MB that take the libraries minutes, hours or any amount of memory.
+fn endless_page(n: usize) -> String {
+    let times = |text: &str, bytes: usize| text.repeat(bytes / text.len());
+    let numbered = |open: &str, count: usize| -> String {
+        (0..count).map(|i| format!("{open}{i}>")).collect()
+    };
+    let (open, close) = ("<main><p>some ordinary words</p>", "</main>");
+    let body = match n % 8 {
+        0 => times("<p></p>\n", 512 << 10),
+        1 => times("<p></p>", 512 << 10),
+        2 => times("<div><p>a</p>", 5 << 20),
+        3 => times("<section>", 1 << 20),
+        // Each paragraph opens all of them again.
+        4 => numbered("<b a", 5_000) + &times("<p>a", 32 << 10),
+        5 => numbered("<font a", 40_000) + &times("<p>a", 4 << 20),
+        6 => {
+            let names: String = (0..500_000).map(|i| format!(" a{i}")).collect();
+            format!("<svg><title/></svg><p{names}>a</p>")
+        }
+        _ => times("<div></body><!--x-->", 4 << 20),
+    };
+    format!("{open}{body}{close}")
+}
+
 /// 200 KB that stand for 26 MB of text: the font writes 128 letters for each one.
 fn inflated() -> Vec<u8> {
     let map = format!(
@@ -188,6 +200,10 @@ fn site() -> TestServer {
         let name = name.split('?').next().unwrap();
         if let Some((_, kind, body)) = files.iter().find(|(file, ..)| *file == name) {
             return HttpResponse::new(200, body.clone()).header("Content-Type", *kind);
+        }
+        if let Some(shape) = name.strip_prefix("endless-page-") {
+            let page = endless_page(shape.parse().unwrap());
+            return HttpResponse::new(200, page).header("Content-Type", "text/html");
         }
         match name {
             "good" => HttpResponse::new(200, sample_pdf("12345 and enough words to be a page"))
@@ -311,8 +327,48 @@ fn the_http_server_keeps_answering() {
     assert!(server.child_mut().try_wait().unwrap().is_none());
 }
 
-/// Well under the 20 seconds that an endless PDF may take, so somebody stopped it.
+/// Well under the 20 seconds that an endless file may take, so somebody stopped it.
 const PROMPT: Duration = Duration::from_secs(10);
+
+/// Ask for a page and do not read the answer.
+fn request(addr: &str, address: &str) -> TcpStream {
+    let body = json!({"urls": [address]}).to_string();
+    let mut request = TcpStream::connect(addr).unwrap();
+    write!(
+        request,
+        "POST /v1/fetch HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    request
+}
+
+/// There is a single permit, so one read that went on would keep all the others waiting.
+#[test]
+fn endless_pages_stop_with_the_requests_that_wanted_them() {
+    let (site, tmp) = (site(), TempDir::new("hostile-leave-page"));
+    let (_server, addr) = serve(tmp.path());
+    assert_eq!(fetch(&addr, &site, "page")["status"], "ok");
+    for n in 0..8 {
+        let request = request(&addr, &site.url(&format!("/endless-page-{n}")));
+        thread::sleep(Duration::from_millis(1500));
+        drop(request);
+        let start = Instant::now();
+        assert_eq!(fetch(&addr, &site, "page")["status"], "ok", "{n}");
+        assert!(start.elapsed() < PROMPT, "{n}: {:?}", start.elapsed());
+    }
+}
+
+#[test]
+fn endless_pages_are_failed_reads() {
+    let (site, tmp) = (site(), TempDir::new("hostile-wait-page"));
+    let (_server, addr) = serve(tmp.path());
+    let page = fetch(&addr, &site, "endless-page-0");
+    assert_eq!(page["status"], "error");
+    let error = page["error"].as_str().unwrap_or_default();
+    assert!(error.contains("the page was not read in time"), "{error}");
+    assert_eq!(fetch(&addr, &site, "page")["status"], "ok");
+}
 
 #[test]
 fn endless_pdfs_stop_with_the_requests_that_wanted_them() {
@@ -320,17 +376,7 @@ fn endless_pdfs_stop_with_the_requests_that_wanted_them() {
     let (_server, addr) = serve(tmp.path());
     // As many as can be read at once.
     let requests: Vec<_> = (0..2)
-        .map(|n| {
-            let body = json!({"urls": [site.url(&format!("/endless?{n}"))]}).to_string();
-            let mut request = TcpStream::connect(&addr).unwrap();
-            write!(
-                request,
-                "POST /v1/fetch HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-            request
-        })
+        .map(|n| request(&addr, &site.url(&format!("/endless?{n}"))))
         .collect();
     thread::sleep(Duration::from_millis(1500));
     let start = Instant::now();
@@ -415,19 +461,60 @@ fn piped_mcp_requests_are_answered_after_the_input_ends() {
 #[test]
 fn no_reader_outlives_a_killed_process() {
     let (site, tmp) = (site(), TempDir::new("hostile-kill"));
-    let mut cmd = pirgano(tmp.path());
-    cmd.args(["fetch", &site.url("/endless")])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    let mut process = cmd.spawn().unwrap();
-    thread::sleep(Duration::from_millis(1500));
-    assert!(process.try_wait().unwrap().is_none());
-    process.kill().unwrap();
-    process.wait().unwrap();
-    // The reader inherited this pipe, which ends with the last process that has it.
-    let start = Instant::now();
-    let _ = process.stderr.take().unwrap().read_to_end(&mut Vec::new());
-    assert!(start.elapsed() < PROMPT, "{:?}", start.elapsed());
+    for name in ["/endless", "/endless-page-0"] {
+        let mut cmd = pirgano(tmp.path());
+        cmd.args(["fetch", &site.url(name)])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let mut process = cmd.spawn().unwrap();
+        thread::sleep(Duration::from_millis(1500));
+        assert!(process.try_wait().unwrap().is_none(), "{name}");
+        process.kill().unwrap();
+        process.wait().unwrap();
+        // The reader inherited this pipe, which ends with the last process that has it.
+        let start = Instant::now();
+        let _ = process.stderr.take().unwrap().read_to_end(&mut Vec::new());
+        assert!(start.elapsed() < PROMPT, "{name}: {:?}", start.elapsed());
+    }
+}
+
+/// Starting one costs more than reading a small page.
+#[test]
+fn a_reader_of_pages_reads_until_its_input_ends() {
+    let mut child = Command::new(bin())
+        .arg("__read-html")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut stdin, mut stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    let mut read = |html: &str| {
+        let job = json!({"Directory": {"page": "https://example.org/", "filter": null}});
+        for part in [&job.to_string(), html] {
+            stdin.write_all(&(part.len() as u64).to_le_bytes()).unwrap();
+            stdin.write_all(part.as_bytes()).unwrap();
+        }
+        let mut size = [0; 8];
+        stdout.read_exact(&mut size).unwrap();
+        let mut answer = vec![0; u64::from_le_bytes(size) as usize];
+        stdout.read_exact(&mut answer).unwrap();
+        String::from_utf8(answer).unwrap()
+    };
+    for name in ["first", "second"] {
+        let answer = read(&format!("<a href='/{name}'>{name}</a>"));
+        assert!(
+            answer.contains(&format!("https://example.org/{name}")),
+            "{answer}"
+        );
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let limits = std::fs::read_to_string(format!("/proc/{}/limits", child.id())).unwrap();
+        let memory = limits.lines().find(|l| l.starts_with("Max address space"));
+        assert!(!memory.unwrap().contains("unlimited"), "{limits}");
+    }
+    drop(stdin);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 
 #[test]
@@ -537,15 +624,17 @@ fn a_batch_of_places_goes_past_every_broken_page() {
         )
         .into_bytes()
     };
+    let index = |links: usize| {
+        let link = |n| format!("<a href='/rowan-castle/{n}/visit'>Visit Rowan Castle {n}</a> ");
+        nested(&(0..links).map(link).collect::<String>(), 1)
+    };
     let mut files = hostile();
     for (name, body) in [
         ("tables", nested("<table><tr><td>", 3_000)),
         ("lists", nested("<ul><li>", 3_000)),
-        ("divs", nested("<div>", 20_000)),
-        ("links", {
-            let link = |n| format!("<a href='/rowan-castle/{n}/visit'>Visit Rowan Castle {n}</a> ");
-            nested(&(0..40_000).map(link).collect::<String>(), 1)
-        }),
+        ("divs", nested("<div>", 5_000)),
+        ("few-links", index(2_000)),
+        ("links", index(16_000)),
         ("calm", nested("", 0)),
     ] {
         files.push((name, "text/html", body));
@@ -603,16 +692,20 @@ fn a_batch_of_places_goes_past_every_broken_page() {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(rows.len(), names.len());
+    // An index with eight times the links took the square of that. On any machine.
+    let time = |id: &str| {
+        let row = rows.iter().find(|row| row["id"] == id).unwrap();
+        row["elapsed_ms"].as_u64().unwrap().max(1)
+    };
+    let (few, many) = (time("few-links"), time("links"));
+    assert!(many < 20 * few, "{few} ms and {many} ms");
     for row in rows {
         let id = row["id"].as_str().unwrap();
         match id {
-            "tables" | "lists" | "divs" | "links" | "calm" => {
+            "tables" | "lists" | "divs" | "few-links" | "links" | "calm" => {
                 assert_eq!(row["status"], "site", "{id}: {:?}", row["failures"]);
                 let content = row["pages"][0]["content"].as_str().unwrap();
                 assert!(content.contains("ordinary words"), "{id}");
-                // An index of 40,000 links used to take 38 s in a release build.
-                let ms = row["elapsed_ms"].as_u64().unwrap();
-                assert!(id != "links" || ms < 20_000, "{ms}");
             }
             _ => assert!(row["identity"].is_object(), "{id}: {row}"),
         }

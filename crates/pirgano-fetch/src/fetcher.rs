@@ -8,6 +8,7 @@ use crate::extract::{
     extract_html_full, extract_jsonld_by_schema, extract_links_from_html, extract_pdf_bytes,
     extract_plain_or_json, is_pdf, pdf_start, rank_outgoing_links, rank_place_subpage_links,
 };
+use crate::html::{Job, Readers, Work};
 use crate::pdf;
 use crate::robots::{RobotsCache, RobotsRules};
 use crate::ssrf::SsrfGuard;
@@ -28,6 +29,7 @@ use pirgano_core::{
 };
 use reqwest::header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED};
 use reqwest::redirect::Policy;
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::num::NonZeroU32;
@@ -111,6 +113,7 @@ pub struct Fetcher {
     pacer: Pacer,
     renderer: Arc<OnceLock<reqwest::Client>>,
     pub(crate) semaphore: Arc<Semaphore>,
+    pub(crate) readers: Arc<Readers>,
     scope: Option<Arc<DomainScope>>,
     lane: Option<Arc<Lane>>,
 }
@@ -194,6 +197,7 @@ impl Fetcher {
             pacer: Pacer::new(Duration::from_secs(1) / rps.get()),
             renderer: Arc::default(),
             semaphore,
+            readers: Arc::default(),
             scope: None,
             lane: None,
         })
@@ -302,11 +306,10 @@ impl Fetcher {
         }
     }
 
-    /// Extract a downloaded body on a blocking thread. Large pages take tens of milliseconds of
-    /// CPU, and the pages of one request share a task that would extract them one after another.
-    /// The permit travels with the work: a caller that goes away cannot stop it, so it must keep
-    /// counting towards `max_concurrency` until it ends. A PDF can be stopped and has its own
-    /// limits, so it gives the permit back. The last value tells why a PDF was not read.
+    /// Extract a downloaded body away from the async threads. HTML and PDFs are read in other
+    /// processes, that stop when the caller goes away. For anything else the permit travels with
+    /// the work, to keep counting towards `max_concurrency` until it ends. PDFs have their own
+    /// limits, so they give the permit back. The last value tells why a page was not read.
     async fn extract_body(
         &self,
         permit: OwnedSemaphorePermit,
@@ -314,25 +317,27 @@ impl Fetcher {
         content_type: &str,
         final_url: &str,
         opts: &FetchOptions,
-    ) -> (
-        crate::extract::ExtractedDocument,
-        Vec<u8>,
-        OwnedSemaphorePermit,
-        Option<String>,
-    ) {
+    ) -> (PageRead, OwnedSemaphorePermit, Option<String>) {
         let url = final_url.to_owned();
         if is_pdf(&body, content_type, final_url) {
-            let read = pdf::blocking(Some(permit), move || (extract_pdf_bytes(&body, &url), body));
-            let (doc, body, error) = match read.await {
-                Ok((doc, body)) => (doc, body, None),
-                Err(failure) => (
-                    extract_pdf_bytes(&[], final_url),
-                    Vec::new(),
-                    Some(failure.to_string()),
-                ),
+            let read = pdf::blocking(Some(permit), move || extract_pdf_bytes(&body, &url));
+            let (doc, error) = match read.await {
+                Ok(doc) => (doc, None),
+                Err(failure) => (extract_pdf_bytes(&[], final_url), Some(failure.to_string())),
             };
             let permit = self.semaphore.clone().acquire_owned().await;
-            return (doc, body, permit.expect("never closed"), error);
+            return (doc.into(), permit.expect("never closed"), error);
+        }
+        if is_html(content_type) {
+            let job = PageJob::new(content_type, final_url, opts);
+            let (read, permit) = self.readers.read(job, body, permit).await;
+            return match read {
+                Ok(read) => (read, permit, None),
+                Err(failure) => {
+                    let page = empty_document(FetchStatus::Error).into();
+                    (page, permit, Some(failure.to_string()))
+                }
+            };
         }
         let (content_type, opts) = (content_type.to_owned(), opts.clone());
         tokio::task::spawn_blocking(move || {
@@ -348,7 +353,7 @@ impl Fetcher {
                 )
             })
             .unwrap_or_else(|| empty_document(FetchStatus::Error));
-            (doc, body, permit, None)
+            (doc.into(), permit, None)
         })
         .await
         .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
@@ -509,7 +514,7 @@ impl Fetcher {
                     let final_u = wiki_page.final_url.clone();
                     self.enrich_with_followed_links(
                         &mut wiki_page,
-                        None,
+                        &[],
                         &final_u,
                         opts,
                         effective_follow,
@@ -549,7 +554,7 @@ impl Fetcher {
                     let final_u = bsky_page.final_url.clone();
                     self.enrich_with_followed_links(
                         &mut bsky_page,
-                        None,
+                        &[],
                         &final_u,
                         opts,
                         opts.follow_links.min(5),
@@ -590,10 +595,11 @@ impl Fetcher {
                     }) = self.paced_http_get(&sc_parsed, None, None).await
                     {
                         if status_code < 400 && !body_bytes.is_empty() {
-                            let extracted;
-                            (extracted, _, permit, _) = self
+                            let read;
+                            (read, permit, _) = self
                                 .extract_body(permit, body_bytes, &content_type, &final_url, opts)
                                 .await;
+                            let extracted = read.doc;
                             if extracted.status == FetchStatus::Ok && extracted.content.len() >= 120
                             {
                                 let mut page = FetchedPage {
@@ -768,14 +774,11 @@ impl Fetcher {
                     );
                 }
 
-                let ct_lower = content_type.to_ascii_lowercase();
-                let is_html =
-                    ct_lower.contains("html") || ct_lower.contains("xhtml") || ct_lower.is_empty();
-                let (mut extracted, body_bytes, permit, error) = self
+                let (mut read, mut permit, error) = self
                     .extract_body(permit, body_bytes, &content_type, &final_url, opts)
                     .await;
 
-                if extracted.status == FetchStatus::UnsupportedContentType {
+                if read.doc.status == FetchStatus::UnsupportedContentType {
                     return error_page(
                         raw_url,
                         &final_domain,
@@ -786,53 +789,27 @@ impl Fetcher {
                 }
 
                 let mut render_engine = "http".to_string();
-                // Only these options read the markup again.
-                let needs_html = has_schema || opts.follow_place_links || has_follow_links;
-                let mut html_for_subpages = if is_html && needs_html {
-                    Some(decode_text(&body_bytes, &content_type).into_owned())
-                } else {
-                    None
-                };
-
                 // 6. Optional HTTP -> Playwright waterfall fallback ONLY on empty JS/SPA shells
-                if is_html
+                if is_html(&content_type)
                     && opts.js_fallback
                     && self.scope.is_none()
-                    && (extracted.status == FetchStatus::JsRequired && status_code == 200)
+                    && (read.doc.status == FetchStatus::JsRequired && status_code == 200)
                 {
                     if let Some(pw_html) = self.try_playwright_render(&final_url).await {
-                        let pw_doc = contained(&final_url, || {
-                            extract_html_full(
-                                &pw_html,
-                                &final_url,
-                                opts.format,
-                                opts.extract_links,
-                                opts.extract_images,
-                                opts.selector.as_deref(),
-                            )
-                        })
-                        .unwrap_or_else(|| empty_document(FetchStatus::Error));
-                        if pw_doc.content.len() > extracted.content.len() {
-                            extracted = pw_doc;
+                        let job = PageJob::new(RENDERED_HTML, &final_url, opts);
+                        let rendered = self.readers.read(job, pw_html.into_bytes(), permit);
+                        let (rendered, returned) = rendered.await;
+                        permit = returned;
+                        if let Ok(rendered) = rendered
+                            && rendered.doc.content.len() > read.doc.content.len()
+                        {
+                            read = rendered;
                             render_engine = "playwright".to_string();
-                            html_for_subpages = Some(pw_html);
                         }
                     }
                 }
 
-                let structured_data = if has_schema {
-                    html_for_subpages
-                        .as_deref()
-                        .and_then(|h| {
-                            contained(&final_url, || {
-                                extract_jsonld_by_schema(h, &opts.extract_schema)
-                            })
-                        })
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-
+                let extracted = read.doc;
                 let mut page = FetchedPage {
                     url: raw_url.to_string(),
                     final_url: final_url.clone(),
@@ -856,7 +833,7 @@ impl Fetcher {
                     content_sources: Vec::new(),
                     focus_matched: None,
                     render_engine: Some(render_engine),
-                    structured_data,
+                    structured_data: read.structured_data,
                     error,
                     source_trust: SourceTrust::UntrustedWeb,
                 };
@@ -878,11 +855,9 @@ impl Fetcher {
 
                 // 7. 1-hop place subpage crawl (hours/visit/access/about/contact)
                 if opts.follow_place_links && page.status == FetchStatus::Ok {
-                    if let Some(raw_html) = html_for_subpages.as_deref() {
-                        self.enrich_with_place_subpages(&mut page, raw_html, &final_url, opts)
-                            .await;
-                        page.latency_ms = start.elapsed().as_millis() as u64;
-                    }
+                    self.enrich_with_place_subpages(&mut page, read.place_links, opts)
+                        .await;
+                    page.latency_ms = start.elapsed().as_millis() as u64;
                 }
 
                 // 7b. General 1-hop query-guided hyperlink navigation (`follow_links > 0`)
@@ -893,7 +868,7 @@ impl Fetcher {
                     let allow_ext = opts.follow_external_links || is_wiki_or_commons;
                     self.enrich_with_followed_links(
                         &mut page,
-                        html_for_subpages.as_deref(),
+                        &read.links,
                         &final_url,
                         opts,
                         opts.follow_links.min(5),
@@ -1514,11 +1489,9 @@ impl Fetcher {
     async fn enrich_with_place_subpages(
         &self,
         page: &mut FetchedPage,
-        raw_html: &str,
-        base_url: &str,
+        sub_urls: Vec<String>,
         opts: &FetchOptions,
     ) {
-        let sub_urls = rank_place_subpage_links(raw_html, base_url, 3);
         if sub_urls.is_empty() {
             return;
         }
@@ -1598,20 +1571,16 @@ impl Fetcher {
     async fn enrich_with_followed_links(
         &self,
         page: &mut FetchedPage,
-        raw_html: Option<&str>,
+        all_links: &[pirgano_core::ExtractedLink],
         base_url: &str,
         opts: &FetchOptions,
         max_follow: usize,
         allow_external: bool,
     ) {
-        let extracted_owned;
-        let candidate_links: &[pirgano_core::ExtractedLink] = if !page.links.is_empty() {
-            &page.links
-        } else if let Some(html) = raw_html {
-            extracted_owned = extract_links_from_html(html, base_url);
-            &extracted_owned
+        let candidate_links = if page.links.is_empty() {
+            all_links
         } else {
-            return;
+            &page.links
         };
 
         let query_ctx = opts.focus_query.as_deref().or(page.title.as_deref());
@@ -2408,7 +2377,7 @@ fn extract_bytes(
     if ct_lower.contains("text/markdown") {
         return extract_plain_or_json(&body, "text/markdown", final_url);
     }
-    if ct_lower.contains("html") || ct_lower.contains("xhtml") || ct_lower.is_empty() {
+    if is_html(content_type) {
         return extract_html_full(
             &body,
             final_url,
@@ -2423,6 +2392,94 @@ fn extract_bytes(
     }
 
     empty_document(FetchStatus::UnsupportedContentType)
+}
+
+fn is_html(content_type: &str) -> bool {
+    let content_type = content_type.to_ascii_lowercase();
+    content_type.is_empty()
+        || content_type.contains("html") && !content_type.contains("text/markdown")
+}
+
+/// The type of what a browser returns.
+pub(crate) const RENDERED_HTML: &str = "text/html; charset=utf-8";
+
+/// Everything that one request wants from an HTML page.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct PageJob {
+    content_type: String,
+    url: String,
+    format: FetchFormat,
+    links: bool,
+    images: bool,
+    selector: Option<String>,
+    schema: Vec<String>,
+    place_links: bool,
+    follow_links: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct PageRead {
+    doc: crate::extract::ExtractedDocument,
+    structured_data: Vec<serde_json::Value>,
+    /// Pages of the same place to read next.
+    place_links: Vec<String>,
+    /// All the links, when the request follows them and did not ask for them in `doc`.
+    links: Vec<pirgano_core::ExtractedLink>,
+}
+
+impl From<crate::extract::ExtractedDocument> for PageRead {
+    fn from(doc: crate::extract::ExtractedDocument) -> Self {
+        Self {
+            doc,
+            structured_data: Vec::new(),
+            place_links: Vec::new(),
+            links: Vec::new(),
+        }
+    }
+}
+
+impl PageJob {
+    fn new(content_type: &str, url: &str, opts: &FetchOptions) -> Self {
+        Self {
+            content_type: content_type.to_owned(),
+            url: url.to_owned(),
+            format: opts.format,
+            links: opts.extract_links,
+            images: opts.extract_images,
+            selector: opts.selector.clone(),
+            schema: opts.extract_schema.clone(),
+            place_links: opts.follow_place_links,
+            follow_links: opts.follow_links > 0,
+        }
+    }
+}
+
+impl From<PageJob> for Job {
+    fn from(job: PageJob) -> Self {
+        Self::Page(job)
+    }
+}
+
+impl Work for PageJob {
+    type Answer = PageRead;
+
+    fn run(&self, body: &[u8]) -> PageRead {
+        let (html, url) = (decode_text(body, &self.content_type), &self.url);
+        let selector = self.selector.as_deref();
+        let doc = extract_html_full(&html, url, self.format, self.links, self.images, selector);
+        let mut read = PageRead::from(doc);
+        if !self.schema.is_empty() {
+            let data = contained(url, || extract_jsonld_by_schema(&html, &self.schema));
+            read.structured_data = data.unwrap_or_default();
+        }
+        if self.place_links {
+            read.place_links = rank_place_subpage_links(&html, url, 3);
+        }
+        if self.follow_links && read.doc.links.is_empty() {
+            read.links = extract_links_from_html(&html, url);
+        }
+        read
+    }
 }
 
 /// A page that makes an extractor panic is one unreadable page, not the end of its batch.

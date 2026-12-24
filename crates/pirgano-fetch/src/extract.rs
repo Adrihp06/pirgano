@@ -1,5 +1,4 @@
 use crate::markdown;
-use crate::parse::{parse, parse_page, readable_html};
 use chrono::{DateTime, Utc};
 use pirgano_core::tokens::{detect_language, estimate_tokens};
 use pirgano_core::url_norm::extract_domain;
@@ -9,6 +8,7 @@ use rs_trafilatura::page_type::PageType;
 use rs_trafilatura::{ExtractResult, Options};
 use scraper::node::Element;
 use scraper::{Html, Selector};
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::panic::catch_unwind;
@@ -36,7 +36,7 @@ static WIKI_EDIT_RE: LazyLock<Regex> = LazyLock::new(|| {
 static WIKI_CITE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\\?\[\[\d+\]\(#cite_note-[^)]+\)\\?\]").unwrap());
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtractedDocument {
     pub status: FetchStatus,
     pub title: Option<String>,
@@ -60,9 +60,49 @@ pub fn sanitize_hidden_html(html: &str) -> String {
     visible_dom(html).html()
 }
 
+/// Deepest element kept in place. The extractors recurse once or more per level, and a stack
+/// overflow ends the process. Chromium stops at the same depth.
+const MAX_DEPTH: usize = 512;
+
+/// Make the nodes below [`MAX_DEPTH`] siblings in document order. Only once the hidden ones are
+/// gone, as this takes text out of the element that hides it.
+fn cut_deep_nodes(doc: &mut Html) {
+    let mut node = doc.tree.root();
+    let (mut depth, mut last, mut below) = (0, node.id(), Vec::new());
+    let mut nested = false;
+    'walk: loop {
+        if depth == MAX_DEPTH {
+            last = node.id();
+        } else if depth > MAX_DEPTH {
+            nested |= depth > MAX_DEPTH + 1;
+            below.push((last, node.id()));
+        }
+        if let Some(child) = node.first_child() {
+            node = child;
+            depth += 1;
+            continue;
+        }
+        while node.next_sibling().is_none() {
+            let Some(parent) = node.parent() else {
+                break 'walk;
+            };
+            node = parent;
+            depth -= 1;
+        }
+        node = node.next_sibling().expect("checked above");
+    }
+    if nested {
+        for (parent, id) in below {
+            if let Some(mut parent) = doc.tree.get_mut(parent) {
+                parent.append_id(id);
+            }
+        }
+    }
+}
+
 /// Parse once for downstream CSS extraction without exposing hidden descendants.
 pub fn visible_dom(html: &str) -> Html {
-    let mut doc = parse_page(html);
+    let mut doc = Html::parse_document(html);
     remove_hidden(&mut doc);
     doc
 }
@@ -121,7 +161,8 @@ fn limit_spans(doc: &mut Html) {
     }
 }
 
-/// Every reader of a page goes through here, so this limits the spans too.
+/// Every reader of a page goes through here, so this limits the spans and
+/// the depth too.
 fn remove_hidden(doc: &mut Html) {
     let mut drop_ids = Vec::new();
     for node in doc.tree.nodes() {
@@ -146,6 +187,7 @@ fn remove_hidden(doc: &mut Html) {
         }
     }
     limit_spans(doc);
+    cut_deep_nodes(doc);
 }
 
 fn element_is_non_rendered(el: &Element) -> bool {
@@ -422,7 +464,7 @@ fn extract_html_policy(
 ) -> ExtractedDocument {
     let use_data_island = public_dom.is_none();
     // Extract data islands, images, and links from one parse BEFORE sanitization strips tags.
-    let mut doc = public_dom.unwrap_or_else(|| parse_page(raw_html));
+    let mut doc = public_dom.unwrap_or_else(|| Html::parse_document(raw_html));
     let data_island = use_data_island.then(|| extract_data_island(&doc)).flatten();
     let images = if want_images {
         extract_images(&doc, final_url, data_island.as_ref())
@@ -436,10 +478,10 @@ fn extract_html_policy(
     };
     let cleaned_html = if use_data_island {
         remove_hidden(&mut doc);
-        readable_html(&mut doc)
+        doc.html()
     } else {
         // Already visible. Only quoted public documents depend on paragraph boundaries.
-        separate_blocks(&readable_html(&mut doc))
+        separate_blocks(&doc.html())
     };
     drop(doc);
 
@@ -754,7 +796,7 @@ fn extract_by_css_selector(
     links: Vec<ExtractedLink>,
 ) -> Option<ExtractedDocument> {
     let sel = Selector::parse(css_selector).ok()?;
-    let doc = parse(cleaned_html);
+    let doc = Html::parse_document(cleaned_html);
 
     let title = Selector::parse("title")
         .ok()
@@ -975,7 +1017,7 @@ pub fn extract_jsonld_by_schema(raw_html: &str, schema_types: &[String]) -> Vec<
         .filter(|t| !t.is_empty())
         .collect();
 
-    let doc = parse(raw_html);
+    let doc = Html::parse_document(raw_html);
     let Ok(sel) = Selector::parse(r#"script[type="application/ld+json"]"#) else {
         return Vec::new();
     };
@@ -1187,7 +1229,7 @@ pub fn parse_date_flexible(raw: &str) -> Option<DateTime<Utc>> {
 }
 
 pub fn extract_links_from_html(raw_html: &str, base_url: &str) -> Vec<ExtractedLink> {
-    extract_links(&parse(raw_html), base_url)
+    extract_links(&Html::parse_document(raw_html), base_url)
 }
 
 fn extract_links(doc: &Html, base_url: &str) -> Vec<ExtractedLink> {
@@ -1704,7 +1746,7 @@ pub fn rank_place_subpage_links(raw_html: &str, base_url: &str, max_links: usize
         return Vec::new();
     };
     let base_domain = extract_domain(base_url);
-    let doc = parse(raw_html);
+    let doc = Html::parse_document(raw_html);
     let links = doc.select(&sel).filter_map(|el| {
         let url = base.join(el.value().attr("href")?.trim()).ok()?;
         let text = el.text().collect::<Vec<_>>().join(" ");
@@ -2343,6 +2385,99 @@ mod tests {
         ] {
             assert!(cleaned.contains(kept), "missing {kept:?} in {cleaned}");
         }
+    }
+
+    #[test]
+    fn deep_nodes_become_siblings_in_document_order() {
+        let depth = |doc: &Html| {
+            let nodes = doc.tree.root().descendants();
+            nodes.map(|node| node.ancestors().count()).max().unwrap()
+        };
+        let text = |doc: &Html| doc.root_element().text().collect::<String>();
+        let nested = |n: usize| {
+            let open: String = (0..n).map(|i| format!("<div>{i} ")).collect();
+            format!("{open}<p>end</p>{}<p>after</p>", "</div>tail ".repeat(n))
+        };
+        let page = nested(MAX_DEPTH - 10);
+        assert_eq!(
+            visible_dom(&page).html(),
+            Html::parse_document(&page).html()
+        );
+        let page = nested(3 * MAX_DEPTH);
+        let (cut, whole) = (visible_dom(&page), Html::parse_document(&page));
+        assert_eq!(depth(&cut), MAX_DEPTH + 1);
+        assert_eq!(text(&cut), text(&whole));
+        assert!(depth(&Html::parse_document(&cut.html())) <= MAX_DEPTH + 1);
+    }
+
+    /// Limiting attributes, depth or children for the libraries showed each of these texts.
+    #[test]
+    fn hidden_text_stays_hidden_in_unusual_pages() {
+        let words = "<p>Some ordinary words about the museum.</p>".repeat(20);
+        let many: String = (0..1200).map(|i| format!("a{i} ")).collect();
+        let hidden = [
+            format!("<div {many}hidden>SECRET</div>"),
+            format!("<div {many}style='display:none'>SECRET</div>"),
+            format!("<div {many}aria-hidden=true>SECRET</div>"),
+            format!("<div {}hidden>SECRET</div>", "a ".repeat(1200)),
+            format!("<?x <a {many}b=\"> c <p hidden>\" >SECRET</p>"),
+        ];
+        let nested = [40, 100, 300, 505, 510, 511, 512, 600, 3000].map(|depth| {
+            let (open, close) = ("<div>".repeat(depth), "</div>".repeat(depth));
+            format!("{open}<div hidden><p>SECRET</p><b><i>SECRET</i></b></div>{close}")
+        });
+        for html in hidden.iter().chain(&nested) {
+            let html = format!("<main>{words}{html}{words}</main>");
+            let start = &html[html.len() / 3..][..60];
+            let public = extract_public_dom(&html, visible_dom(&html), "https://example.com/");
+            let mut texts = vec![public.content, sanitize_hidden_html(&html)];
+            for (format, css) in [
+                (FetchFormat::Markdown, None),
+                (FetchFormat::Text, None),
+                (FetchFormat::Markdown, Some("body")),
+            ] {
+                let doc =
+                    extract_html_with_selector(&html, "https://example.com/", format, false, css);
+                texts.push(doc.content);
+            }
+            for text in texts {
+                assert!(text.contains("ordinary words"), "{start}");
+                assert!(!text.contains("SECRET"), "{start}");
+            }
+        }
+    }
+
+    #[test]
+    fn long_pages_keep_their_structure() {
+        let read = |html: &str, css| {
+            extract_html_with_selector(
+                html,
+                "https://example.com/",
+                FetchFormat::Markdown,
+                false,
+                css,
+            )
+            .content
+        };
+        const ROWS: usize = 9_000;
+        let rows = |row: fn(usize) -> String| (1..=ROWS).map(row).collect::<String>();
+
+        let html = rows(|n| format!("<p>Paragraph {n} ends.</p>"));
+        let text = read(&format!("<div>{html}</div>"), Some("div > p"));
+        assert_eq!(text.matches(" ends.").count(), ROWS);
+
+        let html = rows(|n| format!("<li>Entry number {n}</li>"));
+        for css in [None, Some("body"), Some("ol")] {
+            let text = read(&format!("<main><ol>{html}</ol></main>"), css);
+            let last = text.lines().rfind(|line| !line.is_empty()).unwrap();
+            assert!(last.starts_with(&format!("{ROWS}.")), "{css:?}: {last}");
+            assert!(last.ends_with(&format!("Entry number {ROWS}")), "{css:?}");
+        }
+
+        let html = rows(|n| format!("<h3>Room {n}</h3><div>Price {n} EUR</div>"));
+        let text = read(&html, Some("body"));
+        let lines = |start| text.lines().filter(|line| line.starts_with(start)).count();
+        assert_eq!((lines("### Room "), lines("Price ")), (ROWS, ROWS));
     }
 
     #[test]
