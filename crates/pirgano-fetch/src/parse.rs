@@ -20,7 +20,7 @@ const MAX_DEPTH: usize = 512;
 /// The extractors read a node again for each of its ancestors. Past this many pairs of them a
 /// page is cut at a lower depth, down to [`MIN_DEPTH`]. Pages of 2 MB have a million.
 const MAX_ANCESTORS: usize = 4_000_000;
-const MIN_DEPTH: usize = 48;
+const MIN_DEPTH: usize = 32;
 
 /// Most attributes of a tag.
 const MAX_ATTRIBUTES: usize = 1000;
