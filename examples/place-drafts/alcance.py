@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from sujeto import evidencia
+from sujeto import contradiccion, evidencia
 
 
 def firma(*datos):
@@ -100,6 +100,10 @@ def prueba(tipo, nombre, v, textos, *, lugar=None, identidad=None, registro=None
     i = identidad or {}
     if incompatible(tipo, i):
         return incompatible(tipo, i)
+    if l.get("type") != tipo or l.get("name") != nombre:
+        return "entrada incongruente"
+    if motivo := contradiccion(l, i, textos):
+        return motivo
     cita = v.get("cita", "").strip()
     if not cita or "\n" in cita:
         return "se requiere una descripción de cuerpo en una línea"

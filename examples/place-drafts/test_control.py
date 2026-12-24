@@ -139,14 +139,14 @@ class Control(unittest.TestCase):
                 "registro.jsonl",
                 {
                     "id": "a",
-                    "tipo": "tower",
+                    "tipo": "attraction.historic_site",
                     "alcance": "",
                     "identidad": "q",
                     "estado": "con ficha",
                     "motivo": "",
                 },
             )
-            item = {"id": "a", "type": "tower", "name": "Blue"}
+            item = {"id": "a", "type": "attraction.historic_site", "name": "Blue"}
             escribir("lugares.jsonl", item)
             frase = {
                 "frase": "Blue tower is a tower.",
@@ -194,7 +194,7 @@ class Control(unittest.TestCase):
                             "identidad": {
                                 "tipo": tipo,
                                 "objeto": "",
-                                "categoria": "tower",
+                                "categoria": "attraction.historic_site",
                                 "alcance": "mismo objeto",
                                 "cita": "Blue tower is a tower.",
                             },
