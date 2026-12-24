@@ -865,7 +865,8 @@ sites and the first is unproven, the other is read too and wins if it is proven.
 place, distance and country have to agree. If the given name, point and `website` all disagree with
 a place that only an alias leads to, the answer is `ambiguous`: the data may mix two neighbours.
 What a catalogue adds to a name is ignored when the rest is the very name of something of that kind
-within 200 m: a town after a comma or in brackets, or an ending such as "and Gardens". A
+within 200 m: a town after a comma or in brackets, or an ending such as "and Gardens". If a
+neighbour could go by the shorter name too, the answer is `ambiguous`. A
 neighbourhood is the place only if it has the same name, stands within 200 m, nothing else fits and
 the `type` is no more precise than "historic site" or "attraction".
 
