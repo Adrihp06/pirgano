@@ -45,6 +45,10 @@ pub struct DocumentRequest {
     pub time_budget_ms: Option<u64>,
     /// Off by default. When on, still only permits same-origin redirects checked at every hop.
     pub follow_same_origin: bool,
+    /// Set by the public Places workflow, never by a request.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub follow_same_site: bool,
     /// Opt in per request; also requires a trusted local renderer configured by the operator.
     pub allow_js: bool,
     /// Extract page JSON-LD objects matching these types. Claims are not verified.
@@ -230,6 +234,10 @@ pub struct DocumentHttp {
     #[serde(skip)]
     #[schemars(skip)]
     pub cache_seconds: Option<u64>,
+    /// Where the last robots request was redirected.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub robots_location: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -302,6 +310,9 @@ pub struct DocumentPage {
     /// Lexical observations only. Neither implies a verified location.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place_mentions: Option<PlaceMentions>,
+    /// Present for a page read with both a name and a locality.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place_signals: Option<PlaceSignals>,
     pub reason: Option<DocumentReason>,
     pub render: DocumentRender,
     pub cached: bool,
@@ -338,6 +349,33 @@ pub struct DocumentField {
     pub element: String,
 }
 
+/// How the requested name appears in a title or heading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NameMatch {
+    /// A whole title segment is the requested name.
+    Exact,
+    /// The name appears inside a longer title.
+    Contained,
+    Absent,
+}
+
+/// Literal observations to help the caller judge the passages of this page.
+/// They are facts about its text, never conclusions, and verify nothing.
+/// Quotes are exact visible text, without link targets or emphasis.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct PlaceSignals {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_in_title: Option<NameMatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_in_h1: Option<NameMatch>,
+    /// First visible H1, only when it is not exactly the requested name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h1: Option<String>,
+    /// Text naming the requested municipality. Empty: the read text never names it.
+    pub locality_text: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PlaceMentions {
     pub entity_in_title: bool,
@@ -367,6 +405,7 @@ impl DocumentPage {
             local_blocks: Vec::new(),
             captioned_rows: Vec::new(),
             place_mentions: None,
+            place_signals: None,
             reason: None,
             render: DocumentRender::NotUsed,
             cached: false,

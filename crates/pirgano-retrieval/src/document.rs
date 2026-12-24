@@ -8,7 +8,7 @@ use pirgano_core::{
     PirganoError, SearchCategory, SearchRequest, SourceTrust, document_url_key,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     time::{Duration, Instant},
 };
 use url::Url;
@@ -43,6 +43,11 @@ impl ResearchEngine {
             && req.max_documents != Some(0);
         let operator_hosts = unscoped_place && !cfg.documents.publisher_hosts.is_empty();
         let public = unscoped_place && !operator_hosts && cfg.documents.public_place_reads;
+        // The operator already allows reading any public publisher here. A
+        // move to HTTPS or `www.` on the same site is the same publisher.
+        let mut allowed = req.clone();
+        allowed.follow_same_site = public;
+        let req = &allowed;
         if operator_hosts {
             effective
                 .publisher_hosts
@@ -84,14 +89,7 @@ impl ResearchEngine {
         let requested_ms = req
             .time_budget_ms
             .unwrap_or(if public { 3000 } else { 7000 });
-        let extended = public && requested_ms > 3000;
-        let total = Duration::from_millis(if extended {
-            requested_ms.min(15_000) - 200
-        } else if public {
-            requested_ms.min(2800)
-        } else {
-            requested_ms
-        });
+        let (extended, total) = workflow_clock(public, requested_ms);
         let discovery = total / 3;
         // A slow first result can borrow time from reading. Fast results
         // still hand back all unused time. Keep a substantial read reserve
@@ -527,13 +525,8 @@ impl ResearchEngine {
             .position(|(page, _, _)| unused_policy_slot(page));
         // Only cancel pending work. A locality mention or an unverified
         // table cannot satisfy a requested facet.
-        let satisfied = extended
-            && !req.facets.is_empty()
-            && req.facets.keys().all(|key| {
-                reads.iter().any(|(page, _, _)| {
-                    page.reason.is_none() && page.evidence.iter().any(|e| &e.facet == key)
-                })
-            });
+        let satisfied =
+            extended && facets_satisfied(&req.facets, reads.iter().map(|(page, _, _)| page));
         if satisfied {
             if let Some(weak) = deferred
                 && let Some(c) = candidates.iter_mut().find(|c| c.rank == weak.rank)
@@ -586,17 +579,15 @@ impl ResearchEngine {
             reads.push(read_selected(fetcher, weak, req, tokens, remaining, start).await);
             selected += 1;
         }
-        // A refusal before a content GET leaves a slot. If an internal
-        // link has not already reclaimed it, try one independent publisher.
-        // Never replace a completed read, even when its text is irrelevant.
+        // A read without a page leaves a slot. If an internal link has not
+        // already reclaimed it, try one independent publisher. Never replace
+        // a page that was read, even when its text is irrelevant.
         if public
             && max_documents == 2
             && !satisfied
             && reads.len() == 2
             && !candidates.iter().any(|c| c.policy_observation.is_some())
-            && let Some(i) = reads
-                .iter()
-                .position(|(page, _, _)| unused_policy_slot(page))
+            && let Some(i) = reads.iter().position(|(page, _, _)| failed_read(page))
             && let Some(next) = complement(&candidates, req, false)
             && fetcher.allows_url(&next.url)
             && let Some(remaining) = total.checked_sub(start.elapsed())
@@ -768,6 +759,32 @@ impl ResearchEngine {
             source_trust: SourceTrust::UntrustedWeb,
         })
     }
+}
+
+/// Public reads stop 200 ms before their ceiling so that startup and output
+/// fit too. More than three seconds opts into the extended policy.
+fn workflow_clock(public: bool, requested_ms: u64) -> (bool, Duration) {
+    let extended = public && requested_ms > 3000;
+    let ms = if extended {
+        requested_ms.min(15_000) - 200
+    } else if public {
+        requested_ms.min(2800)
+    } else {
+        requested_ms
+    };
+    (extended, Duration::from_millis(ms))
+}
+
+fn facets_satisfied<'a>(
+    facets: &BTreeMap<String, Vec<String>>,
+    pages: impl Iterator<Item = &'a pirgano_core::DocumentPage> + Clone,
+) -> bool {
+    !facets.is_empty()
+        && facets.keys().all(|key| {
+            pages
+                .clone()
+                .any(|page| page.reason.is_none() && page.evidence.iter().any(|e| &e.facet == key))
+        })
 }
 
 async fn discover(
@@ -1051,7 +1068,7 @@ async fn read_selected(
     if let Some(locality) = locality
         && page.reason.is_none()
     {
-        let entity = focus_terms(req.query.as_deref().unwrap_or_default(), Some(locality));
+        let entity = venue_terms(req.query.as_deref().unwrap_or_default(), locality);
         crate::document_locality::require_local_evidence(&mut page, &entity, locality);
     }
     if let (Some(query), Some(city), Some(body)) =
@@ -1280,6 +1297,20 @@ fn focus_terms(query: &str, locality: Option<&str>) -> Vec<String> {
     }
 }
 
+/// The name that a statement must carry to count for this venue. In "Museo de
+/// Cádiz" the town belongs to the name: "museo" alone would be any museum.
+fn venue_terms(query: &str, locality: &str) -> Vec<String> {
+    let terms = focus_terms(query, Some(locality));
+    if terms
+        .iter()
+        .all(|word| crate::document_locality::generic_venue(word))
+    {
+        focus_terms(query, None)
+    } else {
+        terms
+    }
+}
+
 fn entity_match(text: &str, entity: &[String]) -> bool {
     if entity.is_empty() {
         return false;
@@ -1440,8 +1471,11 @@ fn brand_label(host: &str) -> Option<&str> {
     }
 }
 
+// A venue rarely registers its whole name: "gardnermuseum.org" keeps two
+// words of it. One word, or only words for a kind of venue, is not enough.
 fn named_origin(row: &DocumentCandidate, query: &str) -> bool {
-    let name = crate::lexical::tokenize(query).concat();
+    let words = crate::lexical::tokenize(query);
+    let name = words.concat();
     name.len() >= 5
         && Url::parse(&row.url).is_ok_and(|url| {
             let host = url
@@ -1449,7 +1483,20 @@ fn named_origin(row: &DocumentCandidate, query: &str) -> bool {
                 .unwrap_or_default()
                 .trim_start_matches("www.")
                 .replace('-', "");
-            brand_label(&host) == Some(name.as_str()) || host.replace('.', "") == name
+            let brand = brand_label(&host);
+            brand == Some(name.as_str())
+                || host.replace('.', "") == name
+                || brand.is_some_and(|brand| {
+                    brand.len() >= 9
+                        && (2..words.len()).any(|len| {
+                            words.windows(len).any(|run| {
+                                run.concat() == brand
+                                    && !run
+                                        .iter()
+                                        .all(|w| crate::document_locality::generic_venue(w))
+                            })
+                        })
+                })
         })
 }
 
@@ -1612,17 +1659,36 @@ fn unused_policy_slot(page: &pirgano_core::DocumentPage) -> bool {
     page.http.content_attempts == 0 && matches!(page.reason, Some(RobotsDenied | RobotsUnavailable))
 }
 
+// The site answered without a readable page. Reading another publisher asks
+// nothing more of this one.
+fn failed_read(page: &pirgano_core::DocumentPage) -> bool {
+    use pirgano_core::DocumentReason::{
+        AccessDenied, Dns, EmptyText, EntityUnconfirmed, HttpError, RedirectPolicy, Transport,
+    };
+    unused_policy_slot(page)
+        // The address now leads to a page about something else.
+        || page.http.redirect_followed && page.reason == Some(EntityUnconfirmed)
+        || page.content.is_none()
+            && matches!(
+                page.reason,
+                Some(AccessDenied | Dns | EmptyText | HttpError | RedirectPolicy | Transport)
+            )
+}
+
 fn record_policy(rows: &mut [DocumentCandidate], page: pirgano_core::DocumentPage, key: &str) {
     if let Some(c) = rows.iter_mut().find(|c| c.normalized_url == key) {
         c.selected = false;
         c.skipped_reason = Some(
-            if page.reason == Some(pirgano_core::DocumentReason::RobotsDenied) {
-                "robots_denied"
-            } else {
-                "robots_unavailable"
+            match page.reason {
+                Some(pirgano_core::DocumentReason::RobotsDenied) => "robots_denied",
+                Some(pirgano_core::DocumentReason::RobotsUnavailable) | None => {
+                    "robots_unavailable"
+                }
+                Some(_) => "read_failed",
             }
             .into(),
         );
+        c.unverified_reason = page.reason.filter(|_| page.http.content_attempts > 0);
         c.policy_observation = Some(page.http);
     }
 }
@@ -1718,7 +1784,17 @@ fn compare_observations(documents: &[DocumentResult], warnings: &mut Vec<String>
     }
     for x in &left.rows {
         let label = normalize(&x.label);
-        if let Some(y) = right.rows.iter().find(|row| normalize(&row.label) == label) {
+        // A repeated label has no single value to compare.
+        let once = |rows: &[pirgano_core::DocumentTableRow]| {
+            rows.iter()
+                .filter(|row| normalize(&row.label) == label)
+                .count()
+                == 1
+        };
+        if once(&left.rows)
+            && once(&right.rows)
+            && let Some(y) = right.rows.iter().find(|row| normalize(&row.label) == label)
+        {
             // Preserve punctuation and units. A difference may be formatting
             // or a changed value and always requires inspection.
             let state = if x.value == y.value {
@@ -2009,6 +2085,7 @@ fn rank(
         entity_match(title, &query_terms)
             || entity_match(&href, &query_terms)
             || entity_match(snippet, &query_terms)
+            || public.is_some() && named_origin(&row.candidate, query.unwrap_or_default())
             || row
                 .candidate
                 .discovery_sources
@@ -2121,6 +2198,23 @@ fn rank(
             4
         }
     };
+    // One page per site is read. On the venue's own site prefer visitor
+    // information, then the home page, over a shop or a search form.
+    let own_page = |row: &Rankable| {
+        let c = &row.candidate;
+        if public.is_none() || !named_origin(c, query.unwrap_or_default()) {
+            return 0;
+        }
+        let text = format!("{} {}", c.title.as_deref().unwrap_or_default(), c.url);
+        let asked = public.is_some_and(|req| utility(&text, req) > 0);
+        if asked || utility(&text, &hints) > 0 {
+            0
+        } else if Url::parse(&c.url).is_ok_and(|url| url.path() == "/") {
+            1
+        } else {
+            2
+        }
+    };
     candidates.sort_by_cached_key(|c| {
         (
             requires_publisher && c.publisher_order == usize::MAX
@@ -2136,6 +2230,7 @@ fn rank(
             !identity(c),
             (
                 public.map_or(0, |_| purpose(c)),
+                own_page(c),
                 public.is_some() && title_focus(c) == 2,
                 public.is_some() && !locality_anchor(c),
                 title_focus(c),
@@ -2303,6 +2398,155 @@ mod tests {
             });
             assert_eq!(result.error.as_deref(), Some(expected));
         }
+    }
+
+    #[test]
+    fn public_clock_keeps_three_seconds_and_caps_at_fifteen() {
+        for (requested, extended, total) in [
+            (600, false, 600),
+            (3000, false, 2800),
+            (3001, true, 2801),
+            (15_000, true, 14_800),
+            (20_000, true, 14_800),
+        ] {
+            assert_eq!(
+                workflow_clock(true, requested),
+                (extended, Duration::from_millis(total)),
+                "{requested}"
+            );
+        }
+        // Other workflows keep the time they asked for.
+        assert_eq!(
+            workflow_clock(false, 20_000),
+            (false, Duration::from_secs(20))
+        );
+    }
+
+    #[test]
+    fn an_own_domain_needs_two_words_of_the_name() {
+        let named = |url: &str, query: &str| {
+            let row = candidate(url, None, None, Vec::new(), &[], 0).unwrap();
+            named_origin(&row.candidate, query)
+        };
+        assert!(named(
+            "https://rosegardenmuseum.example/",
+            "Ada Rose Garden Museum"
+        ));
+        assert!(named(
+            "https://www.orchid-library.example/a",
+            "Orchid Library"
+        ));
+        assert!(!named("https://museum.example/", "Ada Rose Garden Museum"));
+        assert!(!named("https://rose.example/", "Ada Rose Garden Museum"));
+        assert!(!named(
+            "https://gallerymuseum.example/",
+            "Ada Gallery Museum"
+        ));
+        assert!(!named(
+            "https://rosegardenhotel.example/",
+            "Ada Rose Garden Museum"
+        ));
+    }
+
+    #[test]
+    fn a_generic_kind_is_not_a_venue_name() {
+        assert_eq!(venue_terms("Museo de Cádiz", "Cádiz"), ["museo", "cadiz"]);
+        assert_eq!(
+            venue_terms("Orchid Library Kenton", "Kenton"),
+            ["orchid", "library"]
+        );
+        let mut item = result(1, &["locality"], &[]).page;
+        let text = "El museo está situado en Cádiz.";
+        item.content = Some(text.into());
+        item.evidence[0].excerpt = text.into();
+        let entity = venue_terms("Museo de Cádiz", "Cádiz");
+        crate::document_locality::require_local_evidence(&mut item, &entity, "Cádiz");
+        assert!(item.evidence.is_empty());
+    }
+
+    fn result(rank: usize, facets: &[&str], rows: &[(&str, &str)]) -> DocumentResult {
+        let url = format!("https://publisher{rank}.example/");
+        let mut page = pirgano_core::DocumentPage::empty(&url);
+        page.evidence = facets
+            .iter()
+            .map(|facet| pirgano_core::DocumentEvidence {
+                facet: (*facet).into(),
+                url: url.clone(),
+                excerpt: "Quoted passage.".into(),
+                heading: None,
+                contact_block: false,
+                scope_anchor: None,
+                page: None,
+            })
+            .collect();
+        page.unverified_table = Some(pirgano_core::DocumentTable {
+            url,
+            table: 1,
+            heading: "Example Museum".into(),
+            heading_row: 0,
+            section: None,
+            rows: rows
+                .iter()
+                .enumerate()
+                .map(|(i, (label, value))| pirgano_core::DocumentTableRow {
+                    row: i + 1,
+                    label: (*label).into(),
+                    value: (*value).into(),
+                })
+                .collect(),
+        });
+        DocumentResult {
+            page,
+            candidate_rank: rank,
+        }
+    }
+
+    #[test]
+    fn facets_are_satisfied_only_by_verified_evidence_for_every_facet() {
+        let facets = |keys: &[&str]| -> BTreeMap<_, _> {
+            keys.iter().map(|k| ((*k).into(), vec![])).collect()
+        };
+        let mut a = result(1, &["history"], &[]);
+        let b = result(2, &["place", "locality"], &[]);
+        let done = |keys: &[&str], rows: &[&DocumentResult]| {
+            facets_satisfied(&facets(keys), rows.iter().map(|row| &row.page))
+        };
+        assert!(done(&["history", "place"], &[&a, &b]));
+        assert!(!done(&["history", "place"], &[&a]));
+        assert!(!done(&["history", "access"], &[&a, &b]));
+        assert!(!done(&[], &[&a, &b]));
+        // Evidence kept on a rejected page does not count.
+        a.page.reason = Some(pirgano_core::DocumentReason::LocalityConflict);
+        assert!(!done(&["history", "place"], &[&a, &b]));
+    }
+
+    #[test]
+    fn observations_compare_only_unambiguous_labels_from_two_urls() {
+        let warnings = |a: DocumentResult, b: DocumentResult| {
+            let mut out = Vec::new();
+            compare_observations(&[a, b], &mut out);
+            out
+        };
+        let left = || result(1, &[], &[("Opened", "1887"), ("City", "York")]);
+        assert_eq!(
+            warnings(
+                left(),
+                result(2, &[], &[("City", "York"), ("Opened", "1920")])
+            ),
+            [
+                "unverified_table_possible_conflict:1:1:1:2:1:2",
+                "unverified_table_match:1:1:2:2:1:1"
+            ]
+        );
+        // The first of two values must not hide the second.
+        let repeated = result(2, &[], &[("Opened", "1887"), ("Opened", "1920")]);
+        assert!(warnings(left(), repeated).is_empty());
+        let mut other = result(2, &[], &[("Opened", "1887")]);
+        other.page.unverified_table.as_mut().unwrap().heading = "Example Library".into();
+        assert!(warnings(left(), other).is_empty());
+        let mut same = result(2, &[], &[("Opened", "1887")]);
+        same.page.unverified_table.as_mut().unwrap().url = "https://publisher1.example/".into();
+        assert!(warnings(left(), same).is_empty());
     }
 
     #[test]

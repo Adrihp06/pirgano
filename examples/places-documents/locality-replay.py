@@ -6,6 +6,7 @@ build=os.environ.get('PIRGANO_FIXTURE_BUILD','current')
 bin_path=os.environ.get('PIRGANO_FIXTURE_BIN','target/debug/pirgano')
 base = pathlib.Path(tempfile.mkdtemp(prefix='petrel-pr1-reval-'+build+'-'))
 print('artifact', base, flush=True)
+if build!='current': print('WARNING: label',build,'is not "current": checks written for the current build are skipped',flush=True)
 link=json.loads(subprocess.check_output(['ip','-j','link','show'],text=True))
 if {row['ifname'] for row in link} != {'lo'}:
     raise SystemExit('Refuse to run unless namespace has only loopback')
@@ -14,7 +15,7 @@ if r.stdout.strip() or subprocess.check_output(['ip','-6','route','show','defaul
     raise SystemExit('Refuse to run with any external route')
 ip='93.184.215.14'
 subprocess.run(['ip','addr','add',ip+'/32','dev','lo'],check=True)
-mock_hosts=['source.test','archive.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test','www.openstreetmap.org','website-tag.test','nominatim.openstreetmap.org','api.openstreetmap.org']
+mock_hosts=['www.publisher.test','source.test','archive.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test','www.openstreetmap.org','website-tag.test','nominatim.openstreetmap.org','api.openstreetmap.org']
 hosts=base/'hosts'; hosts.write_text('127.0.0.1 localhost\n'+ip+' '+' '.join(mock_hosts)+'\n')
 subprocess.run(['mount','--bind',str(hosts),'/etc/hosts'],check=True)
 # Create a test-only trust root for a fully isolated mocked HTTPS server.
@@ -79,7 +80,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif host=='www.wikidata.org' and url.path=='/w/api.php':
             code='permissiondenied' if case=='wikidata-explicit-block' else 'badvalue'
             body=json.dumps({'error':{'code':code,'info':'PRIVATE_DIAGNOSTIC_URL https://website-tag.test/secret'}})
-        elif case.startswith('public-') and host in ('archive.test','publisher.test','source.test'):
+        elif case.startswith('public-') and host in ('archive.test','publisher.test','www.publisher.test','source.test'):
             if url.path=='/robots.txt':
                 ct='text/plain'
                 body='User-agent: *\nDisallow: /blocked\n'
@@ -91,6 +92,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     body='User-agent: *\nDisallow: /'
                 if case=='public-redirect-policy':
                     status,headers=301,{'Location':'/other'}
+                if case.startswith('public-secure') and not isinstance(self.connection,ssl.SSLSocket):
+                    # A refusal is not a redirect, whatever its Location says.
+                    status={'public-secure-refused':403,'public-secure-busy':429}.get(case,301)
+                    headers={'Location':'https://publisher.test/robots.txt'}
+                if case=='public-secure-loop':
+                    status,headers=301,{'Location':'https://'+('publisher.test' if host.startswith('www.') else 'www.publisher.test')+'/robots.txt'}
+                if case=='public-secure-deny' and isinstance(self.connection,ssl.SSLSocket): body='User-agent: *\nDisallow: /'
                 if case=='public-deny-policy': status=403
                 if case=='public-bad-type': ct='text/html'
                 if case=='public-bad-parser': body='User-agent: *\nDisallow: private'
@@ -157,6 +165,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if case.startswith('public-budget-'):
                     body=budget_article
                     time.sleep(body_delay)
+                if case=='public-claim':
+                    body=('<html><title>'+html.escape(subject)+'</title><article><h1>'+html.escape(subject)+'</h1>'
+                        +''.join('<p>'+html.escape(part)+'</p>' for part in claim.split('\n'))+
+                        '<p>Visitors are welcome to use the catalogue and arrange an appointment with the staff. Access to study rooms and general reference services is free of charge.</p></article></html>')
+                if case=='public-hostile': body='<html><title>Orchid Library</title><article><p>'+hostile+'</p></article></html>'
                 if case=='public-load':
                     body='<html><title>Orchid Library</title><article>'+''.join(f'<p>Paragraph {n} of long article</p>' for n in range(38000))+'</article></html>'
                 if case=='public-child' and url.path=='/profile':
@@ -267,8 +280,55 @@ def run(case_,query,locality,scoped=False,extra=None):
     (base/'rows.json').write_text(json.dumps(rows,ensure_ascii=False,indent=2))
     pub=[(d['page']['reason'],len(d['page']['evidence']),len(d['page'].get('unverified_excerpts',[]))) for d in out['documents']]
     print(case,ms,'ms',out['outcome'],out['warnings'],out['provider_stats'],pub,out.get('structured_places',[]),[(v['host'],v['path']) for v in visits],flush=True)
-    assert all(v['host'] in ('source.test','archive.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test') and v['cookie'] is None and v['auth'] is None for v in visits), visits
+    assert all(v['host'] in ('source.test','archive.test','www.publisher.test','api.mwmbl.org','photon.komoot.io','www.wikidata.org','publisher.test') and v['cookie'] is None and v['auth'] is None for v in visits), visits
     return out,visits
+
+if os.environ.get('PIRGANO_FIXTURE_CLAIMS')=='1':
+    # Sentences written by an independent reviewer. None places the venue in the town.
+    config.write_text(config.read_text()+'\n[documents]\npublic_place_reads=true\n')
+    claims=json.loads(pathlib.Path(__file__).with_name('fixtures').joinpath('misleading-claims.json').read_text())
+    false=[]
+    for name,town,claim in claims:
+        choices=[('http://publisher.test/p',name,name)]
+        o,_=run('public-claim',name,town,extra={'max_documents':1,'facets':{'address':['address','located','situado','adresse'],'history':['founded','history','fundado','opened']}})
+        assert any(d['page']['content'] for d in o['documents']),(claim,o)
+        if any(d['page']['evidence'] for d in o['documents']): false.append(claim)
+    print('MISLEADING CITED',len(false),false)
+    assert not false or build=='base'
+    print('CLAIM CHECKS PASSED',len(rows))
+    raise SystemExit
+
+if os.environ.get('PIRGANO_FIXTURE_SERVE')=='1':
+    # Pages that are one long line of the words the signals look for.
+    import concurrent.futures, urllib.request
+    config.write_text(config.read_text()+'\n[documents]\npublic_place_reads=true\n')
+    choices=[('http://publisher.test/p','Orchid Library','Kenton')]; case='public-hostile'
+    ask={'query':'Orchid Library','locality':'Kenton','language':'en','time_budget_ms':3000,'max_documents':1,'facets':{'address':['address'],'history':['history']}}
+    def call(path,data=None):
+        start=time.monotonic()
+        request=urllib.request.Request('http://127.0.0.1:18080'+path,data and json.dumps(data).encode(),{'Content-Type':'application/json'})
+        with urllib.request.urlopen(request,timeout=30) as answer: body=answer.read()
+        return time.monotonic()-start,body
+    server=subprocess.Popen(['setpriv','--ambient-caps=-all','--inh-caps=-all','--',bin_path,'--config',str(config),'serve','--bind','127.0.0.1:18080'],env={**env,'PIRGANO_CACHE_DIR':str(base/'cache-serve')},stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            try: call('/health'); break
+            except OSError: time.sleep(.1)
+        for words in ('closed ','moved to ','located in Kenton ','12345 Dover '):
+            for size in (256<<10,1<<20,4<<20):
+                hostile=words*(size//len(words))
+                with concurrent.futures.ThreadPoolExecutor(4) as pool:
+                    reads=[pool.submit(call,'/v1/documents',ask) for _ in range(4)]
+                    health=[]
+                    while not all(r.done() for r in reads):
+                        health.append(call('/health')[0]); time.sleep(.02)
+                    took=[r.result()[0] for r in reads]
+                print(repr(words),size,'reads',[round(t,2) for t in took],'slowest health',round(max(health),3),flush=True)
+                assert max(took)<4 and max(health)<1
+        rss=int(next(l for l in open(f'/proc/{server.pid}/status') if l.startswith('VmHWM')).split()[1])
+        print('SERVE CHECKS PASSED, peak MiB',rss//1024)
+    finally: server.kill()
+    raise SystemExit
 
 if os.environ.get('PIRGANO_FIXTURE_CLOCK')=='1':
     config.write_text(config.read_text()+'\n[documents]\npublic_place_reads=true\n')
@@ -293,7 +353,7 @@ if os.environ.get('PIRGANO_FIXTURE_CLOCK')=='1':
             clock_body=clock_table('Kenton','1887')
             clock_other=clock_table('Dover' if key=='other' else 'Kenton','1887' if key=='match' else '1920')
         if key in ('sufficient','missing-facet'):
-            facets={'locality':['Kenton']} if key=='sufficient' else {'history':['founded']}
+            facets={'place':['located']} if key=='sufficient' else {'history':['founded']}
             choices.append(('http://archive.test/','Orchid Library','Official website'))
         for budget in ([None,3000,15000] if key=='slow' else [3000,15000]):
             o,visits=run('public-clock-'+key,'Orchid Library','Kenton',extra={'facets':facets,'time_budget_ms':budget})
@@ -468,17 +528,18 @@ if os.environ.get('PIRGANO_FIXTURE_PAIR')=='1':
         o,visits=run('public-pair-'+str(key),name,town,extra={'facets':{},'max_documents':1 if key=='limit' else 2})
         gets=[v['host'] for v in visits if v['host'].endswith('.test') and v['path']!='/robots.txt']
         policies=[v['host'] for v in visits if v['path']=='/robots.txt']
-        assert len(gets)<=2 and len(set(policies))==len(policies) and not denied.intersection(gets)
+        # A refused read (HTTP 403) leaves its slot to one other publisher.
+        assert len(gets)<=2+(key=='http') and len(set(policies))==len(policies) and not denied.intersection(gets)
         assert not any(d['page']['evidence'] for d in o['documents'])
         if build=='beforepair': continue
         found=[e['excerpt'] for d in o['documents'] for e in d['page'].get('unverified_excerpts',[]) if e['excerpt']['facet']=='history']
-        wanted=positive if single else key in ('date','deny','media','both')
+        wanted=positive if single else key in ('date','deny','media','both')+(() if build=='base' else ('http',))
         assert bool(found)==wanted,(key,found,gets,policies)
         if wanted: assert found[0]['url']==extra[0] and found[0]['excerpt']==pair_detail
-        if key in ('deny','media','both'):
+        if key in ('deny','media','both') or key=='http' and build!='base':
             assert 'alternate_public_publisher' in o['warnings']
             assert sum('policy_observation' in c for c in o['candidates'])==1
-        if key in ('http','excluded','repeat','limit'): assert 'source.test' not in policies
+        if key in ('excluded','repeat','limit'): assert 'source.test' not in policies
         if key=='limit': assert len(gets)==1
     print('PAIR CHECKS PASSED',len(rows))
     raise SystemExit
@@ -626,7 +687,7 @@ if os.environ.get('PIRGANO_FIXTURE_ADAPT')=='1':
     root=('http://publisher.test/','Orchid Library in Kenton','Research')
     archive=('http://archive.test/guide','Orchid Library in Kenton','Research')
     weak=('http://archive.test/guide','Orchid Library','Other town')
-    for key in ('globs','deny-glob','deny-policy','redirect-policy','bad-type','bad-parser','timeout','exclude','recover','weak','fields','long-menu','irrelevant','global-nav','child'):
+    for key in ('globs','deny-glob','deny-policy','redirect-policy','bad-type','bad-parser','timeout','exclude','recover','weak','fields','long-menu','irrelevant','global-nav','child','secure','secure-deny','secure-refused','secure-busy','secure-loop'):
         extra={}
         choices=[root]
         settings=original
@@ -651,6 +712,16 @@ if os.environ.get('PIRGANO_FIXTURE_ADAPT')=='1':
             assert any(c.get('discovered_from')==root[0] for c in o['candidates'])
             assert any(e['facet']=='details' for e in docs[1]['evidence'])
             if key=='recover': assert any(c.get('policy_observation',{}).get('robots')=='denied' for c in o['candidates'])
+        elif key in ('secure-refused','secure-busy','secure-loop'):
+            assert not [v for v in visits if v['path']=='/'],visits
+            robots=[v['host'] for v in visits if v['path']=='/robots.txt']
+            assert robots==['publisher.test']+(['www.publisher.test'] if key=='secure-loop' else []),robots
+            assert docs[0]['reason']=='robots_unavailable'
+        elif key.startswith('secure'):
+            # Plain HTTP is never read: the rules come from the HTTPS origin.
+            assert actual==([] if key.endswith('deny') else [('publisher.test','/'),('publisher.test','/collections')]),actual
+            if key=='secure': assert docs[0]['final_url']=='https://publisher.test/' and docs[0]['http']['robots']=='allowed',docs[0]['http']
+            else: assert docs[0]['reason']=='robots_denied'
         elif key=='exclude':
             assert pubs==[('archive.test','/robots.txt'),('archive.test','/guide')],pubs
             assert any(c.get('skipped_reason')=='domain_policy' for c in o['candidates'])
@@ -795,10 +866,12 @@ if os.environ.get('PIRGANO_FIXTURE_PERMISSIONS')=='1':
             'facets':{'identity':['research'],'details':[detail]}})
         if baseline:
             assert not paths and not o['documents']
-        elif label=='compact':
+        elif label=='compact' and build in ('before','after','base'):
+            # Builds up to 99aba9e glued the heading to the minified paragraphs.
             assert o['documents'][0]['page']['unverified_excerpts'] and not o['documents'][0]['page']['evidence']
         else:
-            assert o['facets_without_evidence']==([] if label=='full' else ['details']), o
+            assert o['facets_without_evidence']==(['details'] if label=='partial' else []), o
+            assert all(e['scope_anchor'] for e in o['documents'][0]['page']['evidence']), o
             assert ('extraction_missing_facets' in o['warnings'])==(label=='partial')
             assert all(e['scope_anchor']=='Elm Archive in Halifax, Canada' for e in o['documents'][0]['page']['evidence'])
     print('PERMISSION CHECKS PASSED',len(rows))
@@ -875,6 +948,8 @@ if build=='current':
     assert not page['evidence'] and len(page['unverified_excerpts'])==3
     assert no_entity['timings']['first_evidence_ready_ms'] is None
 print('ALL INDEPENDENT SCENARIOS PASSED',len(rows))
+if build!='current':
+    print('WARNING: PIRGANO_FIXTURE_BUILD='+build+' SKIPS 67 OF 103 SCENARIOS. Only the label "current" runs them all.')
 if build=='current':
     for label,locality,count,reason in [
         ('explicit-qualified','Madrid, Spain',1,None),

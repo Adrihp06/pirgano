@@ -28,6 +28,51 @@ fn venue_kind(word: &str) -> bool {
     )
 }
 
+/// Nouns that name a kind of venue, not one venue.
+pub(crate) fn generic_venue(word: &str) -> bool {
+    venue_kind(word)
+        || matches!(
+            word,
+            "castle"
+                | "castillo"
+                | "chateau"
+                | "cathedral"
+                | "catedral"
+                | "cathedrale"
+                | "palace"
+                | "palacio"
+                | "palais"
+                | "market"
+                | "mercado"
+                | "bridge"
+                | "puente"
+                | "church"
+                | "iglesia"
+                | "eglise"
+                | "plaza"
+                | "park"
+                | "parque"
+        )
+}
+
+// The town may be followed only by names of wider areas. A lower-case or
+// numbered tail ("Kenton, which is false", "Arles, fermé depuis 2010") can
+// take the claim back, and so can struck or quoted text.
+fn plain_claim(clause: &str) -> bool {
+    !clause.contains(['~', '«', '»', '"', '“', '”'])
+        && clause.split(',').skip(1).all(|part| {
+            part.split_whitespace().all(|word| {
+                matches!(
+                    word,
+                    "of" | "de" | "del" | "la" | "las" | "los" | "du" | "provincia" | "province"
+                ) || word.starts_with(char::is_uppercase)
+                    && word
+                        .chars()
+                        .all(|c| c.is_alphabetic() || matches!(c, '-' | '\'' | '’'))
+            })
+        })
+}
+
 fn placement(clause: &str, entity: &[String]) -> Option<Locality> {
     if entity.is_empty() {
         return None;
@@ -306,7 +351,8 @@ fn venue_move(clause: &str, target: &Locality) -> bool {
     let mut previous = "";
     let mut words = clause.split_whitespace();
     while let Some(word) = words.next() {
-        if MOVEMENT.contains(&word) {
+        // Folding makes "mudó" and the adjective "mudo" the same word.
+        if MOVEMENT.contains(&word) && (word != "mudo" || previous == "se") {
             // Require both an exhibit as the object and an internal destination.
             let object = OBJECTS.contains(&previous)
                 || words
@@ -610,6 +656,22 @@ pub(crate) fn require_local_evidence(page: &mut DocumentPage, entity: &[String],
         preserve_unverified(page, DocumentReason::LocalityUnconfirmed);
         return;
     }
+    // "In 2015 it moved to Dover" may stand far from the quote, which would not
+    // carry it. Whether the venue is what moved is for the reader to decide.
+    let moved = page
+        .local_blocks
+        .iter()
+        .flat_map(|block| &block.paragraphs)
+        .chain(&page.content)
+        .flat_map(|text| text.split(['\n', '.', ';', '!', '?']))
+        .any(|sentence| {
+            let folded: String = sentence.chars().map(fold_letter).collect();
+            venue_move(&folded, &target)
+        });
+    if moved {
+        preserve_unverified(page, DocumentReason::LocalityUnconfirmed);
+        return;
+    }
     let mut evidence = Vec::new();
     for mut quote in std::mem::take(&mut page.evidence) {
         if quote.contact_block && !entity.is_empty() {
@@ -618,6 +680,7 @@ pub(crate) fn require_local_evidence(page: &mut DocumentPage, entity: &[String],
         }
         let direct = assertions(&quote.excerpt, entity)
             .find(|(claim, _)| target.compare(claim) == LocalityMatch::Match)
+            .filter(|(_, anchor)| plain_claim(anchor))
             .filter(|(claim, _)| !scope_switch(&quote.excerpt, entity, claim, true))
             .map(|(_, anchor)| anchor.to_owned());
         let contextual = || {
@@ -646,6 +709,7 @@ pub(crate) fn require_local_evidence(page: &mut DocumentPage, entity: &[String],
                             assertions(para, entity)
                                 .find(|(claim, _)| target.compare(claim) == LocalityMatch::Match)
                                 .map(|(_, anchor)| anchor)
+                                .filter(|anchor| plain_claim(anchor))
                                 .or_else(|| {
                                     heading.as_ref().filter(|_| subject).map(|(text, _)| *text)
                                 })
@@ -1190,6 +1254,43 @@ mod tests {
         both.content = Some("The Example Museum is located in Madrid, Spain.".into());
         require_local_evidence(&mut both, &tokenize("Example Museum"), "Madrid");
         assert_eq!(both.reason, Some(DocumentReason::LocalityConflict));
+    }
+
+    #[test]
+    fn a_move_elsewhere_in_the_page_keeps_the_quote_unverified() {
+        for (other, verified) in [
+            ("In 2015 it moved to Dover.", false),
+            ("En 2015 se trasladó a Elche.", false),
+            ("Se mudó a Elche.", false),
+            ("The library moved to York in 1901.", false),
+            ("The collection moved to a new shelf.", true),
+            ("Tras el traslado de la colección al primer piso.", true),
+            ("Expone un avión derribado y cine mudo.", true),
+            ("The café is closed for renovation.", true),
+            ("Le jardin est fermé au public.", true),
+        ] {
+            let claim = "The Example Library is located in York.";
+            let mut item = page(claim, None, false);
+            item.content = Some(format!("{claim}\n{other}"));
+            require_local_evidence(&mut item, &tokenize("Example Library"), "York");
+            assert_eq!(!item.evidence.is_empty(), verified, "{other}");
+            assert_eq!(item.unverified_excerpts.is_empty(), verified, "{other}");
+        }
+    }
+
+    #[test]
+    fn only_wider_areas_may_follow_the_town() {
+        for (tail, plain) in [
+            ("Alcoy, provincia de Alicante", true),
+            ("Kenton, United Kingdom", true),
+            ("Arles, province de Provence", true),
+            ("Kenton, which is false", false),
+            ("Arles, fermé depuis 2010", false),
+            ("Alcoy, según una leyenda", false),
+            ("~~Kenton~~", false),
+        ] {
+            assert_eq!(plain_claim(tail), plain, "{tail}");
+        }
     }
 
     #[test]

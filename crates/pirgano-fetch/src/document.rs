@@ -1,16 +1,16 @@
 //! Public document reads, isolated from legacy fetch cache and behavior.
 use crate::Fetcher;
 use crate::extract::{
-    ExtractedDocument, extract_jsonld_by_schema, extract_public_html, extract_public_pdf, is_pdf,
+    ExtractedDocument, extract_jsonld_by_schema, extract_public_dom, extract_public_pdf, is_pdf,
 };
-use crate::fetcher::{SafeHttpResponse, decode_text, extract_response_bytes};
+use crate::fetcher::{Follow, SafeHttpResponse, decode_text, extract_response_bytes};
 use crate::robots::RobotsRules;
 use pirgano_core::tokens::{estimate_tokens, truncate_to_tokens};
 use pirgano_core::{
     DocumentEvidence, DocumentPage, DocumentReason, DocumentRender, DocumentRequest, FetchFormat,
     FetchStatus, PirganoError, document_url_key,
 };
-use scraper::{Html, Selector};
+use scraper::{ElementRef, Html, Selector};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::OnceLock,
@@ -41,6 +41,7 @@ impl Fetcher {
         if let Some(http) = obs.as_deref_mut() {
             http.robots_status = None;
             http.robots_detail = Some("pending".into());
+            http.robots_location = None;
         }
         if let Some(rules) = self.document_robots.get(&origin).await {
             if let Some(http) = obs {
@@ -56,6 +57,11 @@ impl Fetcher {
             self.document_robots_get(&robots_url),
         )
         .await;
+        let (result, location) = match result {
+            Ok(Ok((answer, location))) => (Ok(Ok(answer)), location),
+            Ok(Err(err)) => (Ok(Err(err)), None),
+            Err(late) => (Err(late), None),
+        };
         let mut status = None;
         let (detail, rules) = match result {
             Ok(Ok(SafeHttpResponse::Body {
@@ -101,6 +107,8 @@ impl Fetcher {
         if let Some(http) = obs {
             http.robots_status = status;
             http.robots_detail = Some(detail.into());
+            http.robots_location =
+                location.filter(|_| matches!(status, Some(301 | 302 | 303 | 307 | 308)));
         }
         let rules =
             rules.ok_or_else(|| PirganoError::Http("document robots unavailable".into()))?;
@@ -296,9 +304,14 @@ impl Fetcher {
             *page = cached;
             return;
         }
-        let body = self
-            .document_get(&url, req.follow_same_origin, &mut page.http)
-            .await;
+        let follow = if req.follow_same_site {
+            Follow::Site
+        } else if req.follow_same_origin {
+            Follow::Origin
+        } else {
+            Follow::None
+        };
+        let body = self.document_get(&url, follow, &mut page.http).await;
         page.timings.http_ms = Some(millis(http_start));
         let extraction_start = Instant::now();
         let (bytes, ct, final_url) = match body {
@@ -336,8 +349,10 @@ impl Fetcher {
             let mut aux = HtmlInfo::default();
             let doc = if is_html {
                 let html = decode_text(&bytes, &extract_ct);
-                aux = inspect_scoped_html(&html, &extract_url, &schema, address_scope.as_ref());
-                extract_public_html(&html, &extract_url)
+                let (doc, info) =
+                    read_public_html(&html, &extract_url, &schema, address_scope.as_ref());
+                aux = info;
+                doc
             } else if is_pdf {
                 extract_public_pdf(&bytes, &extract_url)
             } else {
@@ -391,15 +406,7 @@ impl Fetcher {
                         let address_scope = req.query.clone().zip(req.locality.clone());
                         let parsed = tokio::task::spawn_blocking(move || {
                             let _permit = permit;
-                            (
-                                extract_public_html(&html, &rendered_url),
-                                inspect_scoped_html(
-                                    &html,
-                                    &rendered_url,
-                                    &schema,
-                                    address_scope.as_ref(),
-                                ),
-                            )
+                            read_public_html(&html, &rendered_url, &schema, address_scope.as_ref())
                         })
                         .await;
                         *page.timings.extraction_ms.get_or_insert(0) +=
@@ -435,6 +442,10 @@ impl Fetcher {
             }
         }
         if ct.to_ascii_lowercase().contains("text/markdown") {
+            if let Some((title, body)) = front_matter(&doc.content) {
+                doc.title = title.or(doc.title);
+                doc.content = body;
+            }
             let mut seen = HashSet::new();
             let base = Url::parse(&final_url).expect("validated response URL");
             doc.links = markdown_links(&doc.content)
@@ -454,9 +465,25 @@ impl Fetcher {
                 .collect();
         }
         let evidence_start = Instant::now();
-        apply_extraction(page, doc, aux, &ct, &final_url, req, tokens);
+        // Signals and passages read the whole text, so they stay off the async
+        // threads too, under a permit that lasts as long as the work.
+        let Ok(permit) = self.semaphore.clone().acquire_owned().await else {
+            page.reason = Some(DocumentReason::Transport);
+            return;
+        };
+        let (mut draft, scoped) = (page.clone(), req.clone());
+        let applied = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            apply_extraction(&mut draft, doc, aux, &ct, &final_url, &scoped, tokens);
+            draft
+        });
+        match applied.await {
+            Ok(draft) => *page = draft,
+            Err(_) => page.reason = Some(DocumentReason::ExtractionFailed),
+        }
         *page.timings.extraction_ms.get_or_insert(0) += millis(evidence_start);
         if cache_allowed
+            && !page.http.redirect_followed
             && page.reason.is_none()
             && let Some(seconds) = page.http.cache_seconds
             && let Some(key) = key
@@ -621,6 +648,8 @@ struct HtmlInfo {
     language: Option<String>,
     canonical: Option<String>,
     structured: Vec<serde_json::Value>,
+    title: Option<String>,
+    h1: Option<String>,
     address_excerpt: Option<String>,
     address_conflict: bool,
     local_blocks: Vec<pirgano_core::DocumentLocalBlock>,
@@ -998,8 +1027,21 @@ fn scoped_table(dom: &Html, url: &str, entity: &str, locality: &str, info: &mut 
     }
 }
 
+/// Build the visible DOM once for the scoped fields, the links and the text.
+fn read_public_html(
+    html: &str,
+    url: &str,
+    schemas: &[String],
+    address_scope: Option<&(String, String)>,
+) -> (ExtractedDocument, HtmlInfo) {
+    let dom = crate::extract::visible_dom(html);
+    let info = inspect_scoped_html(html, &dom, url, schemas, address_scope);
+    (extract_public_dom(html, dom, url), info)
+}
+
 fn inspect_scoped_html(
     html: &str,
+    dom: &Html,
     base: &str,
     schemas: &[String],
     address_scope: Option<&(String, String)>,
@@ -1008,20 +1050,35 @@ fn inspect_scoped_html(
     if !info.restricted
         && let Some((entity, locality)) = address_scope
     {
-        let dom = crate::extract::visible_dom(html);
-        info.fields = visible_fields(&dom, base);
-        scoped_table(&dom, base, entity, locality, &mut info);
+        info.fields = visible_fields(dom, base);
+        info.h1 = first_heading(dom);
+        scoped_table(dom, base, entity, locality, &mut info);
         if info.table.is_none() && !locality.contains(',') {
             info.captioned_rows
-                .extend(caption_hint(&dom, entity, locality));
+                .extend(caption_hint(dom, entity, locality));
         }
-        info.local_blocks = crate::document_context::local_blocks(&dom);
-        match crate::document_address::address_excerpt(&dom, entity, locality) {
+        info.local_blocks = crate::document_context::local_blocks(dom);
+        match crate::document_address::address_excerpt(dom, entity, locality) {
             Ok(excerpt) => info.address_excerpt = excerpt,
             Err(()) => info.address_conflict = true,
         }
     }
     info
+}
+
+fn first_heading(dom: &Html) -> Option<String> {
+    static H1: OnceLock<Selector> = OnceLock::new();
+    dom.select(H1.get_or_init(|| Selector::parse("h1").unwrap()))
+        .take(8)
+        .map(collapsed_text)
+        .find(|text| !text.is_empty())
+}
+
+fn collapsed_text(node: ElementRef<'_>) -> String {
+    node.text()
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn inspect_html(html: &str, base: &str, schemas: &[String]) -> HtmlInfo {
@@ -1049,6 +1106,16 @@ fn inspect_html(html: &str, base: &str, schemas: &[String]) -> HtmlInfo {
                 ]
                 .iter()
                 .any(|marker| text.starts_with(marker));
+                // Icons carry their own <title>; only the document's counts.
+                if node.value().name() == "title"
+                    && info.title.is_none()
+                    && node
+                        .parent()
+                        .and_then(ElementRef::wrap)
+                        .is_none_or(|parent| parent.value().name() == "head")
+                {
+                    info.title = Some(collapsed_text(node)).filter(|text| !text.is_empty());
+                }
             }
             "html" => {
                 info.language = node
@@ -1107,6 +1174,19 @@ fn inspect_html(html: &str, base: &str, schemas: &[String]) -> HtmlInfo {
     info
 }
 
+/// Metadata before a Markdown body is not visible text and cannot be quoted.
+fn front_matter(content: &str) -> Option<(Option<String>, String)> {
+    let (header, body) = content.strip_prefix("---\n")?.split_once("\n---\n")?;
+    let mut title = None;
+    for line in header.lines() {
+        let (key, value) = line.split_once(':')?;
+        if key == "title" {
+            title = Some(value.trim().trim_matches('"').to_owned()).filter(|t| !t.is_empty());
+        }
+    }
+    Some((title, body.trim_start().to_owned()))
+}
+
 fn blocked_excerpt(content: &str) -> bool {
     let start = content.chars().take(500).collect::<String>().to_lowercase();
     [
@@ -1133,7 +1213,11 @@ fn apply_extraction(
     tokens: usize,
 ) {
     page.declared_canonical_url = info.canonical;
-    page.metadata.title = doc.title.map(|s| s.chars().take(300).collect());
+    // The extractor may prefer a social headline or description.
+    page.metadata.title = info
+        .title
+        .or(doc.title)
+        .map(|s| s.chars().take(300).collect());
     page.metadata.language = info.language.or(doc.language);
     page.metadata.author = doc.author.map(|s| s.chars().take(300).collect());
     page.metadata.published_at = doc.published_at.map(|t| t.to_rfc3339());
@@ -1202,6 +1286,16 @@ fn apply_extraction(
             })
             .take(8)
             .collect();
+        if let (Some(query), Some(locality)) = (&req.query, &req.locality) {
+            // Observe the whole text, before the output budget cuts it.
+            page.place_signals = Some(crate::document_signals::place_signals(
+                page.metadata.title.as_deref(),
+                info.h1.as_deref(),
+                &doc.content,
+                query,
+                locality,
+            ));
+        }
         let pdf = page.metadata.media_type.as_deref() == Some("pdf");
         let address = info
             .address_excerpt
@@ -1212,7 +1306,14 @@ fn apply_extraction(
         } else {
             &doc.content
         };
-        let (content, mut evidence) = retain_evidence(text, url, &req.facets, remaining, pdf);
+        let (content, mut evidence) = retain_evidence(
+            text,
+            url,
+            &req.facets,
+            remaining,
+            pdf,
+            req.query.as_deref().filter(|_| req.locality.is_some()),
+        );
         if let Some(excerpt) = address {
             evidence.retain(|e| e.facet != "locality");
             evidence.push(DocumentEvidence {
@@ -1284,6 +1385,7 @@ fn retain_evidence(
     facets: &BTreeMap<String, Vec<String>>,
     tokens: usize,
     pdf: bool,
+    name: Option<&str>,
 ) -> (String, Vec<DocumentEvidence>) {
     let mut heading = None;
     let mut passages = Vec::new();
@@ -1307,14 +1409,22 @@ fn retain_evidence(
             part = rest.trim();
         }
         if !part.is_empty() {
-            passages.push((heading.clone(), part, page));
+            let auxiliary = crate::document_passages::auxiliary(part)
+                || heading
+                    .as_deref()
+                    .is_some_and(crate::document_passages::auxiliary_heading);
+            passages.push((heading.clone(), part, page, auxiliary));
         }
     }
     let mut evidence = Vec::new();
     let mut used = HashSet::new();
     let mut left = tokens;
     let allocation = ((tokens / 2) / facets.len().max(1)).clamp(12, 72);
-    for (facet, terms) in facets {
+    // The verifier adds `locality` itself. Let requested facets choose first
+    // so that it cannot take the only passage another facet needs.
+    let (automatic, requested): (Vec<_>, Vec<_>) =
+        facets.iter().partition(|(facet, _)| *facet == "locality");
+    for (facet, terms) in requested.into_iter().chain(automatic) {
         if left < 12 {
             break;
         }
@@ -1322,11 +1432,17 @@ fn retain_evidence(
             .iter()
             .map(|term| term.trim().to_lowercase())
             .collect();
+        let kind = crate::document_passages::Kind::of(facet, &terms);
         if let Some((_, _, _, heading, excerpt, page)) = passages
             .iter()
             .take(2048)
             .enumerate()
-            .filter_map(|(i, (heading, passage, page))| {
+            // An address or a date in a bibliography is about the source. Any
+            // other facet may be asking for the sources themselves.
+            .filter(|(_, (_, _, _, auxiliary))| {
+                !auxiliary || kind == crate::document_passages::Kind::Other
+            })
+            .filter_map(|(i, (heading, passage, page, _))| {
                 let heading_lc = heading.as_deref().unwrap_or("").to_lowercase();
                 let heading_score = terms
                     .iter()
@@ -1365,7 +1481,7 @@ fn retain_evidence(
                                 "acceso",
                             ]
                             .contains(&separator(tail).as_str())
-                            && let Some((next_heading, next, next_page)) = passages.get(i + 1)
+                            && let Some((next_heading, next, next_page, _)) = passages.get(i + 1)
                             && next_page == page
                             && next_heading == heading
                             && substantive_excerpt(next)
@@ -1377,6 +1493,7 @@ fn retain_evidence(
                         }
                         let lower = excerpt.to_lowercase();
                         let score = heading_score
+                            + kind.score(&excerpt, name)
                             + 3 * terms
                                 .iter()
                                 .filter(|term| term_present(&lower, term))
@@ -1418,15 +1535,8 @@ mod tests {
             ..Default::default()
         };
         let mut page = DocumentPage::empty(url);
-        apply_extraction(
-            &mut page,
-            extract_public_html(html, url),
-            inspect_scoped_html(html, url, &[], Some(&scope)),
-            "text/html",
-            url,
-            &req,
-            100,
-        );
+        let (doc, info) = read_public_html(html, url, &[], Some(&scope));
+        apply_extraction(&mut page, doc, info, "text/html", url, &req, 100);
         assert_eq!(page.evidence[0].facet, "locality");
         assert_eq!(
             page.evidence[0].excerpt,
@@ -1442,11 +1552,249 @@ mod tests {
             ("access".into(), vec!["dirección".into()]),
         ]);
         let content = "EXAMPLE MUSEUM\nDirección:\nC/ Antonio Nebrija, s/n, Madrid";
-        let (_, evidence) =
-            retain_evidence(content, "https://museum.example/", &facets, 200, false);
+        let (_, evidence) = retain_evidence(
+            content,
+            "https://museum.example/",
+            &facets,
+            200,
+            false,
+            None,
+        );
         assert_eq!(evidence.len(), 1);
         assert_eq!(evidence[0].facet, "access");
         assert!(evidence[0].excerpt.contains("Antonio Nebrija"));
+    }
+
+    #[test]
+    fn automatic_locality_does_not_take_the_passage_of_a_requested_facet() {
+        let facets = BTreeMap::from([
+            ("locality".into(), vec!["kenton".into()]),
+            ("place".into(), vec!["located".into()]),
+        ]);
+        let content = "Orchid Library is located in Kenton, United Kingdom.";
+        let (_, evidence) = retain_evidence(
+            content,
+            "https://library.example/",
+            &facets,
+            200,
+            false,
+            None,
+        );
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(evidence[0].facet, "place");
+    }
+
+    #[test]
+    fn markdown_metadata_is_a_title_and_not_a_passage() {
+        let page =
+            "---\ntitle: Orchid Library in Kenton\nimage: https://x.test/a\n---\n\nReading room.";
+        assert_eq!(
+            front_matter(page),
+            Some((
+                Some("Orchid Library in Kenton".into()),
+                "Reading room.".into()
+            ))
+        );
+        assert_eq!(front_matter("---\nA rule, then prose.\n---\nMore."), None);
+    }
+
+    #[test]
+    fn an_icon_title_is_not_the_page_title() {
+        let html = "<html><body><svg><title>Menu</title></svg></body></html>";
+        assert_eq!(inspect_html(html, "https://x.test/", &[]).title, None);
+        let html = "<html><head><title>Orchid\n Library</title></head><body><svg><title>Menu</title></svg></body></html>";
+        assert_eq!(
+            inspect_html(html, "https://x.test/", &[]).title.as_deref(),
+            Some("Orchid Library")
+        );
+    }
+
+    #[test]
+    fn a_bibliography_answers_only_who_asks_for_it() {
+        let content = "Orchid Library opened to readers of the whole county.\n\n## References\n\n1. Smith, J. A history of the library, founded 1901, High Street 5, Kenton Press.";
+        let read = |facet: &str, term: &str| {
+            let facets = BTreeMap::from([(facet.into(), vec![term.into()])]);
+            retain_evidence(content, "https://x.example/", &facets, 200, false, None).1
+        };
+        assert!(read("sources", "history")[0].excerpt.contains("Smith"));
+        assert!(read("makers", "smith")[0].excerpt.contains("Smith"));
+        for (facet, term) in [("history", "founded"), ("address", "street")] {
+            let shown = read(facet, term);
+            assert!(shown.iter().all(|e| !e.excerpt.contains("Smith")));
+        }
+    }
+
+    /// Text that repeats what the signals and the passages look for.
+    const HOSTILE: [&str; 6] = [
+        "closed ",
+        "located in Kenton ",
+        "12345 Kenton ",
+        "Kenton. calle 1 ",
+        "[a](",
+        "| Location | Kenton ",
+    ];
+
+    fn hostile_request() -> DocumentRequest {
+        DocumentRequest {
+            query: Some("Orchid Library".into()),
+            locality: Some("Kenton".into()),
+            facets: BTreeMap::from([
+                ("address".into(), vec!["address".into()]),
+                ("history".into(), vec!["history".into()]),
+            ]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_page_of_one_line_costs_time_in_proportion_to_its_size() {
+        let (done, finished) = std::sync::mpsc::channel();
+        for pattern in HOSTILE {
+            let done = done.clone();
+            // A quadratic search would never end: leave its thread behind.
+            std::thread::spawn(move || {
+                for size in [256 << 10, 1 << 20, 4 << 20] {
+                    let doc = ExtractedDocument {
+                        content: pattern.repeat(size / pattern.len()),
+                        ..crate::extract::extract_plain_or_json("", "text/plain", "https://x.test/")
+                    };
+                    let doc = ExtractedDocument {
+                        status: FetchStatus::Ok,
+                        ..doc
+                    };
+                    let mut page = DocumentPage::empty("https://x.test/");
+                    let (info, url) = (HtmlInfo::default(), "https://x.test/");
+                    apply_extraction(&mut page, doc, info, "", url, &hostile_request(), 1200);
+                    assert!(page.place_signals.is_some());
+                    done.send((pattern, size)).unwrap();
+                }
+            });
+        }
+        let deadline = Instant::now() + Duration::from_secs(60);
+        for n in 0..3 * HOSTILE.len() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(finished.recv_timeout(left).is_ok(), "only {n} pages ended");
+        }
+    }
+
+    /// The whole way of a public page: its fields, text, signals and passages.
+    #[test]
+    fn tables_of_public_documents_reserve_memory_in_proportion_to_the_page() {
+        const ALONE: &str = "PIRGANO_TEST_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            // It counts every allocation, so no other test can run at the same time.
+            let name = "tables_of_public_documents_reserve_memory_in_proportion_to_the_page";
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    &format!("document::tests::{name}"),
+                    "--nocapture",
+                ])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{output:?}");
+            assert!(text.contains("1 passed"), "{text}");
+            return;
+        }
+        let request = hostile_request();
+        let scope = request.query.clone().zip(request.locality.clone());
+        let url = "https://example.com/";
+        for (i, html) in crate::counted::pages_with_tables().iter().enumerate() {
+            let size = html.len() + (1 << 17);
+            let (memory, output) = crate::counted::peak(|| {
+                let (doc, info) = read_public_html(html, url, &[], scope.as_ref());
+                let output = doc.content.len();
+                let mut page = DocumentPage::empty(url);
+                apply_extraction(&mut page, doc, info, "text/html", url, &request, 1200);
+                assert!(page.place_signals.is_some());
+                output
+            });
+            let sizes = format!("{i} {} {memory} {output}", html.len());
+            assert!(memory < 100 * size && output < 4 * size, "{sizes}");
+        }
+    }
+
+    #[test]
+    fn hostile_reads_leave_the_async_threads_free() {
+        let (done, finished) = std::sync::mpsc::channel();
+        // A blocked runtime cannot be stopped: leave its thread behind.
+        std::thread::spawn(move || {
+            read_hostile_pages_together();
+            done.send(()).unwrap();
+        });
+        assert!(finished.recv_timeout(Duration::from_secs(60)).is_ok());
+    }
+
+    fn read_hostile_pages_together() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                while let Ok((mut socket, _)) = listener.accept().await {
+                    tokio::spawn(async move {
+                        let mut buf = [0; 2048];
+                        let n = socket.read(&mut buf).await.unwrap_or(0);
+                        let robots = buf[..n].starts_with(b"GET /robots.txt ");
+                        let body = if robots {
+                            "User-agent: *\nDisallow:\n".to_owned()
+                        } else {
+                            "closed located in Kenton ".repeat(12_000)
+                        };
+                        let reply = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = socket.write_all(reply.as_bytes()).await;
+                    });
+                }
+            });
+            let mut cfg = pirgano_core::PirganoConfig::default();
+            cfg.fetch.per_domain_rps = 50;
+            cfg.fetch.max_concurrency = 2;
+            let mut fetcher =
+                Fetcher::new(std::sync::Arc::new(cfg), crate::CacheStore::open_in_memory().unwrap()).unwrap();
+            fetcher.document_ssrf = crate::SsrfGuard::new(true).unwrap(); // loopback fixture only
+            let request = hostile_request();
+            let wait = Duration::from_secs(60);
+            let reads = futures::future::join_all((0..6).map(|n| {
+                let (fetcher, request) = (fetcher.clone(), request.clone());
+                let url = format!("{origin}/{n}");
+                tokio::spawn(async move { fetcher.read_document(&url, &request, 1200, wait).await })
+            }));
+            tokio::pin!(reads);
+            let mut slowest = Duration::ZERO;
+            let pages = loop {
+                let start = Instant::now();
+                let answer = tokio::spawn(async {});
+                tokio::select! {
+                    pages = &mut reads => break pages,
+                    _ = answer => {}
+                }
+                slowest = slowest.max(start.elapsed());
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            };
+            for page in pages {
+                let page = page.unwrap();
+                assert!(page.place_signals.is_some(), "{:?}", page.reason);
+            }
+            assert!(slowest < Duration::from_secs(1), "{slowest:?}");
+            // A caller that goes away leaves the permit with the work.
+            let url = format!("{origin}/abandoned");
+            let late = Duration::from_millis(30);
+            for _ in 0..4 {
+                fetcher.read_document(&url, &request, 1200, late).await;
+            }
+            let all = tokio::time::timeout(wait, fetcher.semaphore.acquire_many(2)).await;
+            assert!(all.expect("the abandoned work ends").is_ok());
+        });
     }
 
     #[test]
@@ -1481,7 +1829,7 @@ mod tests {
             "More introductory text. ".repeat(90)
         );
         let (content, evidence) =
-            retain_evidence(&text, "https://museum.example/", &facets, 72, false);
+            retain_evidence(&text, "https://museum.example/", &facets, 72, false, None);
         assert_eq!(evidence.len(), 1);
         assert_eq!(evidence[0].facet, "history");
         assert_eq!(evidence[0].excerpt, "The museum opened in 1970.");

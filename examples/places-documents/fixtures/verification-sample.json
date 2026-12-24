@@ -1,0 +1,197 @@
+{
+ "note": "Fixed before querying. The last four entries pair a venue with a town it is not in. \"useful\" lists the requested facets that a shown passage answers, read by hand. \"before\" is 99aba9e and \"after\" is this branch before merging main. All runs used a healthy DNS resolver.",
+ "places": [
+  {"name": "Fitzgerald Theater", "locality": "Saint Paul", "language": "en", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1797, "candidates": 14, "reads": ["redirect_policy", "locality_unconfirmed"], "texts": ["https://first-avenue.com/event/low/"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 2635, "candidates": 14, "reads": ["redirect_policy", "locality_unconfirmed"], "texts": ["https://first-avenue.com/event/low/"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1861, "candidates": 14, "reads": ["redirect_policy", "locality_unconfirmed"], "texts": ["https://first-avenue.com/event/low/"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1567, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2280, "candidates": 14, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.visitsaintpaul.com/directory/the-fitzgerald-theater/", "https://first-avenue.com/event/low/"], "useful": ["address", "history"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1766, "candidates": 0, "reads": [], "texts": [], "useful": []}
+  ]},
+  {"name": "Corning Museum of Glass", "locality": "Corning", "language": "en", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1040, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://artsandculture.google.com/partner/corning-museum-of-glass"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1079, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://artsandculture.google.com/partner/corning-museum-of-glass"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1046, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://artsandculture.google.com/partner/corning-museum-of-glass"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2479, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://artsandculture.google.com/partner/corning-museum-of-glass"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1553, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://artsandculture.google.com/partner/corning-museum-of-glass"], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1854, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://artsandculture.google.com/partner/corning-museum-of-glass"], "useful": []}
+  ]},
+  {"name": "Speed Art Museum", "locality": "Louisville", "language": "en", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1392, "candidates": 5, "reads": ["locality_unconfirmed"], "texts": ["https://hyperallergic.com/tag/speed-art-museum/"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 510, "candidates": 5, "reads": ["locality_unconfirmed"], "texts": ["https://hyperallergic.com/tag/speed-art-museum/"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 832, "candidates": 5, "reads": ["locality_unconfirmed"], "texts": ["https://hyperallergic.com/tag/speed-art-museum/"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 932, "candidates": 5, "reads": ["locality_unconfirmed"], "texts": ["https://hyperallergic.com/tag/speed-art-museum/"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 539, "candidates": 5, "reads": ["locality_unconfirmed"], "texts": ["https://hyperallergic.com/tag/speed-art-museum/"], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 589, "candidates": 5, "reads": ["locality_unconfirmed"], "texts": ["https://hyperallergic.com/tag/speed-art-museum/"], "useful": []}
+  ]},
+  {"name": "Hatton Gallery", "locality": "Newcastle upon Tyne", "language": "en", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 2418, "candidates": 20, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://kids.kiddle.co/Hatton_Gallery"], "useful": ["address", "history"]},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 2590, "candidates": 20, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://kids.kiddle.co/Hatton_Gallery"], "useful": ["address", "history"]},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 2521, "candidates": 20, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://kids.kiddle.co/Hatton_Gallery"], "useful": ["address", "history"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2866, "candidates": 20, "reads": ["locality_unconfirmed", "timeout"], "texts": ["https://kids.kiddle.co/Hatton_Gallery"], "useful": ["address", "history"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1563, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 3007, "candidates": 20, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://kids.kiddle.co/Hatton_Gallery", "https://en.wikipedia.org/wiki/Hatton_Gallery"], "useful": ["address", "history"]}
+  ]},
+  {"name": "Kettle's Yard", "locality": "Cambridge", "language": "en", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1751, "candidates": 15, "reads": ["locality_unconfirmed", "redirect_policy"], "texts": ["https://kids.kiddle.co/Kettle%27s_Yard"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1999, "candidates": 15, "reads": ["locality_unconfirmed", "redirect_policy"], "texts": ["https://kids.kiddle.co/Kettle%27s_Yard"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1848, "candidates": 15, "reads": ["locality_unconfirmed", "redirect_policy"], "texts": ["https://kids.kiddle.co/Kettle%27s_Yard"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1880, "candidates": 15, "reads": ["locality_unconfirmed", "robots_denied"], "texts": ["https://kids.kiddle.co/Kettle%27s_Yard"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2043, "candidates": 15, "reads": ["locality_unconfirmed", "robots_denied"], "texts": ["https://kids.kiddle.co/Kettle%27s_Yard"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1957, "candidates": 15, "reads": ["locality_unconfirmed", "robots_denied"], "texts": ["https://kids.kiddle.co/Kettle%27s_Yard"], "useful": ["address"]}
+  ]},
+  {"name": "Turner Contemporary", "locality": "Margate", "language": "en", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1561, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1575, "candidates": 12, "reads": ["redirect_policy", "locality_unconfirmed"], "texts": ["https://www.geograph.org.uk/snippet/5931"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 948, "candidates": 12, "reads": ["redirect_policy", "locality_unconfirmed"], "texts": ["https://www.geograph.org.uk/snippet/5931"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1871, "candidates": 12, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://turnercontemporary.org/our-story", "http://1995-2015.undo.net/it/mostra/160512"], "useful": ["history"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1127, "candidates": 12, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://turnercontemporary.org/our-story", "http://1995-2015.undo.net/it/mostra/160512"], "useful": ["history"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1773, "candidates": 12, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://turnercontemporary.org/our-story", "http://1995-2015.undo.net/it/mostra/160512"], "useful": ["history"]}
+  ]},
+  {"name": "Milwaukee Public Museum", "locality": "Milwaukee", "language": "en", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1741, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://mpm-marketplace.myshopify.com/"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 962, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://mpm-marketplace.myshopify.com/"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 2063, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://mpm-marketplace.myshopify.com/"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1461, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.mpm.edu/about", "https://mpm-marketplace.myshopify.com/"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1944, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.mpm.edu/about", "https://mpm-marketplace.myshopify.com/"], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1107, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.mpm.edu/about", "https://mpm-marketplace.myshopify.com/"], "useful": []}
+  ]},
+  {"name": "Museo de Bellas Artes de Asturias", "locality": "Oviedo", "language": "es", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1029, "candidates": 11, "reads": ["locality_unconfirmed", "entity_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Museo_de_Bellas_Artes_de_Asturias", "https://www.museobbaa.com/en/visit/"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1702, "candidates": 11, "reads": ["locality_unconfirmed", "entity_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Museo_de_Bellas_Artes_de_Asturias", "https://www.museobbaa.com/en/visit/"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1766, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2320, "candidates": 11, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Museo_de_Bellas_Artes_de_Asturias", "https://www.museobbaa.com/en/visit/"], "useful": ["address", "history"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1113, "candidates": 11, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Museo_de_Bellas_Artes_de_Asturias", "https://www.museobbaa.com/en/visit/"], "useful": ["address", "history"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 3539, "candidates": 11, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Museo_de_Bellas_Artes_de_Asturias", "https://www.museobbaa.com/en/visit/"], "useful": ["address", "history"]}
+  ]},
+  {"name": "Teatro Principal", "locality": "Zamora", "language": "es", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 686, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.minube.com/rincon/teatro-principal-a70640"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 662, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.minube.com/rincon/teatro-principal-a70640"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 582, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.minube.com/rincon/teatro-principal-a70640"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 584, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.minube.com/rincon/teatro-principal-a70640"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 616, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.minube.com/rincon/teatro-principal-a70640"], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 876, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.minube.com/rincon/teatro-principal-a70640"], "useful": []}
+  ]},
+  {"name": "Museo Lázaro Galdiano", "locality": "Madrid", "language": "es", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 985, "candidates": 15, "reads": ["locality_unconfirmed", "redirect_policy"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1569, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 735, "candidates": 15, "reads": ["locality_unconfirmed", "redirect_policy"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2696, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora", "https://artsandculture.google.com/partner/museo-lazaro-galdiano"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1886, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora", "https://artsandculture.google.com/partner/museo-lazaro-galdiano"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1890, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora", "https://artsandculture.google.com/partner/museo-lazaro-galdiano"], "useful": ["address"]}
+  ]},
+  {"name": "Museo Casa de la Moneda", "locality": "Madrid", "language": "es", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 500, "candidates": 4, "reads": ["robots_unavailable"], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 2521, "candidates": 8, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://en.wikipedia.org/wiki/Museo_Casa_de_la_Moneda_(Madrid)"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 759, "candidates": 8, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://en.wikipedia.org/wiki/Museo_Casa_de_la_Moneda_(Madrid)"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 990, "candidates": 4, "reads": ["locality_unconfirmed"], "texts": ["https://mapcarta.com/33029436"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1073, "candidates": 4, "reads": ["locality_unconfirmed"], "texts": ["https://mapcarta.com/33029436"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 985, "candidates": 8, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Museo_Casa_de_la_Moneda_(Madrid)", "https://mapcarta.com/33029436"], "useful": ["address", "history"]}
+  ]},
+  {"name": "Castillo de Coca", "locality": "Coca", "language": "es", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1317, "candidates": 7, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Castillo_de_Coca", "https://www.chess.com/games/view/17036207"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 823, "candidates": 7, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Castillo_de_Coca", "https://www.chess.com/games/view/17036207"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1368, "candidates": 7, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Castillo_de_Coca", "https://www.chess.com/games/view/17036207"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1567, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2197, "candidates": 7, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Castillo_de_Coca", "https://www.chess.com/games/view/17036207"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1026, "candidates": 7, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Castillo_de_Coca", "https://www.chess.com/games/view/17036207"], "useful": ["address"]}
+  ]},
+  {"name": "Museo de Antioquia", "locality": "Medellín", "language": "es", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1637, "candidates": 15, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1934, "candidates": 15, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1630, "candidates": 15, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1683, "candidates": 15, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1755, "candidates": 15, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1653, "candidates": 15, "reads": [], "texts": [], "useful": []}
+  ]},
+  {"name": "Museo Interactivo Mirador", "locality": "Santiago", "language": "es", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1644, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1641, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1634, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1701, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1900, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1660, "candidates": 7, "reads": [], "texts": [], "useful": []}
+  ]},
+  {"name": "Musée Fenaille", "locality": "Rodez", "language": "fr", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1620, "candidates": 5, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1452, "candidates": 5, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1422, "candidates": 5, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1493, "candidates": 5, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1564, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1570, "candidates": 5, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []}
+  ]},
+  {"name": "Musée Bonnat-Helleu", "locality": "Bayonne", "language": "fr", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 808, "candidates": 6, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://www.connaissancedesarts.com/arts-expositions/tresor-du-musee-bonnat-helleu-a-bayonne-la-charite-romaine-de-simon-vouet-cache-un-secret-vieux-de-plusieurs-siecles-11207460/"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 758, "candidates": 6, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://www.connaissancedesarts.com/arts-expositions/tresor-du-musee-bonnat-helleu-a-bayonne-la-charite-romaine-de-simon-vouet-cache-un-secret-vieux-de-plusieurs-siecles-11207460/"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 958, "candidates": 6, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://www.connaissancedesarts.com/arts-expositions/tresor-du-musee-bonnat-helleu-a-bayonne-la-charite-romaine-de-simon-vouet-cache-un-secret-vieux-de-plusieurs-siecles-11207460/"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1786, "candidates": 6, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://www.connaissancedesarts.com/arts-expositions/tresor-du-musee-bonnat-helleu-a-bayonne-la-charite-romaine-de-simon-vouet-cache-un-secret-vieux-de-plusieurs-siecles-11207460/"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1213, "candidates": 6, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://www.connaissancedesarts.com/arts-expositions/tresor-du-musee-bonnat-helleu-a-bayonne-la-charite-romaine-de-simon-vouet-cache-un-secret-vieux-de-plusieurs-siecles-11207460/"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1199, "candidates": 6, "reads": ["locality_unconfirmed", "robots_unavailable"], "texts": ["https://www.connaissancedesarts.com/arts-expositions/tresor-du-musee-bonnat-helleu-a-bayonne-la-charite-romaine-de-simon-vouet-cache-un-secret-vieux-de-plusieurs-siecles-11207460/"], "useful": ["address"]}
+  ]},
+  {"name": "Musée Rolin", "locality": "Autun", "language": "fr", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1864, "candidates": 7, "reads": ["locality_unconfirmed", "redirect_policy"], "texts": ["https://www.wikidata.org/wiki/Q391823"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1426, "candidates": 7, "reads": ["locality_unconfirmed", "redirect_policy"], "texts": ["https://www.wikidata.org/wiki/Q391823"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1437, "candidates": 7, "reads": ["locality_unconfirmed", "redirect_policy"], "texts": ["https://www.wikidata.org/wiki/Q391823"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1564, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1391, "candidates": 7, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.sacred-destinations.com/france/autun-musee-rolin", "https://www.wikidata.org/wiki/Q391823"], "useful": ["address", "history"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1323, "candidates": 7, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://www.sacred-destinations.com/france/autun-musee-rolin", "https://www.wikidata.org/wiki/Q391823"], "useful": ["address", "history"]}
+  ]},
+  {"name": "Musée de la Chartreuse", "locality": "Douai", "language": "fr", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 663, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://www.artbible.info/art/museums/191"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 942, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://www.artbible.info/art/museums/191"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1316, "candidates": 15, "reads": ["robots_unavailable", "locality_unconfirmed"], "texts": ["https://www.artbible.info/art/museums/191"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1529, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Douai_Museum", "https://www.artbible.info/art/museums/191"], "useful": ["address", "history"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1036, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://en.wikipedia.org/wiki/Douai_Museum", "https://www.artbible.info/art/museums/191"], "useful": ["address", "history"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1767, "candidates": 0, "reads": [], "texts": [], "useful": []}
+  ]},
+  {"name": "Musée Granet", "locality": "Aix-en-Provence", "language": "fr", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1053, "candidates": 13, "reads": ["redirect_policy", "locality_unconfirmed"], "texts": ["https://mapcarta.com/31907702"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 704, "candidates": 13, "reads": ["redirect_policy", "locality_unconfirmed"], "texts": ["https://mapcarta.com/31907702"], "useful": ["address"]},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 920, "candidates": 13, "reads": ["redirect_policy", "locality_unconfirmed"], "texts": ["https://mapcarta.com/31907702"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2859, "candidates": 13, "reads": ["locality_unconfirmed", "timeout"], "texts": ["https://mapcarta.com/31907702"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 2716, "candidates": 13, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://mapcarta.com/31907702", "https://www.kayak.com/Aix-en-Provence-Hotels_Musee-Granet.L82132.21178.hotel.ksp"], "useful": ["address"]},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 3931, "candidates": 15, "reads": ["locality_unconfirmed", "locality_unconfirmed"], "texts": ["https://mapcarta.com/31907702", "https://www.kayak.com/Aix-en-Provence-Hotels_Musee-Granet.L82132.21178.hotel.ksp"], "useful": ["address"]}
+  ]},
+  {"name": "Abbaye de Fontenay", "locality": "Marmagne", "language": "fr", "wrong_town": false, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1672, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1651, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1634, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1924, "candidates": 7, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1559, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1674, "candidates": 7, "reads": [], "texts": [], "useful": []}
+  ]},
+  {"name": "Speed Art Museum", "locality": "Cincinnati", "language": "en", "wrong_town": true, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1785, "candidates": 14, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1679, "candidates": 14, "reads": [], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1643, "candidates": 14, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1635, "candidates": 14, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1788, "candidates": 14, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1652, "candidates": 14, "reads": [], "texts": [], "useful": []}
+  ]},
+  {"name": "Turner Contemporary", "locality": "Brighton", "language": "en", "wrong_town": true, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 497, "candidates": 11, "reads": ["robots_unavailable"], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 552, "candidates": 11, "reads": ["robots_unavailable"], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 597, "candidates": 11, "reads": ["robots_unavailable"], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1578, "candidates": 11, "reads": ["locality_unconfirmed"], "texts": ["https://turnercontemporary.org/"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1598, "candidates": 11, "reads": ["locality_unconfirmed"], "texts": ["https://turnercontemporary.org/"], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1580, "candidates": 11, "reads": ["locality_unconfirmed"], "texts": ["https://turnercontemporary.org/"], "useful": []}
+  ]},
+  {"name": "Museo Lázaro Galdiano", "locality": "Toledo", "language": "es", "wrong_town": true, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1759, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora"], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 693, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora"], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1763, "candidates": 0, "reads": [], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 644, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora"], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 965, "candidates": 15, "reads": ["locality_unconfirmed"], "texts": ["https://www.museolazarogaldiano.es/coleccion/explora"], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1766, "candidates": 0, "reads": [], "texts": [], "useful": []}
+  ]},
+  {"name": "Musée Fenaille", "locality": "Albi", "language": "fr", "wrong_town": true, "runs": [
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 2057, "candidates": 7, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 3000, "elapsed_ms": 1553, "candidates": 7, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "before", "budget_ms": 15000, "elapsed_ms": 1444, "candidates": 7, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1335, "candidates": 5, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 3000, "elapsed_ms": 1325, "candidates": 7, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []},
+    {"build": "after", "budget_ms": 15000, "elapsed_ms": 1421, "candidates": 7, "reads": ["robots_unavailable", "http_error"], "texts": [], "useful": []}
+  ]}
+ ]
+}

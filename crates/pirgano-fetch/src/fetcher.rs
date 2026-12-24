@@ -46,6 +46,32 @@ const COOLDOWN_ERROR: &str = "host cooldown";
 /// The site answered 429 earlier in this batch.
 pub const SITE_STOPPED: &str = "site stopped after HTTP 429";
 
+/// Redirects a document read may follow. Every hop repeats all checks.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Follow {
+    None,
+    Origin,
+    /// The same host with or without `www.`, never from HTTPS to HTTP.
+    Site,
+}
+
+impl Follow {
+    fn allows(self, from: &Url, to: &Url) -> bool {
+        let host = |url: &Url| {
+            url.host_str()
+                .map(|h| h.trim_start_matches("www.").to_owned())
+        };
+        crate::document::valid_http_url(to)
+            && match self {
+                Self::None => false,
+                Self::Origin => from.origin() == to.origin(),
+                Self::Site => {
+                    host(from) == host(to) && !(from.scheme() == "https" && to.scheme() == "http")
+                }
+            }
+    }
+}
+
 /// How one request is paced and checked.
 #[derive(Clone, Copy, PartialEq)]
 enum Gate {
@@ -57,8 +83,8 @@ enum Gate {
     Explicit,
     /// Like `Fetch`, plus same-origin redirects and robots.txt on every hop.
     Scrape,
-    /// User-facing document observation. Redirects require explicit same-origin opt-in.
-    Document(bool),
+    /// User-facing document observation. Redirects stop unless allowed here.
+    Document(Follow),
     /// Cap discovery indexes independently of general document reads.
     DocumentIndex,
     /// Strict robots lookup: no redirects and no reuse of permissive robots rules.
@@ -1853,7 +1879,7 @@ impl Fetcher {
     pub(crate) async fn document_get(
         &self,
         url: &Url,
-        follow: bool,
+        follow: Follow,
         http: &mut pirgano_core::DocumentHttp,
     ) -> Result<SafeHttpResponse> {
         self.http_get(url, None, None, None, Gate::Document(follow), Some(http))
@@ -1865,9 +1891,16 @@ impl Fetcher {
             .await
     }
 
-    pub(crate) async fn document_robots_get(&self, url: &Url) -> Result<SafeHttpResponse> {
-        self.http_get_inner(url, None, None, None, Gate::DocumentRobots)
-            .await
+    /// Returns the answer and, for a redirect, its unfollowed target.
+    pub(crate) async fn document_robots_get(
+        &self,
+        url: &Url,
+    ) -> Result<(SafeHttpResponse, Option<String>)> {
+        let mut seen = pirgano_core::DocumentHttp::default();
+        let answer = self
+            .http_get(url, None, None, None, Gate::DocumentRobots, Some(&mut seen))
+            .await?;
+        Ok((answer, seen.location))
     }
 
     async fn http_get(
@@ -1889,6 +1922,7 @@ impl Fetcher {
             _ => self.cfg.fetch.max_body_bytes,
         });
 
+        let mut robots_moved = false;
         for hop in 0..=self.cfg.fetch.max_redirects {
             // This happens before DNS, even for robots redirects and site shortcuts.
             if !self.allows(&current) {
@@ -1918,6 +1952,28 @@ impl Fetcher {
                 };
                 if let Some(obs) = observation.as_deref_mut() {
                     obs.robots = robot_state;
+                }
+                // The robots file only answers over HTTPS, or with or without
+                // `www.`: read that page under the rules published there.
+                if let Gate::Document(follow @ Follow::Site) = gate
+                    && rules.is_err()
+                    && !robots_moved
+                    && let Some(robots) = observation
+                        .as_deref()
+                        .and_then(|obs| obs.robots_location.as_deref())
+                        .and_then(|target| current.join(target).ok())
+                    && robots.scheme() == "https"
+                    && robots.path() == "/robots.txt"
+                    && robots.origin() != current.origin()
+                    && follow.allows(initial_url, &robots)
+                {
+                    let mut secure = robots;
+                    secure.set_path(current.path());
+                    secure.set_query(current.query());
+                    secure.set_fragment(None);
+                    robots_moved = true;
+                    current = secure;
+                    continue;
                 }
                 rules?;
                 if robot_state != pirgano_core::DocumentRobots::Allowed {
@@ -2043,15 +2099,15 @@ impl Fetcher {
             }
             if document && !status.is_success() {
                 match gate {
-                    Gate::Document(true)
+                    Gate::Document(follow)
                         if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
                             && hop < self.cfg.fetch.max_redirects =>
                     {
                         if let Some(target) = location
                             .and_then(|loc| current.join(loc).ok())
                             .filter(|target| {
-                                target.origin() == initial_url.origin()
-                                    && crate::document::valid_http_url(target)
+                                follow.allows(initial_url, target)
+                                    && !(current.scheme() == "https" && target.scheme() == "http")
                             })
                         {
                             current = target;
@@ -2636,6 +2692,25 @@ pub(crate) fn is_garbage_or_blocked_subpage(sp: &FetchedPage) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_site_redirect_keeps_the_host_and_never_leaves_https() {
+        let url = |raw: &str| Url::parse(raw).unwrap();
+        for (from, to, site) in [
+            ("http://a.test/x", "https://a.test/x", true),
+            ("http://a.test/", "https://www.a.test/home", true),
+            ("https://www.a.test/", "https://a.test/", true),
+            ("https://a.test/", "http://a.test/", false),
+            ("https://a.test/", "https://b.a.test/", false),
+            ("https://a.test/", "https://a.test.evil.test/", false),
+            ("https://a.test/", "https://a.test:8443/", false),
+            ("https://a.test/", "https://u:p@a.test/", false),
+        ] {
+            assert_eq!(Follow::Site.allows(&url(from), &url(to)), site, "{to}");
+        }
+        assert!(!Follow::Origin.allows(&url("http://a.test/"), &url("https://a.test/")));
+        assert!(!Follow::None.allows(&url("http://a.test/"), &url("http://a.test/x")));
+    }
 
     #[tokio::test]
     async fn burst_is_shared_by_clones_and_scoped_to_each_host() {
