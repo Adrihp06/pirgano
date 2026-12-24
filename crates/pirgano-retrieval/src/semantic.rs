@@ -69,7 +69,7 @@ pub fn model_status(cfg: &pirgano_core::config::RetrievalConfig) -> serde_json::
 mod cache {
     use std::{
         path::{Path, PathBuf},
-        sync::{Arc, Mutex},
+        sync::{Arc, Mutex, PoisonError},
     };
 
     pub struct Slot<T>(Mutex<Option<(PathBuf, Arc<T>)>>);
@@ -78,7 +78,7 @@ mod cache {
             Self(Mutex::new(None))
         }
         pub fn get(&self, dir: &Path, load: impl FnOnce() -> Option<T>) -> Option<Arc<T>> {
-            let mut slot = self.0.lock().ok()?;
+            let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some((path, model)) = &*slot
                 && path == dir
             {
@@ -156,7 +156,7 @@ pub fn try_neural_cross_encoder(
 ) -> Result<Option<Vec<f64>>> {
     use ort::{session::Session, value::Tensor};
     use pirgano_core::PirganoError;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, PoisonError};
     use tokenizers::{Tokenizer, TruncationParams};
 
     struct Encoder {
@@ -223,7 +223,7 @@ pub fn try_neural_cross_encoder(
     let Some(model) = model else { return Ok(None) };
     let bad_model =
         || PirganoError::Retrieval("invalid local cross-encoder output or inputs".into());
-    let mut session = model.session.lock().map_err(|_| bad_model())?;
+    let mut session = model.session.lock().unwrap_or_else(PoisonError::into_inner);
     let mut scores = Vec::with_capacity(passages.len());
     for passage in passages {
         let encoding = model

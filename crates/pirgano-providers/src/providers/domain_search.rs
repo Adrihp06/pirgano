@@ -9,7 +9,7 @@ use pirgano_core::url_norm::domain_matches_filter;
 use pirgano_core::{PirganoConfig, PirganoError, Result, SearchCategory};
 use routes::{build_query, dedupe_key, slug};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use url::Host;
 
@@ -93,7 +93,7 @@ impl Scoped {
         if key.is_empty() {
             return None;
         }
-        let recent = self.recent.lock().ok()?;
+        let recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
         let (.., origin, hit) = recent
             .iter()
             .rev()
@@ -253,7 +253,8 @@ impl SearchProvider for Scoped {
             {
                 return Ok(answer);
             }
-            if let Ok(mut recent) = self.recent.lock() {
+            {
+                let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
                 for (origin, list) in &out.ranked_lists {
                     for hit in list {
                         if recent.len() >= 128 {

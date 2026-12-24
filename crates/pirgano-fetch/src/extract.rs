@@ -52,9 +52,50 @@ pub fn sanitize_hidden_html(html: &str) -> String {
     visible_dom(html).html()
 }
 
+/// Deepest element kept in place. The extractors recurse once or more per level, and a stack
+/// overflow ends the process. Chromium stops at the same depth.
+const MAX_DEPTH: usize = 512;
+
+/// Parse a page, making the nodes below [`MAX_DEPTH`] siblings in document order.
+fn parse_page(html: &str) -> Html {
+    let mut doc = Html::parse_document(html);
+    let mut node = doc.tree.root();
+    let (mut depth, mut last, mut below) = (0, node.id(), Vec::new());
+    let mut nested = false;
+    'walk: loop {
+        if depth == MAX_DEPTH {
+            last = node.id();
+        } else if depth > MAX_DEPTH {
+            nested |= depth > MAX_DEPTH + 1;
+            below.push((last, node.id()));
+        }
+        if let Some(child) = node.first_child() {
+            node = child;
+            depth += 1;
+            continue;
+        }
+        while node.next_sibling().is_none() {
+            let Some(parent) = node.parent() else {
+                break 'walk;
+            };
+            node = parent;
+            depth -= 1;
+        }
+        node = node.next_sibling().expect("checked above");
+    }
+    if nested {
+        for (parent, id) in below {
+            if let Some(mut parent) = doc.tree.get_mut(parent) {
+                parent.append_id(id);
+            }
+        }
+    }
+    doc
+}
+
 /// Parse once for downstream CSS extraction without exposing hidden descendants.
 pub fn visible_dom(html: &str) -> Html {
-    let mut doc = Html::parse_document(html);
+    let mut doc = parse_page(html);
     remove_hidden(&mut doc);
     doc
 }
@@ -337,7 +378,7 @@ fn extract_html_policy(
     use_data_island: bool,
 ) -> ExtractedDocument {
     // Extract data islands, images, and links from one parse BEFORE sanitization strips tags.
-    let mut doc = Html::parse_document(raw_html);
+    let mut doc = parse_page(raw_html);
     let data_island = use_data_island.then(|| extract_data_island(&doc)).flatten();
     let images = if want_images {
         extract_images(&doc, final_url, data_island.as_ref())
@@ -512,16 +553,11 @@ pub fn extract_plain_or_json(body: &str, content_type: &str, final_url: &str) ->
 /// copies the PDF bytes. Parser failures and panics yield an empty string.
 #[cfg(feature = "pdf")]
 pub fn extract_pdf_text(bytes: &[u8]) -> String {
-    if !pdf_header_present(bytes) {
+    if pdf_start(bytes).is_none() {
         return String::new();
     }
-    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        pdf_extract::extract_text_from_mem(bytes)
-    }));
-    let mut text = match parsed {
-        Ok(Ok(text)) => text,
-        _ => return String::new(),
-    };
+    let pages = crate::pdf::read(bytes, crate::pdf::Mode::Text);
+    let mut text = pages.unwrap_or_default().concat();
     text.retain(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'));
     text
 }
@@ -531,10 +567,20 @@ pub fn extract_pdf_text(_bytes: &[u8]) -> String {
     String::new()
 }
 
-#[cfg(feature = "pdf")]
-fn pdf_header_present(bytes: &[u8]) -> bool {
+/// Where a PDF starts. Some have a few other bytes first, and the parser skips them.
+pub(crate) fn pdf_start(bytes: &[u8]) -> Option<usize> {
     let head = &bytes[..bytes.len().min(1024)];
-    head.windows(5).any(|window| window == b"%PDF-")
+    head.windows(5).position(|window| window == b"%PDF-")
+}
+
+/// The only test of whether a download is read as a PDF. A page that talks about the format can
+/// have its header near the start, so a later one only counts at an address that ends in `.pdf`.
+pub(crate) fn is_pdf(bytes: &[u8], content_type: &str, url: &str) -> bool {
+    content_type
+        .to_ascii_lowercase()
+        .contains("application/pdf")
+        || pdf_start(bytes)
+            .is_some_and(|start| start == 0 || url.to_ascii_lowercase().ends_with(".pdf"))
 }
 
 /// Extract clean text from a PDF byte buffer (pure Rust, panic-guarded).
@@ -547,9 +593,8 @@ pub fn extract_pdf_bytes(bytes: &[u8], final_url: &str) -> ExtractedDocument {
 #[cfg(feature = "pdf")]
 pub(crate) fn extract_public_pdf(bytes: &[u8], final_url: &str) -> ExtractedDocument {
     let mut pages = Vec::new();
-    if pdf_header_present(bytes)
-        && let Ok(Ok(text)) =
-            std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem_by_pages(bytes))
+    if pdf_start(bytes).is_some()
+        && let Some(text) = crate::pdf::read(bytes, crate::pdf::Mode::Pages)
     {
         pages = text
             .into_iter()
@@ -2060,6 +2105,26 @@ mod tests {
     }
 
     #[test]
+    fn deep_nodes_become_siblings_in_document_order() {
+        let depth = |doc: &Html| {
+            let nodes = doc.tree.root().descendants();
+            nodes.map(|node| node.ancestors().count()).max().unwrap()
+        };
+        let text = |doc: &Html| doc.root_element().text().collect::<String>();
+        let nested = |n: usize| {
+            let open: String = (0..n).map(|i| format!("<div>{i} ")).collect();
+            format!("{open}<p>end</p>{}<p>after</p>", "</div>tail ".repeat(n))
+        };
+        let page = nested(MAX_DEPTH - 10);
+        assert_eq!(parse_page(&page).html(), Html::parse_document(&page).html());
+        let page = nested(3 * MAX_DEPTH);
+        let (cut, whole) = (parse_page(&page), Html::parse_document(&page));
+        assert_eq!(depth(&cut), MAX_DEPTH + 1);
+        assert_eq!(text(&cut), text(&whole));
+        assert!(depth(&Html::parse_document(&cut.html())) <= MAX_DEPTH + 1);
+    }
+
+    #[test]
     fn visible_dom_excludes_hidden_descendants_from_selectors() {
         let dom = visible_dom(
             r#"<div><div class="hidden"><span>secret child</span></div><p style="display:none">other</p><p>public</p></div>"#,
@@ -2389,6 +2454,18 @@ mod tests {
         assert!(flat.contains("Pirgano PDF fast path"));
         assert!(doc.token_count > 0);
         assert!(doc.language.is_some());
+    }
+
+    #[test]
+    fn pdfs_are_told_from_pages_about_them() {
+        let shifted = b"\n\n%PDF-1.4";
+        assert!(is_pdf(b"%PDF-1.4", "text/html", "https://example.org/a"));
+        assert!(is_pdf(b"", "Application/PDF", "https://example.org/a"));
+        assert!(is_pdf(shifted, "", "https://example.org/a.PDF"));
+        assert!(!is_pdf(shifted, "", "https://example.org/a"));
+        // An error page at the address of a missing file is still a page.
+        let page = b"<p>Not found</p>";
+        assert!(!is_pdf(page, "text/html", "https://example.org/a.pdf"));
     }
 
     #[cfg(feature = "pdf")]

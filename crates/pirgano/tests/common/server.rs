@@ -68,6 +68,8 @@ impl TestServer {
                     Ok((mut stream, _)) => {
                         let handler = handler.clone();
                         thread::spawn(move || {
+                            // macOS and Windows hand down the listener's mode.
+                            let _ = stream.set_nonblocking(false);
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                             let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
                             let Ok(request) = read_request(&mut stream) else {

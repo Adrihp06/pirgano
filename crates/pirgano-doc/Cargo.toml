@@ -7,13 +7,14 @@ license.workspace = true
 [features]
 default = ["pdf", "mcp"]
 pdf = ["pirgano-scrape/pdf"]
-mcp = ["dep:rmcp"]
+mcp = ["dep:rmcp", "dep:futures"]
 
 [dependencies]
 pirgano-scrape = { path = "../pirgano-scrape", default-features = false }
 pirgano-core.workspace = true
 pirgano-fetch = { path = "../pirgano-fetch", default-features = false }
 anyhow.workspace = true
+futures = { workspace = true, optional = true }
 clap.workspace = true
 serde_json.workspace = true
 toml.workspace = true
