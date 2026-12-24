@@ -862,8 +862,10 @@ same, so check it before using `unproven_pages`. If Wikidata and OpenStreetMap g
 sites and the first is unproven, the other is read too and wins if it is proven.
 
 `identity` holds the Wikidata or OpenStreetMap object and the evidence for it: name, kind of
-place, distance and country have to agree. `identity.wikipedia` has the addresses of its articles
-in English, Spanish and the languages of the country, when they exist. They are not read.
+place, distance and country have to agree. If the given name, point and `website` all disagree with
+a place that only an alias leads to, the answer is `ambiguous`: the data may mix two neighbours.
+`identity.wikipedia` has the addresses of its articles in English, Spanish and the languages of the
+country, when they exist. They are not read.
 
 Addresses are judged by where they lead today. Public platforms, domains for sale, block pages,
 redirections to another site, addresses with a session, and news or events are refused, with the
