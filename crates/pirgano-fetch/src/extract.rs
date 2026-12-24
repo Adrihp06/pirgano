@@ -3,9 +3,12 @@ use pirgano_core::tokens::{detect_language, estimate_tokens};
 use pirgano_core::url_norm::extract_domain;
 use pirgano_core::{ExtractedLink, FetchFormat, FetchStatus, PageImage};
 use regex::Regex;
+use rs_trafilatura::page_type::PageType;
+use rs_trafilatura::{ExtractResult, Options};
 use scraper::node::Element;
 use scraper::{Html, Selector};
 use std::collections::HashSet;
+use std::panic::catch_unwind;
 use std::sync::LazyLock;
 use url::Url;
 
@@ -409,17 +412,17 @@ fn extract_html_policy(
         }
     }
 
-    let opts = rs_trafilatura::Options {
+    let opts = Options {
         url: Some(final_url.to_string()),
         include_tables: true,
         include_links: true,
         include_formatting: true,
         deduplicate: true,
         output_markdown: matches!(format, FetchFormat::Markdown),
-        ..rs_trafilatura::Options::default()
+        ..Options::default()
     };
 
-    let traf = rs_trafilatura::extract_with_options(&cleaned_html, &opts).ok();
+    let traf = read_article(&cleaned_html, opts);
 
     let (mut title, mut author, mut published_at, mut lang, page_type, mut quality, mut content) =
         if let Some(res) = traf {
@@ -506,6 +509,23 @@ fn extract_html_policy(
         images,
         opening_hours_hints,
     }
+}
+
+/// rs-trafilatura 0.2.2 cuts text at fixed byte positions and panics when one falls inside a
+/// character, which is common in any script but Latin.
+fn read_article(html: &str, mut opts: Options) -> Option<ExtractResult> {
+    // The cut of long texts happens here instead, at the same place.
+    let max_len = std::mem::replace(&mut opts.max_extracted_len, usize::MAX);
+    let mut article = catch_unwind(|| rs_trafilatura::extract_with_options(html, &opts))
+        .unwrap_or_else(|_| {
+            // The other cut only happens in pages of type `Category`. `Listing` is read alike.
+            opts.page_type = Some(PageType::Listing);
+            rs_trafilatura::extract_with_options(html, &opts)
+        })
+        .ok()?;
+    let end = article.content_text.floor_char_boundary(max_len);
+    article.content_text.truncate(end);
+    Some(article)
 }
 
 pub fn extract_plain_or_json(body: &str, content_type: &str, final_url: &str) -> ExtractedDocument {
@@ -1956,6 +1976,35 @@ fn fold_link_str(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_and_category_texts_are_cut_between_characters() {
+        let url = "https://example.org/";
+        for pad in ["", "x", "xx"] {
+            let text = format!("{pad}{}", "長い段落です。".repeat(20));
+            let opts = || Options {
+                max_extracted_len: 100,
+                ..Options::default()
+            };
+            let html = format!("<article><p>{text}</p></article>");
+            let cut = read_article(&html, opts()).unwrap().content_text;
+            assert!((98..=100).contains(&cut.len()), "{cut}");
+            assert!(text.starts_with(&cut), "{cut}");
+
+            let html = format!(
+                "<title>Store</title><div class='category-description'>{pad}{}</div><main><p>{}</p></main>",
+                "寺院の 地図 ".repeat(20),
+                "ordinary words ".repeat(40)
+            );
+            let opts = Options {
+                page_type: Some(PageType::Category),
+                url: Some(url.into()),
+                ..Options::default()
+            };
+            let page = read_article(&html, opts).unwrap();
+            assert!(page.content_text.contains("ordinary words"), "{page:?}");
+        }
+    }
 
     #[test]
     fn repaired_formatting_keeps_hidden_siblings_out_of_visible_content() {
