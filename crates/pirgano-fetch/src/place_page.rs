@@ -214,7 +214,7 @@ pub fn confirm(
     }
     // A hotel or a restaurant that borrows the name.
     let borrowed = |k: &&str| matches!(*k, "lodging" | "food") && !place.kinds.contains(*k);
-    if kinds(page.title).iter().any(|k| borrowed(k)) {
+    if kinds(page.title).iter().any(borrowed) {
         return Err("other_entity");
     }
     let text = fold(page.text);
@@ -340,8 +340,17 @@ const REPEATED: usize = 3;
 /// the site, up to `limit` tokens. Beyond that, the sections with visitor information go first and
 /// the rest from the top, always in the page's own order.
 pub fn worth_reading(content: &str, seen: &mut HashSet<String>, limit: usize) -> (String, bool) {
-    let blocks = content.split("\n\n").map(str::trim);
-    let blocks: Vec<&str> = blocks.filter(|b| !b.is_empty()).collect();
+    // Each block takes the blank ones after it, so that what stays is an exact copy.
+    let (mut starts, mut at) = (Vec::new(), 0);
+    for part in content.split("\n\n") {
+        if !part.trim().is_empty() {
+            starts.push(at);
+        }
+        at += part.len() + 2;
+    }
+    starts.push(content.len());
+    let whole: Vec<&str> = starts.windows(2).map(|w| &content[w[0]..w[1]]).collect();
+    let blocks: Vec<&str> = whole.iter().map(|b| b.trim()).collect();
     let mut keep: Vec<bool> = blocks.iter().map(|b| !is_menu(b)).collect();
     // Cookie notices and menus with descriptions come before the main heading. Figures stay,
     // unless they only name what a link leads to.
@@ -404,15 +413,16 @@ pub fn worth_reading(content: &str, seen: &mut HashSet<String>, limit: usize) ->
         }
         keep = chosen;
     }
-    let mut out: Vec<&str> = Vec::new();
-    for (block, keep) in blocks.into_iter().zip(keep) {
+    let mut out = String::new();
+    let mark = format!("{CUT}\n\n");
+    for (block, keep) in whole.into_iter().zip(keep) {
         if keep {
-            out.push(block);
-        } else if out.last() != Some(&CUT) {
-            out.push(CUT);
+            out += block;
+        } else if !out.ends_with(&mark) {
+            out += &mark;
         }
     }
-    (out.join("\n\n"), cut)
+    (out.trim_end().to_owned(), cut)
 }
 
 #[cfg(test)]
@@ -524,8 +534,8 @@ mod tests {
     #[test]
     fn menus_and_repeated_footers_go_and_tables_stay_whole() {
         let menu = "* [Home](https://a.example/)\n* [Tickets](https://a.example/t)";
-        let table = "| Day | Hours |\n| --- | --- |\n| Monday | 10:00-17:00 |";
-        let footer = "Open daily 10:00-17:00.\n\nCall us.\n\nLakeside road.";
+        let table = "  | Day | Hours |\n| --- | --- |\n| Monday | 10:00-17:00 |";
+        let footer = "Open daily 10:00-17:00.\n\n \n\nCall us.\n\nLakeside road.";
         let first = format!("{menu}\n\nWe use cookies.\n\n# Castle\n\nThe keep.\n\n{footer}");
         let mut seen = HashSet::new();
         let (text, cut) = worth_reading(&first, &mut seen, 1_000);

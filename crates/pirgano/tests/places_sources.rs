@@ -295,7 +295,7 @@ fn a_site_with_several_venues_gives_each_place_its_own_pages() {
         ("p2", "/en/birch-castle", "Open daily 9:00-12:00"),
     ] {
         let row = row(&rows, id);
-        let pages = row["pages"].as_array().expect(&row.to_string());
+        let pages = row["pages"].as_array().unwrap();
         let of = |p: &Value| p["final_url"].as_str().unwrap().to_owned();
         assert_eq!(of(&pages[0]), site.url(own), "{row}");
         assert_eq!(of(&pages[1]), site.url(&format!("{own}/opening-hours")));
