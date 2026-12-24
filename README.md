@@ -848,10 +848,10 @@ have to agree in kind, country and distance like the name, and "The castle" alon
 | `status` | Meaning |
 | --- | --- |
 | `official` | `site.official_proof` says why: who runs it, a public body's domain, or Wikidata and OpenStreetMap giving the same site. A domain called like the place is not enough. |
-| `site` | A site about the place, with `proposed_by` and `proof`, and nothing that shows it is the official one. |
+| `site` | A site about the place, with `proposed_by` and `proof`, and nothing that shows it is the official one. Without an `identity`, only the given `website` vouches for the place (see below). |
 | `unproven` | A site that names the place, but nothing on it says where that place is: it may be a namesake's. There is no `pages`; what was read is in `unproven_pages`. |
 | `no_site` | The place is known, but no address passed. `failures` has the cause of each. |
-| `ambiguous`, `none` | Two places fit, or none does. No page is read; `candidates` lists the given addresses. |
+| `ambiguous`, `none` | Two places fit, or none does. There are no `pages`; `candidates` lists the given addresses. |
 | `error` | The line could not be used. |
 
 `site.proof` lists what the site was accepted for. `title`, `text` and `host` say where it names the
@@ -864,8 +864,45 @@ sites and the first is unproven, the other is read too and wins if it is proven.
 `identity` holds the Wikidata or OpenStreetMap object and the evidence for it: name, kind of
 place, distance and country have to agree. If the given name, point and `website` all disagree with
 a place that only an alias leads to, the answer is `ambiguous`: the data may mix two neighbours.
-`identity.wikipedia` has the addresses of its articles in English, Spanish and the languages of the
-country, when they exist. They are not read.
+What a catalogue adds to a name is ignored when the rest is the very name of something of that kind
+within 200 m: a town after a comma or in brackets, or an ending such as "and Gardens". A
+neighbourhood is the place only if it has the same name, stands within 200 m, nothing else fits and
+the `type` is no more precise than "historic site" or "attraction".
+
+If the registries answer and none knows the place, the given `website` is read. It is accepted only
+if it names the place and says where it is: a town within 3 km or the municipality of the point
+(from OpenStreetMap), or coordinates within 5 km. Then `status` is `site` and `identity` is null.
+
+#### Languages
+
+`languages` lists what is spoken at the place, by the official languages in Wikidata of the areas
+it belongs to and of its country. Those of the region go first: `["ca","es"]` in Barcelona, `["fr"]`
+in Geneva. They put sources in order and prove nothing about identity.
+
+- `identity.articles` has the Wikipedia articles, unread, as `language`, `url` and `local`. The local
+  ones go first, then English and Spanish, then the other official languages of the country. If there
+  are none, up to three in any language, without
+  the editions written mostly by programs. `identity.wikipedia` has the same addresses by language.
+- If a site declares (`hreflang`) or links the same page in a local language, that version is read
+  and goes first. It has to pass the same checks. The page found first is then the last of `pages`, if
+  there is room, and a topic missing from the local version is looked for in the other one.
+- `site.language` and `language` in each page say in which language the text is. It is never
+  translated. A null means that neither the page nor its text tells.
+
+#### When to try again
+
+`search.outcome` says how the search for a place ended, and `search.site` the same for its site alone:
+
+| Outcome | Meaning |
+| --- | --- |
+| `found` | There are pages or articles. |
+| `technical_failure` | A registry or a site was down, slow or refused for being asked too much. Try again, even if `retry` is gone after three times. |
+| `blocked` | The site refuses programs (401, 403, robots.txt, a guard). Use other sources. |
+| `not_found` | Everything answered and nothing passed. |
+| `not_identifiable` | Several places fit, or the given data contradict each other. Only better data will help. |
+
+`search.names` has the names used, and `search.asked` every registry (`source`, `answered`) and address
+(`url`, `result`: `read` or the cause of the failure), each with the time in `at`.
 
 Addresses are judged by where they lead today. Public platforms, domains for sale, block pages,
 redirections to another site, addresses with a session, and news or events are refused, with the
@@ -895,8 +932,8 @@ The last line for an `id` is the valid one. Only one process can write to an out
 
 Up to 10 requests run at once and never two to the same site. A site that answers 429 is not
 asked again in that run. robots.txt is always checked, and this command waits longer for it
-(`[places_batch]` in `config.example.toml`). Every 100 places take four Overpass queries and about
-ten Wikimedia requests. Wikimedia allows 10 a minute to clients that do not say how to reach
+(`[places_batch]` in `config.example.toml`). Every 100 places take four Overpass queries, one or two more
+if some are in no registry, and about eleven Wikimedia requests. Wikimedia allows 10 a minute to clients that do not say how to reach
 them, so a `[general] user_agent` with a contact address makes identification much faster. The
 operator of the default Overpass server welcomes any project, but asks for that contact and for
 notice before a large batch.

@@ -1,5 +1,5 @@
 mod lang;
-pub use lang::detect_language;
+pub use lang::{detect_language, page_language};
 
 /// Shared folding table for search fusion and passage retrieval. Use the
 /// original spelling in source excerpts and entity identifiers.

@@ -355,6 +355,7 @@ mod tests {
                 focus_matched: None,
             render_engine: None,
             structured_data: vec![],
+            versions: vec![],
             error: None,
             source_trust: SourceTrust::UntrustedWeb,
         };

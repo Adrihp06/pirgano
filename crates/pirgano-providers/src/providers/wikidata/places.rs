@@ -9,7 +9,9 @@ use crate::providers::budget::RequestBudget;
 use governor::Quota;
 use pirgano_core::config::PlacesBatchConfig;
 use pirgano_core::{GeoNear, PirganoError, Result};
-use pirgano_fetch::place_text::{distinctive, fold, is_cjk, is_neighbour, kinds, name_score};
+use pirgano_fetch::place_text::{
+    distinctive, fold, is_cjk, is_neighbour, kinds, name_score, without_additions,
+};
 use reqwest::{Client, RequestBuilder};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -40,8 +42,25 @@ const HERE_KM: f64 = 0.2;
 /// Tries of a registry request, about a minute in all when it refuses at once.
 const ATTEMPTS: u32 = 5;
 const MAX_BYTES: usize = 48 * 1024 * 1024;
-/// Goes before the item of a country to keep the codes of its languages among the names.
-const LANGUAGES: &str = "languages of ";
+/// How far the town of a place that no registry knows can be.
+const TOWN_M: u32 = 3_000;
+/// Administrative levels between a place and its country.
+const AREAS: usize = 5;
+/// Articles offered when none is in a language of the place, in English or in Spanish.
+const OTHER_ARTICLES: usize = 3;
+/// Editions that programs wrote for the most part, from databases that mix up places: those with
+/// over 2,000 articles per active editor in December 2026, by
+/// https://commons.wikimedia.org/wiki/Data:Wikipedia_statistics/data.tab
+const BY_PROGRAMS: &str = "arz ce ceb lld min new shn tt war zh-min-nan";
+/// Language codes whose Wikipedia goes by another one.
+const EDITIONS: [(&str, &str); 6] = [
+    ("nb", "no"),
+    ("gsw", "als"),
+    ("yue", "zh-yue"),
+    ("nan", "zh-min-nan"),
+    ("vro", "fiu-vro"),
+    ("sgs", "bat-smg"),
+];
 /// Where it stands: administrative entity, location.
 const TOWNS: [&str; 2] = ["P131", "P276"];
 /// Operator, owner, maintained by.
@@ -130,6 +149,13 @@ impl PlaceInput {
         std::iter::once(&self.name).chain(&self.aliases)
     }
 
+    /// Whether a name found somewhere is a given one without what the catalogue adds to it.
+    fn is_short_for(&self, found: &str) -> bool {
+        self.names()
+            .filter_map(|name| without_additions(name))
+            .any(|short| name_score(&short, found) == 3)
+    }
+
     /// How well a name found somewhere agrees with any of the given ones.
     fn score(&self, found: &str) -> u8 {
         let scores = self.names().map(|name| name_score(name, found));
@@ -153,9 +179,28 @@ pub struct Identity {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub distance_km: Option<f64>,
     pub evidence: String,
-    /// Its articles in English, Spanish and the languages of the country, unread.
+    /// The addresses of `articles` by language.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub wikipedia: BTreeMap<String, String>,
+    /// Its articles, unread, those in the languages of the place first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub articles: Vec<Article>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Article {
+    pub language: String,
+    pub url: String,
+    /// In a language of the place.
+    pub local: bool,
+}
+
+/// A registry that was asked for a place.
+#[derive(Debug, Clone, Serialize)]
+pub struct Asked {
+    pub source: &'static str,
+    pub at: String,
+    pub answered: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -176,6 +221,10 @@ pub struct Identified {
     pub hints: Vec<Value>,
     /// A registry could not be asked: this place deserves another try later.
     pub unavailable: Vec<String>,
+    /// What is spoken there, the languages of the region before those of the country.
+    pub languages: Vec<String>,
+    pub asked: Vec<Asked>,
+    item: Option<String>,
 }
 
 const NAMES: [&str; 5] = ["name", "alt_name", "official_name", "int_name", "loc_name"];
@@ -239,6 +288,12 @@ impl OsmElement {
                 .is_some_and(|b| b == "administrative")
     }
 
+    /// A part of a town and not the town itself.
+    fn is_quarter(&self) -> bool {
+        let place = self.tags.get("place").map(String::as_str);
+        matches!(place, Some("neighbourhood" | "quarter"))
+    }
+
     fn is_sight(&self) -> bool {
         let tag = |key: &str| self.tags.get(key).map(String::as_str);
         tag("tourism") == Some("attraction")
@@ -270,6 +325,8 @@ impl OsmElement {
 struct Candidate<'a> {
     qid: Option<String>,
     score: u8,
+    /// The names agree only without what the catalogue adds to them.
+    short: bool,
     fits_kind: bool,
     /// Of another kind, or nothing says of which.
     doubtful: bool,
@@ -371,18 +428,77 @@ fn label(entity: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// Its Wikipedia articles in these languages, by language.
-fn articles(entity: &Value, languages: &[String]) -> BTreeMap<String, String> {
-    let article = |lang: &String| {
-        let title =
-            entity["sitelinks"][format!("{}wiki", lang.replace('-', "_"))]["title"].as_str()?;
-        let mut url = url::Url::parse(&format!("https://{lang}.wikipedia.org/")).ok()?;
-        let mut path = url.path_segments_mut().ok()?;
-        path.push("wiki").push(&title.replace(' ', "_"));
-        drop(path);
-        Some((lang.clone(), url.into()))
+fn article(entity: &Value, language: &str) -> Option<String> {
+    let title =
+        entity["sitelinks"][format!("{}wiki", language.replace('-', "_"))]["title"].as_str()?;
+    let mut url = url::Url::parse(&format!("https://{language}.wikipedia.org/")).ok()?;
+    let mut path = url.path_segments_mut().ok()?;
+    path.push("wiki").push(&title.replace(' ', "_"));
+    drop(path);
+    Some(url.into())
+}
+
+/// Its Wikipedia articles: in the languages of the place, in English and Spanish, and in the others
+/// of its country. Without any of those, whatever people wrote about it in other languages.
+fn articles(entity: &Value, local: &[String], country: &BTreeSet<String>) -> Vec<Article> {
+    let mut out: Vec<Article> = Vec::new();
+    let mut add = |language: &str, local| {
+        let edition = EDITIONS.iter().find(|(code, _)| *code == language);
+        let language = edition.map_or(language, |(_, edition)| edition);
+        if out.iter().any(|a| a.language == language) {
+            return;
+        }
+        out.extend(article(entity, language).map(|url| Article {
+            language: language.to_owned(),
+            url,
+            local,
+        }));
     };
-    languages.iter().filter_map(article).collect()
+    local.iter().for_each(|language| add(language, true));
+    ["en", "es"]
+        .iter()
+        .for_each(|language| add(language, false));
+    country.iter().for_each(|language| add(language, false));
+    if out.is_empty() {
+        let sites = entity["sitelinks"].as_object().into_iter().flatten();
+        let editions = sites
+            .filter_map(|(site, _)| site.strip_suffix("wiki"))
+            .map(|code| code.replace('_', "-"))
+            // `commonswiki` and `specieswiki` are no languages, and `simple` is English.
+            .filter(|code| !matches!(code.as_str(), "commons" | "species" | "simple" | "meta"))
+            .filter(|code| BY_PROGRAMS.split(' ').all(|no| no != code));
+        let mut editions: Vec<String> = editions.collect();
+        // The more widely read ones have two letters.
+        editions.sort_by_key(|code| (code.len(), code.clone()));
+        out.extend(editions.iter().filter_map(|language| {
+            Some(Article {
+                language: language.clone(),
+                url: article(entity, language)?,
+                local: false,
+            })
+        }));
+        out.truncate(OTHER_ARTICLES);
+    }
+    out
+}
+
+/// What is spoken at a place, out of the languages of the areas it belongs to and of its country.
+/// The region decides alone when it shares a language with the country: in a French-speaking canton
+/// German is not local. The languages of the region go first.
+fn spoken(region: &BTreeSet<String>, country: &BTreeSet<String>) -> Vec<String> {
+    let own = region.difference(country);
+    let shared: Vec<&String> = region.intersection(country).collect();
+    let national = if shared.is_empty() {
+        country.iter().collect()
+    } else {
+        shared
+    };
+    own.chain(national).cloned().collect()
+}
+
+/// `de` for `de-ch`: there is one Wikipedia, and one version of a site, for all of them.
+fn language_code(code: &str) -> String {
+    code.split('-').next().unwrap_or(code).to_lowercase()
 }
 
 /// "church in Milan, Italy" is about a church, and "constituency of the House" about no house.
@@ -402,6 +518,15 @@ fn described_kinds(entity: &Value) -> BTreeSet<&'static str> {
     let langs = ["en", "es", "de"].into_iter();
     let known = langs.filter_map(|lang| Some(main_kinds(text(lang)?, lang)));
     known.flatten().collect()
+}
+
+/// Whether the item says it is a part of a town, such as a neighbourhood.
+fn is_quarter(classes: &[String]) -> bool {
+    classes.iter().any(|class| {
+        let class = fold(class);
+        let mut words = class.split(' ');
+        words.any(|w| matches!(w, "neighborhood" | "neighbourhood" | "quarter"))
+    })
 }
 
 fn names_a_thing_instead(entity: &Value) -> bool {
@@ -454,6 +579,7 @@ impl Candidate<'_> {
 
     fn identity(&self) -> Identity {
         let mut evidence = vec![match self.score {
+            _ if self.short => "same name without its additions".to_owned(),
             3.. => "same name".to_owned(),
             2 => "same distinctive words".to_owned(),
             _ => "identifier given".to_owned(),
@@ -476,7 +602,7 @@ impl Candidate<'_> {
             }),
             distance_km: self.distance.map(round),
             evidence: evidence.join(", "),
-            wikipedia: BTreeMap::new(),
+            ..Identity::default()
         }
     }
 }
@@ -743,20 +869,38 @@ impl PlaceIdentifier {
                 continue;
             }
             names.extend(own.iter().flat_map(|e| e.names()));
+            let at = extract_p625(entity);
+            let own_point = at.zip(point).map(|((lat, lon), p)| p.distance_km(lat, lon));
+            let mapped = own.iter().filter_map(|e| e.km_from(&point?));
+            let distance = mapped.chain(own_point).min_by(f64::total_cmp);
+            let here = distance.is_some_and(|km| km <= HERE_KM);
             let score = names.iter().map(|n| place.score(n)).max();
             let score = score.unwrap_or(0);
+            // "Rowan Castle and Gardens (Lakeside)" is Rowan Castle when it stands right there.
+            let short = here && score < 3 && names.iter().any(|n| place.is_short_for(n));
+            let score = if short { 3 } else { score };
             let mut found = described_kinds(entity);
+            let mut classes = Vec::new();
             for class in claim_ids(entity, "P31") {
-                let names = self.names_of(&[class]);
-                found.extend(names.first().into_iter().flat_map(|n| main_kinds(n, "en")));
+                classes.extend(self.names_of(&[class]).into_iter().next());
             }
+            found.extend(classes.iter().flat_map(|n| main_kinds(n, "en")));
             // "Library of the monastery" shares its words, and says what it is.
             let fits_item = !found.is_disjoint(&wanted);
             let another = !found.is_empty() && !fits_item;
             found.extend(own.iter().flat_map(|e| e.kinds()));
+            // "Historic site" and "family attraction" may be anything.
+            let vague = wanted.iter().all(|kind| matches!(*kind, "ruins" | "other"));
             // Whatever else a town is, it is not the ruin or the church that bears its name, unless
             // its item says so.
-            let town = !own.is_empty()
+            // A walled quarter or an old housing estate may be the sight itself, if it goes by that
+            // very name on that very point and the kind asked for does not say otherwise.
+            let quarter = score == 3
+                && here
+                && vague
+                && (is_quarter(&classes) || own.iter().any(|e| e.is_quarter()));
+            let town = !quarter
+                && !own.is_empty()
                 && own.iter().all(|e| e.is_town())
                 && !wanted.contains("town")
                 && !fits_item;
@@ -764,8 +908,6 @@ impl PlaceIdentifier {
             let neighbour = is_neighbour(&found, &wanted);
             let square = score == 3 && found.iter().all(|k| matches!(*k, "street" | "other"));
             let unknown = found.is_empty() && own.is_empty();
-            // "Historic site" and "family attraction" may be anything.
-            let vague = wanted.iter().all(|kind| matches!(*kind, "ruins" | "other"));
             found.extend(
                 names
                     .iter()
@@ -773,10 +915,6 @@ impl PlaceIdentifier {
                     .flat_map(|n| kinds(n)),
             );
             let fits_kind = !found.is_disjoint(&wanted);
-            let at = extract_p625(entity);
-            let own_point = at.zip(point).map(|((lat, lon), p)| p.distance_km(lat, lon));
-            let mapped = own.iter().filter_map(|e| e.km_from(&point?));
-            let distance = mapped.chain(own_point).min_by(f64::total_cmp);
             let reach = reach_km(&wanted, score == 3);
             // The map sometimes links a namesake's item: the item has to stand here too, give or
             // take a coarse point, or anywhere within what the map draws for it.
@@ -797,10 +935,11 @@ impl PlaceIdentifier {
             // The same words under another kind may be the town, or the museum by the castle.
             let sure = score == 3
                 || score == 2 && !another && kinds(&place.name).is_subset(&found) && fits_kind;
-            if given || sure && !town && close && (!neighbour || square) {
+            if given || sure && !town && close && (!neighbour || square || quarter) {
                 out.push(Candidate {
                     qid: Some(id.clone()),
-                    score: score + u8::from(score == 3 && is_label(entity, place)),
+                    score: score + u8::from(score == 3 && !short && is_label(entity, place)),
+                    short,
                     fits_kind,
                     doubtful: !given && (neighbour || !fits_kind && (unknown || !vague)),
                     distance,
@@ -820,6 +959,9 @@ impl PlaceIdentifier {
         let queries: Vec<String> = places.iter().map(osm_query).collect();
         let mut osm = Vec::new();
         for (found, out) in self.overpass(&queries).await.into_iter().zip(&mut out) {
+            if !self.cfg.overpass_url.is_empty() {
+                out.ask("openstreetmap", found.is_ok());
+            }
             osm.push(found.unwrap_or_else(|e| {
                 out.unavailable.push(e);
                 Vec::new()
@@ -869,10 +1011,109 @@ impl PlaceIdentifier {
             if let Err(e) = &wikidata {
                 out[i].unavailable.push(e.to_string());
             }
+            let known = &mut out[i];
+            if place.point().is_some() || place.wikidata.is_some() {
+                known.ask("wikidata", wikidata.is_ok());
+            }
             self.settle(place, &ids[i], &entities, &osm[i], &mut out[i]);
         }
+        // 5. What is spoken there, and what the place belongs to when no registry knows it.
+        self.locate(places, &mut out).await;
+        self.languages(&entities, &mut out).await;
         tracing::info!(places = places.len(), searched = open.len(), items = entities.len(), elapsed = ?start.elapsed(), "identified");
         out
+    }
+
+    /// The towns around the places without an item, by the map: they say where a page has to be
+    /// about, and what is spoken there.
+    async fn locate(&self, places: &[PlaceInput], out: &mut [Identified]) {
+        let open: Vec<usize> = (0..places.len())
+            .filter(|i| {
+                let out = &out[*i];
+                let wanted = out.identity.is_some() || places[*i].website.is_some();
+                let unknown = out.item.is_none() && !out.ambiguous && out.unavailable.is_empty();
+                unknown && wanted && places[*i].point().is_some()
+            })
+            .collect();
+        let queries = open.iter().filter_map(|i| town_query(&places[*i]));
+        let queries: Vec<String> = queries.collect();
+        for (i, found) in open.into_iter().zip(self.overpass(&queries).await) {
+            let out = &mut out[i];
+            match found {
+                Ok(towns) => {
+                    out.item = towns.iter().find_map(|e| {
+                        let id = e.tags.get("wikidata").filter(|id| is_qid(id));
+                        id.filter(|_| e.tags.contains_key("admin_level")).cloned()
+                    });
+                    out.towns.extend(towns.iter().flat_map(OsmElement::names));
+                }
+                Err(e) => {
+                    out.ask("openstreetmap", false);
+                    out.unavailable.push(e);
+                }
+            }
+        }
+    }
+
+    /// The languages of each place, by the areas its item is in, and its articles in that order.
+    async fn languages(&self, entities: &HashMap<String, Value>, out: &mut [Identified]) {
+        let items: BTreeSet<&String> = out.iter().filter_map(|o| o.item.as_ref()).collect();
+        let items: Vec<String> = items.into_iter().map(|id| format!("wd:{id}")).collect();
+        let mut found: HashMap<String, [BTreeSet<String>; 2]> = HashMap::new();
+        let mut failed = None;
+        if !items.is_empty() {
+            // The steps up from a village to its region. As many as there are, the query service
+            // runs out of time; so it does if it chooses the order.
+            let steps = (1..=AREAS).map(|n| {
+                let path = ["wdt:P131"].repeat(n).join("/");
+                format!("{{?i {path} ?a}}")
+            });
+            let steps = steps.collect::<Vec<_>>().join(" UNION ");
+            // Provinces that no longer exist spoke other languages.
+            let query = format!(
+                "SELECT DISTINCT ?i ?n ?main {{hint:Query hint:optimizer \"None\". \
+                 VALUES ?i {{{}}} {{?i wdt:P17 ?a BIND(1 AS ?main)}} UNION \
+                 {{{{{steps}}} FILTER NOT EXISTS {{?i wdt:P17 ?a}} \
+                 FILTER NOT EXISTS {{?a wdt:P576 []}}}} \
+                 ?a wdt:P37 ?l. ?l wdt:P424 ?n.}}",
+                items.join(" ")
+            );
+            match self.sparql(&query).await {
+                Ok(rows) => {
+                    for row in &rows {
+                        if let (Some(id), Some(code)) =
+                            (item_id(&row["i"]), row["n"]["value"].as_str())
+                        {
+                            let country = usize::from(!row["main"].is_null());
+                            let known = found.entry(id.to_owned()).or_default();
+                            known[country].insert(language_code(code));
+                        }
+                    }
+                }
+                Err(e) => failed = Some(e.to_string()),
+            }
+        }
+        for out in out {
+            let Some(item) = out.item.take() else {
+                continue;
+            };
+            if let Some(e) = &failed {
+                out.ask("wikidata", false);
+                out.unavailable.push(e.clone());
+            }
+            let [region, country] = found.get(&item).cloned().unwrap_or_default();
+            out.languages = spoken(&region, &country);
+            let entity = entities.get(&item);
+            if let Some(identity) = &mut out.identity
+                && let Some(entity) = entity.filter(|_| identity.wikidata.as_ref() == Some(&item))
+            {
+                identity.articles = articles(entity, &out.languages, &country);
+                let addresses = identity.articles.iter();
+                identity.wikipedia = addresses
+                    .map(|a| (a.language.clone(), a.url.clone()))
+                    .collect();
+            }
+        }
     }
 
     async fn load(
@@ -913,8 +1154,7 @@ impl PlaceIdentifier {
         let items: Vec<String> = wanted.iter().map(|id| format!("wd:{id}")).collect();
         let query = format!(
             "SELECT DISTINCT ?i ?n ?main {{VALUES ?i {{{}}} \
-             {{?i rdfs:label ?n BIND(1 AS ?main)}} UNION {{?i skos:altLabel|wdt:P297 ?n}} \
-             UNION {{?i wdt:P37/wdt:P424 ?n BIND(2 AS ?main)}}}}",
+             {{?i rdfs:label ?n BIND(1 AS ?main)}} UNION {{?i skos:altLabel|wdt:P297 ?n}}}}",
             items.join(" ")
         );
         let rows = self.sparql(&query).await;
@@ -926,10 +1166,7 @@ impl PlaceIdentifier {
             let (Some(id), Some(name)) = (item_id(&row["i"]), row["n"]["value"].as_str()) else {
                 continue;
             };
-            if row["main"]["value"] == "2" {
-                let spoken = known.entry(format!("{LANGUAGES}{id}")).or_default();
-                spoken.push(name.to_owned());
-            } else if let Some(names) = known.get_mut(id) {
+            if let Some(names) = known.get_mut(id) {
                 // The English label first: kinds are told by that name alone.
                 let english = row["n"]["xml:lang"] == "en" && !row["main"].is_null();
                 names.insert(if english { 0 } else { names.len() }, name.to_owned());
@@ -949,16 +1186,22 @@ impl PlaceIdentifier {
         let mut candidates = self.candidates(place, ids, entities, osm);
         // Something mapped under this very name that has no item. Only the name and the point tie
         // them, so ask for the kind too: a bicycle stand is named after the church beside it.
+        let short = |e: &OsmElement| {
+            let at = place.point().and_then(|p| e.km_from(&p));
+            at.is_some_and(|km| km <= HERE_KM) && e.names().iter().any(|n| place.is_short_for(n))
+        };
         let known = |e: &&OsmElement| {
             let same = e.names().iter().any(|n| place.score(n) == 3);
+            let of_the_kind = !e.kinds().is_disjoint(&place.kinds());
             !e.tags.contains_key("wikidata")
-                && (e.is(place) || same && (e.is_sight() || !e.kinds().is_disjoint(&place.kinds())))
+                && (e.is(place) || same && (e.is_sight() || of_the_kind) || of_the_kind && short(e))
         };
         let loose: Vec<&OsmElement> = osm.iter().filter(known).collect();
         if candidates.is_empty() && !loose.is_empty() {
             candidates.push(Candidate {
                 qid: None,
                 score: 3,
+                short: loose[0].names().iter().all(|n| place.score(n) == 0) && short(loose[0]),
                 fits_kind: true,
                 doubtful: false,
                 distance: place.point().and_then(|p| loose[0].km_from(&p)),
@@ -989,14 +1232,9 @@ impl PlaceIdentifier {
             return;
         };
         let best = &candidates[chosen];
-        let mut identity = best.identity();
+        let identity = best.identity();
         if let Some(entity) = best.entity {
-            let mut languages = vec!["en".to_owned(), "es".to_owned()];
-            for country in claim_ids(entity, "P17") {
-                let spoken = self.names_of(&[format!("{LANGUAGES}{country}")]);
-                languages.extend(spoken);
-            }
-            identity.wikipedia = articles(entity, &languages);
+            out.item = best.qid.clone();
             out.names.extend(entity_names(entity));
             for value in claims(entity, "P856") {
                 if let Some(url) = value.as_str() {
@@ -1038,7 +1276,10 @@ fn reach_km(wanted: &BTreeSet<&str>, same_name: bool) -> f64 {
 /// The longest word of its own in each name, as a pattern that forgives accents.
 fn name_pattern(place: &PlaceInput) -> Option<String> {
     let mut words: Vec<String> = Vec::new();
-    for name in place.names() {
+    // The longest word may be of the town in brackets, which no registry has in the name.
+    let short = place.names().filter_map(|name| without_additions(name));
+    let names: Vec<String> = place.names().cloned().chain(short).collect();
+    for name in &names {
         let own = distinctive(name);
         let all = name.split(|c: char| !c.is_alphanumeric());
         let own = all.filter(|w| own.contains(&fold(w)) && (w.chars().count() > 2 || is_cjk(w)));
@@ -1090,6 +1331,16 @@ fn osm_query(place: &PlaceInput) -> String {
     format!("is_in({lat},{lon})->.a;({here}{around}wr(pivot.a)[\"wikidata\"]{named};);")
 }
 
+/// The municipality that holds the point, and the towns and villages around it.
+fn town_query(place: &PlaceInput) -> Option<String> {
+    let (lat, lon) = (place.lat?, place.lon?);
+    Some(format!(
+        "is_in({lat},{lon})->.a;(rel(pivot.a)[\"boundary\"=\"administrative\"]\
+         [\"admin_level\"~\"^[78]$\"][\"name\"];\
+         node(around:{TOWN_M},{lat},{lon})[\"place\"~\"^(city|town|village)$\"][\"name\"];);"
+    ))
+}
+
 /// The items worth loading, those called most like the place first. The items themselves know more
 /// names than what found them, so a partial match still counts.
 fn closest<'a>(
@@ -1099,7 +1350,10 @@ fn closest<'a>(
     let own: Vec<_> = place.names().map(|n| distinctive(n)).collect();
     let mut best: BTreeMap<&str, usize> = BTreeMap::new();
     for (id, name) in found {
-        let closeness = match place.score(name) {
+        let score = place
+            .score(name)
+            .max(2 * u8::from(place.is_short_for(name)));
+        let closeness = match score {
             0 => {
                 let words = distinctive(name);
                 let shared = own.iter().map(|own| {
@@ -1144,6 +1398,19 @@ fn known_ids(place: &PlaceInput, elements: &[OsmElement]) -> Vec<String> {
 }
 
 impl Identified {
+    /// One answer per registry: a failure is not undone by a question that went well.
+    fn ask(&mut self, source: &'static str, answered: bool) {
+        let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        match self.asked.iter_mut().find(|a| a.source == source) {
+            Some(known) => known.answered &= answered,
+            None => self.asked.push(Asked {
+                source,
+                at,
+                answered,
+            }),
+        }
+    }
+
     fn add(&mut self, e: &OsmElement) {
         for name in e.names() {
             if !self.names.contains(&name) {
@@ -1302,6 +1569,105 @@ mod tests {
             let items = [item(name, "church", lat)];
             let got = settle(&church(), &items, std::slice::from_ref(&church_here));
             assert_eq!(got.identity.is_some(), found);
+        }
+    }
+
+    #[test]
+    fn a_gate_or_a_quarter_is_the_sight_when_it_stands_right_there() {
+        let asked = |kind: &str| PlaceInput {
+            name: "Rowan Gate".into(),
+            r#type: Some(kind.into()),
+            ..church()
+        };
+        let site = "attraction.historic_site";
+        for (kind, description, lat, found) in [
+            (site, "city gate in Lakeside", 40.0, true),
+            (site, "neighbourhood of Lakeside", 40.0, true),
+            (site, "neighbourhood of Lakeside", 40.004, false),
+            (site, "village in Spain", 40.0, false),
+            // The church of the quarter is not the quarter.
+            ("church", "neighbourhood of Lakeside", 40.0, false),
+            ("church", "city gate in Lakeside", 40.004, false),
+        ] {
+            let mut item = item("Rowan Gate", description, lat);
+            let class = json!([{"mainsnak": {"datavalue": {"value": {"id": "Q9"}}}}]);
+            item["claims"]["P31"] = class;
+            let identifier = PlaceIdentifier::new(PlacesBatchConfig::default(), "").unwrap();
+            let class = description.split(" of ").next().unwrap().to_owned();
+            let known = &identifier.labels;
+            known.lock().unwrap().insert("Q9".into(), vec![class]);
+            let entities = HashMap::from([("Q1".to_owned(), item)]);
+            let mut out = Identified::default();
+            identifier.settle(&asked(kind), &["Q1".into()], &entities, &[], &mut out);
+            assert_eq!(
+                out.identity.is_some(),
+                found,
+                "{kind}: {description}, {lat}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_a_catalogue_adds_to_a_name_is_forgiven_only_on_the_spot() {
+        for (name, lat, found) in [
+            ("Rowan Castle and Gardens", 40.0, true),
+            ("Rowan Castle (Lakeside, Hillshire)", 40.001, true),
+            ("Rowan Castle, Lakeside", 40.0, true),
+            ("Rowan Castle (Lakeside)", 40.004, false),
+            ("Rowan Castle (metro station)", 40.0, false),
+            ("Rowan and Birch Castle", 40.0, false),
+            ("Rowan Castle Lakeside", 40.0, false),
+        ] {
+            let place = PlaceInput {
+                name: name.into(),
+                r#type: Some("castle".into()),
+                ..church()
+            };
+            let item = item("Rowan Castle", "castle in Lakeside", lat);
+            let got = settle(&place, std::slice::from_ref(&item), &[]);
+            assert_eq!(got.identity.is_some(), found, "{name}, {lat}");
+            let twin = settle(&place, &[item.clone(), item], &[]);
+            assert!(twin.identity.is_none(), "two of them: {name}");
+        }
+    }
+
+    #[test]
+    fn the_languages_of_the_region_go_before_those_of_the_country() {
+        let set = |codes: &str| codes.split_whitespace().map(str::to_owned).collect();
+        for (region, country, local) in [
+            ("", "it", "it"),
+            ("ca es", "es", "ca es"),
+            ("gd", "en", "gd en"),
+            // One of the languages of the country, and not the others.
+            ("fr", "de fr it", "fr"),
+        ] {
+            assert_eq!(spoken(&set(region), &set(country)).join(" "), local);
+        }
+    }
+
+    #[test]
+    fn articles_are_local_first_and_any_that_people_wrote_is_better_than_none() {
+        let item = |sites: &[&str]| {
+            let links = sites
+                .iter()
+                .map(|s| ((*s).to_owned(), json!({"title": "A b"})));
+            json!({"sitelinks": links.collect::<serde_json::Map<_, _>>()})
+        };
+        for (sites, local, wanted) in [
+            (
+                &["enwiki", "eswiki", "cawiki", "frwiki", "itwiki"][..],
+                "ca es",
+                "ca* es* en it",
+            ),
+            (&["enwiki", "nowiki"], "nb nn", "no* en"),
+            (&["dewiki", "cebwiki", "commonswiki"], "en", "de"),
+            (&["cebwiki", "arzwiki"], "en", ""),
+        ] {
+            let local: Vec<String> = local.split(' ').map(str::to_owned).collect();
+            let country = BTreeSet::from(["it".to_owned()]);
+            let got = articles(&item(sites), &local, &country).into_iter();
+            let got = got.map(|a| format!("{}{}", a.language, if a.local { "*" } else { "" }));
+            assert_eq!(got.collect::<Vec<_>>().join(" "), wanted);
         }
     }
 

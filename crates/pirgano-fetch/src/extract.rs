@@ -2,7 +2,7 @@ use crate::markdown;
 use chrono::{DateTime, Utc};
 use pirgano_core::tokens::{detect_language, estimate_tokens};
 use pirgano_core::url_norm::extract_domain;
-use pirgano_core::{ExtractedLink, FetchFormat, FetchStatus, PageImage};
+use pirgano_core::{ExtractedLink, FetchFormat, FetchStatus, PageImage, PageVersion};
 use regex::Regex;
 use rs_trafilatura::page_type::PageType;
 use rs_trafilatura::{ExtractResult, Options};
@@ -1228,6 +1228,27 @@ pub fn parse_date_flexible(raw: &str) -> Option<DateTime<Utc>> {
     None
 }
 
+/// The language in `<html lang>` and the addresses of the same page in others.
+pub fn page_versions(raw_html: &str, base_url: &str) -> (Option<String>, Vec<PageVersion>) {
+    static LANG: LazyLock<Selector> = LazyLock::new(|| Selector::parse("html[lang]").unwrap());
+    static VERSIONS: LazyLock<Selector> =
+        LazyLock::new(|| Selector::parse("link[rel~=alternate][hreflang][href]").unwrap());
+    let doc = Html::parse_document(raw_html);
+    let declared = doc.select(&LANG).next().and_then(|el| el.attr("lang"));
+    let declared = declared.map(|l| l.trim().to_owned());
+    let base = Url::parse(base_url).ok();
+    let version = |el: scraper::ElementRef<'_>| {
+        let mut url = base.as_ref()?.join(el.attr("href")?.trim()).ok()?;
+        url.set_fragment(None);
+        matches!(url.scheme(), "http" | "https").then(|| PageVersion {
+            language: el.attr("hreflang").unwrap_or("").trim().to_owned(),
+            url: url.into(),
+        })
+    };
+    let versions = doc.select(&VERSIONS).filter_map(version).take(60);
+    (declared.filter(|l| !l.is_empty()), versions.collect())
+}
+
 pub fn extract_links_from_html(raw_html: &str, base_url: &str) -> Vec<ExtractedLink> {
     extract_links(&Html::parse_document(raw_html), base_url)
 }
@@ -1633,7 +1654,8 @@ pub(crate) fn states_a_time(text: &str) -> bool {
 }
 
 /// What a visitor finds behind a link or under a heading of a place's own site, with its weight.
-/// The words cover the languages of the pages read so far, in paths and in anchor text.
+/// The words are for paths and for anchor text. The second and later lines of each topic are for
+/// Central and Eastern Europe, the regional languages and Asia.
 static VISIT_TOPICS: LazyLock<Vec<(&'static str, i32, Regex)>> = LazyLock::new(|| {
     let topic = |name, weight, words: &str| {
         let words = words.split_whitespace().collect::<Vec<_>>().join("");
@@ -1645,26 +1667,42 @@ static VISIT_TOPICS: LazyLock<Vec<(&'static str, i32, Regex)>> = LazyLock::new(|
             6,
             r"opening|\bhours\b|timetable|öffnungszeit|oeffnungszeit|horari|horário|horaire|\borari[oe]?\b|
               öppettid|oppettid|öppet|åpningstid|apningstid|åbningstid|openingstijd|opnunart|ωράριο|ώρες|
-              営業時間|開[館園](時間|日)|拝観|参拝",
+              営業時間|開[館園](時間|日)|拝観|参拝|
+              godziny|otev[ií]rac[ií]|otv[aá]racie|odpiraln|delovni.?[cč]as|radno.?vrijeme|nyitva|\borar\b|
+              (ziyaret|[cç]al[iı][sş]ma|a[cç][iı]l[iı][sş]).?saat|ordutegi|(darbo|lankymo).?laik|darba.?laik|
+              lahtiolek|aukiolo|oriau.?agor|uaireanta|jam.?(buka|operasional)|waktu.?operasi|
+              (часы|время|режим).?работы|години.?роботи|графік.?роботи|работно.?време|
+              (开放|開放|营业|營業)[时時][间間]|(관람|운영|이용).?시간",
         ),
         topic(
             "visit",
             6,
             r"\bvisit|visita|visite|besuch|info\w*.{0,3}(pratique|pratic|prátic|práctic|practic|útil|utili)|
-              praktisk|besök|besøk|bezoek|heimsókn|επίσκεψη|επισκεπ|案内|ご利用",
+              praktisk|besök|besøk|bezoek|heimsókn|επίσκεψη|επισκεπ|案内|ご利用|
+              zwiedzani|zwiedzaj|n[aá]v[sš]t[eě]v|prohl[ií]dk|prehliadk|\bobisk|posjet|l[aá]togat|vizit|ziyaret|
+              bisita|lankym|lankyt|apmekl|k[uü]lasta|vierail|ymweld|ymweliad|kunjung|lawatan|посетител|
+              посещени|экскурси|відвідув|екскурс|参观|參觀|관람|이용안내",
         ),
         topic(
             "prices",
             4,
             r"ticket|admission|\bprices?\b|entrada|tarif|preis|eintritt|bigliett|bilhete|billet|
-              priser|biljett|inträde|entr[ée]es?\b|εισιτήρι|料金|入館",
+              priser|biljett|inträde|entr[ée]es?\b|εισιτήρι|料金|入館|
+              precios?\b|prezz[io]\b|pre[cç]os?\b|\bpreus?\b|entrades|\bprezos?\b|prezio|sarrerak|bilet|cennik|\bceny\b|
+              vstupn|cen[ií]k|cenn[ií]k|vstopni|cjenik|ulaznic|jegy[aá]r|jegyek|bel[eé]p[oőö]|pre[tț]uri|[uü]cret|
+              \bkain(a|os)\b|biliet|\bcenas\b|bi[lļ]et|\bpilet|\bliput\b|hinnat|tocynn|prisiau|\btiket|\bharga\b|
+              билет|\bцены\b|квит|門票|门票|票[价價]|요금|입장료",
         ),
         topic(
             "access",
             4,
             r"access|acceso|accès|getting.?here|how.?to.?(get|find)|directions|location|ubicaci[oó]n|
               anfahrt|anreise|c[oó]mo.?(llegar|chegar)|dove.?siamo|come.?(arrivare|raggiunger)|venir\b|
-              hitta.?hit|finn.?(oss|frem)|πρόσβαση|アクセス|交通|地図",
+              hitta.?hit|finn.?(oss|frem)|πρόσβαση|アクセス|交通|地図|
+              com.?arribar|nola.?(iritsi|heldu)|dojazd|jak.?(dojecha|dotrze)|jak.?se.?k.?n[aá]m|ako.?sa.?k.?n[aá]m|
+              kako.?do(.?nas|[cć]i)|megk[oö]zel[ií]t|cum.?ajung|ula[sş][iı]m|kaip.?(mus.?)?(rasti|atvykti)|
+              k[aā].?nok[lļ][uū]t|saapumi|bereikbaar|cyrraedd|как.?(добраться|проехать)|як.?(дістатися|доїхати)|
+              오시는.?길",
         ),
         topic(
             "branches",
@@ -2070,6 +2108,38 @@ fn fold_link_str(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_for_a_visitor_are_known_in_the_languages_of_the_place() {
+        for (text, topic) in [
+            ("Precios", "prices"),
+            ("Prezzi", "prices"),
+            ("Preus i entrades", "prices"),
+            ("Com arribar-hi", "access"),
+            ("Ordutegiak", "hours"),
+            ("Prezioak", "prices"),
+            ("Godziny otwarcia", "hours"),
+            ("Dojazd", "access"),
+            ("Otevírací doba", "hours"),
+            ("Vstupné", "prices"),
+            ("Otváracie hodiny", "hours"),
+            ("Odpiralni čas", "hours"),
+            ("Radno vrijeme", "hours"),
+            ("Nyitvatartás", "hours"),
+            ("Ziyaret saatleri", "hours"),
+            ("Darbo laikas", "hours"),
+            ("Bilete", "prices"),
+            ("Часы работы", "hours"),
+            ("开放时间", "hours"),
+            ("관람시간", "hours"),
+            ("Oriau Agor", "hours"),
+        ] {
+            assert!(visit_topics(text).contains(&topic), "{text}");
+        }
+        for text in ["Interpretation", "Obispado", "Pilote"] {
+            assert!(visit_topics(text).is_empty(), "{text}");
+        }
+    }
 
     #[test]
     fn long_and_category_texts_are_cut_between_characters() {

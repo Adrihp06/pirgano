@@ -144,9 +144,43 @@ pub fn is_cjk(text: &str) -> bool {
     text.chars().any(|c| c as u32 >= 0x3040)
 }
 
+/// The name without what catalogues add to it: a town after a comma or in brackets, or "and
+/// Gardens". Nothing if it has no such thing, or if what is left names no place of its own.
+pub fn without_additions(name: &str) -> Option<String> {
+    let name = name.trim();
+    let cut = name.find(['(', ',', '[']).unwrap_or(name.len());
+    let (mut short, added) = name.split_at(cut);
+    // "Rowan Castle (station)" is not the castle.
+    if !kinds(added).is_subset(&kinds(short)) {
+        return None;
+    }
+    // The last "and" if only kinds of place come after it.
+    let joined = [
+        " and ", " & ", " y ", " e ", " et ", " und ", " i ", " och ", " og ",
+    ];
+    let last = joined
+        .iter()
+        .filter_map(|j| Some((short.rfind(j)?, j.len())));
+    if let Some((at, length)) = last.max()
+        && distinctive(&short[at + length..]).is_empty()
+        && !kinds(&short[at + length..]).is_empty()
+    {
+        short = &short[..at];
+    }
+    let short = short.trim();
+    (short != name && !distinctive(short).is_empty()).then(|| short.to_owned())
+}
+
+/// Gates and walls are part of a town, and "city" says of which kind they are.
+const TOWN_WALLS: [&str; 4] = ["city gate", "town gate", "city wall", "town wall"];
+
 /// Which kinds of place a name, type or short description mentions.
 pub fn kinds(text: &str) -> BTreeSet<&'static str> {
-    let folded = fold(text);
+    let mut folded = format!(" {} ", fold(text));
+    for wall in TOWN_WALLS {
+        folded = folded.replace(&format!(" {wall}s "), " tower ");
+        folded = folded.replace(&format!(" {wall} "), " tower ");
+    }
     let cjk = is_cjk(&folded);
     KINDS
         .iter()

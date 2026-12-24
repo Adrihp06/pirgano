@@ -370,9 +370,78 @@ pub fn detect_language(text: &str) -> String {
     .to_string()
 }
 
+/// The language of a page, by what it declares and what its text looks like. Nothing when neither
+/// tells: unlike [`detect_language`], it never answers `"en"` for want of a better one.
+pub fn page_language(declared: Option<&str>, text: &str) -> Option<String> {
+    // Close enough for the statistics to take one for another.
+    const ALIKE: [&[&str]; 3] = [
+        &["no", "nb", "nn", "da"],
+        &["hr", "sr", "bs", "sh"],
+        &["id", "ms"],
+    ];
+    let declared = declared.and_then(|code| code.split(['-', '_']).next());
+    let declared = declared.map(|code| code.trim().to_lowercase());
+    let declared = declared.filter(|code| (2..=3).contains(&code.len()));
+    let words = text
+        .split_whitespace()
+        .filter(|w| !w.contains("](") && !w.contains("://"));
+    let words: Vec<&str> = words.take(2_000).collect();
+    let seen = whatlang::detect(&words.join(" "))
+        .filter(|info| words.len() >= 20 && info.is_reliable())
+        .and_then(|info| two_letters(info.lang()));
+    match (declared, seen) {
+        (Some(declared), Some(seen)) => {
+            // It cannot see Galician or Basque, and takes them for a language it knows.
+            let visible = whatlang::Lang::all()
+                .iter()
+                .any(|l| two_letters(*l) == Some(&declared));
+            let alike =
+                |group: &&[&str]| group.contains(&declared.as_str()) && group.contains(&seen);
+            let trusted = !visible || ALIKE.iter().any(alike);
+            Some(if trusted { declared } else { seen.to_owned() })
+        }
+        (None, None) => Some(detect_language(text)).filter(|code| code != "en"),
+        (declared, seen) => declared.or(seen.map(str::to_owned)),
+    }
+}
+
+fn two_letters(lang: whatlang::Lang) -> Option<&'static str> {
+    const CODES: &str = "afr:af aka:ak amh:am ara:ar aze:az bel:be ben:bn bul:bg cat:ca ces:cs \
+         cmn:zh cym:cy dan:da deu:de ell:el eng:en epo:eo est:et fin:fi fra:fr guj:gu heb:he hin:hi \
+         hrv:hr hun:hu hye:hy ind:id ita:it jav:jv jpn:ja kan:kn kat:ka khm:km kor:ko lat:la lav:lv \
+         lit:lt mal:ml mar:mr mkd:mk mya:my nep:ne nld:nl nob:nb ori:or pan:pa pes:fa pol:pl por:pt \
+         ron:ro rus:ru sin:si slk:sk slv:sl sna:sn spa:es srp:sr swe:sv tam:ta tel:te tgl:tl tha:th \
+         tuk:tk tur:tr ukr:uk urd:ur uzb:uz vie:vi yid:yi zul:zu";
+    let code = lang.code();
+    let mut pairs = CODES
+        .split_whitespace()
+        .filter_map(|pair| pair.split_once(':'));
+    pairs.find(|(three, _)| *three == code).map(|(_, two)| two)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::detect_language;
+    use super::{detect_language, page_language};
+
+    #[test]
+    fn a_page_is_in_the_language_of_its_text_or_in_the_declared_one() {
+        let german = "Das Museum liegt am See und ist im Sommer jeden Tag geöffnet. Die Führungen \
+                      beginnen am Tor, und Kinder zahlen keinen Eintritt, wenn sie mit den Eltern kommen.";
+        let galician = "O mosteiro está na beira do río e pódese visitar todos os días do ano. As \
+                        visitas comezan na porta da igrexa e os nenos non pagan entrada ningunha.";
+        // Templates come with "en-US" and nobody changes it.
+        assert_eq!(page_language(Some("en-US"), german).as_deref(), Some("de"));
+        assert_eq!(page_language(None, german).as_deref(), Some("de"));
+        assert_eq!(
+            page_language(Some("gl-ES"), galician).as_deref(),
+            Some("gl")
+        );
+        assert_eq!(
+            page_language(Some("eu"), "Ordutegia").as_deref(),
+            Some("eu")
+        );
+        assert_eq!(page_language(None, "Menu"), None);
+    }
 
     fn check(cases: &[(&str, &str)]) {
         for (text, lang) in cases {

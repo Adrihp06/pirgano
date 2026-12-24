@@ -1,8 +1,9 @@
 //! `places-batch --sources`: the site of each place and the pages of it that a visitor needs.
 //!
 //! Places are identified in groups against open data, then read many at a time but never with two
-//! requests to one site. A place without a confirmed identity gets no pages at all. Whoever reads
-//! the output judges what each page says; this only answers for whose page it is.
+//! requests to one site. A place without a confirmed identity gets no pages, unless the address of
+//! its catalogue names both the place and its town. Whoever reads the output judges what each page
+//! says; this only answers for whose page it is.
 
 use anyhow::{Context, Result};
 use futures::StreamExt;
@@ -132,6 +133,9 @@ fn after(mut row: Value, before: Option<Value>) -> Value {
     if let Some(before) = before.filter(|b| worth(b) > worth(&row)) {
         let unavailable = row["unavailable"].take();
         row = before;
+        if down && row["search"]["outcome"].is_string() && row["search"]["outcome"] != "found" {
+            row["search"]["outcome"] = json!("technical_failure");
+        }
         row["unavailable"] = unavailable;
     }
     row["attempts"] = json!(tries);
@@ -319,6 +323,29 @@ fn cause(page: &FetchedPage) -> Option<String> {
     Some(cause.to_owned())
 }
 
+/// The site does not let programs in: insisting is of no use.
+fn refuses(cause: &str) -> bool {
+    matches!(
+        cause,
+        "blocked" | "robots_disallowed" | "http_401" | "http_403" | "http_451"
+    )
+}
+
+/// What a search came to, from the causes of its failures: whether to try again soon, much later
+/// or when something new is known.
+fn outcome(found: bool, retry: bool, failures: &[Value]) -> &'static str {
+    let causes = || failures.iter().filter_map(|f| f["cause"].as_str());
+    if found {
+        "found"
+    } else if retry || causes().any(temporary) {
+        "technical_failure"
+    } else if causes().any(refuses) {
+        "blocked"
+    } else {
+        "not_found"
+    }
+}
+
 fn temporary(cause: &str) -> bool {
     matches!(
         cause,
@@ -342,6 +369,7 @@ impl Reader {
                 extract_links: true,
                 extract_images: false,
                 extract_schema: vec!["*".into()],
+                versions: true,
                 js_fallback: false,
                 ..FetchOptions::default()
             };
@@ -367,9 +395,15 @@ impl Reader {
         let mut visit = Visit {
             reader: self,
             place,
+            languages: found.languages.clone(),
+            read: Vec::new(),
             failures: Vec::new(),
             retry: false,
         };
+        let place_names: Vec<&String> = [&job.place.name]
+            .into_iter()
+            .chain(&job.place.aliases)
+            .collect();
         let mut candidates: Vec<(Url, &'static str)> = Vec::new();
         let mut proposed = Vec::new();
         let given = job.place.website.iter().map(|url| (url, "catalogue"));
@@ -404,36 +438,68 @@ impl Reader {
         let mut row = json!({"id": job.id, "line": job.line, "identity": found.identity});
         let mut status = if found.ambiguous { "ambiguous" } else { "none" };
         let mut settled = false;
-        if found.identity.is_some() {
-            status = "no_site";
-            if let Some(mut site) = visit.site(candidates, &proposed).await {
-                let pages = visit.pages(&mut site).await;
-                // It may be the site of a namesake: whoever wants its pages has to ask for them.
-                let mut key = "pages";
-                status = if site.official.is_some() {
-                    "official"
-                } else if site.located {
-                    "site"
-                } else {
-                    key = "unproven_pages";
-                    "unproven"
-                };
-                settled = site.official.is_some() && pages.len() > 1;
-                row["site"] = json!({
-                    "url": site.at.as_str(), "proposed_by": site.by, "proof": site.proof,
-                    "official_proof": site.official, "several_places": site.several,
-                });
-                row[key] = json!(pages);
-            }
-        } else if !candidates.is_empty() {
-            // Nothing ties these addresses to this place and not to a namesake.
+        // Without a registry that knows the place, the site has to say on its own where it is.
+        let alone = found.identity.is_none();
+        if alone && !candidates.is_empty() {
+            // Nothing else ties these addresses to this place and not to a namesake.
             let list = candidates
                 .iter()
                 .map(|(url, by)| json!({"url": url.as_str(), "proposed_by": by}));
             row["candidates"] = list.collect();
         }
+        if !alone || !found.ambiguous && found.unavailable.is_empty() && !found.towns.is_empty() {
+            if !alone {
+                status = "no_site";
+            }
+            if let Some(mut site) = visit.site(candidates, &proposed).await {
+                let first = visit.local_version(&mut site).await;
+                let pages = visit.pages(&mut site, first).await;
+                if alone && !site.located {
+                    visit.fail(site.at.as_str(), site.by, "place_not_confirmed");
+                } else {
+                    // It may be the site of a namesake: whoever wants its pages has to ask for them.
+                    let mut key = "pages";
+                    status = if site.official.is_some() {
+                        "official"
+                    } else if site.located {
+                        "site"
+                    } else {
+                        key = "unproven_pages";
+                        "unproven"
+                    };
+                    settled = site.official.is_some() && pages.len() > 1;
+                    row["site"] = json!({
+                        "url": site.at.as_str(), "proposed_by": site.by, "proof": site.proof,
+                        "official_proof": site.official, "several_places": site.several,
+                        "language": site.page.language,
+                    });
+                    row[key] = json!(pages);
+                    if alone && let Some(row) = row.as_object_mut() {
+                        row.remove("candidates");
+                    }
+                }
+            }
+        }
         row["status"] = json!(status);
+        let read = row["pages"].is_array() || row["unproven_pages"].is_array();
+        let articles = found.identity.as_ref();
+        let articles = articles.is_some_and(|i| !i.articles.is_empty());
+        let down = !found.unavailable.is_empty();
+        let ends = if found.ambiguous && !down {
+            "not_identifiable"
+        } else {
+            outcome(read || articles, down, &visit.failures)
+        };
+        let mut asked = json!(found.asked);
+        if let Some(asked) = asked.as_array_mut() {
+            asked.append(&mut visit.read);
+        }
+        row["search"] = json!({
+            "outcome": ends, "names": place_names, "asked": asked,
+            "site": outcome(read, visit.retry, &visit.failures),
+        });
         for (key, value) in [
+            ("languages", json!(found.languages)),
             ("alternatives", json!(found.alternatives)),
             ("failures", json!(visit.failures)),
             ("unavailable", json!(found.unavailable)),
@@ -479,8 +545,40 @@ impl Site {
 struct Visit<'a> {
     reader: &'a Reader,
     place: PlaceNames,
+    /// What is spoken there, the most local first.
+    languages: Vec<String>,
+    /// Every address asked for, when and what came of it.
+    read: Vec<Value>,
     failures: Vec<Value>,
     retry: bool,
+}
+
+/// Sites say Norwegian, and Wikidata which of its two forms.
+fn same_language(a: &str, b: &str) -> bool {
+    let norwegian = |l: &str| matches!(l, "no" | "nb" | "nn");
+    a == b || norwegian(a) && norwegian(b)
+}
+
+/// The language that an address says in its path or in its query: `/de/visit`, `/?lang=de`.
+fn address_language(url: &Url) -> Option<String> {
+    let first = url.path_segments().and_then(|mut parts| parts.next());
+    let mut asked = url.query_pairs();
+    let asked = asked.find(|(key, _)| matches!(key.as_ref(), "lang" | "language" | "hl"));
+    let code = asked.map_or(first.unwrap_or("").to_owned(), |(_, code)| {
+        code.into_owned()
+    });
+    let mut parts = code.split(['-', '_']);
+    let two = |p: &str| p.len() == 2 && p.bytes().all(|b| b.is_ascii_alphabetic());
+    let language = parts.next().filter(|p| two(p))?.to_lowercase();
+    parts.all(two).then_some(language)
+}
+
+/// The path without the language it may start with.
+fn plain_path(url: &Url) -> String {
+    let path = url.path().trim_matches('/');
+    let rest = path.split_once('/').map_or("", |(_, rest)| rest);
+    let spoken = address_language(url).is_some() && url.query().is_none();
+    (if spoken { rest } else { path }).to_lowercase()
 }
 
 /// The links to other pages of the same site.
@@ -502,6 +600,20 @@ impl Visit<'_> {
 
     /// A page of a site at the address where it stands today. Anything else is a failure.
     async fn read(&mut self, url: &Url, by: &str) -> Option<(Arc<FetchedPage>, Url)> {
+        let known = self.failures.len();
+        let answer = self.usable(url, by).await;
+        let cause = self.failures.get(known).map(|f| f["cause"].clone());
+        let result = match &answer {
+            Some(_) => json!("read"),
+            // The same failure is written down once.
+            None => cause.unwrap_or(json!("failed")),
+        };
+        let row = json!({"url": url.as_str(), "proposed_by": by, "at": now(), "result": result});
+        self.read.push(row);
+        answer
+    }
+
+    async fn usable(&mut self, url: &Url, by: &str) -> Option<(Arc<FetchedPage>, Url)> {
         let page = self.reader.read(url).await;
         if let Some(cause) = cause(&page) {
             self.fail(url.as_str(), by, &cause);
@@ -548,7 +660,7 @@ impl Visit<'_> {
             {
                 // Its address may be on the page that says how to get there.
                 if !known.sure() {
-                    self.pages(known).await;
+                    self.pages(known, None).await;
                 }
                 if known.sure() {
                     break;
@@ -642,14 +754,96 @@ impl Visit<'_> {
         second
     }
 
+    fn is_local(&self, page: &FetchedPage) -> bool {
+        let language = page.language.as_deref();
+        language.is_some_and(|l| self.languages.iter().any(|own| same_language(l, own)))
+    }
+
+    /// The address of the same page in the first language of the place that the site has.
+    fn local_address(&self, page: &FetchedPage, at: &Url) -> Option<Url> {
+        let site = site_key(at);
+        let declared = page.versions.iter().filter_map(|v| {
+            let language = v.language.split(['-', '_']).next()?.to_lowercase();
+            Some((language, Url::parse(&v.url).ok()?))
+        });
+        let declared: Vec<_> = declared.collect();
+        // Many sites declare nothing and have a menu of languages.
+        let linked = links_within(page, at)
+            .filter(|(url, _)| plain_path(url) == plain_path(at))
+            .filter_map(|(url, _)| Some((address_language(&url)?, url)));
+        let all: Vec<_> = declared.into_iter().chain(linked).collect();
+        self.languages.iter().find_map(|wanted| {
+            let mut found = all.iter().filter(|(language, url)| {
+                same_language(language, wanted) && site_key(url) == site && !same_address(url, at)
+            });
+            found.next().map(|(_, url)| url.clone())
+        })
+    }
+
+    /// Change the page of the site for the one in the language of the place, if there is one and
+    /// it passes the same checks. Returns the one that was there.
+    async fn local_version(&mut self, site: &mut Site) -> Option<(Arc<FetchedPage>, Url)> {
+        if self.is_local(&site.page) {
+            return None;
+        }
+        let url = self.local_address(&site.page, &site.at)?;
+        let (page, at) = self.read(&url, "site").await?;
+        let located = self.place.located_by(&page);
+        let read = Page {
+            url: &at,
+            title: page.title.as_deref().unwrap_or(""),
+            text: &page.content,
+        };
+        let registry = site.by != "catalogue";
+        let elsewhere = site_key(&at) != site_key(&site.at) || same_address(&at, &site.at);
+        if elsewhere || !self.is_local(&page) || place_page::is_news_or_event(&page, &at) {
+            return None;
+        }
+        let mut proof =
+            place_page::confirm(&read, &self.place, registry, located.as_deref()).ok()?;
+        // What the other version said about where it is still holds.
+        if located.is_none() {
+            let named = |p: &&String| {
+                ["title: ", "text: ", "host: "]
+                    .iter()
+                    .any(|k| p.starts_with(k))
+            };
+            proof.extend(site.proof.iter().filter(|p| !named(p)).cloned());
+        }
+        site.located |= located.is_some();
+        site.proof = proof;
+        let before = std::mem::replace(&mut site.page, page);
+        Some((before, std::mem::replace(&mut site.at, at)))
+    }
+
     /// The page that identified the site and the best ones for a visitor, a new topic each time.
-    async fn pages(&mut self, site: &mut Site) -> Vec<Value> {
+    /// `other`: the same page in another language, for what this one lacks.
+    async fn pages(
+        &mut self,
+        site: &mut Site,
+        other: Option<(Arc<FetchedPage>, Url)>,
+    ) -> Vec<Value> {
         let limit = self.reader.pages_per_place.max(1);
         let mut located = None;
         let home = place_page::is_home(&site.at);
-        let prefix = format!("{}/", site.at.path().trim_end_matches('/'));
-        let inside = |url: &Url| !site.several || !home && url.path().starts_with(&prefix);
+        let roots = [Some(&site.at), other.as_ref().map(|(_, at)| at)];
+        let roots = roots.into_iter().flatten();
+        let prefixes: Vec<String> = roots
+            .map(|at| format!("{}/", at.path().trim_end_matches('/')))
+            .collect();
+        let several_places = site.several;
+        let inside = |url: &Url| {
+            !several_places || !home && prefixes.iter().any(|p| url.path().starts_with(p))
+        };
         let mut links = rank_visit_links(links_within(&site.page, &site.at), &site.at);
+        if let Some((page, at)) = &other {
+            let known: HashSet<&str> = links.iter().flat_map(|l| l.topics.clone()).collect();
+            let more = rank_visit_links(links_within(page, at), at).into_iter();
+            links.extend(more.filter(|l| {
+                let mut topics = l.topics.iter();
+                topics.any(|t| VISIT.contains(t) && !known.contains(t))
+            }));
+        }
         // Whoever runs several places may give the hours and prices of all of them on one page.
         let shared = |l: &VisitLink, covered: &HashSet<&str>| {
             let mut topics = l.topics.iter();
@@ -660,10 +854,18 @@ impl Visit<'_> {
         links.retain(|l| {
             l.topics.iter().any(|t| VISIT.contains(t)) && (own(l) || shared(l, &HashSet::new()))
         });
-        links.sort_by_cached_key(|l| !own(l));
+        let (spoken, here) = (self.languages.clone(), address_language(&site.at));
+        let foreign = |url: &Url| {
+            let language = address_language(url);
+            language.is_some_and(|l| {
+                Some(&l) != here.as_ref() && !spoken.iter().any(|own| same_language(&l, own))
+            })
+        };
+        links.sort_by_cached_key(|l| (!own(l), foreign(&l.url)));
         let mut seen = HashSet::new();
         let mut covered = HashSet::new();
         let mut read = vec![site.at.clone()];
+        read.extend(other.as_ref().map(|(_, at)| at.clone()));
         let mut missed = 0;
         let timetable = |l: &VisitLink| l.topics.contains(&"hours");
         // Hours may have a page of their own. If not, they are wherever the site says a time.
@@ -738,6 +940,9 @@ impl Visit<'_> {
         }
         site.located |= located.is_some();
         site.proof.extend(located);
+        if let Some((page, _)) = other.filter(|_| out.len() < limit) {
+            out.push(self.page(&page, "main", site.several && home, !elsewhere, &mut seen));
+        }
         out
     }
 
@@ -754,7 +959,7 @@ impl Visit<'_> {
         let (content, cut) = place_page::worth_reading(&page.content, seen, limit, most);
         let mut out = json!({
             "url": page.url, "final_url": page.final_url, "status": page.status,
-            "title": page.title, "published_at": page.published_at, "content": content,
+            "title": page.title, "language": page.language, "published_at": page.published_at, "content": content,
             "role": role, "several_places": several, "retrieved_at": now(),
         });
         if cut {

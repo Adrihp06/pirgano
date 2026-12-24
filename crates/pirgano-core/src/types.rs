@@ -513,6 +513,14 @@ pub struct ExtractedLink {
     pub internal: bool,
 }
 
+/// The same page in another language, as the page declares it (`hreflang`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PageVersion {
+    /// As written: `de`, `pt-BR`.
+    pub language: String,
+    pub url: String,
+}
+
 /// Candidate image extracted cleanly from a fetched page (`og:image`, `twitter:image`, JSON-LD,
 /// or high-signal `<img>`/`srcset`), with relative URLs resolved and icons/pixels filtered out.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -585,6 +593,9 @@ pub struct FetchedPage {
     /// Deterministically extracted Schema.org / JSON-LD objects matching `extract_schema`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub structured_data: Vec<serde_json::Value>,
+    /// Only for the callers that ask for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub versions: Vec<PageVersion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub source_trust: SourceTrust,
