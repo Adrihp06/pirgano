@@ -2919,11 +2919,13 @@ version = "0.2.3"
 dependencies = [
  "chrono",
  "dom_query",
+ "ego-tree",
  "encoding_rs",
  "futures",
  "governor",
  "hickory-resolver",
  "htmd",
+ "html5ever 0.40.1",
  "libc",
  "metrics",
  "moka",

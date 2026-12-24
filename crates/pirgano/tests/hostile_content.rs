@@ -39,6 +39,7 @@ fn hostile() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     let nested = "[".repeat(100_000);
     let words = "<p>some ordinary words</p>".repeat(20);
     let japanese = "長い段落です。".repeat(50_000);
+    let attributes: String = (0..60_000).map(|i| format!(" a{i}")).collect();
     let wide = format!(
         "<tr><th>a</th></tr><tr><td>{}</td></tr>{}",
         "long ".repeat(6000),
@@ -73,6 +74,17 @@ fn hostile() -> Vec<(&'static str, &'static str, Vec<u8>)> {
             "gaps-before-a-merged-cell",
             "text/html",
             format!("<main>{words}<table>{gaps}</table></main>").into_bytes(),
+        ),
+        // Took the square of their size, and nobody else could read meanwhile.
+        (
+            "empty-paragraphs",
+            "text/html",
+            format!("<main>{words}{}</main>", "<p></p>\n".repeat(32 << 10)).into_bytes(),
+        ),
+        (
+            "many-attributes",
+            "text/html",
+            format!("<main>{words}<p{}>a</p></main>", attributes).into_bytes(),
         ),
         // Panics.
         (

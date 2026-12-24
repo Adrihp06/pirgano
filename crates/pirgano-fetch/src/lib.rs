@@ -16,6 +16,7 @@ pub mod extract;
 pub mod fetcher;
 pub mod map;
 mod markdown;
+mod parse;
 #[cfg_attr(not(feature = "pdf"), path = "pdf_off.rs")]
 pub mod pdf;
 pub mod robots;

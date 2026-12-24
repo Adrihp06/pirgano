@@ -17,6 +17,9 @@ dom_query = "0.24"
 futures.workspace = true
 governor.workspace = true
 hickory-resolver.workspace = true
+# The version that scraper uses.
+ego-tree = "0.11.1"
+html5ever = "0.40"
 htmd.workspace = true
 metrics.workspace = true
 moka.workspace = true

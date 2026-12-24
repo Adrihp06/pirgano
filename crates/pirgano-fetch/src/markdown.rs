@@ -4,6 +4,7 @@
 //! every row up to the longest row, so a page of 1 MB could need gigabytes. They also lose cells
 //! of rows that mix `th` and `td`, of a second header row or of `tfoot`. Here neither writes a table.
 
+use crate::parse::MAX_CHILDREN;
 use dom_query::{Document, NodeRef, Selection};
 use htmd::element_handler::{Context, Element, Handlers};
 use htmd::node::Node;
@@ -31,7 +32,7 @@ fn charge(repeats: &mut usize, size: usize) -> bool {
 
 /// The Markdown of an article, whose table cells are plain text with [`CELL_LINE`].
 pub(crate) fn from_article(html: &str) -> String {
-    let doc = Document::from(html);
+    let doc = parse_article(html);
     // Stands for a table while the rest is converted.
     let mark = ('\u{E000}'..='\u{F8FF}')
         .find(|c| !html.contains(*c))
@@ -76,6 +77,23 @@ pub(crate) fn from_article(html: &str) -> String {
         }
     }
     out
+}
+
+/// The converter compares each child of `body` with those before it. Inside a `span` it does not.
+fn parse_article(html: &str) -> Document {
+    let doc = Document::from(html);
+    let children = doc.body().map(|body| body.element_children());
+    let children = children.unwrap_or_default();
+    if children.len() > MAX_CHILDREN {
+        for part in children.chunks(MAX_CHILDREN) {
+            let group = doc.tree.new_element("span");
+            part[0].insert_before(&group);
+            for child in part {
+                group.append_child(child);
+            }
+        }
+    }
+    doc
 }
 
 /// The outermost tables, once those that would repeat too much are text.
@@ -457,6 +475,18 @@ mod tests {
 
     fn from_html(html: &str) -> String {
         html_converter(html).convert(html).unwrap()
+    }
+
+    #[test]
+    fn long_articles_are_converted_in_groups() {
+        let html = "<p>One <b>word</b>.</p>loose\n".repeat(MAX_CHILDREN + 1);
+        let doc = parse_article(&html);
+        assert_eq!(doc.body().unwrap().element_children().len(), 2);
+        let text = from_article(&html);
+        assert_eq!(
+            text.trim(),
+            "One **word**.\n\n".repeat(MAX_CHILDREN + 1).trim()
+        );
     }
 
     #[test]

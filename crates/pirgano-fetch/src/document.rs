@@ -1087,7 +1087,7 @@ fn inspect_html(html: &str, base: &str, schemas: &[String]) -> HtmlInfo {
         .get_or_init(|| Selector::parse("title, h1, html[lang], link[rel~=canonical]").unwrap());
     let mut info = HtmlInfo::default();
     let base = Url::parse(base).ok();
-    let dom = Html::parse_document(html);
+    let dom = crate::parse::parse(html);
     for node in dom.select(selector).take(100) {
         match node.value().name() {
             "title" | "h1" => {
@@ -1675,6 +1675,43 @@ mod tests {
             let left = deadline.saturating_duration_since(Instant::now());
             assert!(finished.recv_timeout(left).is_ok(), "only {n} pages ended");
         }
+    }
+
+    /// Each took minutes, and hours in a debug build, of a thread that nobody can stop.
+    #[test]
+    fn empty_elements_do_not_cost_the_square_of_the_page() {
+        let (done, finished) = std::sync::mpsc::channel();
+        let pages = crate::parse::tests::costly_pages(1 << 20).into_iter();
+        let pages: Vec<_> = pages.filter(|(name, _)| name.contains("blank")).collect();
+        let count = pages.len();
+        for (name, html) in pages {
+            let done = done.clone();
+            // It would not end: leave its thread behind.
+            std::thread::spawn(move || {
+                let (doc, _) = read_public_html(&html, "https://example.com/", &[], None);
+                assert!(doc.content.contains("ordinary words"), "{name}");
+                done.send(name).unwrap();
+            });
+        }
+        let deadline = Instant::now() + Duration::from_secs(120);
+        for n in 0..count {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(finished.recv_timeout(left).is_ok(), "only {n} pages ended");
+        }
+    }
+
+    /// The extractors recurse into the page, and overflowing the stack ends the process.
+    #[test]
+    fn public_pages_are_cut_at_a_readable_depth() {
+        let html = format!("<main>{}<p>Some ordinary words.", "<b><i>".repeat(20_000));
+        let dom = crate::extract::visible_dom(&html);
+        let depth = dom
+            .tree
+            .nodes()
+            .map(|node| node.ancestors().take(600).count());
+        assert!(depth.max().unwrap() < 600);
+        let (doc, _) = read_public_html(&html, "https://example.com/", &[], None);
+        assert!(doc.content.contains("ordinary words"));
     }
 
     /// The whole way of a public page: its fields, text, signals and passages.
