@@ -634,6 +634,19 @@ fn described_kinds(entity: &Value) -> BTreeSet<&'static str> {
     known.flatten().collect()
 }
 
+/// Whether the item says it is a parish and no church: in some regions that is a part of a
+/// municipality, called like its church.
+fn is_parish(entity: &Value, classes: &[String]) -> bool {
+    let about = entity["descriptions"]["en"]["value"].as_str();
+    let texts = about.into_iter().chain(classes.iter().map(String::as_str));
+    let words: BTreeSet<String> = texts
+        .flat_map(|text| fold(text).split(' ').map(str::to_owned).collect::<Vec<_>>())
+        .collect();
+    let is_word = |w: &&String| matches!(w.as_str(), "parish" | "parishes" | "parroquia");
+    let church = |w: &String| kinds(w).contains("worship");
+    words.iter().any(|w| is_word(&w)) && !words.iter().filter(|w| !is_word(w)).any(church)
+}
+
 /// Whether the item says it is a part of a town, such as a neighbourhood.
 fn is_quarter(classes: &[String]) -> bool {
     classes.iter().any(|class| {
@@ -1080,7 +1093,8 @@ impl PlaceIdentifier {
                 .into_iter()
                 .take(1 + usize::from(short))
             {
-                if short && is_of_another_kind(place, &own_kinds) {
+                let parish = !wanted.contains("town") && is_parish(entity, &classes);
+                if short && (parish || is_of_another_kind(place, &own_kinds)) {
                     break;
                 }
                 let mut found = own_kinds.clone();
@@ -2018,6 +2032,13 @@ mod tests {
         ] {
             let got = settle(&place, &[one.clone(), item(other, about, 40.001)], &[]);
             assert_eq!(got.identity.is_some(), found, "{other}");
+        }
+        for (about, found) in [
+            ("parish (parroquia) in Lakeside, Hillshire", false),
+            ("parish church in Lakeside", true),
+        ] {
+            let got = settle(&place, &[item("Rowan Church", about, 40.0)], &[]);
+            assert_eq!(got.identity.is_some(), found, "{about}");
         }
         // The stop by the church has its name, and only its class says what it is.
         let mut stop = item("Rowan Church", "", 40.0);
