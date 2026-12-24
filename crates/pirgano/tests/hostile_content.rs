@@ -47,6 +47,11 @@ fn hostile() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     let spans = "<tr><td>a</td><td>b</td></tr><tr><td colspan=9999999999>c</td></tr>";
     let merged =
         "<tr><td rowspan=65534>x</td><td colspan=1000 rowspan=0>9-17</td></tr>".repeat(5000);
+    let gaps = format!(
+        "<tr>{}<td rowspan=65534>z</td></tr>{}",
+        "<td>a".repeat(10_000),
+        "<tr><td>a".repeat(10_000)
+    );
     vec![
         // Tables that need memory for cells they do not have.
         (
@@ -63,6 +68,11 @@ fn hostile() -> Vec<(&'static str, &'static str, Vec<u8>)> {
             "merged-cells",
             "text/html",
             format!("<main>{words}<table>{merged}</table></main>").into_bytes(),
+        ),
+        (
+            "gaps-before-a-merged-cell",
+            "text/html",
+            format!("<main>{words}<table>{gaps}</table></main>").into_bytes(),
         ),
         // Panics.
         (

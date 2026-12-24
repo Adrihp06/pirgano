@@ -82,9 +82,9 @@ Markdown tables are not aligned with spaces, so their size follows that of the p
 
 * A table inside another one is written inside its cell and again as rows. Once that repeats more than eight times the page plus 1 MB, the remaining nested tables are only text in their cell. With a CSS selector, matches inside other matches stop repeating at the same point.
 * With a CSS selector, a table that only places things on the page is written as paragraphs: one without `th` that has a single row or column, or other tables or headings inside.
-* A merged text over 300 characters is written once, and so is a title over 60 characters that fills a whole row. The other cells they cover are empty.
+* A merged text over 300 characters, without counting links or styles, is written once, and so is a title over 60 characters that fills a whole row. The other cells they cover are empty.
 * A `colspan` over 1,000 counts as 1, and a `rowspan` ends with its `thead`, `tbody` or `tfoot`. Past 4 MB of repeated text in a page, the remaining cells count as not merged.
-* Once merged cells add more than eight times the page plus 1 MB, the remaining ones leave empty the cells they cover. If even those do not fit, the table is written without merging.
+* What merged cells add, in memory, is at most eight times the page plus 1 MB. That includes their copies and the gaps in the rows they cover. A table that does not fit is written without merging. If only the texts do not fit, the other cells they cover are empty.
 
 `pirgano` and `pirgano-doc` read each PDF in a short-lived child of the same executable, without the environment variables of the main process. The page reports which limit stopped it:
 

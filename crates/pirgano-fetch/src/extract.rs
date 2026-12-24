@@ -8,6 +8,7 @@ use rs_trafilatura::page_type::PageType;
 use rs_trafilatura::{ExtractResult, Options};
 use scraper::node::Element;
 use scraper::{Html, Selector};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::panic::catch_unwind;
 use std::sync::LazyLock;
@@ -116,6 +117,10 @@ fn limit_spans(doc: &mut Html) {
     for cell in doc.select(&SPANS) {
         let span = |name| cell.attr(name).and_then(|v| v.trim().parse::<usize>().ok());
         let columns = span("colspan").unwrap_or(1).max(1);
+        if columns > MAX_COLUMNS {
+            spans.push((cell.id(), 1, 1));
+            continue;
+        }
         let mut rows = span("rowspan").unwrap_or(1);
         // A cell ends with its `thead`, `tbody` or `tfoot`, and 0 stands for that.
         if rows != 1
@@ -128,8 +133,7 @@ fn limit_spans(doc: &mut Html) {
         }
         let copies = columns.saturating_mul(rows) - 1;
         let mut size = copies;
-        let fits = columns <= MAX_COLUMNS
-            && size <= repeats
+        let fits = size <= repeats
             && cell.text().all(|text| {
                 size += text.len() * copies;
                 size <= repeats
@@ -138,9 +142,7 @@ fn limit_spans(doc: &mut Html) {
             repeats -= size;
             spans.push((cell.id(), columns, rows));
         } else {
-            if columns <= MAX_COLUMNS {
-                repeats = 0;
-            }
+            repeats = 0;
             spans.push((cell.id(), 1, 1));
         }
     }
@@ -696,7 +698,7 @@ pub(crate) use extract_pdf_bytes as extract_public_pdf;
 
 #[cfg(feature = "pdf")]
 fn pdf_document(content: String, final_url: &str) -> ExtractedDocument {
-    let opening_hours_hints = extract_opening_hours(None, &content);
+    let opening_hours_hints = extract_opening_hours(None, content.lines().map(Cow::Borrowed));
     let token_count = estimate_tokens(&content);
     let lang = if content.is_empty() {
         None
@@ -1463,14 +1465,48 @@ fn is_noisy_image_url(url: &str, alt: Option<&str>) -> bool {
 
 /// The hours of a page, with each line of a table cell apart. Then the cells become one line.
 fn take_cell_lines(content: &mut String, island: Option<&DataIsland>) -> Vec<String> {
-    let hours = extract_opening_hours(island, &content.replace(markdown::CELL_LINE, "\n"));
+    let hours = extract_opening_hours(island, content.lines().flat_map(cell_lines));
     *content = content.replace(markdown::CELL_LINE, " ");
     hours
 }
 
+/// The lines of a table row. Each one starts with what the first cell says before it: whose hours
+/// or which dates they are.
+fn cell_lines(row: &str) -> impl Iterator<Item = Cow<'_, str>> {
+    let first = row.find("| ").map_or(0, |start| start + 2);
+    let end = row[first..]
+        .find(" | ")
+        .map_or(row.len(), |end| first + end);
+    let mut next = 0;
+    row.split(markdown::CELL_LINE).map(move |line| {
+        let start = next;
+        next += line.len() + markdown::CELL_LINE.len_utf8();
+        let (name, separator) = if start > end {
+            (row[first..end].trim(), " | ")
+        } else if start > first && start + line.len() > end {
+            (row[first..start].trim_end_matches(markdown::CELL_LINE), " ")
+        } else {
+            ("", "")
+        };
+        let fits = name.len() + separator.len() + line.len() <= MAX_HOURS_LINE;
+        // Hours in the first cell are not a name.
+        if name.is_empty() || !fits || start <= end && TIME_PATTERN_RE.is_match(name) {
+            return Cow::Borrowed(line);
+        }
+        let name = name.replace(markdown::CELL_LINE, " ");
+        Cow::Owned(format!("{name}{separator}{line}"))
+    })
+}
+
+/// Longer lines are prose.
+const MAX_HOURS_LINE: usize = 220;
+
 /// Extracts opening hours from JSON-LD (`openingHours` / `openingHoursSpecification`) AND
 /// multilingual text lines containing both hours/day cues and concrete times.
-fn extract_opening_hours(island: Option<&DataIsland>, content: &str) -> Vec<String> {
+fn extract_opening_hours<'a>(
+    island: Option<&DataIsland>,
+    lines: impl Iterator<Item = Cow<'a, str>>,
+) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<String> = Vec::new();
 
@@ -1538,7 +1574,7 @@ fn extract_opening_hours(island: Option<&DataIsland>, content: &str) -> Vec<Stri
         "sábado",
     ];
 
-    for line in content.lines() {
+    for line in lines {
         if out.len() >= 8 {
             break;
         }
@@ -1546,7 +1582,7 @@ fn extract_opening_hours(island: Option<&DataIsland>, content: &str) -> Vec<Stri
             .trim()
             .trim_start_matches(['-', '*', '•', '#', '|', ' '])
             .trim();
-        if clean.len() < 8 || clean.len() > 220 {
+        if clean.len() < 8 || clean.len() > MAX_HOURS_LINE {
             continue;
         }
         if !TIME_PATTERN_RE.is_match(clean) {
@@ -2179,6 +2215,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn hours_of_a_cell_keep_the_name_of_their_row() {
+        let html = "<table><tr><th>Date</th><th>Hours</th></tr>\
+            <tr><td>1-9 May</td><td>Special nights<br>Open until 9:30 PM</td></tr>\
+            <tr><td></td><td>Every day<br>Open until 6:00 PM</td></tr>\
+            <tr><td>Villa<br>(closed on Tuesday)</td><td>9:00</td></tr></table>";
+        let url = "https://example.com/hours";
+        let table = Some("table");
+        let doc = extract_html_with_selector(html, url, FetchFormat::Markdown, false, table);
+        assert_eq!(
+            doc.opening_hours_hints,
+            [
+                "1-9 May | Open until 9:30 PM |",
+                "Open until 6:00 PM |",
+                "Villa (closed on Tuesday) | 9:00 |"
+            ]
+        );
     }
 
     /// Whoever cleans a page also has to limit its spans: the library gets it from several places.

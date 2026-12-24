@@ -21,6 +21,14 @@ pub(crate) fn repeat_limit(html: &str) -> usize {
     8 * html.len() + (1 << 20)
 }
 
+/// Takes `size` from the limit, or nothing if it does not fit. Whatever may outgrow the page asks
+/// here before it is reserved.
+fn charge(repeats: &mut usize, size: usize) -> bool {
+    let left = repeats.checked_sub(size);
+    *repeats = left.unwrap_or(*repeats);
+    left.is_some()
+}
+
 /// The Markdown of an article, whose table cells are plain text with [`CELL_LINE`].
 pub(crate) fn from_article(html: &str) -> String {
     let doc = Document::from(html);
@@ -79,9 +87,7 @@ fn take_tables(doc: &Document, mut repeats: usize) -> Vec<NodeRef<'_>> {
             level += 1;
             if level == 1 {
                 outer.push(node);
-            } else if let Some(left) = repeats.checked_sub(level * node.html().len()) {
-                repeats = left;
-            } else {
+            } else if !charge(&mut repeats, level * node.html().len()) {
                 flat.push(node);
                 continue;
             }
@@ -103,6 +109,8 @@ const MAX_TITLE: usize = 60;
 
 struct Cell {
     text: String,
+    /// What the other cells it covers say when `text` is too long to repeat.
+    summary: String,
     align: String,
     columns: usize,
     rows: usize,
@@ -116,9 +124,22 @@ impl Cell {
         };
         Cell {
             text,
+            summary: String::new(),
             columns: span("colspan"),
             rows: span("rowspan"),
             align: attr("align").map_or(String::new(), |align| align.as_ref().to_lowercase()),
+        }
+    }
+
+    fn is_long(&self) -> bool {
+        self.text.chars().nth(MAX_REPEATED).is_some()
+    }
+
+    fn copy(&self) -> &str {
+        if self.is_long() {
+            &self.summary
+        } else {
+            &self.text
         }
     }
 }
@@ -145,12 +166,16 @@ fn lines<'a>(rows: &'a [Vec<Cell>], repeats: &mut usize) -> Vec<Line<'a>> {
         rows.iter().map(line).collect()
     };
     let mut placed: Vec<Vec<Placed>> = Vec::new();
-    let (mut starts, mut copies) = (Vec::new(), 0);
+    let mut starts = Vec::new();
     for (y, cells) in rows.iter().enumerate() {
         let last = placed.last().map_or(&[][..], |row| row);
         let above = last.iter().filter(|p| p.row + p.cell.rows > y);
+        let copies = above.clone().count();
+        if !charge(repeats, copies * size_of::<Placed>()) {
+            return unmerged();
+        }
         let mut above = above.copied().peekable();
-        let (mut row, mut x) = (Vec::new(), 0);
+        let (mut row, mut x) = (Vec::with_capacity(cells.len() + copies), 0);
         for cell in cells {
             while let Some(p) = above.next_if(|p| p.start <= x) {
                 x = x.max(p.end);
@@ -168,64 +193,54 @@ fn lines<'a>(rows: &'a [Vec<Cell>], repeats: &mut usize) -> Vec<Line<'a>> {
             x = end;
         }
         row.extend(above);
-        copies += row.len() - cells.len();
-        // Each copy needs at least its separator.
-        if copies * 3 > *repeats {
-            return unmerged();
-        }
         placed.push(row);
     }
     starts.sort_unstable();
     starts.dedup();
     let column = |x| starts.partition_point(|start| *start < x);
 
-    let short = |p: &Placed| p.cell.text.chars().nth(MAX_REPEATED).is_none();
-    let cost = |with_text: bool| -> usize {
-        let cost = |(y, p): (usize, &Placed)| {
-            let copies = column(p.end) - column(p.start) - usize::from(p.row == y);
-            let text = if with_text && short(p) {
-                p.cell.text.len()
-            } else {
-                0
-            };
-            copies * (text + 3)
-        };
-        let cells = placed.iter().enumerate();
-        cells
-            .flat_map(|(y, row)| row.iter().map(move |p| (y, p)))
-            .map(cost)
-            .sum()
+    let is_title = |row: &[Placed]| {
+        matches!(row, [p] if column(p.end) - column(p.start) == starts.len()
+            && p.cell.text.chars().nth(MAX_TITLE).is_some())
     };
-    let with_text = cost(true) <= *repeats;
-    let cost = cost(with_text);
-    if cost > *repeats {
+    // The cells of each line: its own, their copies and the gaps between them.
+    let width = |(row, cells): (&Vec<Placed>, &Vec<Cell>)| match row.last() {
+        Some(last) if !cells.is_empty() && !is_title(row) => column(last.end),
+        _ => cells.len(),
+    };
+    let widths: Vec<usize> = placed.iter().zip(rows).map(width).collect();
+    let own: usize = rows.iter().map(Vec::len).sum();
+    let added = widths.iter().sum::<usize>() - own;
+    if !charge(repeats, added * size_of::<(&str, &str)>()) {
         return unmerged();
     }
-    *repeats -= cost;
+    let copied = |(y, row): (usize, &Vec<Placed>)| -> usize {
+        let columns = |p: &Placed| column(p.end) - column(p.start) - usize::from(p.row == y);
+        row.iter().map(|p| columns(p) * p.cell.copy().len()).sum()
+    };
+    let with_text = charge(repeats, placed.iter().enumerate().map(copied).sum());
 
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(rows.len());
     for (y, row) in placed.iter().enumerate() {
-        let mut line = Line::new();
+        let mut line = Line::with_capacity(widths[y]);
         for p in row {
-            let (start, end) = (column(p.start), column(p.end));
-            line.resize(start.max(line.len()), ("", ""));
-            let alone = row.len() == 1 && end - start == starts.len();
-            let title = alone && p.cell.text.chars().nth(MAX_TITLE).is_some();
-            for x in start..if title { start + 1 } else { end } {
-                let own = p.row == y && x == start;
-                let text = if own || with_text && short(p) {
+            let start = column(p.start);
+            if start >= widths[y] {
+                break; // A row without cells, or one that ends in copies of a title.
+            }
+            line.resize(start, ("", ""));
+            for x in start..column(p.end).min(widths[y]) {
+                let text = if p.row == y && x == start {
                     &*p.cell.text
+                } else if with_text {
+                    p.cell.copy()
                 } else {
                     ""
                 };
                 line.push((text, &*p.cell.align));
             }
         }
-        out.push(if rows[y].is_empty() {
-            Line::new()
-        } else {
-            line
-        });
+        out.push(line);
     }
     out
 }
@@ -370,13 +385,37 @@ fn html_table(handlers: &dyn Handlers, table: &Node, repeats: &mut usize) -> Str
             if tr.tag_name() == Some("tr") {
                 let cells = tr.children();
                 let cells = cells.iter().filter(is_cell);
-                let cell =
-                    |cell: Node| Cell::new(cell_text(&markdown(&cell)), |name| cell.attr(name));
+                let cell = |node: Node| {
+                    let mut cell = Cell::new(cell_text(&markdown(&node)), |name| node.attr(name));
+                    if cell.is_long() && (cell.columns > 1 || cell.rows > 1) {
+                        // Links and styles make a short label long.
+                        let mut text = String::new();
+                        push_visible_text(&node, &mut text);
+                        if text.chars().nth(MAX_REPEATED).is_none() {
+                            cell.summary = cell_text(&text);
+                        }
+                    }
+                    cell
+                };
                 rows.push(cells.map(cell).collect());
             }
         }
     }
     format!("\n\n{captions}{}\n", write_table(&lines(&rows, repeats)))
+}
+
+fn push_visible_text(node: &Node, out: &mut String) {
+    match node.tag_name() {
+        Some("style" | "script") => return,
+        Some("br" | "p" | "div" | "li") => out.push(' '),
+        _ => {}
+    }
+    if let Some(text) = node.text() {
+        out.push_str(&text);
+    }
+    for child in node.children().iter() {
+        push_visible_text(&child, out);
+    }
 }
 
 fn is_cell(node: &Node) -> bool {
@@ -524,6 +563,20 @@ mod tests {
         let table = format!("| {title} |  |\n| --- | --- |\n| Mon | {note} |\n| Tue |  |");
         assert_eq!(from_article(&html).trim(), table);
         assert_eq!(from_html(&html).trim(), table);
+    }
+
+    /// Links and styles do not count, and the copies go without them.
+    #[test]
+    fn a_short_label_with_long_links_is_repeated() {
+        let html = format!(
+            r#"<table><tr><th>A</th><th>B</th></tr><tr><td rowspan=2><style>.x{{}}</style><a href="/{}">Closed</a></td><td>1</td></tr><tr><td>2</td></tr></table>"#,
+            "x".repeat(400)
+        );
+        let markdown = from_html(&html);
+        assert!(
+            markdown.trim().ends_with("x) | 1 |\n| Closed | 2 |"),
+            "{markdown}"
+        );
     }
 
     /// Each table has its own columns.
