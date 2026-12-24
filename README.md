@@ -15,22 +15,22 @@ its own process with a separate cache. Search queries go to the selected provide
 [Build from source](#quick-start) · [Connect an agent](docs/INTEGRATIONS.md) ·
 [Choose a profile](docs/PROFILES.md) · [Extract documents](docs/DOCUMENTS.md)
 
-## Install Pírgano 0.2.3
+## Install Pírgano 0.3.0
 
 With [uv](https://docs.astral.sh/uv/), install the matching executable directly from GitHub.
 
 ```sh
-uv tool install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.2.3 pirgano-search==0.2.3
+uv tool install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.3.0 pirgano-search==0.3.0
 ```
 
 If the command is missing from your PATH, run `uv tool update-shell` and reopen the terminal.
 For pip, use an active virtual environment.
 
 ```sh
-python -m pip install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.2.3 pirgano-search==0.2.3
+python -m pip install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.3.0 pirgano-search==0.3.0
 ```
 
-You can also [download a standalone executable](https://github.com/Adrihp06/pirgano/releases/tag/0.2.3)
+You can also [download a standalone executable](https://github.com/Adrihp06/pirgano/releases/tag/0.3.0)
 for Linux (glibc 2.28+, x64 or ARM64), macOS (Intel or Apple Silicon) or Windows x64.
 Extract the archive and place the executable on your PATH. See the [verification guide](docs/RELEASE.md#verifying-a-download)
 for SHA-256 checksums. This version is distributed through GitHub Releases.
@@ -367,7 +367,7 @@ pirgano serve --bind 127.0.0.1:8080
 
 ## Find profiles, pages or discussions on one domain (experimental)
 
-The 0.2.3 downloads include these experimental providers. Coverage depends on the public
+The 0.3.0 downloads include these experimental providers. Coverage depends on the public
 indexes and can be sparse, especially for profiles described by topic.
 
 Use the web profile and specify one host without a scheme or path. The search
@@ -424,8 +424,8 @@ conclusions about identity, activity or interest.
 
 For a complete description, public metrics, embedded comments or timed evidence,
 use the [optional social and media extension](extensions/social/README.md)
-in **0.2.3**. Download a separate `pirgano-social-` archive from
-[GitHub Releases](https://github.com/Adrihp06/pirgano/releases/tag/0.2.3)
+in **0.3.0**. Download a separate `pirgano-social-` archive from
+[GitHub Releases](https://github.com/Adrihp06/pirgano/releases/tag/0.3.0)
 or build with `--features social-extract`. This experimental extension
 keeps search results compact. Its CLI, media tools and model adapters are
 outside the default build. The extension can also read a local copy offline.

@@ -86,6 +86,31 @@ Markdown tables are not aligned with spaces, so their size follows that of the p
 * A `colspan` over 1,000 counts as 1, and a `rowspan` ends with its `thead`, `tbody` or `tfoot`. Past 4 MB of repeated text in a page, the remaining cells count as not merged.
 * What merged cells add, in memory, is at most eight times the page plus 1 MB. That includes their copies and the gaps in the rows they cover. A table that does not fit is written without merging. If only the texts do not fit, the other cells they cover are empty.
 
+### Memory and time across concurrent reads
+
+The executables reuse HTML child processes for up to 50 pages or 30 seconds
+of idle time. Each HTML exchange has a 20 second timeout and a 64 MiB limit
+on the encoded reply. Waiting for a fetch slot, downloading and decoding the
+reply in the parent fall outside that timer. Set a deadline for the whole
+request if several pages or retries must share one time budget.
+
+Each fetcher shares `fetch.max_concurrency` slots (8 by default) across HTML
+reads and other work. PDFs have a separate pool of two readers per process.
+On Linux, when the system accepts the address space limits, eight HTML children
+at 1 GiB each and two PDF children at 512 MiB each add up to **9 GiB**.
+This sum describes child address spaces for one fetcher, not peak resident
+memory or a service limit. Allow extra room for the parent, queued downloads,
+decoded results and other fetchers or processes. Idle HTML children can retain
+memory. Lower concurrency and set a memory limit for the entire service when
+reading untrusted inputs. Do not rely on child memory limits on macOS or Windows.
+
+If a child cannot start, HTML parsing falls back to a thread in the parent.
+The child memory, reply and time limits then disappear and cancelling a request
+cannot interrupt that thread. Library callers that skip `init_process` also
+parse in process.
+
+### PDF limits
+
 `pirgano` and `pirgano-doc` read each PDF in a short-lived child of the same executable, without the environment variables of the main process. The page reports which limit stopped it:
 
 | Limit for each PDF | Value | Linux | macOS | Windows |
