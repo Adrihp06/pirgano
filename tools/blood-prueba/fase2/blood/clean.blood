@@ -1,0 +1,541 @@
+namespace lector
+
+// Drops what a reader cannot see and picks the wanted elements, like Pírgano's `extract.rs`.
+
+const NOISE: str = "(?i)(?:cookie[-_]?(?:banner|consent|notice|bar|modal|popup)|gdpr[-_]?(?:banner|consent|notice|modal)|(?:lang|language)[-_]?(?:selector|switcher|picker)|social[-_]?(?:share|links|icons|buttons)|breadcrumbs?|newsletter[-_]?(?:popup|modal|overlay)|cmp[-_]?banner|onetrust|cybotcookiebot)"
+
+const LENGTH_UNITS: [str; 42] = [
+    "", "px", "pt", "pc", "em", "rem", "ex", "ch", "vh", "vw", "vmin", "vmax", "cm", "mm", "in", "q", "lh", "rlh", "vi",
+    "vb", "dvh", "dvw", "dvmin", "dvmax", "svh", "svw", "svmin", "svmax", "lvh", "lvw", "lvmin", "lvmax", "cqw", "cqh",
+    "cqi", "cqb", "cqmin", "cqmax", "%", "%", "%", "%",
+]
+
+const DISPLAY: [str; 13] = [
+    "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "table", "table-row",
+    "table-cell", "flow-root", "contents", "list-item",
+]
+
+/// Compiled once per process.
+struct Rules { noise: regex.Matcher, image: regex.Matcher, edit: regex.Matcher, cite: regex.Matcher }
+
+fn Rules.new() -> Rules fails { regex.Refused } {
+    Rules {
+        noise: regex.Matcher.compile(NOISE, regex.CompileOptions {})?
+        image: regex.Matcher.compile(r"!\[[^\]]*\]\(data:image/[^)]+\)", regex.CompileOptions {})?
+        edit: regex.Matcher.compile(r"\\?\[(?:\[(?:edit|editar)\]\([^)]+\)|(?:edit|editar))\\?\]\s*", regex.CompileOptions {})?
+        cite: regex.Matcher.compile(r"\\?\[\[\d+\]\(#cite_note-[^)]+\)\\?\]", regex.CompileOptions {})?
+    }
+}
+
+fn trimmed_is(s: [u8], what: str) -> bool {
+    let (a, b) = trim_range(s)
+    eq_ci(s[a..b], what)
+}
+
+fn length_is_zero(v: [u8]) -> bool {
+    let i: u64 = 0
+    if i < v.len() && (v[i] == '+' || v[i] == '-') { i += 1 }
+    let digit = false
+    let zero = true
+    while i < v.len() && (is_digit(v[i]) || v[i] == '.') {
+        if v[i] == '.' && std.bytes.find_byte(v, 0, i, '.') < i { break }
+        if v[i] != '.' { digit = true }
+        if v[i] != '.' && v[i] != '0' { zero = false }
+        i += 1
+    }
+    if !digit { return false }
+    if i < v.len() && v[i] == 'e' {
+        let e = i + 1
+        if e < v.len() && (v[e] == '+' || v[e] == '-') { e += 1 }
+        let from = e
+        while e < v.len() && is_digit(v[e]) { e += 1 }
+        if e > from { i = e }
+    }
+    if !zero { return false }
+    for u in LENGTH_UNITS { if v[i..].eq(u) { return true } }
+    false
+}
+
+/// Whether an opacity value parses as a number no greater than zero.
+fn not_positive(v0: [u8]) -> bool {
+    let v = v0
+    if v.len() > 0 && v[v.len() - 1] == '%' { v = v[..v.len() - 1] }
+    let (a, b) = trim_range(v)
+    let n = std.num.parse_f64(std.text.from_utf8_lossy(v[a..b])) ?? 1.0
+    n <= 0.0
+}
+
+fn style_hides(style: [u8]) -> bool {
+    let s = std.bytes.Bytes.with_capacity(style.len())
+    let i: u64 = 0
+    while i < style.len() {
+        if style[i] == '/' && i + 1 < style.len() && style[i + 1] == '*' {
+            let e = i + 2
+            while e + 1 < style.len() && !(style[e] == '*' && style[e + 1] == '/') { e += 1 }
+            if e + 1 < style.len() {
+                s.push_byte(' ')
+                i = e + 2
+                continue
+            }
+        }
+        s.push_byte(lower(style[i]))
+        i += 1
+    }
+    let v = s.view_of()
+    let at: u64 = 0
+    while at < v.len() {
+        let end = std.bytes.find_byte(v, at, v.len(), ';')
+        let colon = std.bytes.find_byte(v, at, end, ':')
+        if colon < end && declaration_hides(v[at..colon], v[colon + 1..end]) { return true }
+        at = end + 1
+    }
+    false
+}
+
+fn declaration_hides(p0: [u8], v0: [u8]) -> bool {
+    let (a, b) = trim_range(p0)
+    let p = p0[a..b]
+    let (c, e) = trim_range(v0)
+    let v = v0[c..e]
+    if v.ends_with("!important") { v = v[..v.len() - 10] }
+    let (f, g) = trim_range(v)
+    v = v[f..g]
+    if p.eq("display") { return v.eq("none") }
+    if p.eq("visibility") { return v.eq("hidden") || v.eq("collapse") }
+    if p.eq("opacity") { return not_positive(v) }
+    p.eq("font-size") && length_is_zero(v)
+}
+
+/// The part of a class such as `md:block` or `d-md-none` that applies on screens; empty when it is for print.
+fn screen_utility(w: [u8]) -> [u8] from { w } {
+    let colon = w.len()
+    while colon > 0 && w[colon - 1] != ':' { colon -= 1 }
+    if colon > 0 {
+        let from: u64 = 0
+        for i in 0..colon {
+            if w[i] == ':' {
+                if w[from..i].eq("print") { return w[..0] }
+                from = i + 1
+            }
+        }
+        return w[colon..]
+    }
+    if !w.starts_with("d-") { return w }
+    let rest = w[2..]
+    if rest.starts_with("print-") { return w[..0] }
+    let k = std.bytes.find_byte(rest, 0, rest.len(), '-')
+    let b = rest[..k]
+    if k < rest.len() && (b.eq("sm") || b.eq("md") || b.eq("lg") || b.eq("xl") || b.eq("xxl")) { return rest[k + 1..] }
+    rest
+}
+
+fn class_hides(class: [u8]) -> bool {
+    let s = std.bytes.Bytes.with_capacity(class.len())
+    for c in class { s.push_byte(lower(c)) }
+    let v = s.view_of()
+    let hidden: u8 = 0
+    let shown: u8 = 0
+    let i: u64 = 0
+    while i < v.len() {
+        while i < v.len() && is_ws(v[i]) { i += 1 }
+        let e = i
+        while e < v.len() && !is_ws(v[e]) { e += 1 }
+        let w = v[i..e]
+        i = e
+        if w.len() == 0 { break }
+        if w.eq("hidden") || w.eq("d-none") {
+            hidden |= 1
+        } else if w.eq("invisible") {
+            hidden |= 2
+        } else if w.eq("sr-only") || w.eq("visually-hidden") || w.eq("visuallyhidden") {
+            hidden |= 4
+        }
+        let u = screen_utility(w)
+        if u.eq("visible") { shown |= 2 } else if u.eq("not-sr-only") { shown |= 4 } else {
+            for x in DISPLAY { if u.eq(x) { shown |= 1 } }
+        }
+    }
+    (hidden & ~shown) != 0
+}
+
+fn drops(d: Dom, id: u32, rules: Rules) -> bool {
+    let n = d.nodes[id]
+    if n.tag == T_TEMPLATE { return true }
+    if n.tag == T_DIALOG && d.attr(id, T_OPEN) == NIL { return true }
+    let noisy = has(n.tag, F_NOISE_TAG)
+    for i in n.at..n.at + n.len {
+        let a = d.attrs[i]
+        let v = d.value(a)
+        let hit = match a.name {
+            T_HIDDEN => true
+            T_ARIA_HIDDEN => trimmed_is(v, "true")
+            T_STYLE => style_hides(v)
+            T_CLASS => class_hides(v) || (noisy && regex.is_match_bytes(rules.noise, v))
+            T_TYPE => n.tag == T_INPUT && trimmed_is(v, "hidden")
+            T_ROLE => noisy && trimmed_is(v, "dialog")
+            T_ARIA_MODAL => noisy && trimmed_is(v, "true")
+            T_ID => noisy && regex.is_match_bytes(rules.noise, v)
+            _ => false
+        }
+        if hit { return true }
+    }
+    false
+}
+
+/// Sort attributes like scraper: svg titles show their markup as text once they are read alone.
+fn sort_attrs(mut d: Dom, names: Names) {
+    for id in 0..d.nodes.len() {
+        let n = d.nodes[id]
+        if n.kind != K_ELEMENT || n.len < 2 { continue }
+        for i in n.at + 1..n.at + n.len {
+            let k = i
+            while k > n.at && attr_before(d.attrs[k], d.attrs[k - 1], names) {
+                let a = d.attrs[k]
+                d.attrs[k] = d.attrs[k - 1]
+                d.attrs[k - 1] = a
+                k -= 1
+            }
+        }
+    }
+}
+
+fn attr_before(a: Attr, b: Attr, names: Names) -> bool {
+    let (x, y) = (attr_rank(a), attr_rank(b))
+    if x != y { return x < y }
+    a.name != b.name && names.before(a.name, b.name)
+}
+
+fn attr_rank(a: Attr) -> u8 {
+    if a.ns == AT_XMLNS && a.name == T_XMLNS { 1 } else if a.ns == 0 { 0 } else { a.ns + 1 }
+}
+
+/// Deepest element kept in place. Reading Markdown calls itself once or more per level.
+const MAX_DEPTH: u64 = 512
+
+/// Make the nodes below `MAX_DEPTH` siblings in document order.
+fn limit_depth(mut d: Dom) {
+    let below: Vec<u32> = []
+    let depth: u64 = 0
+    let at: u32 = 0
+    let last: u32 = 0
+    let nested = false
+    let more = true
+    while more {
+        if depth == MAX_DEPTH { last = at } else if depth > MAX_DEPTH {
+            if depth > MAX_DEPTH + 1 { nested = true }
+            below.push(last)
+            below.push(at)
+        }
+        if d.nodes[at].first != NIL {
+            at = d.nodes[at].first
+            depth += 1
+            continue
+        }
+        while at != NIL && d.nodes[at].next == NIL {
+            at = d.nodes[at].parent
+            depth = if depth > 0 { depth - 1 } else { 0 }
+        }
+        if at == NIL { more = false } else { at = d.nodes[at].next }
+    }
+    if !nested { return }
+    let i: u64 = 0
+    while i < below.len() {
+        d.detach(below[i + 1])
+        d.append(below[i], below[i + 1])
+        i += 2
+    }
+}
+
+/// Cells that ask for too many columns or repeat too much text span one.
+fn limit_spans(mut d: Dom) {
+    let repeats: u64 = 4194304
+    for id in 0..d.nodes.len().to_u32() {
+        let n = d.nodes[id]
+        if n.kind != K_ELEMENT || n.parent == NIL { continue }
+        if d.attr(id, T_COLSPAN) == NIL && d.attr(id, T_ROWSPAN) == NIL { continue }
+        let columns = std.num.max(span_of(d, id, T_COLSPAN, 1), 1)
+        // The most that a browser accepts.
+        if columns > 1000 {
+            set_spans(mut d, id, 1, 1)
+            continue
+        }
+        let rows = span_of(d, id, T_ROWSPAN, 1)
+        // A cell ends with its `thead`, `tbody` or `tfoot`, and 0 stands for that.
+        if rows != 1 {
+            let limit = repeats + 1
+            if rows > 0 { limit = std.num.min(limit, rows - 1) }
+            rows = 1
+            let tr: u32 = d.nodes[n.parent].next
+            while tr != NIL && rows <= limit {
+                if d.nodes[tr].kind == K_ELEMENT { rows += 1 }
+                tr = d.nodes[tr].next
+            }
+        }
+        let copies = columns * rows - 1
+        let size = copies
+        let at: u32 = id
+        while size <= repeats && at != NIL {
+            if d.nodes[at].kind == K_TEXT { size += d.nodes[at].len.to_u64() * copies }
+            at = d.following(id, at)
+        }
+        if size <= repeats {
+            repeats -= size
+            set_spans(mut d, id, columns, rows)
+        } else {
+            repeats = 0
+            set_spans(mut d, id, 1, 1)
+        }
+    }
+}
+
+fn set_spans(mut d: Dom, id: u32, columns: u64, rows: u64) {
+    let n = d.nodes[id]
+    for i in n.at..n.at + n.len {
+        let name: u32 = d.attrs[i].name
+        if name != T_COLSPAN && name != T_ROWSPAN { continue }
+        let at: u32 = d.text.len().to_u32()
+        d.text.push_u64(if name == T_COLSPAN { columns } else { rows })
+        d.attrs[i].at = at
+        d.attrs[i].len = d.text.len().to_u32() - at
+    }
+}
+
+/// Detach an element and everything below it: later walks visit nodes in the order they were made.
+fn drop_all(mut d: Dom, id: u32) {
+    let all: Vec<u32> = []
+    let at: u32 = id
+    while at != NIL {
+        all.push(at)
+        at = d.following(id, at)
+    }
+    d.detach(id)
+    for i in 1..all.len() { d.nodes[all[i]].parent = NIL }
+}
+
+/// The page without hidden or noisy elements, as HTML.
+fn visible_html(html: [u8], rules: Rules, mut names: Names) -> std.bytes.Bytes {
+    let d = parse(html, false, mut names)
+    limit_depth(mut d)
+    let at: u32 = 0
+    while at != NIL {
+        if d.nodes[at].kind == K_ELEMENT && drops(d, at, rules) {
+            let next = d.after(0, at)
+            drop_all(mut d, at)
+            at = next
+        } else {
+            at = d.following(0, at)
+        }
+    }
+    limit_spans(mut d)
+    sort_attrs(mut d, names)
+    let out = std.bytes.Bytes.with_capacity(html.len())
+    d.serialize(names, 0, mut out)
+    out
+}
+
+// ---- Selectors: tags, `.class`, `#id`, `[attr]`, lists, descendants and children.
+
+struct Part { tag: u32 = 0xFFFF_FFFF, classes: Vec<str> = [], id: str = "", attrs: Vec<u32> = [], child: bool = false }
+
+struct BadSelector { text: str }
+
+fn parse_selector(s: str, mut names: Names) -> Vec<Vec<Part>> fails { BadSelector } {
+    let all: Vec<Vec<Part>> = []
+    let now: Vec<Part> = []
+    let i: u64 = 0
+    let child = false
+    let b: [u8] = s
+    while i < b.len() {
+        let c: u8 = b[i]
+        if is_ws(c) {
+            i += 1
+        } else if c == '>' && now.len() > 0 && !child {
+            child = true
+            i += 1
+        } else if c == ',' && now.len() > 0 && !child {
+            all.push(std.mem.replace(mut now, []))
+            i += 1
+        } else {
+            let p = Part { child: child }
+            child = false
+            let start = i
+            while i < b.len() && !is_ws(b[i]) && b[i] != ',' && b[i] != '>' {
+                let k: u8 = b[i]
+                let from = if k == '.' || k == '#' || k == '[' { i + 1 } else { i }
+                let e = from
+                while e < b.len() && (is_alnum(b[e]) || b[e] == '-' || b[e] == '_' || b[e] >= 128) { e += 1 }
+                if k == '*' && i == start {
+                    i += 1
+                    continue
+                }
+                if e == from || (from == i && i != start) { fail BadSelector { text: s.clone() } }
+                let word: str = std.text.from_utf8_lossy(b[from..e])
+                if k == '.' { p.classes.push(word) } else if k == '#' { p.id = word } else if k == '[' {
+                    if e >= b.len() || b[e] != ']' { fail BadSelector { text: s.clone() } }
+                    p.attrs.push(names.intern(b[from..e]))
+                    e += 1
+                } else {
+                    let low = std.bytes.Bytes.new()
+                    push_lower(mut low, b[from..e])
+                    p.tag = names.intern(low.view_of())
+                }
+                i = e
+            }
+            now.push(p)
+        }
+    }
+    if now.len() == 0 || child { fail BadSelector { text: s.clone() } }
+    all.push(now)
+    all
+}
+
+fn part_matches(d: Dom, id: u32, p: Part) -> bool {
+    let n = d.nodes[id]
+    if n.kind != K_ELEMENT || (p.tag != NIL && n.tag != p.tag) { return false }
+    for a in p.attrs { if d.attr(id, a) == NIL { return false } }
+    if p.id.len() > 0 {
+        let a = d.attr(id, T_ID)
+        if a == NIL || !d.value(d.attrs[a]).eq(p.id) { return false }
+    }
+    if p.classes.len() == 0 { return true }
+    let a = d.attr(id, T_CLASS)
+    if a == NIL { return false }
+    let v = d.value(d.attrs[a])
+    for c in p.classes {
+        let found = false
+        let i: u64 = 0
+        while i < v.len() {
+            while i < v.len() && is_ws(v[i]) { i += 1 }
+            let e = i
+            while e < v.len() && !is_ws(v[e]) { e += 1 }
+            if v[i..e].eq(c) { found = true }
+            i = e
+        }
+        if !found { return false }
+    }
+    true
+}
+
+fn chain_matches(d: Dom, id: u32, parts: Vec<Part>, last: u64) -> bool {
+    if !part_matches(d, id, parts[last]) { return false }
+    if last == 0 { return true }
+    let up: u32 = d.nodes[id].parent
+    while up != NIL {
+        if chain_matches(d, up, parts, last - 1) { return true }
+        if parts[last].child { return false }
+        up = d.nodes[up].parent
+    }
+    false
+}
+
+// ---- The whole route
+
+struct Page { title: str = "", markdown: str = "" }
+
+fn without(m: regex.Matcher, s: std.bytes.Bytes, needle: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let v = s.view_of()
+    let from: u64 = 0
+    // The searches are rare, so look for their fixed part before running the expression.
+    if std.bytes.find(v, 0, v.len(), needle) < v.len() {
+        let hits = regex.find_all_bytes(m, v)
+        for i in 0..hits.len() {
+            let hit = hits.get(i)
+            out.push_bytes(v[from..hit.lo])
+            from = hit.hi
+        }
+    }
+    out.push_bytes(v[from..])
+    out
+}
+
+fn normalize(s0: std.bytes.Bytes, rules: Rules) -> std.bytes.Bytes {
+    let s = without(rules.image, s0, "](data:image/")
+    s = without(rules.edit, s, "edit")
+    s = without(rules.cite, s, "](#cite_note-")
+    let v = s.view_of()
+    let (a, b) = trim_range(v)
+    let out = std.bytes.Bytes.with_capacity(b - a)
+    let lines: u64 = 0
+    for c in v[a..b] {
+        lines = if c == '\n' { lines + 1 } else { 0 }
+        if lines <= 2 { out.push_byte(c) }
+    }
+    out
+}
+
+/// Cells become one line once the page is written.
+fn one_line_cells(v: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(v.len())
+    let i: u64 = 0
+    while i < v.len() {
+        let k = std.bytes.find_byte(v, i, v.len(), 0xEF)
+        out.push_bytes(v[i..k])
+        if k == v.len() { break }
+        if k + 2 < v.len() && v[k + 1] == 0xB7 && v[k + 2] == 0x90 {
+            out.push_byte(' ')
+            i = k + 3
+        } else {
+            out.push_byte(v[k])
+            i = k + 1
+        }
+    }
+    out
+}
+
+/// Read a page: visible content of the elements that match, as Markdown.
+fn read_page(html: [u8], selector: str, rules: Rules, seed: u64) -> Page fails { BadSelector } {
+    let names = Names.new(seed)
+    let wanted = parse_selector(selector, mut names)?
+    let clean = visible_html(html, rules, mut names)
+    let d = parse(clean.view_of(), false, mut names)
+    let page = Page {}
+    let all = std.bytes.Bytes.new()
+    let part = std.bytes.Bytes.new()
+    let titled = false
+    let most = repeat_limit(clean.len())
+    let st = Tables { left: most }
+    // Each match has the text of those inside it.
+    let matched: Vec<bool> = Vec.filled(d.nodes.len(), false)
+    let repeated: u64 = 0
+    // Scraper visits elements in the order the parser made them, not in document order.
+    for at in 0..d.nodes.len().to_u32() {
+        if d.nodes[at].parent == NIL { continue }
+        if !titled && d.nodes[at].kind == K_ELEMENT && d.nodes[at].tag == T_TITLE {
+            titled = true
+            let t = std.bytes.Bytes.new()
+            let c = d.nodes[at].first
+            while c != NIL {
+                if d.nodes[c].kind == K_TEXT { t.push_bytes(d.bytes(c)) }
+                c = d.following(at, c)
+            }
+            let (a, b) = trim_range(t.view_of())
+            page.title = std.text.from_utf8_lossy(t.view_range(a, b))
+        }
+        let hit = false
+        for w in wanted { if chain_matches(d, at, w, w.len() - 1) { hit = true } }
+        if hit {
+            matched[at] = true
+            let inside = false
+            let up: u32 = d.nodes[at].parent
+            while up != NIL && !inside {
+                inside = matched[up]
+                up = d.nodes[up].parent
+            }
+            if inside && repeated > most { continue }
+            part.clear()
+            d.serialize(names, at, mut part)
+            if inside {
+                repeated += part.len()
+                if repeated > most { continue }
+            }
+            let md = normalize(to_markdown(part.view_of(), mut names, mut st), rules)
+            if md.len() > 0 {
+                if all.len() > 0 { all.push_str("\n\n") }
+                all.push_bytes(md.view_of())
+            }
+        }
+    }
+    page.markdown = std.text.from_utf8_lossy(one_line_cells(normalize(all, rules).view_of()).view_of())
+    page
+}

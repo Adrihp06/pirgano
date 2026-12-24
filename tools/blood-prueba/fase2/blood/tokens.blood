@@ -1,0 +1,565 @@
+namespace lector
+
+// The HTML tokenizer. The whole page is in memory, so it reads tags in one go instead of a state per byte.
+
+const RAW_NONE: u8 = 0
+const RAW_RCDATA: u8 = 1
+const RAW_TEXT: u8 = 2
+const RAW_SCRIPT: u8 = 3
+const RAW_PLAIN: u8 = 4
+
+@derive(Copy)
+struct Tag { name: u32, end: bool = false, closed: bool = false, at: u32 = 0, len: u32 = 0 }
+
+@derive(Copy)
+struct CharRef { a: u32 = 0, b: u32 = 0, next: u64 = 0 }
+
+fn is_ws(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == 12 || c == '\r' }
+
+fn is_alpha(c: u8) -> bool { (c | 32) >= 'a' && (c | 32) <= 'z' }
+
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+fn is_alnum(c: u8) -> bool { is_alpha(c) || is_digit(c) }
+
+fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+fn eq_ci(a: [u8], b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if lower(a[i]) != b.byte(i) { return false }
+    }
+    true
+}
+
+fn at_ci(s: [u8], at: u64, b: str) -> bool { at + b.len() <= s.len() && eq_ci(s[at..at + b.len()], b) }
+
+const C1: [u32; 32] = [
+    8364, 0x81, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, 352, 8249, 338, 0x8D, 381, 0x8F, 0x90, 8216, 8217, 8220,
+    8221, 8226, 8211, 8212, 732, 8482, 353, 8250, 339, 0x9D, 382, 376,
+]
+
+fn entity(s: [u8], semicolon: bool) -> u32 {
+    let h: u32 = 2166136261
+    h = hash_entity(s, semicolon)
+    let at: u32 = h & 8191
+    let len: u64 = if semicolon { s.len() + 1 } else { s.len() }
+    while ENT_SLOTS[at] != 0 {
+        let i: u32 = ENT_SLOTS[at].to_u32() - 1
+        let name: view str = ENT_NAMES[i]
+        if name.len() == len && name_starts(name, s) && (!semicolon || name.byte(len - 1) == ';') { return i }
+        at = (at + 1) & 8191
+    }
+    NIL
+}
+
+fn name_starts(name: str, s: [u8]) -> bool {
+    for i in 0..s.len() {
+        if name.byte(i) != s[i] { return false }
+    }
+    true
+}
+
+@overflow(wrap)
+fn hash_entity(s: [u8], semicolon: bool) -> u32 {
+    let h: u32 = 2166136261
+    for b in s { h = (h ^ b.to_u32()) * 16777619 }
+    if semicolon { h = (h ^ 59) * 16777619 }
+    h ^ (h >> 15)
+}
+
+/// Read a character reference after `&`. `a == 0` means the ampersand is plain text.
+fn char_ref(s: [u8], at: u64, in_attr: bool) -> CharRef {
+    let none = CharRef { next: at }
+    if at >= s.len() { return none }
+    if s[at] == '#' {
+        let i = at + 1
+        let hex = i < s.len() && lower(s[i]) == 'x'
+        if hex { i += 1 }
+        let start = i
+        let n: u64 = 0
+        while i < s.len() {
+            let c: u8 = lower(s[i])
+            let v: u64 = 99
+            if is_digit(c) { v = (c - '0').to_u64() } else if hex && c >= 'a' && c <= 'f' { v = (c - 'a').to_u64() + 10 }
+            if v == 99 { break }
+            if n < 0x110000 { n = n * (if hex { 16u64 } else { 10u64 }) + v }
+            i += 1
+        }
+        if i == start { return none }
+        if i < s.len() && s[i] == ';' { i += 1 }
+        let c: u32 = 0xFFFD
+        if n < 0x110000 { c = n.to_u32() }
+        if c == 0 || (c >= 0xD800 && c < 0xE000) { c = 0xFFFD }
+        if c >= 0x80 && c < 0xA0 { c = C1[c - 0x80] }
+        return CharRef { a: c, next: i }
+    }
+    let end = at
+    while end < s.len() && end - at < 32 && is_alnum(s[end]) { end += 1 }
+    if end == at { return none }
+    if end < s.len() && s[end] == ';' {
+        let i = entity(s[at..end], true)
+        if i != NIL { return CharRef { a: ENT_FIRST[i], b: ENT_SECOND[i], next: end + 1 } }
+    }
+    // The old names work without a semicolon; the longest has six letters.
+    let to: u64 = std.num.min(end, at + 6)
+    while to >= at + 2 {
+        let i = entity(s[at..to], false)
+        if i != NIL {
+            if in_attr && to < s.len() && (s[to] == '=' || is_alnum(s[to])) { return none }
+            return CharRef { a: ENT_FIRST[i], b: ENT_SECOND[i], next: to }
+        }
+        to -= 1
+    }
+    none
+}
+
+/// Append an attribute value: references decoded, NUL replaced.
+fn push_value(mut out: std.bytes.Bytes, s: [u8], from: u64, to: u64) {
+    let i = from
+    let start = from
+    // References are read against the whole input so `&amp"` sees the quote, as the standard asks.
+    while i < to {
+        let c: u8 = s[i]
+        if c != '&' && c != 0 {
+            i += 1
+            continue
+        }
+        out.push_bytes(s[start..i])
+        if c == 0 {
+            let _ = out.push_scalar(0xFFFD)
+            i += 1
+        } else {
+            let r = char_ref(s, i + 1, true)
+            if r.a == 0 { out.push_byte('&') } else {
+                let _ = out.push_scalar(r.a)
+                if r.b != 0 { let _ = out.push_scalar(r.b) }
+            }
+            i = r.next
+        }
+        start = i
+    }
+    if start < to { out.push_bytes(s[start..to]) }
+}
+
+fn push_lower(mut out: std.bytes.Bytes, s: [u8]) {
+    for c in s {
+        if c == 0 { let _ = out.push_scalar(0xFFFD) } else { out.push_byte(lower(c)) }
+    }
+}
+
+/// Parse a tag whose name starts at `at`. Returns the position after `>`, or 0 when the input ends first.
+fn read_tag(s: [u8], at: u64, mut names: Names, mut d: Dom, mut word: std.bytes.Bytes, mut tag: Tag) -> u64 {
+    let n = s.len()
+    let i = at
+    while i < n && !is_ws(s[i]) && s[i] != '/' && s[i] != '>' { i += 1 }
+    word.clear()
+    push_lower(mut word, s[at..i])
+    tag.name = names.intern(word.view_of())
+    let first: u32 = d.attrs.len().to_u32()
+    tag.at = first
+    loop {
+        while i < n && is_ws(s[i]) { i += 1 }
+        if i >= n { return 0 }
+        if s[i] == '>' { break }
+        if s[i] == '/' {
+            i += 1
+            if i < n && s[i] == '>' {
+                tag.closed = true
+                break
+            }
+            continue
+        }
+        let start = i
+        i += 1
+        while i < n && !is_ws(s[i]) && s[i] != '/' && s[i] != '>' && s[i] != '=' { i += 1 }
+        word.clear()
+        push_lower(mut word, s[start..i])
+        while i < n && is_ws(s[i]) { i += 1 }
+        let from: u64 = 0
+        let to: u64 = 0
+        if i < n && s[i] == '=' {
+            i += 1
+            while i < n && is_ws(s[i]) { i += 1 }
+            if i >= n { return 0 }
+            let q: u8 = s[i]
+            if q == '"' || q == '\'' {
+                from = i + 1
+                to = std.bytes.find_byte(s, from, n, q)
+                if to >= n { return 0 }
+                i = to + 1
+            } else if q != '>' {
+                from = i
+                while i < n && !is_ws(s[i]) && s[i] != '>' { i += 1 }
+                to = i
+            }
+        }
+        if i >= n { return 0 }
+        if tag.end { continue }
+        let name = names.intern(word.view_of())
+        let dup = false
+        for k in first..d.attrs.len().to_u32() {
+            if d.attrs[k].name == name { dup = true }
+        }
+        if dup { continue }
+        let v: u32 = d.text.len().to_u32()
+        push_value(mut d.text, s, from, to)
+        d.attrs.push(Attr { name: name, at: v, len: d.text.len().to_u32() - v })
+    }
+    tag.len = d.attrs.len().to_u32() - first
+    i + 1
+}
+
+/// Where the raw text of a `<title>`, `<style>`, `<script>`... ends: the position of its `</name`, or the end.
+fn raw_end(s: [u8], at: u64, kind: u8, name: [u8]) -> u64 {
+    let n = s.len()
+    let i = at
+    // 0 plain, 1 inside <!--, 2 inside <!-- <script>
+    let esc: u8 = 0
+    let dashes: u64 = 0
+    while i < n {
+        let c: u8 = s[i]
+        if c == '-' && esc != 0 {
+            dashes += 1
+            i += 1
+            continue
+        }
+        if c == '>' && esc != 0 && dashes >= 2 { esc = 0 }
+        dashes = 0
+        if c != '<' {
+            if esc == 0 {
+                i = std.bytes.find_byte(s, i + 1, n, '<')
+            } else {
+                i += 1
+            }
+            continue
+        }
+        if i + 1 < n && s[i + 1] == '/' {
+            let e = i + 2
+            while e < n && is_alpha(s[e]) { e += 1 }
+            let sep = e < n && (is_ws(s[e]) || s[e] == '/' || s[e] == '>')
+            if esc == 2 {
+                if sep && eq_ci(s[i + 2..e], "script") {
+                    esc = 1
+                    e += 1
+                }
+                i = e
+                continue
+            }
+            if sep && same_ci(s[i + 2..e], name) { return i }
+            i = e
+            continue
+        }
+        if kind == RAW_SCRIPT && esc == 0 && at_ci(s, i, "<!--") {
+            esc = 1
+            dashes = 2
+            i += 4
+            continue
+        }
+        if esc == 1 && i + 1 < n && is_alpha(s[i + 1]) {
+            let e = i + 1
+            while e < n && is_alpha(s[e]) { e += 1 }
+            if e < n && (is_ws(s[e]) || s[e] == '/' || s[e] == '>') && eq_ci(s[i + 1..e], "script") {
+                esc = 2
+                e += 1
+            }
+            i = e
+            continue
+        }
+        i += 1
+    }
+    n
+}
+
+fn same_ci(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if lower(a[i]) != b[i] { return false }
+    }
+    true
+}
+
+/// The end of a comment whose text starts at `at`: the position after it.
+fn comment_end(s: [u8], at: u64) -> u64 {
+    let n = s.len()
+    if at < n && s[at] == '>' { return at + 1 }
+    if at + 1 < n && s[at] == '-' && s[at + 1] == '>' { return at + 2 }
+    let i = at
+    loop {
+        let k = std.bytes.find_byte(s, i, n, '-')
+        if k >= n { return n }
+        if k + 2 < n && s[k + 1] == '-' {
+            if s[k + 2] == '>' { return k + 3 }
+            if s[k + 2] == '!' && k + 3 < n && s[k + 3] == '>' { return k + 4 }
+        }
+        i = k + 1
+        if i >= n { return n }
+    }
+}
+
+/// Parse a page. `src` is UTF-8.
+fn parse(src: [u8], points: bool, mut names: Names) -> Dom {
+    if std.bytes.find_byte(src, 0, src.len(), '\r') < src.len() {
+        let clean = std.bytes.Bytes.with_capacity(src.len())
+        let i: u64 = 0
+        let from: u64 = 0
+        while i < src.len() {
+            if src[i] == '\r' {
+                clean.push_bytes(src[from..i])
+                clean.push_byte('\n')
+                if i + 1 < src.len() && src[i + 1] == '\n' { i += 1 }
+                from = i + 1
+            }
+            i += 1
+        }
+        clean.push_bytes(src[from..])
+        return parse_clean(clean.view_of(), points, mut names)
+    }
+    parse_clean(src, points, mut names)
+}
+
+fn parse_clean(s0: [u8], points: bool, mut names: Names) -> Dom {
+    let s = s0[skip_mark(s0, 0)..]
+    let n = s.len()
+    let t = Tree.new(n, points)
+    let word = std.bytes.Bytes.new()
+    let last = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < n {
+        if t.raw != RAW_NONE {
+            let kind = t.raw
+            t.raw = RAW_NONE
+            let end = if kind == RAW_PLAIN { n } else { raw_end(s, i, kind, last.view_of()) }
+            raw_chars(mut t, s, i, end, kind == RAW_RCDATA)
+            i = end
+            if i >= n { break }
+            let tag = Tag { name: 0, end: true }
+            i = read_tag(s, i + 2, mut names, mut t.dom, mut word, mut tag)
+            if i == 0 { break }
+            t.tag(tag, mut names)
+            if tag.name == T_SCRIPT { i = skip_mark(s, i) }
+            continue
+        }
+        let c: u8 = s[i]
+        if c == '&' {
+            let r = char_ref(s, i + 1, false)
+            i = r.next
+            if r.a == 0 { t.chars("&") } else {
+                word.clear()
+                let _ = word.push_scalar(r.a)
+                t.chars(word.view_of())
+                if r.b != 0 {
+                    word.clear()
+                    let _ = word.push_scalar(r.b)
+                    t.chars(word.view_of())
+                }
+            }
+            continue
+        }
+        if c == 0 {
+            t.nul()
+            i += 1
+            continue
+        }
+        if c != '<' {
+            let e = std.bytes.find_byte3(s, i + 1, n, '<', '&', 0)
+            t.chars(s[i..e])
+            i = e
+            continue
+        }
+        if i + 1 >= n {
+            t.chars("<")
+            break
+        }
+        let d: u8 = s[i + 1]
+        if is_alpha(d) {
+            let tag = Tag { name: 0 }
+            i = read_tag(s, i + 1, mut names, mut t.dom, mut word, mut tag)
+            if i == 0 { break }
+            t.tag(tag, mut names)
+            if t.paused {
+                t.paused = false
+                i = skip_mark(s, i)
+            }
+            if t.raw != RAW_NONE {
+                last.clear()
+                names.push(mut last, tag.name)
+            }
+        } else if d == '/' {
+            if i + 2 >= n {
+                t.chars("</")
+                break
+            }
+            if is_alpha(s[i + 2]) {
+                let tag = Tag { name: 0, end: true }
+                i = read_tag(s, i + 2, mut names, mut t.dom, mut word, mut tag)
+                if i == 0 { break }
+                t.tag(tag, mut names)
+            } else if s[i + 2] == '>' {
+                i += 3
+            } else {
+                t.comment()
+                i = after_byte(s, i + 2, '>')
+            }
+        } else if d == '?' {
+            t.comment()
+            i = after_byte(s, i + 1, '>')
+        } else if d == '!' {
+            if at_ci(s, i + 2, "--") {
+                t.comment()
+                i = comment_end(s, i + 4)
+            } else if at_ci(s, i + 2, "doctype") {
+                i = doctype(s, i + 9, mut t)
+            } else if t.in_foreign() && at_ci(s, i + 2, "[cdata[") && s[i + 3] == 'C' {
+                i = cdata(s, i + 9, mut t)
+            } else {
+                t.comment()
+                i = after_byte(s, i + 2, '>')
+            }
+        } else {
+            t.chars("<")
+            i += 1
+        }
+    }
+    t.finish()
+    let Tree { dom, .. } = move t
+    dom
+}
+
+fn skip_mark(s: [u8], i: u64) -> u64 {
+    if i + 3 <= s.len() && s[i] == 0xEF && s[i + 1] == 0xBB && s[i + 2] == 0xBF { i + 3 } else { i }
+}
+
+fn after_byte(s: [u8], at: u64, c: u8) -> u64 { std.num.min(std.bytes.find_byte(s, at, s.len(), c) + 1, s.len()) }
+
+fn cdata(s: [u8], at: u64, mut t: Tree) -> u64 {
+    let e = at
+    while e < s.len() && !at_ci(s, e, "]]>") { e += 1 }
+    let from = at
+    for i in at..e {
+        if s[i] == 0 {
+            if i > from { t.chars(s[from..i]) }
+            t.nul()
+            from = i + 1
+        }
+    }
+    if e > from { t.chars(s[from..e]) }
+    std.num.min(e + 3, s.len())
+}
+
+fn raw_chars(mut t: Tree, s: [u8], from: u64, to: u64, refs: bool) {
+    let i = from
+    let start = from
+    while i < to {
+        let c: u8 = s[i]
+        if c != 0 && (c != '&' || !refs) {
+            i += 1
+            continue
+        }
+        if i > start { t.chars(s[start..i]) }
+        let one = std.bytes.Bytes.new()
+        if c == 0 {
+            let _ = one.push_scalar(0xFFFD)
+            i += 1
+        } else {
+            let r = char_ref(s, i + 1, false)
+            if r.a == 0 { one.push_byte('&') } else {
+                let _ = one.push_scalar(r.a)
+                if r.b != 0 { let _ = one.push_scalar(r.b) }
+            }
+            i = r.next
+        }
+        t.chars(one.view_of())
+        start = i
+    }
+    if start < to { t.chars(s[start..to]) }
+}
+
+/// Parse a doctype after its keyword: only its name and whether it asks for quirks matter.
+fn doctype(s: [u8], at: u64, mut t: Tree) -> u64 {
+    let n = s.len()
+    let i = at
+    while i < n && is_ws(s[i]) { i += 1 }
+    let name = std.bytes.Bytes.new()
+    let start = i
+    while i < n && !is_ws(s[i]) && s[i] != '>' { i += 1 }
+    push_lower(mut name, s[start..i])
+    let quirks = i >= n || i == start
+    let ids: Vec<std.bytes.Bytes> = []
+    let public = false
+    while i < n && is_ws(s[i]) { i += 1 }
+    if i < n && s[i] != '>' {
+        public = at_ci(s, i, "public")
+        if public || at_ci(s, i, "system") {
+            i += 6
+            let most: u64 = if public { 2 } else { 1 }
+            while ids.len() < most {
+                while i < n && is_ws(s[i]) { i += 1 }
+                if i >= n || (s[i] != '"' && s[i] != '\'') { break }
+                let q: u8 = s[i]
+                let e = i + 1
+                while e < n && s[e] != q && s[e] != '>' { e += 1 }
+                let id = std.bytes.Bytes.new()
+                push_lower(mut id, s[i + 1..e])
+                ids.push(id)
+                if e >= n || s[e] == '>' {
+                    quirks = true
+                    i = e
+                    break
+                }
+                i = e + 1
+            }
+            while i < n && is_ws(s[i]) { i += 1 }
+            if ids.len() == 0 || (ids.len() == 1 && public && i < n && s[i] != '>') { quirks = true }
+        } else {
+            quirks = true
+        }
+    }
+    let end = after_byte(s, std.num.min(i, n - 1), '>')
+    if i >= n { quirks = true }
+    if !quirks {
+        let p: [u8] = if public { ids[0].view_of() } else { "" }
+        let has_system = ids.len() == 2 || (ids.len() == 1 && !public)
+        let sys: [u8] = if has_system { ids[ids.len() - 1].view_of() } else { "" }
+        quirks = !name.view_of().eq("html") || quirky(public, p, has_system, sys)
+    }
+    t.doctype(name.view_of(), quirks)
+    end
+}
+
+const QUIRKY: [str; 55] = [
+    "-//advasoft ltd//dtd html 3.0 aswedit + extensions//", "-//as//dtd html 3.0 aswedit + extensions//",
+    "-//ietf//dtd html 2.0 level 1//", "-//ietf//dtd html 2.0 level 2//", "-//ietf//dtd html 2.0 strict level 1//",
+    "-//ietf//dtd html 2.0 strict level 2//", "-//ietf//dtd html 2.0 strict//", "-//ietf//dtd html 2.0//",
+    "-//ietf//dtd html 2.1e//", "-//ietf//dtd html 3.0//", "-//ietf//dtd html 3.2 final//", "-//ietf//dtd html 3.2//",
+    "-//ietf//dtd html 3//", "-//ietf//dtd html level 0//", "-//ietf//dtd html level 1//",
+    "-//ietf//dtd html level 2//", "-//ietf//dtd html level 3//", "-//ietf//dtd html strict level 0//",
+    "-//ietf//dtd html strict level 1//", "-//ietf//dtd html strict level 2//", "-//ietf//dtd html strict level 3//",
+    "-//ietf//dtd html strict//", "-//ietf//dtd html//", "-//metrius//dtd metrius presentational//",
+    "-//microsoft//dtd internet explorer 2.0 html strict//", "-//microsoft//dtd internet explorer 2.0 html//",
+    "-//microsoft//dtd internet explorer 2.0 tables//", "-//microsoft//dtd internet explorer 3.0 html strict//",
+    "-//microsoft//dtd internet explorer 3.0 html//", "-//microsoft//dtd internet explorer 3.0 tables//",
+    "-//netscape comm. corp.//dtd html//", "-//netscape comm. corp.//dtd strict html//",
+    "-//o'reilly and associates//dtd html 2.0//", "-//o'reilly and associates//dtd html extended 1.0//",
+    "-//o'reilly and associates//dtd html extended relaxed 1.0//",
+    "-//softquad software//dtd hotmetal pro 6.0::19990601::extensions to html 4.0//",
+    "-//softquad//dtd hotmetal pro 4.0::19971010::extensions to html 4.0//",
+    "-//spyglass//dtd html 2.0 extended//", "-//sq//dtd html 2.0 hotmetal + extensions//",
+    "-//sun microsystems corp.//dtd hotjava html//", "-//sun microsystems corp.//dtd hotjava strict html//",
+    "-//w3c//dtd html 3 1995-03-24//", "-//w3c//dtd html 3.2 draft//", "-//w3c//dtd html 3.2 final//",
+    "-//w3c//dtd html 3.2//", "-//w3c//dtd html 3.2s draft//", "-//w3c//dtd html 4.0 frameset//",
+    "-//w3c//dtd html 4.0 transitional//", "-//w3c//dtd html experimental 19960712//",
+    "-//w3c//dtd html experimental 970421//", "-//w3c//dtd w3 html//", "-//w3o//dtd w3 html 3.0//",
+    "-//webtechs//dtd mozilla html 2.0//", "-//webtechs//dtd mozilla html//", "-//w3o//dtd w3 html strict 3.0//en//",
+]
+
+fn quirky(public: bool, p: [u8], has_system: bool, sys: [u8]) -> bool {
+    if sys.eq("http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd") { return true }
+    if !public { return false }
+    if p.eq("-/w3c/dtd html 4.0 transitional/en") || p.eq("html") { return true }
+    for q in QUIRKY {
+        if p.starts_with(q) { return true }
+    }
+    !has_system
+        && (p.starts_with("-//w3c//dtd html 4.01 frameset//") || p.starts_with("-//w3c//dtd html 4.01 transitional//"))
+}

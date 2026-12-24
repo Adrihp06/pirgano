@@ -1,0 +1,78 @@
+namespace lector
+
+/// The page cache of Pírgano: same file, same table.
+const SCHEMA: str = "CREATE TABLE IF NOT EXISTS page_cache (url TEXT PRIMARY KEY, page_json TEXT NOT NULL, etag TEXT, last_modified TEXT, expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"
+const FIND: str = "SELECT page_json, expires_at FROM page_cache WHERE url = ?1"
+const PUT: str = "INSERT OR REPLACE INTO page_cache (url, page_json, etag, last_modified, expires_at, updated_at) VALUES (?1, ?2, NULL, NULL, ?3, ?4)"
+const KEEP_SECONDS: i64 = 3600
+
+fn now_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+fn open_cache(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let d = bsqlite.Database.open_rw(path)?
+    errdefer bsqlite.Database.close(move d)
+    d.set_busy_timeout(std.time.millis(5_000))
+    let _ = d.exec("PRAGMA journal_mode=WAL")?
+    let _ = d.exec("PRAGMA synchronous=NORMAL")?
+    let _ = d.exec(SCHEMA)?
+    d
+}
+
+fn find_in(mut d: bsqlite.Database, key: str) -> Option<Page> needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let r = d.query_params(FIND, [bsqlite.OwnedVal.text(key)])?
+    if r.len() == 0 { return .None }
+    let live = if r.cell(0, 1) is .Some(v) { match v { .Int(n) => n > now_seconds(), _ => false } } else { false }
+    if !live { return .None }
+    if r.cell(0, 0) is .Some(v) {
+        match v {
+            .Text(t) => {
+                let c = std.json.Cursor.new(t)
+                return try { .Some(Page { title: c.field("title")?.as_str()?, markdown: c.field("content")?.as_str()? }) } catch { _ => .None }
+            }
+            _ => {}
+        }
+    }
+    .None
+}
+
+fn put_in(mut d: bsqlite.Database, key: str, json: str) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let now = now_seconds()
+    let _ = d.exec_params(PUT, [bsqlite.OwnedVal.text(key), bsqlite.OwnedVal.text(json), .Int(now + KEEP_SECONDS), .Int(now)])?
+}
+
+/// Opening can also find the file busy, before any timeout applies, so the whole step is retried.
+fn cached(path: str, key: str) -> Option<Page> needs { std.sys.Fs, std.sys.Clock } {
+    if path == "" { return .None }
+    for _ in 0..50u64 {
+        let done = try {
+            let d = open_cache(path)?
+            defer bsqlite.Database.close(move d)
+            return find_in(mut d, key)?
+        } catch {
+            bsqlite.Error.Busy => false
+            _ => true
+        }
+        if done { return .None }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    .None
+}
+
+/// Whether the page was kept. A failed cache never loses the page.
+fn keep(path: str, key: str, json: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if path == "" { return true }
+    for _ in 0..50u64 {
+        let done = try {
+            let d = open_cache(path)?
+            defer bsqlite.Database.close(move d)
+            put_in(mut d, key, json)?
+            return true
+        } catch {
+            bsqlite.Error.Busy => false
+            _ => true
+        }
+        if done { return false }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    false
+}

@@ -1,0 +1,60 @@
+[package]
+name = "lector"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+encoding_rs = "0.8"
+htmd = "0.7"
+memchr = "2"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "http2", "gzip", "brotli"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+scraper = { version = "0.29", default-features = false, features = ["errors"] }
+serde_json = "1"
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+strip = true
+
+[profile.velocidad]
+inherits = "release"
+opt-level = 3
+
+[profile.tamano]
+inherits = "release"
+opt-level = "z"
+
+# The release profile of Pírgano.
+[profile.pirgano]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+[profile.pirgano.package.selectors]
+opt-level = 3
+[profile.pirgano.package.html5ever]
+opt-level = 3
+[profile.pirgano.package.regex-automata]
+opt-level = 3
+[profile.pirgano.package.aho-corasick]
+opt-level = 3
+[profile.pirgano.package.memchr]
+opt-level = 3
+
+[features]
+tablas = []
+# Read with the Blood design translated to Rust instead of the libraries of Pírgano.
+arena = []
+
+[[bin]]
+name = "lector"
+path = "src/main.rs"
+
+[[bin]]
+name = "tablas"
+path = "src/bin/tablas.rs"
+required-features = ["tablas"]

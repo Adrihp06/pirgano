@@ -1,0 +1,6 @@
+Package {
+    name: "hijo"
+    version: "0.1.0"
+    entry: "hijo.main"
+    ffi: Ffi { symbols: ["setrlimit"] }
+}

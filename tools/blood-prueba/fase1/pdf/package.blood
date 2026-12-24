@@ -1,0 +1,6 @@
+Package {
+    name: "leepdf"
+    version: "0.1.0"
+    entry: "leepdf.main"
+    deps: [Dep { name: "pdf", source: .Blood }]
+}

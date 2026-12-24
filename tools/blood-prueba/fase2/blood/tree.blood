@@ -1,0 +1,1380 @@
+namespace lector
+
+// The tree construction stage, following html5ever 0.40 so both programs build the same tree.
+
+const M_INITIAL: u8 = 0
+const M_BEFORE_HTML: u8 = 1
+const M_BEFORE_HEAD: u8 = 2
+const M_IN_HEAD: u8 = 3
+const M_AFTER_HEAD: u8 = 5
+const M_IN_BODY: u8 = 6
+const M_TEXT: u8 = 7
+const M_IN_TABLE: u8 = 8
+const M_TABLE_TEXT: u8 = 9
+const M_CAPTION: u8 = 10
+const M_COLGROUP: u8 = 11
+const M_TABLE_BODY: u8 = 12
+const M_ROW: u8 = 13
+const M_CELL: u8 = 14
+const M_TEMPLATE: u8 = 15
+const M_AFTER_BODY: u8 = 16
+const M_FRAMESET: u8 = 17
+const M_AFTER_FRAMESET: u8 = 18
+const M_AFTER_AFTER_BODY: u8 = 19
+const M_AFTER_AFTER_FRAMESET: u8 = 20
+
+const SCOPE_DEFAULT: u8 = 0
+const SCOPE_LIST: u8 = 1
+const SCOPE_BUTTON: u8 = 2
+const SCOPE_TABLE: u8 = 3
+
+/// An entry of the active formatting list; `node == NIL` is a marker.
+@derive(Copy)
+struct Format { node: u32, tag: Tag }
+
+struct Tree {
+    dom: Dom
+    open: Vec<u32>
+    formats: Vec<Format>
+    templates: Vec<u8> = []
+    pending: std.bytes.Bytes
+    mode: u8 = 0
+    orig: u8 = 0
+    raw: u8 = 0
+    /// html5ever stops here to report a script or an encoding, and drops a byte order mark on the way back.
+    paused: bool = false
+    head: u32 = 0xFFFF_FFFF
+    form: u32 = 0xFFFF_FFFF
+    frameset_ok: bool = true
+    quirks: bool = false
+    foster: bool = false
+    ignore_lf: bool = false
+    /// Whether MathML `annotation-xml` may hold HTML: htmd supports it and scraper does not.
+    points: bool = false
+}
+
+fn Tree.new(size: u64, points: bool) -> Tree {
+    Tree { dom: Dom.new(size), open: Vec.with_capacity(64), formats: [], pending: std.bytes.Bytes.new(), points: points }
+}
+
+fn Tree.current(t: Tree) -> u32 { t.open[t.open.len() - 1] }
+
+fn Tree.current_has(t: Tree, flags: u32) -> bool { t.node_has(t.current(), flags) }
+
+fn Tree.node_has(t: Tree, id: u32, flags: u32) -> bool {
+    let n = t.dom.nodes[id]
+    n.ns == NS_HTML && has(n.tag, flags)
+}
+
+fn Tree.current_is(t: Tree, tag: u32) -> bool { t.dom.is_html(t.current(), tag) }
+
+fn Tree.pop(mut t: Tree) { t.open.truncate(t.open.len() - 1) }
+
+fn mathml_text_point(n: Node) -> bool {
+    n.ns == NS_MATHML && (n.tag == T_MI || n.tag == T_MO || n.tag == T_MN || n.tag == T_MS || n.tag == T_MTEXT)
+}
+
+fn svg_html_point(n: Node) -> bool { n.ns == NS_SVG && (n.tag == T_FOREIGN_OBJECT || n.tag == T_DESC || n.tag == T_TITLE) }
+
+fn scope_ends(n: Node, scope: u8) -> bool {
+    if n.ns != NS_HTML { return scope != SCOPE_TABLE && (mathml_text_point(n) || svg_html_point(n)) }
+    if scope == SCOPE_TABLE { return has(n.tag, F_TABLE_SCOPE) }
+    if has(n.tag, F_DEFAULT_SCOPE) { return true }
+    (scope == SCOPE_LIST && (n.tag == T_OL || n.tag == T_UL)) || (scope == SCOPE_BUTTON && n.tag == T_BUTTON)
+}
+
+fn Tree.in_scope(t: Tree, scope: u8, tag: u32) -> bool {
+    let i = t.open.len()
+    while i > 0 {
+        i -= 1
+        let n = t.dom.nodes[t.open[i]]
+        if n.ns == NS_HTML && n.tag == tag { return true }
+        if scope_ends(n, scope) { return false }
+    }
+    false
+}
+
+fn Tree.flags_in_scope(t: Tree, scope: u8, flags: u32) -> bool {
+    let i = t.open.len()
+    while i > 0 {
+        i -= 1
+        let n = t.dom.nodes[t.open[i]]
+        if n.ns == NS_HTML && has(n.tag, flags) { return true }
+        if scope_ends(n, scope) { return false }
+    }
+    false
+}
+
+fn Tree.node_in_scope(t: Tree, id: u32) -> bool {
+    let i = t.open.len()
+    while i > 0 {
+        i -= 1
+        if t.open[i] == id { return true }
+        if scope_ends(t.dom.nodes[t.open[i]], SCOPE_DEFAULT) { return false }
+    }
+    false
+}
+
+fn Tree.is_open(t: Tree, tag: u32) -> bool {
+    for id in t.open {
+        if t.dom.is_html(id, tag) { return true }
+    }
+    false
+}
+
+/// Close elements with an implied end tag, except `keep`.
+fn Tree.implied(mut t: Tree, flags: u32, keep: u32) {
+    while t.open.len() > 0 && t.current_has(flags) && !t.current_is(keep) { t.pop() }
+}
+
+fn Tree.pop_until(mut t: Tree, tag: u32) {
+    while t.open.len() > 0 {
+        let done = t.current_is(tag)
+        t.pop()
+        if done { return }
+    }
+}
+
+fn Tree.pop_until_flags(mut t: Tree, flags: u32) {
+    while t.open.len() > 0 {
+        let done = t.current_has(flags)
+        t.pop()
+        if done { return }
+    }
+}
+
+fn Tree.close_p(mut t: Tree) {
+    if t.in_scope(SCOPE_BUTTON, T_P) {
+        t.implied(F_CURSORY, T_P)
+        t.pop_until(T_P)
+    }
+}
+
+/// Attach a node, or text when `id` is NIL, where the standard says, foster parenting included.
+fn Tree.place(mut t: Tree, target: u32, id: u32, s: [u8]) {
+    let to = target
+    if t.foster && t.node_has(target, F_FOSTER) {
+        to = t.open[0]
+        let i = t.open.len()
+        while i > 0 {
+            i -= 1
+            let e: u32 = t.open[i]
+            if t.dom.is_html(e, T_TEMPLATE) {
+                to = e
+                break
+            }
+            if t.dom.is_html(e, T_TABLE) {
+                if t.dom.nodes[e].parent != NIL {
+                    if id == NIL { t.dom.text_before(e, s) } else { t.dom.insert_before(e, id) }
+                    return
+                }
+                to = t.open[i - 1]
+                break
+            }
+        }
+    }
+    if id == NIL { t.dom.append_text(to, s) } else { t.dom.append(to, id) }
+}
+
+fn Tree.text(mut t: Tree, s: [u8]) {
+    if s.len() > 0 { t.place(t.current(), NIL, s) }
+}
+
+fn Tree.create(mut t: Tree, tag: Tag, ns: u8) -> u32 {
+    t.dom.add(Node { kind: K_ELEMENT, ns: ns, tag: tag.name, at: tag.at, len: tag.len })
+}
+
+fn Tree.insert(mut t: Tree, tag: Tag, ns: u8, keep: bool) -> u32 {
+    let id = t.create(tag, ns)
+    t.place(t.current(), id, "")
+    if keep { t.open.push(id) }
+    id
+}
+
+fn Tree.push_tag(mut t: Tree, tag: Tag) { let _ = t.insert(tag, NS_HTML, true) }
+
+fn Tree.leaf(mut t: Tree, tag: Tag) { let _ = t.insert(tag, NS_HTML, false) }
+
+fn Tree.phantom(mut t: Tree, name: u32) -> u32 { t.insert(Tag { name: name }, NS_HTML, true) }
+
+fn Tree.create_root(mut t: Tree, tag: Tag) {
+    let id = t.create(tag, NS_HTML)
+    t.open.push(id)
+    t.dom.append(0, id)
+}
+
+fn Tree.raw_text(mut t: Tree, tag: Tag, kind: u8) {
+    t.push_tag(tag)
+    t.orig = t.mode
+    t.mode = M_TEXT
+    t.raw = kind
+}
+
+/// Add the attributes the element lacks. Attribute ranges are contiguous, so the merged list is a new range.
+fn Tree.merge_attrs(mut t: Tree, id: u32, tag: Tag) {
+    if tag.len == 0 { return }
+    let n = t.dom.nodes[id]
+    let at: u32 = t.dom.attrs.len().to_u32()
+    for i in n.at..n.at + n.len {
+        let a = t.dom.attrs[i]
+        t.dom.attrs.push(a)
+    }
+    for i in tag.at..tag.at + tag.len {
+        let a = t.dom.attrs[i]
+        if t.dom.attr(id, a.name) == NIL { t.dom.attrs.push(a) }
+    }
+    t.dom.nodes[id].at = at
+    t.dom.nodes[id].len = t.dom.attrs.len().to_u32() - at
+}
+
+// ---- Active formatting elements
+
+fn Tree.clear_to_marker(mut t: Tree) {
+    while t.formats.len() > 0 {
+        let marker = t.formats[t.formats.len() - 1].node == NIL
+        t.formats.truncate(t.formats.len() - 1)
+        if marker { return }
+    }
+}
+
+fn Tree.marker(mut t: Tree) { t.formats.push(Format { node: NIL, tag: Tag { name: 0 } }) }
+
+fn Tree.marker_or_open(t: Tree, i: u64) -> bool {
+    let id = t.formats[i].node
+    if id == NIL { return true }
+    let k = t.open.len()
+    while k > 0 {
+        k -= 1
+        if t.open[k] == id { return true }
+    }
+    false
+}
+
+fn Tree.reconstruct(mut t: Tree) {
+    let i = t.formats.len()
+    if i == 0 || t.marker_or_open(i - 1) { return }
+    i -= 1
+    while i > 0 && !t.marker_or_open(i - 1) { i -= 1 }
+    while i < t.formats.len() {
+        let tag = t.formats[i].tag
+        t.formats[i].node = t.insert(tag, NS_HTML, true)
+        i += 1
+    }
+}
+
+fn Tree.push_format(mut t: Tree, tag: Tag) {
+    let first: u64 = 0
+    let same: u64 = 0
+    let i = t.formats.len()
+    while i > 0 && t.formats[i - 1].node != NIL {
+        i -= 1
+        let old = t.formats[i].tag
+        if tag.name == old.name && tag.len == old.len && t.dom.same_attrs(tag.at, old.at, tag.len) {
+            first = i
+            same += 1
+        }
+    }
+    if same >= 3 { t.drop_format(first) }
+    let id = t.insert(tag, NS_HTML, true)
+    t.formats.push(Format { node: id, tag: tag })
+}
+
+fn Tree.drop_format(mut t: Tree, i: u64) { let _ = t.formats.remove(i) ?? Format { node: NIL, tag: Tag { name: 0 } } }
+
+fn Tree.drop_open(mut t: Tree, i: u64) { let _ = t.open.remove(i) ?? 0 }
+
+fn Tree.format_at(t: Tree, id: u32) -> u64 {
+    for i in 0..t.formats.len() {
+        if t.formats[i].node == id { return i }
+    }
+    t.formats.len()
+}
+
+fn Tree.open_at(t: Tree, id: u32) -> u64 {
+    let i = t.open.len()
+    while i > 0 {
+        i -= 1
+        if t.open[i] == id { return i }
+    }
+    t.open.len()
+}
+
+fn Tree.forget(mut t: Tree, id: u32) {
+    let i = t.open_at(id)
+    if i < t.open.len() { t.drop_open(i) }
+}
+
+fn Tree.end_generic(mut t: Tree, name: u32) {
+    let i = t.open.len()
+    loop {
+        if i == 0 { return }
+        i -= 1
+        let id: u32 = t.open[i]
+        if t.dom.is_html(id, name) { break }
+        if t.node_has(id, F_SPECIAL) { return }
+    }
+    t.implied(F_CURSORY, name)
+    t.open.truncate(i)
+}
+
+fn Tree.adoption(mut t: Tree, name: u32) {
+    if t.current_is(name) && t.format_at(t.current()) == t.formats.len() {
+        t.pop()
+        return
+    }
+    for _ in 0..8u64 {
+        // The last formatting element with this name after the last marker.
+        let fi = t.formats.len()
+        let found = false
+        while fi > 0 && t.formats[fi - 1].node != NIL {
+            fi -= 1
+            if t.formats[fi].tag.name == name {
+                found = true
+                break
+            }
+        }
+        if !found {
+            t.end_generic(name)
+            return
+        }
+        let entry = t.formats[fi]
+        let si = t.open_at(entry.node)
+        if si == t.open.len() {
+            t.drop_format(fi)
+            return
+        }
+        if !t.node_in_scope(entry.node) { return }
+        let bi = si
+        while bi < t.open.len() && !t.node_has(t.open[bi], F_SPECIAL) { bi += 1 }
+        if bi == t.open.len() {
+            t.open.truncate(si)
+            t.drop_format(fi)
+            return
+        }
+        let block: u32 = t.open[bi]
+        let ancestor: u32 = t.open[si - 1]
+        let after: u32 = NIL
+        let last = block
+        let ni = bi
+        let inner: u64 = 0
+        loop {
+            inner += 1
+            ni -= 1
+            let node: u32 = t.open[ni]
+            if node == entry.node { break }
+            let k = t.format_at(node)
+            if inner > 3 || k == t.formats.len() {
+                if k < t.formats.len() { t.drop_format(k) }
+                t.drop_open(ni)
+                continue
+            }
+            let tag = t.formats[k].tag
+            let fresh = t.create(tag, NS_HTML)
+            t.open[ni] = fresh
+            t.formats[k].node = fresh
+            if last == block { after = fresh }
+            t.dom.detach(last)
+            t.dom.append(fresh, last)
+            last = fresh
+        }
+        t.dom.detach(last)
+        t.place(ancestor, last, "")
+        let copy = t.create(entry.tag, NS_HTML)
+        // Move the children of the block into the copy.
+        let child: u32 = t.dom.nodes[block].first
+        t.dom.nodes[copy].first = child
+        t.dom.nodes[copy].last = t.dom.nodes[block].last
+        t.dom.nodes[block].first = NIL
+        t.dom.nodes[block].last = NIL
+        while child != NIL {
+            t.dom.nodes[child].parent = copy
+            child = t.dom.nodes[child].next
+        }
+        t.dom.append(block, copy)
+        if after == NIL {
+            t.formats[t.format_at(entry.node)].node = copy
+        } else {
+            let at = t.format_at(after) + 1
+            t.formats.insert(at, Format { node: copy, tag: entry.tag }) ?? ()
+            t.drop_format(t.format_at(entry.node))
+        }
+        t.forget(entry.node)
+        t.open.insert(t.open_at(block) + 1, copy) ?? ()
+    }
+}
+
+// ---- Tokens
+
+fn Tree.in_foreign(t: Tree) -> bool { t.open.len() > 0 && t.dom.nodes[t.current()].ns != NS_HTML }
+
+fn Tree.foreign_chars(t: Tree) -> bool {
+    if !t.in_foreign() { return false }
+    let n = t.dom.nodes[t.current()]
+    !(mathml_text_point(n) || svg_html_point(n) || n.html_point)
+}
+
+fn Tree.foreign_tag(t: Tree, tag: Tag) -> bool {
+    if !t.in_foreign() { return false }
+    if tag.end { return true }
+    let n = t.dom.nodes[t.current()]
+    if mathml_text_point(n) && tag.name != T_MGLYPH && tag.name != T_MALIGNMARK { return false }
+    if svg_html_point(n) { return false }
+    if n.ns == NS_MATHML && n.tag == T_ANNOTATION_XML { return tag.name != T_SVG && !n.html_point }
+    true
+}
+
+fn Tree.comment(mut t: Tree) {
+    // Comments are dropped: the cleaner removes them all and joins the text around them.
+    t.ignore_lf = false
+    if t.mode == M_TABLE_TEXT { t.flush_table_text() }
+}
+
+fn Tree.doctype(mut t: Tree, name: [u8], quirks: bool) {
+    t.ignore_lf = false
+    if t.mode != M_INITIAL { return }
+    let at: u32 = t.dom.text.len().to_u32()
+    t.dom.text.push_bytes(name)
+    let id = t.dom.add(Node { kind: K_DOCTYPE, at: at, len: name.len().to_u32() })
+    t.dom.append(0, id)
+    t.quirks = quirks
+    t.mode = M_BEFORE_HTML
+}
+
+fn Tree.nul(mut t: Tree) {
+    t.ignore_lf = false
+    if t.foreign_chars() {
+        t.text("\u{fffd}")
+    } else if t.mode < M_IN_BODY {
+        t.start_body()
+    } else if t.mode >= M_AFTER_BODY && t.mode != M_FRAMESET && t.mode != M_AFTER_FRAMESET && t.mode != M_AFTER_AFTER_FRAMESET {
+        t.mode = M_IN_BODY
+    }
+}
+
+/// Create whatever `<html>`, `<head>` and `<body>` are missing.
+fn Tree.start_body(mut t: Tree) {
+    if t.mode == M_INITIAL {
+        t.quirks = true
+        t.mode = M_BEFORE_HTML
+    }
+    if t.mode == M_BEFORE_HTML {
+        t.create_root(Tag { name: T_HTML })
+        t.mode = M_BEFORE_HEAD
+    }
+    if t.mode == M_BEFORE_HEAD {
+        t.head = t.phantom(T_HEAD)
+        t.mode = M_IN_HEAD
+    }
+    if t.mode == M_IN_HEAD {
+        t.pop()
+        t.mode = M_AFTER_HEAD
+    }
+    if t.mode == M_AFTER_HEAD {
+        let _ = t.phantom(T_BODY)
+        t.mode = M_IN_BODY
+    }
+}
+
+fn blank_run(s: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < s.len() && is_ws(s[i]) { i += 1 }
+    i
+}
+
+fn Tree.body_chars(mut t: Tree, s: [u8]) {
+    t.reconstruct()
+    if blank_run(s) < s.len() { t.frameset_ok = false }
+    t.text(s)
+}
+
+fn Tree.foster_chars(mut t: Tree, s: [u8]) {
+    t.foster = true
+    t.body_chars(s)
+    t.foster = false
+}
+
+fn Tree.flush_table_text(mut t: Tree) {
+    t.mode = t.orig
+    let s = std.mem.replace(mut t.pending, std.bytes.Bytes.new())
+    if s.len() == 0 { return }
+    if blank_run(s.view_of()) < s.len() { t.foster_chars(s.view_of()) } else { t.text(s.view_of()) }
+}
+
+fn Tree.chars(mut t: Tree, all: [u8]) {
+    let skip = t.ignore_lf && all.len() > 0 && all[0] == '\n'
+    t.ignore_lf = false
+    let s = if skip { all[1..] } else { all }
+    if s.len() == 0 { return }
+    if t.foreign_chars() {
+        if blank_run(s) < s.len() { t.frameset_ok = false }
+        t.text(s)
+        return
+    }
+    let m = t.mode
+    if m == M_IN_BODY || m == M_CAPTION || m == M_CELL || m == M_TEMPLATE {
+        t.body_chars(s)
+    } else if m == M_TEXT {
+        t.text(s)
+    } else if m < M_IN_BODY {
+        let k = blank_run(s)
+        if m >= M_IN_HEAD { t.text(s[..k]) }
+        if k < s.len() {
+            t.start_body()
+            t.body_chars(s[k..])
+        }
+    } else if m == M_TABLE_TEXT {
+        t.pending.push_bytes(s)
+    } else if m == M_IN_TABLE || m == M_TABLE_BODY || m == M_ROW {
+        if t.current_has(F_FOSTER) {
+            t.orig = m
+            t.mode = M_TABLE_TEXT
+            t.pending.push_bytes(s)
+        } else {
+            t.foster_chars(s)
+        }
+    } else if m == M_COLGROUP {
+        let k = blank_run(s)
+        t.text(s[..k])
+        if k < s.len() && t.current_is(T_COLGROUP) {
+            t.pop()
+            t.mode = M_IN_TABLE
+            t.chars(s[k..])
+        }
+    } else if m == M_AFTER_BODY || m == M_AFTER_AFTER_BODY {
+        let k = blank_run(s)
+        if k > 0 { t.body_chars(s[..k]) }
+        if k < s.len() {
+            t.mode = M_IN_BODY
+            t.body_chars(s[k..])
+        }
+    } else {
+        for i in 0..s.len() {
+            if is_ws(s[i]) { t.text(s[i..i + 1]) }
+        }
+    }
+}
+
+fn Tree.tag(mut t: Tree, tag0: Tag, mut names: Names) {
+    let tag = tag0
+    t.ignore_lf = false
+    loop {
+        let again = false
+        if t.foreign_tag(tag) { again = t.step_foreign(tag) } else { again = t.step(t.mode, mut tag) }
+        if !again { return }
+    }
+}
+
+fn Tree.breakout(mut t: Tree, tag: Tag) -> bool {
+    loop {
+        let n = t.dom.nodes[t.current()]
+        if n.ns == NS_HTML || mathml_text_point(n) || svg_html_point(n) { break }
+        t.pop()
+    }
+    let same = tag
+    t.step(t.mode, mut same)
+}
+
+fn Tree.step_foreign(mut t: Tree, tag: Tag) -> bool {
+    if tag.end {
+        if tag.name == T_BR || tag.name == T_P { return t.breakout(tag) }
+        let i = t.open.len() - 1
+        let first = true
+        loop {
+            if i == 0 { return false }
+            let n = t.dom.nodes[t.open[i]]
+            if !first && n.ns == NS_HTML {
+                let same = tag
+                return t.step(t.mode, mut same)
+            }
+            if n.tag == tag.name || svg_case(n.tag) == tag.name {
+                t.open.truncate(i)
+                return false
+            }
+            first = false
+            i -= 1
+        }
+    }
+    if has(tag.name, F_BREAKOUT) { return t.breakout(tag) }
+    if tag.name == T_FONT {
+        for i in tag.at..tag.at + tag.len {
+            let a: u32 = t.dom.attrs[i].name
+            if a == T_COLOR || a == T_FACE || a == T_SIZE { return t.breakout(tag) }
+        }
+    }
+    t.foreign_element(tag, t.dom.nodes[t.current()].ns)
+    false
+}
+
+/// The lower-case name of an SVG element whose case was restored.
+fn svg_case(tag: u32) -> u32 {
+    let i: u64 = 0
+    while i < SVG_TAGS.len() {
+        if SVG_TAGS[i + 1] == tag { return SVG_TAGS[i] }
+        i += 2
+    }
+    tag
+}
+
+fn Tree.foreign_element(mut t: Tree, tag0: Tag, ns: u8) {
+    let tag = tag0
+    if ns == NS_SVG {
+        let i: u64 = 0
+        while i < SVG_TAGS.len() {
+            if t.open.len() > 0 && SVG_TAGS[i] == tag.name && tag.name != T_SVG { tag.name = SVG_TAGS[i + 1] }
+            i += 2
+        }
+    }
+    let point = false
+    for i in tag.at..tag.at + tag.len {
+        let a = t.dom.attrs[i]
+        if ns == NS_SVG {
+            let k: u64 = 0
+            while k < SVG_ATTRS.len() {
+                if SVG_ATTRS[k] == a.name {
+                    t.dom.attrs[i].name = SVG_ATTRS[k + 1]
+                    break
+                }
+                k += 2
+            }
+        } else if a.name == T_DEFINITIONURL {
+            t.dom.attrs[i].name = T_DEFINITION_URL
+        } else if a.name == T_ENCODING && tag.name == T_ANNOTATION_XML {
+            point = eq_ci(t.dom.value(a), "text/html") || eq_ci(t.dom.value(a), "application/xhtml+xml")
+        }
+    }
+    for i in tag.at..tag.at + tag.len {
+        if t.dom.attrs[i].name == T_XMLNS { t.dom.attrs[i].ns = AT_XMLNS }
+        let k: u64 = 0
+        while k < FOREIGN_ATTRS.len() {
+            if FOREIGN_ATTRS[k] == t.dom.attrs[i].name {
+                t.dom.attrs[i].name = FOREIGN_ATTRS[k + 1]
+                t.dom.attrs[i].ns = FOREIGN_ATTRS[k + 2].to_u8()
+                break
+            }
+            k += 3
+        }
+    }
+    let id = t.insert(tag, ns, !tag.closed)
+    t.dom.nodes[id].html_point = point && ns == NS_MATHML && t.points
+}
+
+fn Tree.reset_mode(mut t: Tree) {
+    t.mode = M_IN_BODY
+    let i = t.open.len()
+    while i > 0 {
+        i -= 1
+        let n = t.dom.nodes[t.open[i]]
+        if n.ns != NS_HTML { continue }
+        let m: u8 = match n.tag {
+            T_TD | T_TH => if i > 0 { M_CELL } else { 255 }
+            T_TR => M_ROW
+            T_TBODY | T_THEAD | T_TFOOT => M_TABLE_BODY
+            T_CAPTION => M_CAPTION
+            T_COLGROUP => M_COLGROUP
+            T_TABLE => M_IN_TABLE
+            T_TEMPLATE => t.templates[t.templates.len() - 1]
+            T_HEAD => if i > 0 { M_IN_HEAD } else { 255 }
+            T_BODY => M_IN_BODY
+            T_FRAMESET => M_FRAMESET
+            T_HTML => if t.head == NIL { M_BEFORE_HEAD } else { M_AFTER_HEAD }
+            _ => 255
+        }
+        if m != 255 {
+            t.mode = m
+            return
+        }
+    }
+}
+
+fn Tree.finish(mut t: Tree) {
+    if t.mode == M_TEXT {
+        t.pop()
+        t.mode = t.orig
+    }
+    if t.mode == M_TABLE_TEXT { t.flush_table_text() }
+    while t.templates.len() > 0 && t.is_open(T_TEMPLATE) {
+        t.pop_until(T_TEMPLATE)
+        t.clear_to_marker()
+        t.templates.truncate(t.templates.len() - 1)
+        t.reset_mode()
+    }
+    if t.mode < M_IN_BODY { t.start_body() }
+}
+
+/// Process a tag in `mode`. True asks to process it again in the mode now set. `tag.name` may be corrected.
+fn Tree.step(mut t: Tree, mode: u8, mut tag: Tag) -> bool {
+    let name = tag.name
+    let start = !tag.end
+    if mode == M_IN_BODY { return t.step_body(mut tag) }
+    if mode == M_INITIAL {
+        t.quirks = true
+        t.mode = M_BEFORE_HTML
+        return true
+    }
+    if mode == M_BEFORE_HTML {
+        if start && name == T_HTML {
+            t.create_root(tag)
+            t.mode = M_BEFORE_HEAD
+            return false
+        }
+        if !start && !ends_early(name) { return false }
+        t.create_root(Tag { name: T_HTML })
+        t.mode = M_BEFORE_HEAD
+        return true
+    }
+    if mode == M_BEFORE_HEAD {
+        if start && name == T_HTML { return t.step_body(mut tag) }
+        if start && name == T_HEAD {
+            t.push_tag(tag)
+            t.head = t.current()
+            t.mode = M_IN_HEAD
+            return false
+        }
+        if !start && !ends_early(name) { return false }
+        t.head = t.phantom(T_HEAD)
+        t.mode = M_IN_HEAD
+        return true
+    }
+    if mode == M_IN_HEAD { return t.step_head(mut tag) }
+    if mode == M_AFTER_HEAD {
+        if start {
+            if name == T_HTML { return t.step_body(mut tag) }
+            if name == T_BODY {
+                t.push_tag(tag)
+                t.frameset_ok = false
+                t.mode = M_IN_BODY
+                return false
+            }
+            if name == T_FRAMESET {
+                t.push_tag(tag)
+                t.mode = M_FRAMESET
+                return false
+            }
+            if in_head_tag(name) {
+                let head = t.head
+                t.open.push(head)
+                let again = t.step_head(mut tag)
+                t.forget(head)
+                return again
+            }
+            if name == T_HEAD { return false }
+        } else {
+            if name == T_TEMPLATE { return t.step_head(mut tag) }
+            if !(name == T_BODY || name == T_HTML || name == T_BR) { return false }
+        }
+        let _ = t.phantom(T_BODY)
+        t.mode = M_IN_BODY
+        return true
+    }
+    if mode == M_TEXT {
+        t.pop()
+        t.mode = t.orig
+        return false
+    }
+    if mode == M_IN_TABLE { return t.step_table(mut tag) }
+    if mode == M_TABLE_TEXT {
+        t.flush_table_text()
+        return true
+    }
+    if mode == M_CAPTION {
+        let ends = if start {
+            table_part(name) || name == T_TD || name == T_TH || name == T_TR
+        } else {
+            name == T_TABLE || name == T_CAPTION
+        }
+        if ends {
+            if !t.in_scope(SCOPE_TABLE, T_CAPTION) { return false }
+            t.implied(F_CURSORY, NIL)
+            t.pop_until(T_CAPTION)
+            t.clear_to_marker()
+            t.mode = M_IN_TABLE
+            return start || name != T_CAPTION
+        }
+        if !start && ignored_table_end(name) { return false }
+        return t.step_body(mut tag)
+    }
+    if mode == M_COLGROUP {
+        if start && name == T_HTML { return t.step_body(mut tag) }
+        if start && name == T_COL {
+            t.leaf(tag)
+            return false
+        }
+        if name == T_TEMPLATE { return t.step_head(mut tag) }
+        if !start && name == T_COL { return false }
+        if !t.current_is(T_COLGROUP) { return false }
+        t.pop()
+        t.mode = M_IN_TABLE
+        return start || name != T_COLGROUP
+    }
+    if mode == M_TABLE_BODY {
+        if start && name == T_TR {
+            t.clear_to(T_TBODY)
+            t.push_tag(tag)
+            t.mode = M_ROW
+            return false
+        }
+        if start && (name == T_TD || name == T_TH) {
+            t.clear_to(T_TBODY)
+            let _ = t.phantom(T_TR)
+            t.mode = M_ROW
+            return true
+        }
+        if !start && section(name) {
+            if t.in_scope(SCOPE_TABLE, name) {
+                t.clear_to(T_TBODY)
+                t.pop()
+                t.mode = M_IN_TABLE
+            }
+            return false
+        }
+        if (start && table_part(name)) || (!start && name == T_TABLE) {
+            // html5ever looks for `table`, `tbody` or `tfoot` here, not `thead`; kept as it is.
+            if t.in_scope(SCOPE_TABLE, T_TABLE) || t.in_scope(SCOPE_TABLE, T_TBODY) || t.in_scope(SCOPE_TABLE, T_TFOOT) {
+                t.clear_to(T_TBODY)
+                t.pop()
+                t.mode = M_IN_TABLE
+                return true
+            }
+            return false
+        }
+        if !start && (ignored_table_end(name) || name == T_CAPTION) { return false }
+        return t.step_table(mut tag)
+    }
+    if mode == M_ROW {
+        if start && (name == T_TD || name == T_TH) {
+            t.clear_to(T_TR)
+            t.push_tag(tag)
+            t.mode = M_CELL
+            t.marker()
+            return false
+        }
+        let closes = (start && (table_part(name) || name == T_TR)) || (!start && (name == T_TABLE || name == T_TR || section(name)))
+        if closes {
+            if !start && section(name) && !t.in_scope(SCOPE_TABLE, name) { return false }
+            if !t.in_scope(SCOPE_TABLE, T_TR) { return false }
+            t.clear_to(T_TR)
+            t.pop()
+            t.mode = M_TABLE_BODY
+            return start || name != T_TR
+        }
+        if !start && (ignored_table_end(name) || name == T_CAPTION) { return false }
+        return t.step_table(mut tag)
+    }
+    if mode == M_CELL {
+        if !start && (name == T_TD || name == T_TH) {
+            if t.in_scope(SCOPE_TABLE, name) {
+                t.implied(F_CURSORY, NIL)
+                t.pop_until(name)
+                t.clear_to_marker()
+                t.mode = M_ROW
+            }
+            return false
+        }
+        if start && (table_part(name) || name == T_TD || name == T_TH || name == T_TR) {
+            if !t.in_scope(SCOPE_TABLE, T_TD) && !t.in_scope(SCOPE_TABLE, T_TH) { return false }
+            t.close_cell()
+            return true
+        }
+        if !start && (name == T_BODY || name == T_CAPTION || name == T_COL || name == T_COLGROUP || name == T_HTML) {
+            return false
+        }
+        if !start && (name == T_TABLE || name == T_TR || section(name)) {
+            if !t.in_scope(SCOPE_TABLE, name) { return false }
+            t.close_cell()
+            return true
+        }
+        return t.step_body(mut tag)
+    }
+    if mode == M_TEMPLATE {
+        if (start && in_head_tag(name)) || (!start && name == T_TEMPLATE) { return t.step_head(mut tag) }
+        if !start { return false }
+        let m: u8 = match name {
+            T_CAPTION | T_COLGROUP | T_TBODY | T_TFOOT | T_THEAD => M_IN_TABLE
+            T_COL => M_COLGROUP
+            T_TR => M_TABLE_BODY
+            T_TD | T_TH => M_ROW
+            _ => M_IN_BODY
+        }
+        t.templates[t.templates.len() - 1] = m
+        t.mode = m
+        return true
+    }
+    if mode == M_AFTER_BODY {
+        if start && name == T_HTML { return t.step_body(mut tag) }
+        if !start && name == T_HTML {
+            t.mode = M_AFTER_AFTER_BODY
+            return false
+        }
+        t.mode = M_IN_BODY
+        return true
+    }
+    if mode == M_AFTER_AFTER_BODY {
+        if start && name == T_HTML { return t.step_body(mut tag) }
+        t.mode = M_IN_BODY
+        return true
+    }
+    // Framesets
+    if start && name == T_HTML { return t.step_body(mut tag) }
+    if start && name == T_NOFRAMES { return t.step_head(mut tag) }
+    if mode == M_FRAMESET {
+        if start && name == T_FRAMESET { t.push_tag(tag) } else if start && name == T_FRAME {
+            t.leaf(tag)
+        } else if !start && name == T_FRAMESET && t.open.len() > 1 {
+            t.pop()
+            if !t.current_is(T_FRAMESET) { t.mode = M_AFTER_FRAMESET }
+        }
+    } else if mode == M_AFTER_FRAMESET && !start && name == T_HTML {
+        t.mode = M_AFTER_AFTER_FRAMESET
+    }
+    false
+}
+
+fn ends_early(name: u32) -> bool { name == T_HEAD || name == T_BODY || name == T_HTML || name == T_BR }
+
+fn section(name: u32) -> bool { name == T_TBODY || name == T_THEAD || name == T_TFOOT }
+
+fn table_part(name: u32) -> bool { section(name) || name == T_CAPTION || name == T_COL || name == T_COLGROUP }
+
+fn ignored_table_end(name: u32) -> bool {
+    name == T_BODY || name == T_COL || name == T_COLGROUP || name == T_HTML || section(name) || name == T_TD
+        || name == T_TH || name == T_TR
+}
+
+fn Tree.declares_encoding(t: Tree, tag: Tag) -> bool {
+    let pragma = false
+    let content = false
+    for i in tag.at..tag.at + tag.len {
+        let a = t.dom.attrs[i]
+        if a.name == T_CHARSET { return true }
+        if a.name == T_HTTP_EQUIV { pragma = eq_ci(t.dom.value(a), "content-type") }
+        if a.name == T_CONTENT { content = charset_param(t.dom.value(a)) is .Some(_) }
+    }
+    pragma && content
+}
+
+fn in_head_tag(name: u32) -> bool {
+    match name {
+        T_BASE | T_BASEFONT | T_BGSOUND | T_LINK | T_META | T_NOFRAMES | T_SCRIPT | T_STYLE | T_TEMPLATE | T_TITLE => true
+        _ => false
+    }
+}
+
+/// Pop back to the table context: `T_TABLE`, `T_TBODY` (any section) or `T_TR`.
+fn Tree.clear_to(mut t: Tree, what: u32) {
+    loop {
+        let n = t.dom.nodes[t.current()]
+        if n.ns == NS_HTML {
+            if n.tag == T_HTML || n.tag == T_TEMPLATE || n.tag == what { return }
+            if what == T_TBODY && section(n.tag) { return }
+        }
+        t.pop()
+    }
+}
+
+fn Tree.close_cell(mut t: Tree) {
+    t.implied(F_CURSORY, NIL)
+    while t.open.len() > 0 {
+        let cell = t.current_is(T_TD) || t.current_is(T_TH)
+        t.pop()
+        if cell { break }
+    }
+    t.clear_to_marker()
+    t.mode = M_ROW
+}
+
+fn Tree.step_head(mut t: Tree, mut tag: Tag) -> bool {
+    let name = tag.name
+    if tag.end {
+        if name == T_HEAD {
+            t.pop()
+            t.mode = M_AFTER_HEAD
+            return false
+        }
+        if name == T_TEMPLATE {
+            if t.is_open(T_TEMPLATE) {
+                t.implied(F_THOROUGH, NIL)
+                t.pop_until(T_TEMPLATE)
+                t.clear_to_marker()
+                t.templates.truncate(t.templates.len() - 1)
+                t.reset_mode()
+            }
+            return false
+        }
+        if !(name == T_BODY || name == T_HTML || name == T_BR) { return false }
+    } else {
+        match name {
+            T_HTML => return t.step_body(mut tag)
+            T_BASE | T_BASEFONT | T_BGSOUND | T_LINK | T_META => {
+                t.paused = t.declares_encoding(tag)
+                t.leaf(tag)
+                return false
+            }
+            T_TITLE => {
+                t.raw_text(tag, RAW_RCDATA)
+                return false
+            }
+            T_NOFRAMES | T_STYLE | T_NOSCRIPT => {
+                t.raw_text(tag, RAW_TEXT)
+                return false
+            }
+            T_SCRIPT => {
+                t.raw_text(tag, RAW_SCRIPT)
+                return false
+            }
+            T_TEMPLATE => {
+                t.marker()
+                t.frameset_ok = false
+                t.mode = M_TEMPLATE
+                t.templates.push(M_TEMPLATE)
+                t.push_tag(tag)
+                return false
+            }
+            T_HEAD => return false
+            _ => {}
+        }
+    }
+    t.pop()
+    t.mode = M_AFTER_HEAD
+    true
+}
+
+fn Tree.step_table(mut t: Tree, mut tag: Tag) -> bool {
+    let name = tag.name
+    if tag.end {
+        if name == T_TABLE {
+            if t.in_scope(SCOPE_TABLE, T_TABLE) {
+                t.pop_until(T_TABLE)
+                t.reset_mode()
+            }
+            return false
+        }
+        if ignored_table_end(name) || name == T_CAPTION { return false }
+        if name == T_TEMPLATE { return t.step_head(mut tag) }
+    } else {
+        if name == T_CAPTION {
+            t.clear_to(T_TABLE)
+            t.marker()
+            t.push_tag(tag)
+            t.mode = M_CAPTION
+            return false
+        }
+        if name == T_COLGROUP {
+            t.clear_to(T_TABLE)
+            t.push_tag(tag)
+            t.mode = M_COLGROUP
+            return false
+        }
+        if name == T_COL {
+            t.clear_to(T_TABLE)
+            let _ = t.phantom(T_COLGROUP)
+            t.mode = M_COLGROUP
+            return true
+        }
+        if section(name) {
+            t.clear_to(T_TABLE)
+            t.push_tag(tag)
+            t.mode = M_TABLE_BODY
+            return false
+        }
+        if name == T_TD || name == T_TH || name == T_TR {
+            t.clear_to(T_TABLE)
+            let _ = t.phantom(T_TBODY)
+            t.mode = M_TABLE_BODY
+            return true
+        }
+        if name == T_TABLE {
+            if !t.in_scope(SCOPE_TABLE, T_TABLE) { return false }
+            t.pop_until(T_TABLE)
+            t.reset_mode()
+            return true
+        }
+        if name == T_STYLE || name == T_SCRIPT || name == T_TEMPLATE { return t.step_head(mut tag) }
+        if name == T_INPUT && t.hidden_input(tag) {
+            t.leaf(tag)
+            return false
+        }
+        if name == T_FORM {
+            if !t.is_open(T_TEMPLATE) && t.form == NIL { t.form = t.insert(tag, NS_HTML, false) }
+            return false
+        }
+    }
+    t.foster = true
+    let again = t.step_body(mut tag)
+    t.foster = false
+    again
+}
+
+fn Tree.hidden_input(t: Tree, tag: Tag) -> bool {
+    for i in tag.at..tag.at + tag.len {
+        if t.dom.attrs[i].name == T_TYPE { return eq_ci(t.dom.value(t.dom.attrs[i]), "hidden") }
+    }
+    false
+}
+
+fn Tree.start_list_item(mut t: Tree, tag: Tag) {
+    t.frameset_ok = false
+    let list = tag.name == T_LI
+    let i = t.open.len()
+    while i > 0 {
+        i -= 1
+        let n = t.dom.nodes[t.open[i]]
+        if n.ns != NS_HTML { continue }
+        if (list && n.tag == T_LI) || (!list && (n.tag == T_DD || n.tag == T_DT)) {
+            t.implied(F_CURSORY, n.tag)
+            t.pop_until(n.tag)
+            break
+        }
+        if has(n.tag, F_SPECIAL) && n.tag != T_ADDRESS && n.tag != T_DIV && n.tag != T_P { break }
+    }
+    t.close_p()
+    t.push_tag(tag)
+}
+
+fn Tree.step_body(mut t: Tree, mut tag: Tag) -> bool {
+    if tag.end { return t.end_in_body(mut tag) }
+    let name = tag.name
+    if has(name, F_CLOSES_P) {
+        t.close_p()
+        t.push_tag(tag)
+        return false
+    }
+    if has(name, F_FORMATTING) {
+        t.reconstruct()
+        t.push_format(tag)
+        return false
+    }
+    if has(name, F_HEADING) {
+        t.close_p()
+        if t.current_has(F_HEADING) { t.pop() }
+        t.push_tag(tag)
+        return false
+    }
+    if in_head_tag(name) { return t.step_head(mut tag) }
+    match name {
+        T_HTML => { if !t.is_open(T_TEMPLATE) { t.merge_attrs(t.open[0], tag) } }
+        T_BODY => {
+            if t.open.len() > 1 && t.dom.is_html(t.open[1], T_BODY) && !t.is_open(T_TEMPLATE) {
+                t.frameset_ok = false
+                t.merge_attrs(t.open[1], tag)
+            }
+        }
+        T_FRAMESET => {
+            if t.frameset_ok && t.open.len() > 1 && t.dom.is_html(t.open[1], T_BODY) {
+                t.dom.detach(t.open[1])
+                t.open.truncate(1)
+                t.push_tag(tag)
+                t.mode = M_FRAMESET
+            }
+        }
+        T_PRE | T_LISTING => {
+            t.close_p()
+            t.push_tag(tag)
+            t.ignore_lf = true
+            t.frameset_ok = false
+        }
+        T_FORM => {
+            let template = t.is_open(T_TEMPLATE)
+            if t.form == NIL || template {
+                t.close_p()
+                t.push_tag(tag)
+                if !template { t.form = t.current() }
+            }
+        }
+        T_LI | T_DD | T_DT => t.start_list_item(tag)
+        T_PLAINTEXT => {
+            t.close_p()
+            t.push_tag(tag)
+            t.raw = RAW_PLAIN
+        }
+        T_BUTTON => {
+            if t.in_scope(SCOPE_DEFAULT, T_BUTTON) {
+                t.implied(F_CURSORY, NIL)
+                t.pop_until(T_BUTTON)
+            }
+            t.reconstruct()
+            t.push_tag(tag)
+            t.frameset_ok = false
+        }
+        T_A => {
+            let i = t.formats.len()
+            while i > 0 && t.formats[i - 1].node != NIL {
+                i -= 1
+                let id: u32 = t.formats[i].node
+                if t.dom.is_html(id, T_A) {
+                    t.adoption(T_A)
+                    let k = t.format_at(id)
+                    if k < t.formats.len() { t.drop_format(k) }
+                    t.forget(id)
+                    break
+                }
+            }
+            t.reconstruct()
+            t.push_format(tag)
+        }
+        T_NOBR => {
+            t.reconstruct()
+            if t.in_scope(SCOPE_DEFAULT, T_NOBR) {
+                t.adoption(T_NOBR)
+                t.reconstruct()
+            }
+            t.push_format(tag)
+        }
+        T_APPLET | T_MARQUEE | T_OBJECT => {
+            t.reconstruct()
+            t.push_tag(tag)
+            t.marker()
+            t.frameset_ok = false
+        }
+        T_TABLE => {
+            if !t.quirks { t.close_p() }
+            t.push_tag(tag)
+            t.frameset_ok = false
+            t.mode = M_IN_TABLE
+        }
+        T_AREA | T_BR | T_EMBED | T_IMG | T_KEYGEN | T_WBR => {
+            t.reconstruct()
+            t.leaf(tag)
+            t.frameset_ok = false
+        }
+        T_IMAGE => {
+            tag.name = T_IMG
+            return t.step_body(mut tag)
+        }
+        T_INPUT => {
+            if t.in_scope(SCOPE_DEFAULT, T_SELECT) { t.pop_until(T_SELECT) }
+            t.reconstruct()
+            t.leaf(tag)
+            if !t.hidden_input(tag) { t.frameset_ok = false }
+        }
+        T_PARAM | T_SOURCE | T_TRACK => t.leaf(tag)
+        T_HR => {
+            t.close_p()
+            if t.in_scope(SCOPE_DEFAULT, T_SELECT) { t.implied(F_CURSORY, NIL) }
+            t.leaf(tag)
+            t.frameset_ok = false
+        }
+        T_TEXTAREA => {
+            t.frameset_ok = false
+            t.raw_text(tag, RAW_RCDATA)
+            t.ignore_lf = true
+        }
+        T_XMP => {
+            t.close_p()
+            t.reconstruct()
+            t.frameset_ok = false
+            t.raw_text(tag, RAW_TEXT)
+        }
+        T_IFRAME => {
+            t.frameset_ok = false
+            t.raw_text(tag, RAW_TEXT)
+        }
+        T_NOEMBED | T_NOSCRIPT => t.raw_text(tag, RAW_TEXT)
+        T_SELECT => {
+            if t.in_scope(SCOPE_DEFAULT, T_SELECT) { t.pop_until(T_SELECT) } else {
+                t.reconstruct()
+                t.push_tag(tag)
+                t.frameset_ok = false
+            }
+        }
+        T_OPTION | T_OPTGROUP => {
+            if t.in_scope(SCOPE_DEFAULT, T_SELECT) {
+                t.implied(F_CURSORY, if name == T_OPTION { T_OPTGROUP } else { NIL })
+            } else if t.current_is(T_OPTION) {
+                t.pop()
+            }
+            t.reconstruct()
+            t.push_tag(tag)
+        }
+        T_RB | T_RTC | T_RP | T_RT => {
+            if t.in_scope(SCOPE_DEFAULT, T_RUBY) {
+                t.implied(F_CURSORY, if name == T_RP || name == T_RT { T_RTC } else { NIL })
+            }
+            t.push_tag(tag)
+        }
+        T_MATH => {
+            t.reconstruct()
+            t.foreign_element(tag, NS_MATHML)
+        }
+        T_SVG => {
+            t.reconstruct()
+            t.foreign_element(tag, NS_SVG)
+        }
+        T_CAPTION | T_COL | T_COLGROUP | T_FRAME | T_HEAD | T_TBODY | T_TD | T_TFOOT | T_TH | T_THEAD | T_TR => {}
+        _ => {
+            t.reconstruct()
+            t.push_tag(tag)
+        }
+    }
+    false
+}
+
+fn Tree.end_in_body(mut t: Tree, mut tag: Tag) -> bool {
+    let name = tag.name
+    if has(name, F_SCOPED_END) {
+        if t.in_scope(SCOPE_DEFAULT, name) {
+            t.implied(F_CURSORY, NIL)
+            t.pop_until(name)
+        }
+        return false
+    }
+    if has(name, F_FORMATTING) || name == T_A || name == T_NOBR {
+        t.adoption(name)
+        return false
+    }
+    if has(name, F_HEADING) {
+        if t.flags_in_scope(SCOPE_DEFAULT, F_HEADING) {
+            t.implied(F_CURSORY, NIL)
+            t.pop_until_flags(F_HEADING)
+        }
+        return false
+    }
+    match name {
+        T_TEMPLATE => return t.step_head(mut tag)
+        T_BODY | T_HTML => {
+            if t.in_scope(SCOPE_DEFAULT, T_BODY) {
+                t.mode = M_AFTER_BODY
+                return name == T_HTML
+            }
+        }
+        T_FORM => {
+            if t.is_open(T_TEMPLATE) {
+                if t.in_scope(SCOPE_DEFAULT, T_FORM) {
+                    t.implied(F_CURSORY, NIL)
+                    t.pop_until(T_FORM)
+                }
+            } else {
+                let form = t.form
+                t.form = NIL
+                if form != NIL && t.node_in_scope(form) {
+                    t.implied(F_CURSORY, NIL)
+                    t.forget(form)
+                }
+            }
+        }
+        T_P => {
+            if !t.in_scope(SCOPE_BUTTON, T_P) { let _ = t.phantom(T_P) }
+            t.implied(F_CURSORY, T_P)
+            t.pop_until(T_P)
+        }
+        T_LI | T_DD | T_DT => {
+            if t.in_scope(if name == T_LI { SCOPE_LIST } else { SCOPE_DEFAULT }, name) {
+                t.implied(F_CURSORY, name)
+                t.pop_until(name)
+            }
+        }
+        T_APPLET | T_MARQUEE | T_OBJECT => {
+            if t.in_scope(SCOPE_DEFAULT, name) {
+                t.implied(F_CURSORY, NIL)
+                t.pop_until(name)
+                t.clear_to_marker()
+            }
+        }
+        T_BR => {
+            tag.end = false
+            tag.len = 0
+            return t.step_body(mut tag)
+        }
+        _ => t.end_generic(name)
+    }
+    false
+}

@@ -1,0 +1,338 @@
+namespace lector
+
+// A flat DOM: nodes, attributes and text live in three arenas, so freeing a page is three frees.
+
+const NIL: u32 = 0xFFFF_FFFF
+const K_DOCUMENT: u8 = 0
+const K_ELEMENT: u8 = 1
+const K_TEXT: u8 = 2
+const K_DOCTYPE: u8 = 3
+const NS_HTML: u8 = 0
+const NS_SVG: u8 = 1
+const NS_MATHML: u8 = 2
+const AT_XLINK: u8 = 1
+const AT_XML: u8 = 2
+const AT_XMLNS: u8 = 3
+
+/// Elements use `at`/`len` for their attribute range; text and doctypes for their bytes.
+@derive(Copy)
+struct Node {
+    kind: u8
+    ns: u8 = 0
+    /// Whether a MathML `annotation-xml` accepts HTML inside.
+    html_point: bool = false
+    tag: u32 = 0
+    parent: u32 = 0xFFFF_FFFF
+    first: u32 = 0xFFFF_FFFF
+    last: u32 = 0xFFFF_FFFF
+    prev: u32 = 0xFFFF_FFFF
+    next: u32 = 0xFFFF_FFFF
+    at: u32 = 0
+    len: u32 = 0
+    cap: u32 = 0
+}
+
+@derive(Copy)
+struct Attr { name: u32, ns: u8 = 0, at: u32 = 0, len: u32 = 0 }
+
+struct Dom { nodes: Vec<Node>, attrs: Vec<Attr>, text: std.bytes.Bytes }
+
+/// Names outside the fixed table. The hash is keyed: pages choose these names.
+struct Names { extra: Vec<str>, slots: Vec<u32>, key: u64 }
+
+fn Names.new(key: u64) -> Names { Names { extra: [], slots: Vec.filled(1024, 0u32), key: key } }
+
+@overflow(wrap)
+fn hash32(s: [u8]) -> u32 {
+    let h: u32 = 2166136261
+    for b in s { h = (h ^ b.to_u32()) * 16777619 }
+    h ^ (h >> 15)
+}
+
+fn Names.intern(mut n: Names, s: [u8]) -> u32 {
+    let at: u32 = hash32(s) & 4095
+    while ATOM_SLOTS[at] != 0 {
+        let i: u32 = ATOM_SLOTS[at].to_u32() - 1
+        if ATOM_NAMES[i].len() == s.len() && s.eq(ATOM_NAMES[i]) { return i }
+        at = (at + 1) & 4095
+    }
+    let mask: u64 = n.slots.len() - 1
+    let spot: u64 = std.crypto.siphash13(n.key, n.key, s) & mask
+    while n.slots[spot] != 0 {
+        let i: u32 = n.slots[spot] - 1
+        if n.extra[i].len() == s.len() && s.eq(n.extra[i]) { return ATOMS + i }
+        spot = (spot + 1) & mask
+    }
+    n.extra.push(std.text.from_utf8_lossy(s))
+    let id: u32 = n.extra.len().to_u32()
+    n.slots[spot] = id
+    if n.extra.len() * 2 > n.slots.len() { n.grow() }
+    ATOMS + id - 1
+}
+
+fn Names.grow(mut n: Names) {
+    let size: u64 = n.slots.len() * 4
+    let slots: Vec<u32> = Vec.filled(size, 0u32)
+    for i in 0..n.extra.len() {
+        let spot: u64 = std.crypto.siphash13(n.key, n.key, n.extra[i]) & (size - 1)
+        while slots[spot] != 0 { spot = (spot + 1) & (size - 1) }
+        slots[spot] = i.to_u32() + 1
+    }
+    n.slots = slots
+}
+
+fn Names.before(n: Names, a: u32, b: u32) -> bool {
+    if a < ATOMS {
+        if b < ATOMS { ATOM_NAMES[a] < ATOM_NAMES[b] } else { ATOM_NAMES[a] < n.extra[b - ATOMS] }
+    } else if b < ATOMS { n.extra[a - ATOMS] < ATOM_NAMES[b] } else { n.extra[a - ATOMS] < n.extra[b - ATOMS] }
+}
+
+fn Names.push(n: Names, mut out: std.bytes.Bytes, id: u32) {
+    if id < ATOMS { out.push_str(ATOM_NAMES[id]) } else { out.push_str(n.extra[id - ATOMS]) }
+}
+
+fn has(tag: u32, flags: u32) -> bool { tag < ATOMS && (ATOM_FLAGS[tag] & flags) != 0 }
+
+fn Dom.new(size: u64) -> Dom {
+    let d = Dom {
+        nodes: Vec.with_capacity(size / 24 + 16)
+        attrs: Vec.with_capacity(size / 48 + 16)
+        text: std.bytes.Bytes.with_capacity(size + 64)
+    }
+    d.nodes.push(Node { kind: K_DOCUMENT })
+    d
+}
+
+fn Dom.add(mut d: Dom, n: Node) -> u32 {
+    d.nodes.push(n)
+    d.nodes.len().to_u32() - 1
+}
+
+fn Dom.bytes(d: Dom, id: u32) -> [u8] {
+    let n = d.nodes[id]
+    d.text.view_range(n.at.to_u64(), n.at.to_u64() + n.len.to_u64())
+}
+
+fn Dom.value(d: Dom, a: Attr) -> [u8] { d.text.view_range(a.at.to_u64(), a.at.to_u64() + a.len.to_u64()) }
+
+/// The index of an un-namespaced or namespaced attribute with this local name.
+fn Dom.attr(d: Dom, id: u32, name: u32) -> u32 {
+    let n = d.nodes[id]
+    for i in n.at..n.at + n.len {
+        if d.attrs[i].name == name { return i }
+    }
+    NIL
+}
+
+/// Whether two attribute ranges of the same length hold the same attributes in any order.
+fn Dom.same_attrs(d: Dom, a: u32, b: u32, len: u32) -> bool {
+    for i in a..a + len {
+        let x = d.attrs[i]
+        let found = false
+        for k in b..b + len {
+            let y = d.attrs[k]
+            if x.name == y.name && x.ns == y.ns && d.value(x).eq(d.value(y)) { found = true }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+fn Dom.is_html(d: Dom, id: u32, tag: u32) -> bool {
+    let n = d.nodes[id]
+    n.kind == K_ELEMENT && n.ns == NS_HTML && n.tag == tag
+}
+
+fn Dom.detach(mut d: Dom, id: u32) {
+    let n = d.nodes[id]
+    if n.parent == NIL { return }
+    if n.prev != NIL { d.nodes[n.prev].next = n.next } else { d.nodes[n.parent].first = n.next }
+    if n.next != NIL { d.nodes[n.next].prev = n.prev } else { d.nodes[n.parent].last = n.prev }
+    d.nodes[id].parent = NIL
+    d.nodes[id].prev = NIL
+    d.nodes[id].next = NIL
+}
+
+fn Dom.append(mut d: Dom, parent: u32, id: u32) {
+    let last: u32 = d.nodes[parent].last
+    d.nodes[id].parent = parent
+    d.nodes[id].prev = last
+    d.nodes[id].next = NIL
+    if last != NIL { d.nodes[last].next = id } else { d.nodes[parent].first = id }
+    d.nodes[parent].last = id
+}
+
+fn Dom.insert_before(mut d: Dom, sibling: u32, id: u32) {
+    let s = d.nodes[sibling]
+    d.nodes[id].parent = s.parent
+    d.nodes[id].prev = s.prev
+    d.nodes[id].next = sibling
+    if s.prev != NIL { d.nodes[s.prev].next = id } else { d.nodes[s.parent].first = id }
+    d.nodes[sibling].prev = id
+}
+
+/// Grow a text node. It moves to the end of the arena with room to spare when it cannot grow in place.
+fn Dom.extend_text(mut d: Dom, id: u32, s: [u8]) {
+    let n = d.nodes[id]
+    let more: u32 = s.len().to_u32()
+    let end: u32 = d.text.len().to_u32()
+    if n.at + n.len == end {
+        d.text.push_bytes(s)
+        d.nodes[id].len = n.len + more
+        d.nodes[id].cap = n.len + more
+        return
+    }
+    if n.len + more <= n.cap {
+        d.text.copy_from_slice((n.at + n.len).to_u64(), s, 0, s.len())
+        d.nodes[id].len = n.len + more
+        return
+    }
+    let cap: u32 = (n.len + more) * 2
+    d.text.resize((end + cap).to_u64(), 0)
+    d.text.copy_within(end.to_u64(), n.at.to_u64(), n.len.to_u64())
+    d.text.copy_from_slice((end + n.len).to_u64(), s, 0, s.len())
+    d.nodes[id].at = end
+    d.nodes[id].len = n.len + more
+    d.nodes[id].cap = cap
+}
+
+fn Dom.new_text(mut d: Dom, s: [u8]) -> u32 {
+    let at: u32 = d.text.len().to_u32()
+    let len: u32 = s.len().to_u32()
+    d.text.push_bytes(s)
+    d.add(Node { kind: K_TEXT, at: at, len: len, cap: len })
+}
+
+fn Dom.append_text(mut d: Dom, parent: u32, s: [u8]) {
+    let last: u32 = d.nodes[parent].last
+    if last != NIL && d.nodes[last].kind == K_TEXT {
+        d.extend_text(last, s)
+    } else {
+        let id = d.new_text(s)
+        d.append(parent, id)
+    }
+}
+
+fn Dom.text_before(mut d: Dom, sibling: u32, s: [u8]) {
+    let prev: u32 = d.nodes[sibling].prev
+    if prev != NIL && d.nodes[prev].kind == K_TEXT {
+        d.extend_text(prev, s)
+    } else {
+        let id = d.new_text(s)
+        d.insert_before(sibling, id)
+    }
+}
+
+/// The next node in document order below `root`, or NIL.
+fn Dom.following(d: Dom, root: u32, id: u32) -> u32 {
+    if d.nodes[id].first != NIL { return d.nodes[id].first }
+    d.after(root, id)
+}
+
+/// The next node in document order that is not below `id`.
+fn Dom.after(d: Dom, root: u32, id: u32) -> u32 {
+    let at = id
+    while at != root {
+        if d.nodes[at].next != NIL { return d.nodes[at].next }
+        at = d.nodes[at].parent
+        if at == NIL { return NIL }
+    }
+    NIL
+}
+
+fn push_escaped(mut out: std.bytes.Bytes, s: [u8], quote: bool) {
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let c: u8 = s[i]
+        if c != '&' && c != '<' && c != '>' && c != '"' && c != 0xC2 { continue }
+        let with: str = ""
+        let skip: u64 = 1
+        if c == '&' {
+            with = "&amp;"
+        } else if c == '<' {
+            with = "&lt;"
+        } else if c == '>' {
+            with = "&gt;"
+        } else if c == '"' {
+            if !quote { continue }
+            with = "&quot;"
+        } else {
+            if i + 1 >= s.len() || s[i + 1] != 0xA0 { continue }
+            with = "&nbsp;"
+            skip = 2
+        }
+        out.push_bytes(s[from..i])
+        out.push_str(with)
+        from = i + skip
+    }
+    out.push_bytes(s[from..])
+}
+
+fn Dom.open_tag(d: Dom, names: Names, id: u32, mut out: std.bytes.Bytes) {
+    let n = d.nodes[id]
+    out.push_byte('<')
+    names.push(mut out, n.tag)
+    for i in n.at..n.at + n.len {
+        let a = d.attrs[i]
+        out.push_byte(' ')
+        if a.ns == AT_XLINK {
+            out.push_str("xlink:")
+        } else if a.ns == AT_XML {
+            out.push_str("xml:")
+        } else if a.ns == AT_XMLNS && a.name != T_XMLNS {
+            out.push_str("xmlns:")
+        }
+        names.push(mut out, a.name)
+        out.push_str("=\"")
+        push_escaped(mut out, d.value(a), true)
+        out.push_byte('"')
+    }
+    out.push_byte('>')
+}
+
+/// Serialize `root` with itself, the way html5ever does; the document node only adds its children.
+fn Dom.serialize(d: Dom, names: Names, root: u32, mut out: std.bytes.Bytes) {
+    let at = root
+    loop {
+        let n = d.nodes[at]
+        let down = false
+        if n.kind == K_ELEMENT {
+            d.open_tag(names, at, mut out)
+            if n.ns == NS_HTML && has(n.tag, F_VOID) { down = false } else { down = true }
+        } else if n.kind == K_TEXT {
+            let p = d.nodes[n.parent]
+            if p.kind == K_ELEMENT && p.ns == NS_HTML && has(p.tag, F_RAW_TEXT) {
+                out.push_bytes(d.bytes(at))
+            } else {
+                push_escaped(mut out, d.bytes(at), false)
+            }
+        } else if n.kind == K_DOCTYPE {
+            out.push_str("<!DOCTYPE ")
+            out.push_bytes(d.bytes(at))
+            out.push_byte('>')
+        } else {
+            down = true
+        }
+        if down && n.first != NIL {
+            at = n.first
+            continue
+        }
+        if n.kind == K_ELEMENT && down { d.close_tag(names, n.tag, mut out) }
+        // Climb until there is a sibling to visit.
+        loop {
+            if at == root { return }
+            if d.nodes[at].next != NIL {
+                at = d.nodes[at].next
+                break
+            }
+            at = d.nodes[at].parent
+            if d.nodes[at].kind == K_ELEMENT { d.close_tag(names, d.nodes[at].tag, mut out) }
+        }
+    }
+}
+
+fn Dom.close_tag(_d: Dom, names: Names, tag: u32, mut out: std.bytes.Bytes) {
+    out.push_str("</")
+    names.push(mut out, tag)
+    out.push_byte('>')
+}

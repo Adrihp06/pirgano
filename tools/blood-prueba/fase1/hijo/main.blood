@@ -1,0 +1,35 @@
+namespace hijo
+
+@repr(C)
+struct RLimit { cur: u64, max: u64 }
+
+extern service Libc { fn setrlimit(what: i32, lim: RLimit) -> i32 fails { std.os.Errno } = "setrlimit"; }
+
+/// `hijo memoria` pide 1 GB con un tope de 256 MB, `hijo bucle` no termina y `hijo` lanza los dos.
+pub fn main() -> u8 {
+    provide { std.sys.Host, Libc } {
+        let a = std.os.args()
+        if a.len() > 0 {
+            let _ = Libc.setrlimit(9, RLimit { cur: 268_435_456, max: 268_435_456 }) ?? -1
+            if a[0] == "memoria" {
+                let v = std.bytes.Bytes.zeroed(1_073_741_824)
+                std.sys.Stdio.eprintln("reservado ${v.len()}")
+                return 0
+            }
+            let x: u64 = 1
+            while x > 0 { x = (x * 3) % 1_000_003 + 1 }
+            return 0
+        }
+        for modo in ["memoria", "bucle"] {
+            let cmd = std.sys.command(std.sys.Process.self_path() ?? "")
+            std.sys.arg(mut cmd, modo)
+            std.sys.timeout(mut cmd, 1_000_000_000)
+            let line = try {
+                let r = std.sys.run_bytes(cmd, 65_536)?
+                "$modo: ${r.status} agotado=${r.timed_out} ms=${r.elapsed_ms} err=${std.text.from_utf8_lossy(r.stderr)}"
+            } catch { std.sys.IoError { kind, .. } => "$modo: io $kind" }
+            std.sys.Stdio.eprintln(line)
+        }
+        0
+    }
+}

@@ -1,0 +1,9 @@
+[package]
+name = "leepdf"
+version = "0.1.0"
+edition = "2024"
+[workspace]
+[dependencies]
+pdf-extract = "0.12"
+[profile.release]
+strip = true

@@ -1,0 +1,15 @@
+[package]
+name = "oracle"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+pirgano-core = { path = "../../../../crates/pirgano-core" }
+pirgano-fetch = { path = "../../../../crates/pirgano-fetch" }
+
+[profile.release]
+opt-level = 1
+debug = false

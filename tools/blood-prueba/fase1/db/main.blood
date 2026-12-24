@@ -1,0 +1,54 @@
+namespace db
+
+const PUT: str = "INSERT OR REPLACE INTO page_cache (url, page_json, etag, last_modified, expires_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+
+fn go(a: Vec<str>, mut d: bsqlite.Database, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { bsqlite.Error } {
+    d.set_busy_timeout(std.time.millis(5_000))
+    if a[1] == "lee" {
+        let r = d.query("SELECT url, page_json, etag, last_modified, expires_at FROM page_cache ORDER BY url")?
+        for i in 0..r.len() {
+            for c in 0..5u64 {
+                if c > 0 { out.push_byte('\t') }
+                if r.cell(i, c) is .Some(v) {
+                    match v {
+                        .Text(t) => out.push_bytes(t)
+                        .Int(n) => out.push_i64(n)
+                        _ => out.push_byte('-')
+                    }
+                }
+            }
+            out.push_byte('\n')
+        }
+    } else {
+        let _ = d.exec("PRAGMA journal_mode=WAL")?
+        let _ = d.exec("PRAGMA synchronous=NORMAL")?
+        for i in 0..(std.num.parse_u64(a[2]) ?? 0) {
+            let p: Vec<bsqlite.OwnedVal> = []
+            p.push(bsqlite.OwnedVal.text("https://blood.test/${a[1]}/$i"))
+            p.push(bsqlite.OwnedVal.text("{\"n\":$i,\"t\":\"ñandú 東京\"}"))
+            p.push(bsqlite.OwnedVal.text("W/\"$i\""))
+            p.push(.Null)
+            p.push(.Int(4_000_000_000))
+            p.push(.Int(1))
+            let _ = d.exec_params(PUT, p)?
+        }
+        out.push_str("escrito\n")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        let out = std.bytes.Bytes.new()
+        try {
+            let d = bsqlite.Database.open_rw(a[0])?
+            defer bsqlite.Database.close(move d)
+            go(a, mut d, mut out)?
+            std.sys.Stdio.write_out(out)?
+            0
+        } catch {
+            std.sys.IoError { .. } => 2
+            e => { std.sys.Stdio.eprintln("sqlite: $e"); 1 }
+        }
+    }
+}

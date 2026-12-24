@@ -1,0 +1,335 @@
+namespace lector
+
+const UTF8: u8 = 0
+const UTF16LE: u8 = 1
+const UTF16BE: u8 = 2
+/// The labels HTML replaces whole, and x-user-defined.
+const REPLACEMENT: u8 = 3
+const SHIFT_JIS_ID: u8 = 4
+const EUC_JP_ID: u8 = 5
+const EUC_KR_ID: u8 = 6
+const BIG5_ID: u8 = 7
+const GBK_ID: u8 = 8
+const ISO_2022_JP_ID: u8 = 9
+const WINDOWS_1252: u8 = 17
+
+fn space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 12 }
+
+fn letter(b: u8) -> bool { (b | 32) >= 'a' && (b | 32) <= 'z' }
+
+/// The encoding of a WHATWG label, or none.
+fn for_label(label: [u8]) -> Option<u8> {
+    let (a, b) = trim_ascii(label)
+    for i in 0..LABELS.len() {
+        if eq_ci(label[a..b], LABELS[i]) { return .Some(LABEL_IDS[i]) }
+    }
+    .None
+}
+
+fn trim_ascii(s: [u8]) -> (u64, u64) {
+    let a: u64 = 0
+    let b: u64 = s.len()
+    while a < b && space(s[a]) { a += 1 }
+    while b > a && space(s[b - 1]) { b -= 1 }
+    (a, b)
+}
+
+/// The `charset` parameter of a `Content-Type` value.
+fn charset_param(v: [u8]) -> Option<u8> {
+    let at: u64 = 0
+    while at <= v.len() {
+        let end = std.bytes.find_byte(v, at, v.len(), ';')
+        let eq = std.bytes.find_byte(v, at, end, '=')
+        if eq < end {
+            let (a, b) = trim_ascii(v[at..eq])
+            if eq_ci(v[at + a..at + b], "charset") {
+                let (c, d) = trim_ascii(v[eq + 1..end])
+                let from = eq + 1 + c
+                let to = eq + 1 + d
+                if from < to && v[from] == '"' { from += 1 }
+                let stop = from
+                while stop < to && v[stop] != '"' && v[stop] != 39 { stop += 1 }
+                return for_label(v[from..stop])
+            }
+        }
+        at = end + 1
+    }
+    .None
+}
+
+struct Found { name: (u64, u64), value: (u64, u64), next: u64 }
+
+/// The next attribute inside a tag, as ranges of `v`.
+fn attribute(v: [u8], from: u64) -> Option<Found> {
+    let i = from
+    let n: u64 = v.len()
+    while i < n && (space(v[i]) || v[i] == '/') { i += 1 }
+    if i >= n || v[i] == '>' { return .None }
+    let start = i
+    i += 1
+    while i < n && !space(v[i]) && v[i] != '=' && v[i] != '>' && v[i] != '/' { i += 1 }
+    let name = (start, i)
+    while i < n && space(v[i]) { i += 1 }
+    if i >= n || v[i] != '=' { return .Some(Found { name: name, value: (i, i), next: i }) }
+    i += 1
+    while i < n && space(v[i]) { i += 1 }
+    if i < n && (v[i] == '"' || v[i] == 39) {
+        let end = std.bytes.find_byte(v, i + 1, n, v[i])
+        if end == n { return .None }
+        return .Some(Found { name: name, value: (i + 1, end), next: end + 1 })
+    }
+    let at = i
+    while i < n && !space(v[i]) && v[i] != '>' { i += 1 }
+    .Some(Found { name: name, value: (at, i), next: i })
+}
+
+/// Find `<meta charset>` or its `http-equiv` form near the start, ignoring comments.
+fn meta_charset(body: [u8]) -> Option<u8> {
+    let v = body[..std.num.min(body.len(), 4096)]
+    let at: u64 = 0
+    loop {
+        at = std.bytes.find_byte(v, at, v.len(), '<') + 1
+        if at >= v.len() { return .None }
+        if v[at..].starts_with("!--") {
+            let end = std.bytes.find(v, at + 3, v.len(), "-->")
+            if end >= v.len() { return .None }
+            at = end + 3
+            continue
+        }
+        if !letter(v[at]) { continue }
+        let end = at
+        while end < v.len() && !space(v[end]) && v[end] != '/' && v[end] != '>' { end += 1 }
+        let is_meta = eq_ci(v[at..end], "meta")
+        at = end
+        let direct: Option<u8> = .None
+        let content: Option<u8> = .None
+        let pragma = false
+        while attribute(v, at) is .Some(f) {
+            at = f.next
+            let name = v[f.name.0..f.name.1]
+            let value = v[f.value.0..f.value.1]
+            if eq_ci(name, "charset") {
+                direct = for_label(value)
+            } else if eq_ci(name, "content") {
+                content = charset_param(value)
+            } else if eq_ci(name, "http-equiv") {
+                pragma = eq_ci(value, "content-type")
+            }
+        }
+        if !is_meta { continue }
+        if direct is .None && pragma { direct = content }
+        if direct is .Some(id) {
+            // An ASCII-readable declaration cannot really be UTF-16 (HTML standard).
+            return .Some(if id == UTF16LE || id == UTF16BE { UTF8 } else { id })
+        }
+    }
+}
+
+fn push_point(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 {
+        out.push_byte(c.to_u8())
+    } else if c < 0x800 {
+        out.push_byte((0xC0 | (c >> 6)).to_u8())
+        out.push_byte((0x80 | (c & 63)).to_u8())
+    } else if c < 0x10000 {
+        out.push_byte((0xE0 | (c >> 12)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 63)).to_u8())
+        out.push_byte((0x80 | (c & 63)).to_u8())
+    } else {
+        out.push_byte((0xF0 | (c >> 18)).to_u8())
+        out.push_byte((0x80 | ((c >> 12) & 63)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 63)).to_u8())
+        out.push_byte((0x80 | (c & 63)).to_u8())
+    }
+}
+
+fn from_utf16(v: [u8], big: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(v.len())
+    let high: u32 = 0
+    let i: u64 = 0
+    while i + 1 < v.len() {
+        let c: u32 = if big { (v[i].to_u32() << 8) | v[i + 1].to_u32() } else { (v[i + 1].to_u32() << 8) | v[i].to_u32() }
+        i += 2
+        if c & 0xFC00 == 0xDC00 && high != 0 {
+            push_point(mut out, 0x10000 + ((high & 0x3FF) << 10) + (c & 0x3FF))
+            high = 0
+            continue
+        }
+        if high != 0 { push_point(mut out, 0xFFFD) }
+        high = 0
+        if c & 0xFC00 == 0xD800 { high = c } else if c & 0xFC00 == 0xDC00 { push_point(mut out, 0xFFFD) } else { push_point(mut out, c) }
+    }
+    if high != 0 || i < v.len() { push_point(mut out, 0xFFFD) }
+    out
+}
+
+fn from_one_byte(v: [u8], id: u8) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(v.len() + v.len() / 4)
+    let base: u32 = (id - 16).to_u32() * 128
+    for b in v {
+        if b < 128 { out.push_byte(b) } else { push_point(mut out, ONE_BYTE[base + b.to_u32() - 128].to_u32()) }
+    }
+    out
+}
+
+fn from_two_bytes(v: [u8], id: u8) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(v.len() + v.len() / 2)
+    let i: u64 = 0
+    while i < v.len() {
+        let b = v[i]
+        i += 1
+        if b < 0x80 {
+            out.push_byte(b)
+            continue
+        }
+        if b == 0x80 || b == 0xFF || (id == SHIFT_JIS_ID && b > 0xFC) || (id == EUC_JP_ID && b < 0xA1 && b != 0x8E && b != 0x8F) || (id == SHIFT_JIS_ID && b >= 0xA0 && b < 0xE0) {
+            push_point(mut out, if id == SHIFT_JIS_ID && b == 0x80 { 0x80 } else if id == SHIFT_JIS_ID && b > 0xA0 && b < 0xE0 { b.to_u32() + 0xFEC0 } else if id == GBK_ID && b == 0x80 { 0x20AC } else { 0xFFFD })
+            continue
+        }
+        if id == GBK_ID && i < v.len() && v[i] >= '0' && v[i] <= '9' {
+            i = four_bytes(v, i, mut out)
+            continue
+        }
+        if id == EUC_JP_ID && b == 0x8F && i < v.len() && v[i] >= 0xA1 && v[i] != 0xFF {
+            let lead = v[i].to_u32() - 0xA1
+            i += 1
+            let c: u32 = if i < v.len() && v[i] >= 0xA1 && v[i] != 0xFF { JIS_EXTRA[lead * 94 + v[i].to_u32() - 0xA1].to_u32() } else { 0 }
+            push_point(mut out, if c == 0 { 0xFFFD } else { c })
+            if i < v.len() && (c != 0 || v[i] >= 0x80) { i += 1 }
+            continue
+        }
+        let c: u32 = 0
+        if i < v.len() && v[i] >= 0x40 && v[i] != 0xFF {
+            let k: u32 = (b.to_u32() - 0x81) * 191 + v[i].to_u32() - 0x40
+            c = if id == SHIFT_JIS_ID { SHIFT_JIS[k].to_u32() } else if id == EUC_JP_ID { EUC_JP[k].to_u32() } else if id == EUC_KR_ID { EUC_KR[k].to_u32() } else if id == BIG5_ID { BIG5[k] } else { GBK[k].to_u32() }
+        }
+        if c == 0 {
+            push_point(mut out, 0xFFFD)
+            // An ASCII byte after a bad lead byte stays in the text.
+            if i < v.len() && v[i] >= 0x80 { i += 1 }
+            continue
+        }
+        i += 1
+        push_point(mut out, c & 0xFFFFFF)
+        if c >> 24 == 1 { push_point(mut out, 0x304) } else if c >> 24 == 2 { push_point(mut out, 0x30C) }
+    }
+    out
+}
+
+/// Decode a GB 18030 sequence whose second byte is at `i`; returns where to go on.
+fn four_bytes(v: [u8], i: u64, mut out: std.bytes.Bytes) -> u64 {
+    // The end of the text inside a sequence is a single error.
+    let short = i + 2 >= v.len() && (i + 1 >= v.len() || (v[i + 1] >= 0x81 && v[i + 1] != 0xFF))
+    if short {
+        push_point(mut out, 0xFFFD)
+        return v.len()
+    }
+    if v[i + 1] >= 0x81 && v[i + 1] != 0xFF && v[i + 2] >= '0' && v[i + 2] <= '9' {
+        let p: u32 = (v[i - 1].to_u32() - 0x81) * 12600 + (v[i].to_u32() - 0x30) * 1260 + (v[i + 1].to_u32() - 0x81) * 10 + v[i + 2].to_u32() - 0x30
+        if p >= 189000 && p <= 1237575 {
+            push_point(mut out, p - 189000 + 0x10000)
+            return i + 3
+        }
+        if p < 39420 {
+            let k: u32 = 0
+            while k + 2 < GB_RUNS.len().to_u32() && GB_RUNS[k + 2] <= p { k += 2 }
+            push_point(mut out, GB_RUNS[k + 1] + p - GB_RUNS[k])
+            return i + 3
+        }
+        push_point(mut out, 0xFFFD)
+        return i + 3
+    }
+    push_point(mut out, 0xFFFD)
+    i
+}
+
+/// ISO-2022-JP: escapes choose ASCII, JIS Roman, katakana or two-byte kanji.
+fn from_iso_2022_jp(v: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(v.len())
+    let set: u8 = 'B'
+    let wrote = true
+    let i: u64 = 0
+    while i < v.len() {
+        let b = v[i]
+        if b == 27 {
+            let next: u8 = 0
+            if i + 2 < v.len() {
+                if v[i + 1] == '(' && (v[i + 2] == 'B' || v[i + 2] == 'J' || v[i + 2] == 'I') { next = v[i + 2] }
+                if v[i + 1] == '$' && (v[i + 2] == '@' || v[i + 2] == 'B') { next = '$' }
+            }
+            if next != 0 {
+                // Two escapes with nothing between them are an error.
+                if !wrote { push_point(mut out, 0xFFFD) }
+                wrote = false
+                set = next
+                i += 3
+                continue
+            }
+        }
+        i += 1
+        wrote = true
+        if b == 27 || b >= 0x80 || (b == 14 || b == 15) && set != '$' {
+            push_point(mut out, 0xFFFD)
+        } else if set == 'B' {
+            out.push_byte(b)
+        } else if set == 'J' {
+            push_point(mut out, if b == 0x5C { 0xA5 } else if b == 0x7E { 0x203E } else { b.to_u32() })
+        } else if set == 'I' {
+            push_point(mut out, if b >= 0x21 && b <= 0x5F { b.to_u32() + 0xFF40 } else { 0xFFFD })
+        } else if b < 0x21 || b == 0x7F || i >= v.len() {
+            push_point(mut out, 0xFFFD)
+        } else if v[i] == 27 {
+            push_point(mut out, 0xFFFD)
+        } else {
+            let t = v[i]
+            i += 1
+            let c: u32 = if t >= 0x21 && t <= 0x7E { EUC_JP[(b.to_u32() + 0x80 - 0x81) * 191 + t.to_u32() + 0x80 - 0x40].to_u32() } else { 0 }
+            push_point(mut out, if c == 0 { 0xFFFD } else { c })
+        }
+    }
+    out
+}
+
+/// The body as UTF-8, or none when it already is.
+fn decoded(body: [u8], kind: [u8]) -> Option<std.bytes.Bytes> {
+    if body.starts_with([0xFFu8, 0xFEu8]) { return .Some(from_utf16(body[2..], false)) }
+    if body.starts_with([0xFEu8, 0xFFu8]) { return .Some(from_utf16(body[2..], true)) }
+    if body.starts_with([0xEFu8, 0xBBu8, 0xBFu8]) { return .Some(lossy(body[3..])) }
+    let id = charset_param(kind)
+    if id is .None && (kind.len() == 0 || contains_ci(kind, "html")) { id = meta_charset(body) }
+    if id is .Some(e) {
+        if e == UTF16LE || e == UTF16BE { return .Some(from_utf16(body, e == UTF16BE)) }
+        if e >= 16 { return .Some(from_one_byte(body, e)) }
+        if e == ISO_2022_JP_ID { return .Some(from_iso_2022_jp(body)) }
+        if e >= SHIFT_JIS_ID { return .Some(from_two_bytes(body, e)) }
+        return if std.bytes.is_valid_utf8(body) { .None } else { .Some(lossy(body)) }
+    }
+    if std.bytes.is_valid_utf8(body) { return .None }
+    let text = lossy(body)
+    // A few stray bytes in UTF-8 text must not turn every accent into mojibake.
+    let v = text.view_of()
+    let bad: u64 = 0
+    let other: u64 = 0
+    for i in 0..v.len() {
+        if v[i] >= 0xC0 {
+            if v[i..].starts_with([0xEFu8, 0xBFu8, 0xBDu8]) { bad += 1 } else { other += 1 }
+        }
+    }
+    if other <= bad { return .Some(from_one_byte(body, WINDOWS_1252)) }
+    .Some(text)
+}
+
+fn lossy(v: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(std.text.from_utf8_lossy(v))
+    out
+}
+
+fn contains_ci(v: [u8], want: str) -> bool {
+    let i: u64 = 0
+    while i + want.len() <= v.len() {
+        if eq_ci(v[i..i + want.len()], want) { return true }
+        i += 1
+    }
+    false
+}

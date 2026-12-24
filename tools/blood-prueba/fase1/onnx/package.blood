@@ -1,0 +1,9 @@
+Package {
+    name: "onnx"
+    version: "0.1.0"
+    entry: "onnx.main"
+    ffi: Ffi {
+        symbols: ["mini_run"]
+        common: Link { c_sources: ["ort_shim.c"], include_dirs: ["inc"], libs: ["dl"] }
+    }
+}

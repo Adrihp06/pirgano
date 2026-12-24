@@ -1,0 +1,6 @@
+Package {
+    name: "db"
+    version: "0.1.0"
+    entry: "db.main"
+    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }]
+}

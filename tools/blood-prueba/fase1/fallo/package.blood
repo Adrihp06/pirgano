@@ -1,0 +1,1 @@
+Package { name: "fallo", version: "0.1.0", entry: "fallo.main" }

@@ -1,0 +1,26 @@
+namespace red
+
+/// Lee URLs de los argumentos y dice estado, bytes y ms, o el error.
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true }) } {
+        for url in std.os.args() {
+            let t0 = std.perf.now_ns()
+            let line = try {
+                let req = http.ClientRequest.get(url)
+                    .with_header("User-Agent", "Mozilla/5.0 (compatible; page-reader/1.0)")?
+                    .with_header("Accept", "text/html,*/*;q=0.8")?
+                    .with_header("Accept-Encoding", "gzip, br")?
+                    .with_timeout(http.ClientTimeout { total_ms: 20_000 })
+                    .with_max_response_bytes(16 * 1024 * 1024)
+                let r = http.execute_with_redirects(req, http.RedirectConfig { allow_https_downgrade: true })?
+                "OK\t${r.status}\t${r.body.len()}"
+            } catch {
+                http.ClientError.Request { kind, .. } => "ERR\t$kind"
+                http.ClientError.Response { kind, .. } => "ERR\t$kind"
+                _ => "ERR\tcabecera"
+            }
+            let ms = (std.perf.now_ns() - t0) / 1_000_000
+            std.sys.Stdio.write_out("$url\t$ms\t$line\n")?
+        }
+    }
+}

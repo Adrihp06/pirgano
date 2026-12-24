@@ -1,0 +1,23 @@
+namespace leepdf
+
+fn text(data: [u8]) -> std.bytes.Bytes fails { pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    let pages = pdf.collect_pages(data, mut doc)?
+    let out = std.bytes.Bytes.new()
+    pdf.extract_all_text(data, mut doc, pages.view_of(), mut out)?
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let data = std.sys.Fs.read(std.os.args()[0])?
+            let t = text(data)?
+            std.sys.Stdio.write_out(t)?
+            0
+        } catch {
+            std.sys.IoError { .. } => 2
+            e => { std.sys.Stdio.eprintln("pdf: $e"); 3 }
+        }
+    }
+}

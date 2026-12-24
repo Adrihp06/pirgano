@@ -1,0 +1,48 @@
+namespace cromo
+
+/// Manda una orden y espera la respuesta con ese id (mensajes separados por NUL, como el modo tubería de Chromium).
+fn ask(mut c: std.sys.IoChild, mut rx: std.bytes.Bytes, id: u64, msg: str) -> str fails { std.sys.IoError } {
+    std.sys.IoChild.write_all(mut c, msg)?
+    std.sys.IoChild.write_all(mut c, b"\x00")?
+    let want = "\"id\":$id,"
+    loop {
+        let end = std.bytes.find_byte(rx, 0, rx.len(), 0)
+        if end < rx.len() {
+            let text = std.text.from_utf8_lossy(rx.view_of()[0..end])
+            rx.consume(end + 1)
+            if text.contains(want) { return text }
+        } else {
+            let n = std.sys.IoChild.read_stdout_within(mut c, mut rx, 10_000_000_000)?
+            if n == 0 { return "fin" }
+        }
+    }
+}
+
+fn value(text: str, key: str) -> str {
+    let k = "\"$key\":\""
+    let at = (text.find(k) ?? return "") + k.len()
+    let end = text.find_from("\"", at) ?? text.len()
+    text[at..end]
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        try {
+            let cmd = std.sys.command("/bin/sh")
+            for x in ["-c", "\"$$0\" --headless --no-sandbox --no-first-run --user-data-dir=\"$$1\" --remote-debugging-pipe 3<&0 4>&1 2>>\"$$1/err\"", a[0].clone(), a[1].clone()] { std.sys.arg(mut cmd, x) }
+            let c = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move c)
+            let rx = std.bytes.Bytes.new()
+            let v = ask(mut c, mut rx, 1, "{\"id\":1,\"method\":\"Browser.getVersion\"}")?
+            std.sys.Stdio.eprintln(value(v, "product"))
+            let t = ask(mut c, mut rx, 2, "{\"id\":2,\"method\":\"Target.createTarget\",\"params\":{\"url\":\"data:text/html,<p id=p>no</p><script>p.textContent='hecho con JS '+6*7</script>\"}}")?
+            let s = ask(mut c, mut rx, 3, "{\"id\":3,\"method\":\"Target.attachToTarget\",\"params\":{\"flatten\":true,\"targetId\":\"${value(t, "targetId")}\"}}")?
+            std.sys.Clock.sleep(std.time.millis(500))
+            let r = ask(mut c, mut rx, 4, "{\"id\":4,\"sessionId\":\"${value(s, "sessionId")}\",\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"document.body.innerText\"}}")?
+            std.sys.Stdio.eprintln("texto: ${value(r, "value")}")
+            let _ = ask(mut c, mut rx, 5, "{\"id\":5,\"method\":\"Browser.close\"}")?
+            0
+        } catch { std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("io $kind $path"); 1 } }
+    }
+}

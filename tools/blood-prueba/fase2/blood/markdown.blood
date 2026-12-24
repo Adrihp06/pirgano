@@ -1,0 +1,1181 @@
+namespace lector
+
+// HTML to Markdown, following htmd 0.7 with its default options.
+
+@derive(Copy)
+struct Ctx { inline: bool = false, literal: bool = false }
+
+/// What a handler returns; `none` is different from empty text.
+struct Piece { none: bool = false, text: std.bytes.Bytes }
+
+fn piece(move b: std.bytes.Bytes) -> Piece { Piece { text: b } }
+
+fn no_piece() -> Piece { Piece { none: true, text: std.bytes.Bytes.new() } }
+
+fn from_text(s: str) -> Piece {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    piece(b)
+}
+
+fn is_doc_ws(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' }
+
+fn trim_doc(s: [u8]) -> [u8] {
+    let a: u64 = 0
+    let b = s.len()
+    while a < b && is_doc_ws(s[a]) { a += 1 }
+    while b > a && is_doc_ws(s[b - 1]) { b -= 1 }
+    s[a..b]
+}
+
+fn trim_byte(s: [u8], c: u8) -> [u8] {
+    let a: u64 = 0
+    let b = s.len()
+    while a < b && s[a] == c { a += 1 }
+    while b > a && s[b - 1] == c { b -= 1 }
+    s[a..b]
+}
+
+/// Length of the Unicode white space at the start of `s`, or 0.
+fn space_len(s: [u8], i: u64) -> u64 {
+    let c: u8 = s[i]
+    if c == ' ' || (c >= 9 && c <= 13) { return 1 }
+    if c < 0xC2 { return 0 }
+    if i + 1 < s.len() && c == 0xC2 && (s[i + 1] == 0x85 || s[i + 1] == 0xA0) { return 2 }
+    if i + 2 >= s.len() { return 0 }
+    let d: u8 = s[i + 1]
+    let e: u8 = s[i + 2]
+    if c == 0xE1 && d == 0x9A && e == 0x80 { return 3 }
+    if c == 0xE2 && d == 0x80 && ((e >= 0x80 && e <= 0x8A) || e == 0xA8 || e == 0xA9 || e == 0xAF) { return 3 }
+    if c == 0xE2 && d == 0x81 && e == 0x9F { return 3 }
+    if c == 0xE3 && d == 0x80 && e == 0x80 { return 3 }
+    0
+}
+
+/// The range left after trimming Unicode white space.
+fn trim_range(s: [u8]) -> (u64, u64) {
+    let a: u64 = 0
+    while a < s.len() {
+        let k = space_len(s, a)
+        if k == 0 { break }
+        a += k
+    }
+    let b = s.len()
+    while b > a {
+        let k: u64 = 1
+        while k < 3 && b > a + k && (s[b - k] & 0xC0) == 0x80 { k += 1 }
+        if space_len(s, b - k) != k { break }
+        b -= k
+    }
+    (a, b)
+}
+
+fn block(s: [u8]) -> Piece {
+    let t = trim_byte(s, '\n')
+    let b = std.bytes.Bytes.with_capacity(t.len() + 4)
+    b.push_str("\n\n")
+    b.push_bytes(t)
+    b.push_str("\n\n")
+    piece(b)
+}
+
+fn ends_with_byte(b: std.bytes.Bytes, c: u8) -> bool { b.len() > 0 && b.byte(b.len() - 1) == c }
+
+fn trim_end_spaces(mut b: std.bytes.Bytes) {
+    let n = b.len()
+    while n > 0 && b.byte(n - 1) == ' ' { n -= 1 }
+    b.truncate(n)
+}
+
+/// Add a child's Markdown, keeping at most one blank line and one space at the seam.
+fn join(mut out: std.bytes.Bytes, move add: std.bytes.Bytes, literal: bool) {
+    if out.len() == 0 {
+        out = add
+        return
+    }
+    let s = add.view_of()
+    if literal {
+        out.push_bytes(s)
+        return
+    }
+    let before: u64 = 0
+    while before < out.len() && out.byte(out.len() - 1 - before) == '\n' { before += 1 }
+    let first: u64 = 0
+    while first < s.len() && s[first] == '\n' { first += 1 }
+    let from: u64 = 0
+    if before + first > 2 { from = std.num.min(before + first - 2, first) }
+    if before == 0 && first == 0 && ends_with_byte(out, ' ') && s.len() > 0 && s[0] == ' ' { from = 1 }
+    if from < s.len() && s[from] == '[' && ends_with_byte(out, '!') {
+        // `!` before a link would turn it into an image.
+        let k = out.len() - 1
+        while k > 0 && out.byte(k - 1) == '\\' { k -= 1 }
+        if (out.len() - 1 - k) % 2 == 0 {
+            out.truncate(out.len() - 1)
+            out.push_str("\\!")
+        }
+    }
+    out.push_bytes(s[from..])
+}
+
+fn is_special(c: u8) -> bool {
+    c == '\\' || c == '&' || c == '*' || c == '_' || c == '`' || c == '[' || c == ']' || c == '$'
+}
+
+fn email_byte(c: u8) -> bool {
+    if is_alnum(c) { return true }
+    match c {
+        '.' | '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '/' | '=' | '?' | '^' | '_' | '`' | '{' | '|' | '}' | '~' | '-' => true
+        _ => false
+    }
+}
+
+fn domain_ok(s: [u8]) -> bool {
+    let start: u64 = 0
+    for i in 0..s.len() + 1 {
+        if i == s.len() || s[i] == '.' {
+            let n = i - start
+            if n == 0 || n > 63 || !is_alnum(s[start]) || !is_alnum(s[i - 1]) { return false }
+            start = i + 1
+        }
+    }
+    true
+}
+
+/// Whether `<` at `i` could start HTML or an autolink.
+fn html_like(s: [u8], i: u64) -> bool {
+    if i + 1 >= s.len() { return true }
+    let c: u8 = s[i + 1]
+    if c == '!' { return i + 2 >= s.len() || s[i + 2] != '\\' }
+    if c == '?' || is_alpha(c) { return true }
+    if c == '/' && (i + 2 >= s.len() || is_alpha(s[i + 2])) { return true }
+    let e = i + 1
+    while e < s.len() && email_byte(s[e]) { e += 1 }
+    if e == s.len() { return true }
+    if e == i + 1 || s[e] != '@' { return false }
+    let d = e + 1
+    while d < s.len() && (is_alnum(s[d]) || s[d] == '-' || s[d] == '.') { d += 1 }
+    if d == s.len() { return true }
+    s[d] == '>' && domain_ok(s[e + 1..d])
+}
+
+fn push_html_escaped(mut out: std.bytes.Bytes, s: [u8]) {
+    let from: u64 = 0
+    loop {
+        let i = std.bytes.find_byte(s, from, s.len(), '<')
+        out.push_bytes(s[from..i])
+        if i >= s.len() { return }
+        if html_like(s, i) { out.push_byte('\\') }
+        out.push_byte('<')
+        from = i + 1
+    }
+}
+
+fn push_special_escaped(mut out: std.bytes.Bytes, s: [u8]) {
+    let from: u64 = 0
+    for i in 0..s.len() {
+        if is_special(s[i]) {
+            out.push_bytes(s[from..i])
+            out.push_byte('\\')
+            from = i
+        }
+    }
+    out.push_bytes(s[from..])
+}
+
+/// Escape runs of one or two tildes, and a leading run of any length when asked.
+fn push_tilde_escaped(mut out: std.bytes.Bytes, s: [u8], leading: bool) {
+    let i: u64 = 0
+    while i < s.len() {
+        let k = std.bytes.find_byte(s, i, s.len(), '~')
+        out.push_bytes(s[i..k])
+        let e = k
+        while e < s.len() && s[e] == '~' { e += 1 }
+        let escape = e - k < 3 || (leading && k == 0)
+        for _ in k..e {
+            if escape { out.push_byte('\\') }
+            out.push_byte('~')
+        }
+        i = e
+    }
+}
+
+fn atx_heading(s: [u8]) -> bool {
+    let i: u64 = 0
+    while i < s.len() && s[i] == '#' { i += 1 }
+    i > 0 && (i == s.len() || s[i] == ' ')
+}
+
+/// Position of the delimiter in text such as `12. ` or `3)`, or the length.
+fn ordered_delimiter(s: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < s.len() && is_digit(s[i]) { i += 1 }
+    if i == 0 || i == s.len() || (s[i] != '.' && s[i] != ')') { return s.len() }
+    if i + 1 == s.len() || s[i + 1] == ' ' { i } else { s.len() }
+}
+
+fn push_text_escaped(mut out: std.bytes.Bytes, s: [u8]) {
+    if s.len() == 0 { return }
+    let first: u8 = s[0]
+    let need = is_digit(first) || first == '=' || first == '>' || first == '-' || first == '+' || first == '#'
+    let tilde = false
+    let html = false
+    for c in s {
+        if c < '$' || (c > '&' && c < '*') { continue }
+        if is_special(c) { need = true } else if c == '~' { tilde = true } else if c == '<' { html = true }
+    }
+    if !need && !tilde {
+        if html { push_html_escaped(mut out, s) } else { out.push_bytes(s) }
+        return
+    }
+    let a = std.bytes.Bytes.with_capacity(s.len() + 16)
+    let lead = first == '=' || first == '>' || (first == '#' && atx_heading(s))
+    if first == '-' {
+        lead = s.len() > 1 && s[1] == ' '
+        let rule = true
+        for c in s {
+            if c != '-' && c != ' ' { rule = false }
+        }
+        if rule { lead = true }
+    }
+    if first == '+' { lead = s.len() == 1 || s[1] == ' ' }
+    if lead { a.push_byte('\\') }
+    let at: u64 = if is_digit(first) { ordered_delimiter(s) } else { s.len() }
+    if at < s.len() {
+        a.push_bytes(s[..at])
+        a.push_byte('\\')
+        push_special_escaped(mut a, s[at..])
+    } else {
+        push_special_escaped(mut a, s)
+    }
+    if tilde {
+        let b = std.bytes.Bytes.with_capacity(a.len() + 16)
+        push_tilde_escaped(mut b, a.view_of(), true)
+        a = b
+    }
+    if html { push_html_escaped(mut out, a.view_of()) } else { out.push_bytes(a.view_of()) }
+}
+
+/// Collapse white space, escape Markdown and add the text.
+fn walk_text(s: [u8], mut out: std.bytes.Bytes, in_pre: bool, trim: bool, ctx: Ctx) {
+    if ctx.literal {
+        if in_pre && s.len() > 0 && (s[0] == '`' || s[0] == '~') { out.push_byte('\\') }
+        out.push_bytes(s)
+        return
+    }
+    let messy = false
+    let space = false
+    for c in s {
+        if c > ' ' {
+            space = false
+            continue
+        }
+        if is_ws(c) {
+            if space || c != ' ' {
+                messy = true
+                break
+            }
+            space = true
+        } else {
+            space = false
+        }
+    }
+    let clean = std.bytes.Bytes.new()
+    if messy {
+        clean.reserve(s.len())
+        let i: u64 = 0
+        while i < s.len() {
+            let start = i
+            while i < s.len() && !is_ws(s[i]) { i += 1 }
+            clean.push_bytes(s[start..i])
+            if i < s.len() { clean.push_byte(' ') }
+            while i < s.len() && is_ws(s[i]) { i += 1 }
+        }
+    }
+    let t = if messy { clean.view_of() } else { s }
+    if t.len() > 0 && t[0] == ' ' && (trim || ends_with_byte(out, ' ')) {
+        // `escape` looks at the first character, so a skipped space must still count as one.
+        if trim { push_text_escaped(mut out, t[1..]) } else { push_after_space(mut out, t[1..]) }
+        return
+    }
+    push_text_escaped(mut out, t)
+}
+
+/// Escape text that follows a space already written: nothing in it is at the start of the text.
+fn push_after_space(mut out: std.bytes.Bytes, s: [u8]) {
+    let a = std.bytes.Bytes.with_capacity(s.len() + 17)
+    a.push_byte(' ')
+    a.push_bytes(s)
+    let b = std.bytes.Bytes.with_capacity(s.len() + 32)
+    push_text_escaped(mut b, a.view_of())
+    out.push_bytes(b.view_range(1, b.len()))
+}
+
+fn combining(tag: u32) -> u32 { if tag == T_I { T_EM } else if tag == T_B { T_STRONG } else { tag } }
+
+fn single_text(d: Dom, n: Node) -> bool {
+    n.first != NIL && n.first == n.last && d.nodes[n.first].kind == K_TEXT
+}
+
+fn combines(d: Dom, x: u32, y: u32) -> bool {
+    let a = d.nodes[x]
+    let b = d.nodes[y]
+    if a.kind != K_ELEMENT || b.kind != K_ELEMENT || a.tag == T_A || has(a.tag, F_BLOCK) { return false }
+    if (a.tag != b.tag || a.ns != b.ns) && combining(a.tag) != combining(b.tag) { return false }
+    if a.len != b.len || !single_text(d, a) || !single_text(d, b) { return false }
+    if a.tag == T_SPAN && math_kind(d, x) != 0 { return false }
+    // Scraper sorts attributes before htmd compares them, so their order does not count.
+    d.same_attrs(a.at, b.at, a.len)
+}
+
+/// Join neighbouring inline elements such as `<b>a</b><b>b</b>`, as htmd does while walking.
+fn combine_inline(mut d: Dom) {
+    for i in 0..d.nodes.len().to_u32() {
+        let n = d.nodes[i]
+        if n.kind != K_ELEMENT || n.next == NIL || n.parent == NIL { continue }
+        if d.nodes[n.parent].tag == T_OL { continue }
+        while d.nodes[i].next != NIL && combines(d, i, d.nodes[i].next) {
+            let other: u32 = d.nodes[i].next
+            let more = std.bytes.Bytes.new()
+            more.push_bytes(d.bytes(d.nodes[other].first))
+            d.extend_text(d.nodes[i].first, more.view_of())
+            d.detach(other)
+        }
+    }
+}
+
+fn walk_node(d: Dom, id: u32, mut out: std.bytes.Bytes, in_pre: bool, trim: bool, ctx: Ctx, mut st: Tables) {
+    let kind: u8 = d.nodes[id].kind
+    if kind == K_TEXT { walk_text(d.bytes(id), mut out, in_pre, trim, ctx) } else if kind == K_ELEMENT { walk_element(d, id, mut out, ctx, mut st) }
+}
+
+fn walk_children(d: Dom, id: u32, mut out: std.bytes.Bytes, is_block: bool, ctx: Ctx, mut st: Tables) {
+    let trim = !ctx.literal && is_block
+    let n = d.nodes[id]
+    let in_pre = n.kind == K_ELEMENT && n.tag == T_PRE
+    let c = n.first
+    while c != NIL {
+        let k = d.nodes[c]
+        let trims = k.kind == K_ELEMENT && !ctx.literal && has(k.tag, F_BLOCK)
+        if trims { trim_end_spaces(mut out) }
+        let len = out.len()
+        walk_node(d, c, mut out, in_pre, trim, ctx, mut st)
+        if out.len() > len { trim = trims }
+        c = k.next
+    }
+}
+
+fn content(d: Dom, id: u32, ctx: Ctx, mut st: Tables) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    walk_children(d, id, mut b, d.nodes[id].kind == K_DOCUMENT || has(d.nodes[id].tag, F_BLOCK), ctx, mut st)
+    b
+}
+
+fn walk_element(d: Dom, id: u32, mut out: std.bytes.Bytes, ctx: Ctx, mut st: Tables) {
+    let tag: u32 = d.nodes[id].tag
+    if tag == T_SPAN && math_kind(d, id) == 0 {
+        let b = content(d, id, ctx, mut st)
+        join(mut out, if ctx.literal { b } else { trimmed(b.view_of()) }, ctx.literal)
+        return
+    }
+    let p = convert(d, id, tag, ctx, mut st)
+    if !p.none { join(mut out, p.text, ctx.literal) }
+}
+
+fn trimmed(s: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(trim_byte(s, '\n'))
+    b
+}
+
+fn parent_tag(d: Dom, id: u32) -> u32 {
+    let p: u32 = d.nodes[id].parent
+    if p == NIL { return NIL }
+    if d.nodes[p].kind == K_DOCUMENT { T_HTML } else { d.nodes[p].tag }
+}
+
+fn convert(d: Dom, id: u32, tag: u32, ctx: Ctx, mut st: Tables) -> Piece {
+    match tag {
+        T_IMG => image(d, id)
+        T_A => link(d, id, ctx, mut st)
+        T_OL | T_UL => list(d, id, tag, ctx, mut st)
+        T_LI => item(d, id, mut st)
+        T_BLOCKQUOTE => quote(d, id, mut st)
+        T_PRE => block(content(d, id, Ctx { literal: true, ..ctx }, mut st).view_of())
+        T_CODE => code(d, id, ctx, mut st)
+        T_STRONG | T_B => emphasis(d, id, ctx, "**", mut st)
+        T_EM | T_I => emphasis(d, id, ctx, "*", mut st)
+        T_H1 => heading(d, id, 1, ctx, mut st)
+        T_H2 => heading(d, id, 2, ctx, mut st)
+        T_H3 => heading(d, id, 3, ctx, mut st)
+        T_H4 => heading(d, id, 4, ctx, mut st)
+        T_H5 => heading(d, id, 5, ctx, mut st)
+        T_H6 => heading(d, id, 6, ctx, mut st)
+        T_BR => from_text("  \n")
+        T_HR => from_text("\n\n* * *\n\n")
+        T_TABLE => table(d, id, ctx, mut st)
+        T_TD | T_TH | T_CAPTION | T_P => block(content(d, id, Ctx { inline: true }, mut st).view_of())
+        T_SPAN => math(d, id, ctx, mut st)
+        _ => {
+            let b = content(d, id, ctx, mut st)
+            if has(tag, F_BLOCK) { block(b.view_of()) } else { piece(b) }
+        }
+    }
+}
+
+fn push_newlines_encoded(mut out: std.bytes.Bytes, s: [u8]) {
+    for c in s {
+        if c == '\n' { out.push_str("&#10;") } else if c == '\r' { out.push_str("&#13;") } else { out.push_byte(c) }
+    }
+}
+
+fn push_destination(mut out: std.bytes.Bytes, s: [u8]) {
+    if s.len() == 0 {
+        out.push_str("<>")
+        return
+    }
+    let brackets = s[0] == '<'
+    for c in s {
+        if c == ' ' || ((c < ' ' || c == 127) && c != '\n' && c != '\r') { brackets = true }
+    }
+    if brackets { out.push_byte('<') }
+    for c in s {
+        if c == '\\' || c == '&' || c == '(' || c == ')' || (brackets && (c == '<' || c == '>')) { out.push_byte('\\') }
+        if c == '\n' { out.push_str("&#10;") } else if c == '\r' { out.push_str("&#13;") } else { out.push_byte(c) }
+    }
+    if brackets { out.push_byte('>') }
+}
+
+fn push_title(mut out: std.bytes.Bytes, s: [u8]) {
+    out.push_str(" \"")
+    for c in s {
+        if c == '"' || c == '\\' || c == '&' { out.push_byte('\\') }
+        if c == '\n' { out.push_str("&#10;") } else if c == '\r' { out.push_str("&#13;") } else { out.push_byte(c) }
+    }
+    out.push_byte('"')
+}
+
+/// The last attribute with this name, or NIL.
+fn last_attr(d: Dom, id: u32, name: u32) -> u32 {
+    let n = d.nodes[id]
+    let i = n.at + n.len
+    while i > n.at {
+        i -= 1
+        if d.attrs[i].name == name { return i }
+    }
+    NIL
+}
+
+fn link(d: Dom, id: u32, ctx: Ctx, mut st: Tables) -> Piece {
+    let href = last_attr(d, id, T_HREF)
+    if href == NIL { return piece(content(d, id, ctx, mut st)) }
+    let title = last_attr(d, id, T_TITLE)
+    let text = content(d, id, Ctx { inline: true, ..ctx }, mut st)
+    let b = std.bytes.Bytes.with_capacity(text.len() + 64)
+    b.push_byte('[')
+    if ctx.literal { b.push_bytes(text.view_of()) } else { push_newlines_encoded(mut b, text.view_of()) }
+    b.push_str("](")
+    push_destination(mut b, d.value(d.attrs[href]))
+    if title != NIL { push_title(mut b, d.value(d.attrs[title])) }
+    b.push_byte(')')
+    piece(b)
+}
+
+fn image(d: Dom, id: u32) -> Piece {
+    let src = last_attr(d, id, T_SRC)
+    if src == NIL { return no_piece() }
+    let alt = last_attr(d, id, T_ALT)
+    let title = last_attr(d, id, T_TITLE)
+    let b = std.bytes.Bytes.new()
+    b.push_str("![")
+    if alt != NIL {
+        let x = std.bytes.Bytes.new()
+        push_special_escaped(mut x, d.value(d.attrs[alt]))
+        let y = std.bytes.Bytes.new()
+        push_newlines_encoded(mut y, x.view_of())
+        let z = std.bytes.Bytes.new()
+        push_tilde_escaped(mut z, y.view_of(), false)
+        push_html_escaped(mut b, z.view_of())
+    }
+    b.push_str("](")
+    push_destination(mut b, d.value(d.attrs[src]))
+    if title != NIL { push_title(mut b, d.value(d.attrs[title])) }
+    b.push_byte(')')
+    piece(b)
+}
+
+fn emphasis(d: Dom, id: u32, ctx: Ctx, mark: str, mut st: Tables) -> Piece {
+    let b = content(d, id, Ctx { inline: true, ..ctx }, mut st)
+    let s = b.view_of()
+    let (from, to) = trim_range(s)
+    let o = std.bytes.Bytes.with_capacity(s.len() + 4)
+    o.push_bytes(s[..from])
+    if from < to {
+        o.push_str(mark)
+        o.push_bytes(s[from..to])
+        o.push_str(mark)
+        o.push_bytes(s[to..])
+    }
+    piece(o)
+}
+
+fn heading(d: Dom, id: u32, level: u64, ctx: Ctx, mut st: Tables) -> Piece {
+    let b = content(d, id, Ctx { inline: true }, mut st)
+    let s = trim_doc(b.view_of())
+    let o = std.bytes.Bytes.with_capacity(s.len() + 12)
+    if ctx.inline {
+        o.push_bytes(s)
+        return piece(o)
+    }
+    o.push_str("\n\n")
+    for _ in 0..level { o.push_byte('#') }
+    if s.len() > 0 {
+        o.push_byte(' ')
+        let k = s.len()
+        while k > 0 && s[k - 1] == '#' { k -= 1 }
+        o.push_bytes(s[..k])
+        if k < s.len() && (k == 0 || s[k - 1] == ' ' || s[k - 1] == '\t') { o.push_byte('\\') }
+        o.push_bytes(s[k..])
+    }
+    o.push_str("\n\n")
+    piece(o)
+}
+
+fn quote(d: Dom, id: u32, mut st: Tables) -> Piece {
+    let b = content(d, id, Ctx {}, mut st)
+    let s = b.view_of()
+    let from: u64 = 0
+    while from < s.len() && s[from] == '\n' { from += 1 }
+    let to = s.len()
+    while to > from && is_doc_ws(s[to - 1]) { to -= 1 }
+    let o = std.bytes.Bytes.with_capacity(s.len() + 32)
+    let i = from
+    while i < to {
+        let e = std.bytes.find_byte(s, i, to, '\n')
+        if i > from { o.push_byte('\n') }
+        o.push_str("> ")
+        o.push_bytes(s[i..line_end(s, i, e)])
+        i = e + 1
+    }
+    block(o.view_of())
+}
+
+/// The end of the line `s[i..e]` without a carriage return.
+fn line_end(s: [u8], i: u64, e: u64) -> u64 { if e > i && e < s.len() && s[e] == '\n' && s[e - 1] == '\r' { e - 1 } else { e } }
+
+fn push_indented(mut o: std.bytes.Bytes, s: [u8], indent: u64) {
+    let i: u64 = 0
+    while i < s.len() {
+        let e = std.bytes.find_byte(s, i, s.len(), '\n')
+        let k = e
+        while k > i && is_doc_ws(s[k - 1]) { k -= 1 }
+        if i > 0 {
+            o.push_byte('\n')
+            if k > i { for _ in 0..indent { o.push_byte(' ') } }
+        }
+        o.push_bytes(s[i..k])
+        i = e + 1
+    }
+}
+
+fn item(d: Dom, id: u32, mut st: Tables) -> Piece {
+    let b = content(d, id, Ctx {}, mut st)
+    let from: u64 = 0
+    while from < b.len() && is_doc_ws(b.byte(from)) { from += 1 }
+    let s = b.view_range(from, b.len())
+    let o = std.bytes.Bytes.with_capacity(s.len() + 16)
+    o.push_byte('\n')
+    if parent_tag(d, id) == T_OL {
+        o.push_bytes(s)
+        o.push_byte('\n')
+    } else {
+        o.push_str("*   ")
+        push_indented(mut o, s, 4)
+    }
+    piece(o)
+}
+
+fn list(d: Dom, id: u32, tag: u32, ctx: Ctx, mut st: Tables) -> Piece {
+    let b = if tag == T_OL { ordered(d, id, ctx, mut st) } else { content(d, id, ctx, mut st) }
+    let s = trim_byte(b.view_of(), '\n')
+    if s.len() == 0 { return no_piece() }
+    if parent_tag(d, id) != T_LI { return block(s) }
+    let o = std.bytes.Bytes.with_capacity(s.len() + 2)
+    o.push_byte('\n')
+    o.push_bytes(s)
+    o.push_byte('\n')
+    piece(o)
+}
+
+fn digits(n: u64) -> u64 {
+    let k: u64 = 1
+    let m = n
+    while m >= 10 {
+        m = m / 10
+        k += 1
+    }
+    k
+}
+
+fn start_number(s: [u8]) -> u64 {
+    let i: u64 = if s.len() > 0 && s[0] == '+' { 1 } else { 0 }
+    if i == s.len() { return 1 }
+    let n: u64 = 0
+    while i < s.len() {
+        if !is_digit(s[i]) { return 1 }
+        n = n * 10 + (s[i] - '0').to_u64()
+        if n > 2147483647 { return 1 }
+        i += 1
+    }
+    std.num.max(n, 1)
+}
+
+fn ordered(d: Dom, id: u32, ctx: Ctx, mut st: Tables) -> std.bytes.Bytes {
+    let a = d.attr(id, T_START)
+    let next: u64 = if a == NIL { 1 } else { start_number(d.value(d.attrs[a])) }
+    let items: u64 = 0
+    let c: u32 = d.nodes[id].first
+    while c != NIL {
+        if d.nodes[c].kind == K_ELEMENT && d.nodes[c].tag == T_LI { items += 1 }
+        c = d.nodes[c].next
+    }
+    let widest = digits(next + items - 1)
+    let out = std.bytes.Bytes.new()
+    c = d.nodes[id].first
+    while c != NIL {
+        let b = std.bytes.Bytes.new()
+        walk_node(d, c, mut b, false, true, ctx, mut st)
+        let is_item = d.nodes[c].kind == K_ELEMENT && d.nodes[c].tag == T_LI
+        if is_item {
+            let from: u64 = 0
+            while from < b.len() && b.byte(from) == '\n' { from += 1 }
+            let gap = std.num.min(std.num.max(2 + widest - digits(next), 1), 4)
+            let o = std.bytes.Bytes.with_capacity(b.len() + 16)
+            o.push_byte('\n')
+            o.push_u64(next)
+            o.push_byte('.')
+            for _ in 0..gap { o.push_byte(' ') }
+            push_indented(mut o, b.view_range(from, b.len()), digits(next) + 1 + gap)
+            next += 1
+            b = o
+        }
+        append_block(mut out, b.view_of())
+        c = d.nodes[c].next
+    }
+    out
+}
+
+fn append_block(mut out: std.bytes.Bytes, s: [u8]) {
+    if s.len() == 0 { return }
+    let end = out.len()
+    while end > 0 && out.byte(end - 1) == '\n' { end -= 1 }
+    let from: u64 = 0
+    while from < s.len() && s[from] == '\n' { from += 1 }
+    let lines = std.num.min(std.num.max(out.len() - end, from), 2)
+    out.truncate(end)
+    for _ in 0..lines { out.push_byte('\n') }
+    out.push_bytes(s[from..])
+}
+
+fn push_language(d: Dom, id: u32, mut out: std.bytes.Bytes) -> bool {
+    let a = d.attr(id, T_CLASS)
+    if a == NIL { return false }
+    let s = d.value(d.attrs[a])
+    let i: u64 = 0
+    while i < s.len() {
+        while i < s.len() && is_ws(s[i]) { i += 1 }
+        let e = i
+        while e < s.len() && !is_ws(s[e]) { e += 1 }
+        let w = s[i..e]
+        if w.len() > 9 && w.starts_with("language-") {
+            out.push_bytes(w[9..])
+            return true
+        }
+        i = e
+    }
+    false
+}
+
+fn code(d: Dom, id: u32, ctx: Ctx, mut st: Tables) -> Piece {
+    let b = content(d, id, Ctx { literal: true, ..ctx }, mut st)
+    let o = std.bytes.Bytes.with_capacity(b.len() + 16)
+    if parent_tag(d, id) == T_PRE {
+        let s = b.view_of()
+        if s.len() > 0 && s[s.len() - 1] == '\n' { s = s[..s.len() - 1] }
+        let run: u64 = 0
+        let longest: u64 = 0
+        for c in s {
+            if c == '`' { run += 1 } else { run = 0 }
+            longest = std.num.max(longest, run)
+        }
+        let fence = std.num.max(3, longest + 1)
+        for _ in 0..fence { o.push_byte('`') }
+        if !push_language(d, id, mut o) { let _ = push_language(d, d.nodes[id].parent, mut o) }
+        o.push_byte('\n')
+        o.push_bytes(s)
+        o.push_byte('\n')
+        for _ in 0..fence { o.push_byte('`') }
+        return piece(o)
+    }
+    let s = trim_doc(b.view_of())
+    if s.len() == 0 { return no_piece() }
+    // Use the shortest fence that does not appear, or one longer than any when a backtick touches the edge.
+    let seen: Vec<bool> = [false, false]
+    let run: u64 = 0
+    let longest: u64 = 0
+    for i in 0..s.len() + 1 {
+        if i < s.len() && s[i] == '`' { run += 1 } else {
+            if run > 0 {
+                while seen.len() < run + 2 { seen.push(false) }
+                seen[run] = true
+            }
+            longest = std.num.max(longest, run)
+            run = 0
+        }
+    }
+    let edge = s[0] == '`' || s[s.len() - 1] == '`'
+    let fence: u64 = 1
+    if edge { fence = longest + 1 } else {
+        while seen[fence] { fence += 1 }
+    }
+    for _ in 0..fence { o.push_byte('`') }
+    if edge { o.push_byte(' ') }
+    for c in s { o.push_byte(if c == '\n' || c == '\r' { ' ' } else { c }) }
+    if edge { o.push_byte(' ') }
+    for _ in 0..fence { o.push_byte('`') }
+    piece(o)
+}
+
+// ---- Tables, like Pírgano's `markdown.rs`: no padding, merged cells under every column they cover.
+
+/// Stands for a line ending inside a cell. Unicode keeps it out of any text.
+const CELL_LINE: u32 = 0xFDD0
+const MAX_REPEATED: u64 = 300
+const MAX_TITLE: u64 = 60
+const PLACED_SIZE: u64 = 32
+const SLOT_SIZE: u64 = 32
+
+/// What the tables of one page share: whether one is being written and how much may be repeated.
+struct Tables { in_cell: bool = false, left: u64 = 0 }
+
+struct Cell { text: std.bytes.Bytes, summary: std.bytes.Bytes, align: u8 = 0, columns: u64 = 1, rows: u64 = 1 }
+
+/// A cell in one of the rows it covers. It is the cell `cell` of the row `row`.
+@derive(Copy)
+struct Placed { cell: u64, start: u64 = 0, end: u64 = 0, row: u64 = 0 }
+
+/// A column of a line: nothing, the text of a cell or its summary.
+@derive(Copy)
+struct Slot { what: u8 = 0, align: u8 = 0, row: u64 = 0, cell: u64 = 0 }
+
+fn repeat_limit(size: u64) -> u64 { 8 * size + 1048576 }
+
+fn charge(mut st: Tables, size: u64) -> bool {
+    if size > st.left { return false }
+    st.left -= size
+    true
+}
+
+fn longer_than(b: std.bytes.Bytes, most: u64) -> bool {
+    if b.len() <= most { return false }
+    let n: u64 = 0
+    for c in b.view_of() {
+        if (c & 0xC0) != 0x80 { n += 1 }
+        if n > most { return true }
+    }
+    false
+}
+
+/// A number as Rust reads it after trimming, or `most` when it is none.
+fn count_or(v: [u8], other: u64) -> u64 {
+    let (a, b) = trim_range(v)
+    let i = a
+    if i < b && v[i] == '+' { i += 1 }
+    if i == b { return other }
+    let n: u64 = 0
+    while i < b {
+        if !is_digit(v[i]) || n > 1000000000000000000 { return other }
+        n = n * 10 + (v[i] - '0').to_u64()
+        i += 1
+    }
+    n
+}
+
+fn span_of(d: Dom, id: u32, name: u32, other: u64) -> u64 {
+    let a = d.attr(id, name)
+    if a == NIL { other } else { count_or(d.value(d.attrs[a]), other) }
+}
+
+fn is_tag(d: Dom, id: u32, tag: u32) -> bool { d.nodes[id].kind == K_ELEMENT && d.nodes[id].tag == tag }
+
+fn is_cell(d: Dom, id: u32) -> bool { is_tag(d, id, T_TD) || is_tag(d, id, T_TH) }
+
+/// Whether a table only places things on the page.
+fn is_layout(d: Dom, id: u32) -> bool {
+    let rows: u64 = 0
+    let columns: u64 = 0
+    let part: u32 = d.nodes[id].first
+    while part != NIL {
+        let tr: u32 = d.nodes[part].first
+        while tr != NIL {
+            let len: u64 = 0
+            let c: u32 = d.nodes[tr].first
+            while c != NIL {
+                if is_tag(d, c, T_TH) { return false }
+                if is_tag(d, c, T_TD) { len += 1 }
+                c = d.nodes[c].next
+            }
+            if len > 0 { rows += 1 }
+            columns = std.num.max(columns, len)
+            tr = d.nodes[tr].next
+        }
+        part = d.nodes[part].next
+    }
+    if rows < 2 || columns < 2 { return true }
+    let at = d.following(id, id)
+    while at != NIL {
+        if d.nodes[at].kind == K_ELEMENT && (d.nodes[at].tag == T_TABLE || has(d.nodes[at].tag, F_HEADING)) { return true }
+        at = d.following(id, at)
+    }
+    false
+}
+
+/// The text of a cell without what would end the cell or its row.
+fn cell_text(s: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let fresh = true
+    let i: u64 = 0
+    while i < s.len() {
+        let k = space_len(s, i)
+        if k > 0 {
+            if s[i] == '\n' { fresh = true }
+            i += k
+            continue
+        }
+        if out.len() > 0 {
+            if fresh { let _ = out.push_scalar(CELL_LINE) } else { out.push_byte(' ') }
+        }
+        fresh = false
+        while i < s.len() && space_len(s, i) == 0 {
+            if s[i] == '|' { out.push_byte('\\') }
+            out.push_byte(s[i])
+            i += 1
+        }
+    }
+    out
+}
+
+fn push_visible_text(d: Dom, id: u32, mut out: std.bytes.Bytes) {
+    let n = d.nodes[id]
+    if n.kind == K_TEXT { out.push_bytes(d.bytes(id)) }
+    if n.kind == K_ELEMENT {
+        if n.tag == T_STYLE || n.tag == T_SCRIPT { return }
+        if n.tag == T_BR || n.tag == T_P || n.tag == T_DIV || n.tag == T_LI { out.push_byte(' ') }
+    }
+    let c = n.first
+    while c != NIL {
+        push_visible_text(d, c, mut out)
+        c = d.nodes[c].next
+    }
+}
+
+fn read_cell(d: Dom, id: u32, mut st: Tables) -> Cell {
+    let p = convert(d, id, d.nodes[id].tag, Ctx {}, mut st)
+    let cell = Cell { text: cell_text(p.text.view_of()), summary: std.bytes.Bytes.new() }
+    cell.columns = std.num.max(span_of(d, id, T_COLSPAN, 1), 1)
+    cell.rows = std.num.max(span_of(d, id, T_ROWSPAN, 1), 1)
+    let a = d.attr(id, T_ALIGN)
+    if a != NIL {
+        let v = d.value(d.attrs[a])
+        cell.align = if eq_ci(v, "left") { 1 } else if eq_ci(v, "center") { 2 } else if eq_ci(v, "right") { 3 } else { 0 }
+    }
+    if (cell.columns > 1 || cell.rows > 1) && longer_than(cell.text, MAX_REPEATED) {
+        // Links and styles make a short label long.
+        let text = std.bytes.Bytes.new()
+        push_visible_text(d, id, mut text)
+        if !longer_than(text, MAX_REPEATED) { cell.summary = cell_text(text.view_of()) }
+    }
+    cell
+}
+
+fn unmerged(rows: Vec<Vec<Cell>>) -> Vec<Vec<Slot>> {
+    let out: Vec<Vec<Slot>> = []
+    for y in 0..rows.len() {
+        let line: Vec<Slot> = []
+        for k in 0..rows[y].len() { line.push(Slot { what: 1, align: rows[y][k].align, row: y, cell: k }) }
+        out.push(line)
+    }
+    out
+}
+
+/// How many of the sorted `starts` come before `x`.
+fn column(starts: Vec<u64>, x: u64) -> u64 {
+    let a: u64 = 0
+    let b: u64 = starts.len()
+    while a < b {
+        let m = (a + b) / 2
+        if starts[m] < x { a = m + 1 } else { b = m }
+    }
+    a
+}
+
+/// Put every cell under its column, as browsers do.
+fn place_cells(rows: Vec<Vec<Cell>>, mut starts: Vec<u64>, mut st: Tables) -> Vec<Vec<Placed>> {
+    let placed: Vec<Vec<Placed>> = []
+    for y in 0..rows.len() {
+        let above: Vec<Placed> = []
+        if y > 0 {
+            for k in 0..placed[y - 1].len() {
+                let p = placed[y - 1][k]
+                if p.row + rows[p.row][p.cell].rows > y { above.push(p) }
+            }
+        }
+        if !charge(mut st, above.len() * PLACED_SIZE) { return [] }
+        let row: Vec<Placed> = Vec.with_capacity(rows[y].len() + above.len())
+        let next: u64 = 0
+        let x: u64 = 0
+        for k in 0..rows[y].len() {
+            while next < above.len() && above[next].start <= x {
+                x = std.num.max(x, above[next].end)
+                row.push(above[next])
+                next += 1
+            }
+            let end = x + rows[y][k].columns
+            if next < above.len() { end = std.num.min(end, above[next].start) }
+            starts.push(x)
+            row.push(Placed { cell: k, start: x, end: end, row: y })
+            x = end
+        }
+        while next < above.len() {
+            row.push(above[next])
+            next += 1
+        }
+        placed.push(row)
+    }
+    placed
+}
+
+/// The columns of every row. A merged cell is written in all the columns and rows it covers.
+fn lines(rows: Vec<Vec<Cell>>, mut st: Tables) -> Vec<Vec<Slot>> {
+    let all: Vec<u64> = []
+    let placed = place_cells(rows, mut all, mut st)
+    if placed.len() < rows.len() { return unmerged(rows) }
+    all.sort_unstable()
+    let starts: Vec<u64> = []
+    for x in all { if starts.len() == 0 || starts[starts.len() - 1] != x { starts.push(x) } }
+
+    let widths: Vec<u64> = []
+    let added: u64 = 0
+    let copied: u64 = 0
+    for y in 0..rows.len() {
+        let w: u64 = rows[y].len()
+        let n: u64 = placed[y].len()
+        if w > 0 && n > 0 {
+            let first = placed[y][0]
+            let title = n == 1 && column(starts, first.end) - column(starts, first.start) == starts.len() && longer_than(rows[first.row][first.cell].text, MAX_TITLE)
+            if !title { w = column(starts, placed[y][n - 1].end) }
+        }
+        added += w - rows[y].len()
+        widths.push(w)
+    }
+    if !charge(mut st, added * SLOT_SIZE) { return unmerged(rows) }
+    for y in 0..rows.len() {
+        for k in 0..placed[y].len() {
+            let p = placed[y][k]
+            let times = column(starts, p.end) - column(starts, p.start) - (if p.row == y { 1u64 } else { 0u64 })
+            if times > 0 {
+                let long = longer_than(rows[p.row][p.cell].text, MAX_REPEATED)
+                copied += times * (if long { rows[p.row][p.cell].summary.len() } else { rows[p.row][p.cell].text.len() })
+            }
+        }
+    }
+    let with_text = charge(mut st, copied)
+
+    let out: Vec<Vec<Slot>> = Vec.with_capacity(rows.len())
+    for y in 0..rows.len() {
+        let line: Vec<Slot> = Vec.with_capacity(widths[y])
+        for k in 0..placed[y].len() {
+            let p = placed[y][k]
+            let start = column(starts, p.start)
+            // A row without cells, or one that ends in copies of a title.
+            if start >= widths[y] { break }
+            while line.len() < start { line.push(Slot {}) }
+            let to = std.num.min(column(starts, p.end), widths[y])
+            let copy: u8 = if !with_text { 0 } else if longer_than(rows[p.row][p.cell].text, MAX_REPEATED) { 2 } else { 1 }
+            for x in start..to {
+                let what: u8 = if p.row == y && x == start { 1 } else { copy }
+                line.push(Slot { what: what, align: rows[p.row][p.cell].align, row: p.row, cell: p.cell })
+            }
+        }
+        out.push(line)
+    }
+    out
+}
+
+fn write_table(rows: Vec<Vec<Cell>>, all: Vec<Vec<Slot>>, mut out: std.bytes.Bytes) {
+    // A header with fewer cells than a row would hide the rest. Rows may be shorter.
+    let columns: u64 = 0
+    let first = all.len()
+    let second = all.len()
+    for y in 0..all.len() {
+        if all[y].len() > 0 {
+            if first == all.len() { first = y } else if second == all.len() { second = y }
+            columns = std.num.max(columns, all[y].len())
+        }
+    }
+    for y in first..all.len() {
+        if all[y].len() == 0 { continue }
+        out.push_byte('|')
+        for k in 0..all[y].len() {
+            let s = all[y][k]
+            out.push_byte(' ')
+            if s.what == 1 { out.push_bytes(rows[s.row][s.cell].text.view_of()) }
+            if s.what == 2 { out.push_bytes(rows[s.row][s.cell].summary.view_of()) }
+            out.push_str(" |")
+        }
+        if y == first {
+            for _ in all[y].len()..columns { out.push_str("  |") }
+            out.push_str("\n|")
+            for x in 0..columns {
+                // The first row decides, and the second one for its extra cells.
+                let a: u8 = 0
+                if x < all[first].len() { a = all[first][x].align } else if second < all.len() && x < all[second].len() { a = all[second][x].align }
+                if a == 1 { out.push_str(" :-- |") } else if a == 2 { out.push_str(" :-: |") } else if a == 3 { out.push_str(" --: |") } else { out.push_str(" --- |") }
+            }
+        }
+        out.push_byte('\n')
+    }
+}
+
+fn table(d: Dom, id: u32, ctx: Ctx, mut st: Tables) -> Piece {
+    // Inside a cell there are no tables, only their text.
+    if st.in_cell || is_layout(d, id) { return piece(content(d, id, ctx, mut st)) }
+    st.in_cell = true
+    let o = std.bytes.Bytes.new()
+    o.push_str("\n\n")
+    let rows: Vec<Vec<Cell>> = []
+    let part: u32 = d.nodes[id].first
+    while part != NIL {
+        if is_tag(d, part, T_CAPTION) {
+            let p = convert(d, part, T_CAPTION, Ctx {}, mut st)
+            let (a, b) = trim_range(p.text.view_of())
+            o.push_bytes(p.text.view_range(a, b))
+            o.push_str("\n\n")
+        }
+        let tr: u32 = d.nodes[part].first
+        while tr != NIL {
+            if is_tag(d, tr, T_TR) {
+                let row: Vec<Cell> = []
+                let c: u32 = d.nodes[tr].first
+                while c != NIL {
+                    if is_cell(d, c) { row.push(read_cell(d, c, mut st)) }
+                    c = d.nodes[c].next
+                }
+                rows.push(row)
+            }
+            tr = d.nodes[tr].next
+        }
+        part = d.nodes[part].next
+    }
+    let all = lines(rows, mut st)
+    write_table(rows, all, mut o)
+    o.push_byte('\n')
+    st.in_cell = false
+    piece(o)
+}
+
+// ---- Math spans
+
+/// 1 inline, 2 display, 0 not a math span.
+fn math_kind(d: Dom, id: u32) -> u8 {
+    let n = d.nodes[id]
+    if n.len != 1 || d.attrs[n.at].name != T_CLASS { return 0 }
+    let v = d.value(d.attrs[n.at])
+    if v.eq("math math-inline") { 1 } else if v.eq("math math-display") { 2 } else { 0 }
+}
+
+fn math_source(s: [u8]) -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c: u8 = s[i]
+        i += 1
+        if c == '\\' {
+            o.push_byte(c)
+            if i < s.len() && s[i] != '\n' && s[i] != '\r' {
+                o.push_byte(s[i])
+                i += 1
+            }
+        } else if c == '%' {
+            while i < s.len() && s[i] != '\n' && s[i] != '\r' { i += 1 }
+            if i < s.len() {
+                if s[i] == '\r' && i + 1 < s.len() && s[i + 1] == '\n' { i += 1 }
+                i += 1
+                while i < s.len() && (s[i] == ' ' || s[i] == '\t') { i += 1 }
+            }
+            o.push_byte(' ')
+        } else if c == '\n' || c == '\r' {
+            if c == '\r' && i < s.len() && s[i] == '\n' { i += 1 }
+            o.push_byte(' ')
+        } else {
+            o.push_byte(c)
+        }
+    }
+    o
+}
+
+fn writable_math(s: [u8], inline: bool) -> bool {
+    if inline && s.len() == 0 { return false }
+    let depth: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == '\\' {
+            i += 1
+            if i >= s.len() { return false }
+        } else if s[i] == '$' {
+            return false
+        } else if s[i] == '{' {
+            depth += 1
+        } else if s[i] == '}' {
+            if depth == 0 { return false }
+            depth -= 1
+        }
+        i += 1
+    }
+    depth == 0
+}
+
+fn math(d: Dom, id: u32, ctx: Ctx, mut st: Tables) -> Piece {
+    let n = d.nodes[id]
+    if n.first != NIL && !single_text(d, n) { return piece(trimmed_unless(content(d, id, ctx, mut st), ctx.literal)) }
+    let inline = math_kind(d, id) == 1
+    let source = if n.first == NIL { std.bytes.Bytes.new() } else { math_source(d.bytes(n.first)) }
+    let s = source.view_of()
+    if inline {
+        while s.len() > 0 && (s[0] == ' ' || (s[0] >= 9 && s[0] <= 13)) { s = s[1..] }
+        while s.len() > 0 && (s[s.len() - 1] == ' ' || (s[s.len() - 1] >= 9 && s[s.len() - 1] <= 13)) { s = s[..s.len() - 1] }
+    }
+    if writable_math(s, inline) {
+        let mark: str = if inline { "$" } else { "$$$$" }
+        let o = std.bytes.Bytes.new()
+        o.push_str(mark)
+        o.push_bytes(s)
+        o.push_str(mark)
+        return piece(o)
+    }
+    let b = std.bytes.Bytes.new()
+    walk_text(source.view_of(), mut b, false, false, ctx)
+    piece(trimmed_unless(b, ctx.literal))
+}
+
+fn trimmed_unless(move b: std.bytes.Bytes, literal: bool) -> std.bytes.Bytes { if literal { b } else { trimmed(b.view_of()) } }
+
+/// Convert one HTML fragment.
+fn to_markdown(html: [u8], mut names: Names, mut st: Tables) -> std.bytes.Bytes {
+    let d = parse(html, true, mut names)
+    combine_inline(mut d)
+    let b = content(d, 0, Ctx {}, mut st)
+    let s = b.view_of()
+    let to = s.len()
+    while to > 0 && is_doc_ws(s[to - 1]) { to -= 1 }
+    trimmed(s[..to])
+}

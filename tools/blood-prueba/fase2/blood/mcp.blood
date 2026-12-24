@@ -1,0 +1,66 @@
+namespace lector
+
+const TOOLS: str = "{\"tools\":[{\"name\":\"web_fetch\",\"description\":\"Read a page and return its main content as clean Markdown.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\",\"description\":\"Page to read.\"},\"selector\":{\"type\":\"string\",\"description\":\"CSS selector of the part to read (default main).\"}},\"required\":[\"url\"],\"additionalProperties\":false}}]}"
+
+/// MCP over standard input and output: one JSON-RPC message per line.
+fn serve(o: Options, rules: Rules, seed: u64) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, http.Client } fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    let at: u64 = 0
+    loop {
+        let v = input.view_of()
+        let end = std.bytes.find_byte(v, at, v.len(), '\n')
+        if end == v.len() {
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(v[at..])
+            if rest.len() > 16 * 1024 * 1024 { return }
+            input = rest
+            at = 0
+            if std.sys.Stdio.read_in(mut input)? == 0 { return }
+            continue
+        }
+        let line = v[at..end].to_vec()
+        at = end + 1
+        if trim_ascii(line).0 == trim_ascii(line).1 { continue }
+        if answer(line, o, rules, seed) is .Some(text) { std.sys.Stdio.write_out("$text\n")? }
+    }
+}
+
+fn answer(line: [u8], o: Options, rules: Rules, seed: u64) -> Option<str> needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let c = std.json.Cursor.new(line)
+    let id = "null"
+    let method = try {
+        // A message without id is a notification: no answer.
+        if c.opt_field("id")? is .Some(i) { id = std.text.from_utf8_lossy(i.raw()?) } else {
+            c.field("method")?
+            return .None
+        }
+        c.field("method")?.as_str()?
+    } catch { _ => return .Some(failed("null", -32700, "parse error")) }
+    if method == "initialize" {
+        let version = try { c.field("params")?.field("protocolVersion")?.as_str()? } catch { _ => "2025-06-18" }
+        return .Some(result(id, "{\"protocolVersion\":${std.json.encode(version)},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"lector\",\"version\":\"0.1.0\"}}"))
+    }
+    if method == "ping" { return .Some(result(id, "{}")) }
+    if method == "tools/list" { return .Some(result(id, TOOLS)) }
+    if method != "tools/call" { return .Some(failed(id, -32601, "method not found")) }
+    let url = ""
+    let selector = o.selector.clone()
+    try {
+        let p = c.field("params")?
+        if !(p.field("name")?.as_str()? == "web_fetch") { return .Some(failed(id, -32602, "unknown tool")) }
+        let a = p.field("arguments")?
+        url = a.field("url")?.as_str()?
+        if a.opt_str("selector")? is .Some(s) { selector = s }
+    } catch { _ => return .Some(failed(id, -32602, "invalid arguments")) }
+    let (text, bad) = try { (page_json(url, read_source(url, selector, o, rules, seed)?), false) } catch {
+        ReadError { text: t } => (t, true)
+        BadSelector { text: t } => ("bad selector: $t", true)
+    }
+    .Some(result(id, "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":$bad}"))
+}
+
+fn result(id: str, body: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$body}" }
+
+fn failed(id: str, code: i64, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}"
+}

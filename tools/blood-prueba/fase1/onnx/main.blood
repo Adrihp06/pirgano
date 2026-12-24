@@ -1,0 +1,15 @@
+namespace onnx
+
+extern service Ort { fn run(lib: std.ffi.CStr, model: std.ffi.CStr, x: [f32], mut y: [f32]) -> i32 = "mini_run"; }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.mem.Arena, Ort } {
+        let a = std.os.args()
+        try {
+            let y: [f32; 2] = [0.0, 0.0]
+            let rc = Ort.run(std.ffi.CStr.from_str(a[0])?, std.ffi.CStr.from_str(a[1])?, [1.0, 2.0, 3.0], mut y)
+            std.sys.Stdio.eprintln("rc=$rc y=[${y[0]}, ${y[1]}]")
+            0
+        } catch { std.Malformed { .. } => 2 }
+    }
+}
