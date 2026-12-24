@@ -52,7 +52,7 @@ allow_private_ips = false
 concurrency = 10          # Requests in flight at once, never more than one per site.
 robots_timeout_ms = 9000  # Replaces [fetch] robots_timeout_ms in this command only.
 pages = 4                 # Pages handed over per place.
-page_tokens = 4000        # Longest text of each page.
+page_chars = 8000         # Longest text of each page, twice that to keep opening hours whole.
 # Point these at mirrors if you run them.
 # wikidata_url = "https://www.wikidata.org/w/api.php"
 # wikidata_query_url = "https://query.wikidata.org/sparql"

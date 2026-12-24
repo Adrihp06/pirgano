@@ -31,9 +31,10 @@ pub struct PlacesBatchConfig {
     /// Its rules must allow batches: overpass-api.de keeps its servers for the OSM community.
     /// Empty to go without the map.
     pub overpass_url: String,
-    /// Pages handed over per place, and the longest text of each one.
+    /// Pages handed over per place.
     pub pages: usize,
-    pub page_tokens: usize,
+    /// Longest text of each page, twice as long when that keeps opening hours whole.
+    pub page_chars: usize,
 }
 
 impl Default for PlacesBatchConfig {
@@ -45,7 +46,7 @@ impl Default for PlacesBatchConfig {
             wikidata_query_url: "https://query.wikidata.org/sparql".into(),
             overpass_url: "https://overpass.private.coffee/api/interpreter".into(),
             pages: 4,
-            page_tokens: 4_000,
+            page_chars: 8_000,
         }
     }
 }

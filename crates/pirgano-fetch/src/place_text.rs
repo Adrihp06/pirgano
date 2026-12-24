@@ -43,15 +43,15 @@ const KINDS: &[(&str, &str)] = &[
          kyrka kyrkan kirke kirken kirkja kerk εκκλησια ναοσ chapel capilla cappella capela chapelle kapelle \
          ermita eremo sanctuary santuario sanctuaire basilica basilique basilika cathedral \
          catedral cattedrale cathedrale dom duomo domkirke minster temple templo tempio tempel \
-         shrine santuari mosque mezquita moschea mosquee synagogue sinagoga sinagoga parish \
-         parroquia parrocchia stave stavkirke stavkyrkje abbey abadia abbazia abbaye abtei stift \
+         shrine santuari mosque mezquita moschea mosquee synagogue sinagoga parish \
+         parroquia parrocchia stave stavkirke abbey abadia abbazia abbaye abtei stift \
          kloster monastery monasterio monastero mosteiro monastere μονη convent convento couvent \
          klooster priory priorat religious buddhist 寺 神社 大社 神宮 教会",
     ),
     (
         "castle",
         "castle castillo castello castelo castell chateau burg schloss slott slot slottet borg \
-         kasteel castel fort forte fortress fortaleza fortezza forteresse festung festning fastning \
+         kasteel castel fort forte fortress fortaleza fortezza forteresse festung festning \
          palace palacio palazzo palais palast alcazar rocca citadel ciudadela citadelle cittadella \
          καστρο φρουριο residence villa mansion manor 城",
     ),
@@ -63,7 +63,7 @@ const KINDS: &[(&str, &str)] = &[
     (
         "nature",
         "beach playa praia spiaggia plage strand παραλια cala cove cave caves cavern cueva cuevas gruta \
-         grotta grotte hohle eishohle σπηλαιο grottan grotten waterfall waterfalls cascada cascata \
+         grotta grotte hohle σπηλαιο grottan grotten waterfall waterfalls cascada cascata \
          cascade cascades wasserfall falls foss national gorge gorges garganta gola klamm canyon canon \
          lagoon laguna garden gardens jardin jardines jardim giardino giardini garten nature natural \
          滝 海岸 洞窟 庭園",
@@ -85,7 +85,7 @@ const KINDS: &[(&str, &str)] = &[
         "building",
         "venue bridge puente ponte pont brucke bro stadium estadio stadio stade stadion arena theatre \
          theater teatro θεατρο opera auditorium tower torre tour turm tarn library biblioteca biblioteca \
-         bibliothek market mercado mercato marche markt mine mina miniera mines gruva bunker ship \
+         bibliothek market mercado mercato marche markt mine mina miniera mines bunker ship \
          barco nave lighthouse faro phare monument monumento house casa maison haus hall bookshop \
          bookstore libreria livraria librairie zoo aquarium acuario acquario memorial",
     ),

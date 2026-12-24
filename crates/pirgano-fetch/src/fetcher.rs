@@ -2566,7 +2566,7 @@ fn error_page(
 /// `follow_place_links`): drops HTTP 200 WAF/Cloudflare/CAPTCHA challenges, soft-404s,
 /// parked domains, and short cookie/login walls so they never pollute the parent page's
 /// context window. Deliberately does NOT judge topical relevance — the LLM decides that.
-fn is_garbage_or_blocked_subpage(sp: &FetchedPage) -> bool {
+pub(crate) fn is_garbage_or_blocked_subpage(sp: &FetchedPage) -> bool {
     // Always trust structured API/URL-metadata shortcuts.
     if matches!(
         sp.render_engine.as_deref(),

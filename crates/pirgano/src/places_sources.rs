@@ -7,8 +7,8 @@
 use anyhow::{Context, Result};
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
-use pirgano_core::{FetchStatus, FetchedPage, GeoNear, PirganoConfig};
-use pirgano_fetch::extract::rank_visit_links;
+use pirgano_core::{FetchStatus, FetchedPage, PirganoConfig};
+use pirgano_fetch::extract::{VisitLink, rank_visit_links};
 use pirgano_fetch::fetcher::{SITE_STOPPED, site_key};
 use pirgano_fetch::place_page::{self, Page, PlaceNames};
 use pirgano_fetch::{CacheStore, FetchOptions, Fetcher};
@@ -44,7 +44,7 @@ struct Reader {
     fetcher: Fetcher,
     pages: Mutex<HashMap<String, Arc<OnceCell<Arc<FetchedPage>>>>>,
     pages_per_place: usize,
-    page_tokens: usize,
+    page_chars: usize,
 }
 
 fn parse(line: &str) -> Result<(Value, PlaceInput)> {
@@ -114,20 +114,25 @@ fn worth(row: &Value) -> (usize, usize) {
     )
 }
 
-/// A failed second try never replaces a better answer, and tries are counted.
+/// A failed second try never replaces a better answer, and tries are counted unless a registry was
+/// down: that place has yet to be looked for everywhere.
 fn after(mut row: Value, before: Option<Value>) -> Value {
+    let down = !row["unavailable"].is_null();
     let tries = before
         .as_ref()
         .map_or(0, |b| b["attempts"].as_u64().unwrap_or(1))
-        + 1;
+        + u64::from(!down);
+    let retry = down || tries < ATTEMPTS && row["retry"] == json!(true);
     if let Some(before) = before.filter(|b| worth(b) > worth(&row)) {
+        let unavailable = row["unavailable"].take();
         row = before;
+        row["unavailable"] = unavailable;
     }
     row["attempts"] = json!(tries);
-    if tries >= ATTEMPTS
-        && let Some(row) = row.as_object_mut()
-    {
-        row.remove("retry");
+    row["retry"] = json!(retry);
+    if let Some(row) = row.as_object_mut() {
+        row.retain(|key, value| key != "unavailable" || !value.is_null());
+        row.retain(|key, value| key != "retry" || *value == json!(true));
     }
     row
 }
@@ -140,13 +145,13 @@ pub async fn run(mut cfg: PirganoConfig, cache: CacheStore, output: Option<PathB
     cfg.fetch.robots_timeout_ms = cfg.places_batch.robots_timeout_ms;
     cfg.fetch.timeout_ms = cfg.fetch.timeout_ms.max(cfg.fetch.robots_timeout_ms);
     cfg.fetch.max_concurrency = in_flight;
-    let (pages_per_place, page_tokens) = (cfg.places_batch.pages, cfg.places_batch.page_tokens);
+    let (pages_per_place, page_chars) = (cfg.places_batch.pages, cfg.places_batch.page_chars);
     let identifier = PlaceIdentifier::new(cfg.places_batch.clone(), &cfg.general.user_agent)?;
     let reader = Arc::new(Reader {
         fetcher: Fetcher::new(Arc::new(cfg), cache)?.one_request_per_site(limit),
         pages: Mutex::default(),
         pages_per_place,
-        page_tokens,
+        page_chars,
     });
 
     let mut answered = HashMap::new();
@@ -261,7 +266,7 @@ pub async fn run(mut cfg: PirganoConfig, cache: CacheStore, output: Option<PathB
 
 /// Sites where anybody can write about the place, never its own.
 fn is_public_platform(url: &Url) -> bool {
-    const PLATFORMS: &str = "wikipedia.org wikidata.org wikimedia.org wikivoyage.org facebook.com \
+    const PLATFORMS: &str = "wikipedia.org wikidata.org wikimedia.org wikivoyage.org wikimapia.org facebook.com \
          instagram.com twitter.com x.com youtube.com youtu.be tiktok.com tripadvisor.com \
          tripadvisor.es booking.com google.com goo.gl openstreetmap.org yelp.com foursquare.com \
          getyourguide.com viator.com airbnb.com expedia.com blogspot.com wordpress.com medium.com \
@@ -354,7 +359,6 @@ impl Reader {
         let mut visit = Visit {
             reader: self,
             place,
-            job: &job,
             failures: Vec::new(),
             retry: false,
         };
@@ -429,7 +433,7 @@ impl Reader {
             row["hints"] = json!({"osm": found.hints});
         }
         // Another read may help, unless the official site has already answered.
-        if !settled && (visit.retry || !found.unavailable.is_empty()) {
+        if !settled && visit.retry {
             row["retry"] = json!(true);
         }
         row["elapsed_ms"] = json!(start.elapsed().as_millis() as u64);
@@ -453,9 +457,16 @@ struct Site {
 struct Visit<'a> {
     reader: &'a Reader,
     place: PlaceNames,
-    job: &'a Job,
     failures: Vec<Value>,
     retry: bool,
+}
+
+/// The links to other pages of the same site.
+fn links_within(page: &FetchedPage, at: &Url) -> impl Iterator<Item = (Url, String)> {
+    let site = site_key(at);
+    let links = page.links.iter();
+    let links = links.filter_map(|l| Some((Url::parse(&l.url).ok()?, l.text.clone())));
+    links.filter(move |(url, _)| site_key(url) == site && !place_page::is_session(url, url))
 }
 
 impl Visit<'_> {
@@ -465,6 +476,7 @@ impl Visit<'_> {
             .push(json!({"url": url, "proposed_by": by, "cause": cause}));
     }
 
+    /// A page of a site at the address where it stands today. Anything else is a failure.
     async fn read(&mut self, url: &Url, by: &str) -> Option<(Arc<FetchedPage>, Url)> {
         let page = self.reader.read(url).await;
         if let Some(cause) = cause(&page) {
@@ -472,21 +484,24 @@ impl Visit<'_> {
             return None;
         }
         let at = Url::parse(&page.final_url).unwrap_or_else(|_| url.clone());
+        let cause = if place_page::is_session(&at, url) {
+            Some("session_address")
+        } else if is_public_platform(&at) {
+            Some("public_platform")
+        } else {
+            place_page::unusable(&page, &at)
+        };
+        if let Some(cause) = cause {
+            self.fail(url.as_str(), by, cause);
+            return None;
+        }
         Some((page, at))
     }
 
     /// The link of a page about several places that leads to this one.
     fn own_link(&self, page: &FetchedPage, at: &Url) -> Option<Url> {
-        let links = page
-            .links
-            .iter()
-            .filter_map(|l| Some((Url::parse(&l.url).ok()?, &l.text)));
-        links
-            .filter(|(url, text)| {
-                site_key(url) == site_key(at)
-                    && !same_address(url, at)
-                    && self.place.named_by_link(url, text)
-            })
+        links_within(page, at)
+            .filter(|(url, text)| !same_address(url, at) && self.place.titled_by_link(url, text))
             .map(|(url, _)| url)
             .min_by_key(|url| (!self.place.named_by_path(url), url.as_str().len()))
     }
@@ -508,13 +523,17 @@ impl Visit<'_> {
                 break;
             }
             let Some((page, at)) = self.read(&url, by).await else {
+                let cause = self.failures.last().map(|f| &f["cause"]);
+                let gone = cause.is_some_and(|c| c == "http_404" || c == "http_410");
+                let home = url.join("/").ok().filter(|_| gone);
+                // The site may have moved its pages.
+                if let Some(home) = home.filter(|h| {
+                    !same_address(h, &url) && !queue.iter().any(|(u, ..)| same_address(u, h))
+                }) {
+                    queue.push_front((home, by, true));
+                }
                 continue;
             };
-            // What counts is where the address leads today.
-            if is_public_platform(&at) {
-                self.fail(url.as_str(), by, "public_platform");
-                continue;
-            }
             let read = Page {
                 url: &at,
                 title: page.title.as_deref().unwrap_or(""),
@@ -528,15 +547,16 @@ impl Visit<'_> {
                 .then(|| place_page::official_proof(&read, &self.place))
                 .flatten()
                 .or_else(|| both.then(|| "wikidata and openstreetmap give this site".to_owned()));
-            let moved = site_key(&url) != key;
             let follow = |visit: &Self| may_follow.then(|| visit.own_link(&page, &at)).flatten();
-            let own = self.place.has_site(&at);
-            let judged = match place_page::confirm(&read, &self.place, registry) {
-                Ok(_) if moved && official.is_none() && !self.place.named_in(read.title) => {
+            let land = self.place.is_open_land();
+            let judged =
+                if key != site_key(&url) && !proposed("wikidata") && !proposed("openstreetmap") {
                     Err("redirected_elsewhere")
-                }
-                other => other,
-            };
+                } else if place_page::is_news_or_event(&page, &at) {
+                    Err("news_or_event")
+                } else {
+                    place_page::confirm(&read, &self.place, registry)
+                };
             let proof = match judged {
                 Ok(proof) => proof,
                 Err("does_not_name_the_place") if let Some(link) = follow(self) => {
@@ -548,8 +568,11 @@ impl Visit<'_> {
                     continue;
                 }
             };
-            let several = !own && !(place_page::is_home(&at) && self.place.named_in(read.title));
-            if several
+            // The site of a lake or a mountain belongs to someone who does something there.
+            let own = self.place.has_site(&at)
+                || place_page::is_home(&at) && self.place.named_in(read.title);
+            let several = !own || land && official.is_none();
+            if !own
                 && place_page::is_home(&at)
                 && let Some(link) = follow(self).filter(|l| self.place.named_by_path(l))
             {
@@ -587,36 +610,51 @@ impl Visit<'_> {
     /// The page that identified the site and the best ones for a visitor, a new topic each time.
     async fn pages(&mut self, site: &Site) -> Vec<Value> {
         let limit = self.reader.pages_per_place.max(1);
-        let point = self.job.place.lat.zip(self.job.place.lon);
-        let point = point.map(|(lat, lon)| GeoNear {
-            lat,
-            lon,
-            radius_km: 1.0,
-        });
         let home = place_page::is_home(&site.at);
         let prefix = format!("{}/", site.at.path().trim_end_matches('/'));
         let inside = |url: &Url| !site.several || !home && url.path().starts_with(&prefix);
-        let links = site.page.links.iter();
-        let links = links.filter_map(|l| Some((Url::parse(&l.url).ok()?, l.text.clone())));
-        let mut links = rank_visit_links(links, &site.at);
+        let mut links = rank_visit_links(links_within(&site.page, &site.at), &site.at);
+        // Whoever runs several places may give the hours and prices of all of them on one page.
+        let shared = |l: &VisitLink, covered: &HashSet<&str>| {
+            let mut topics = l.topics.iter();
+            topics.any(|t| matches!(*t, "hours" | "prices") && !covered.contains(t))
+        };
+        let place = self.place.clone();
+        let own = |l: &VisitLink| inside(&l.url) || place.named_by_link(&l.url, &l.text);
         links.retain(|l| {
-            l.topics.iter().any(|t| VISIT.contains(t))
-                && site_key(&l.url) == site_key(&site.at)
-                && (inside(&l.url) || self.place.named_by_link(&l.url, &l.text))
+            l.topics.iter().any(|t| VISIT.contains(t)) && (own(l) || shared(l, &HashSet::new()))
         });
+        links.sort_by_cached_key(|l| !own(l));
         let mut seen = HashSet::new();
         let mut covered = HashSet::new();
         let mut read = vec![site.at.clone()];
         let mut missed = 0;
-        let mut out = vec![self.page(&site.page, "main", site.several && home, point, &mut seen)];
-        while out.len() < limit && !links.is_empty() {
-            let fresh = |l: &pirgano_fetch::extract::VisitLink| {
+        let timetable = |l: &VisitLink| l.topics.contains(&"hours");
+        // Hours may have a page of their own. If not, they are wherever the site says a time.
+        let elsewhere = links.iter().any(timetable);
+        let mut out = vec![self.page(
+            &site.page,
+            "main",
+            site.several && home,
+            !elsewhere,
+            &mut seen,
+        )];
+        while out.len() < limit {
+            // One such page of each kind is enough.
+            links.retain(|l| own(l) || shared(l, &covered));
+            if links.is_empty() {
+                break;
+            }
+            let fresh = |l: &VisitLink| {
                 VISIT
                     .iter()
                     .find(|t| l.topics.contains(*t) && !covered.contains(*t))
                     .copied()
             };
-            let next = links.iter().position(|l| fresh(l).is_some()).unwrap_or(0);
+            let hours = links.iter().position(timetable);
+            let next = hours.filter(|_| !covered.contains("hours"));
+            let next = next.or_else(|| links.iter().position(|l| fresh(l).is_some()));
+            let next = next.unwrap_or(0);
             let link = links.remove(next);
             let role = fresh(&link)
                 .or(link.topics.first().copied())
@@ -632,15 +670,27 @@ impl Visit<'_> {
                 continue;
             };
             let known = read.iter().any(|known| same_address(known, &at));
-            let elsewhere = known || site_key(&at) != site_key(&site.at);
+            let other = known || place_page::is_news_or_event(&page, &at);
+            if site_key(&at) != site_key(&site.at) {
+                self.fail(link.url.as_str(), "site", "redirected_elsewhere");
+                continue;
+            }
             read.push(link.url.clone());
             // A link may promise the place and lead to the common page of all of them.
             let title = page.title.as_deref().unwrap_or("");
-            if elsewhere || !(inside(&at) || self.place.named_by_link(&at, title)) {
+            let own = inside(&at) || self.place.named_by_link(&at, title);
+            if other || !own && !(shared(&link, &covered) && self.place.named_in(&page.content)) {
+                missed += usize::from(!own);
+                if missed > 1 {
+                    break;
+                }
                 continue;
             }
+            // Whoever runs several places may speak of another one here.
+            let several = site.several && (home || !inside(&at));
             read.push(at);
-            let page = self.page(&page, role, false, point, &mut seen);
+            let whole = role == "hours" || !elsewhere;
+            let page = self.page(&page, role, several, whole, &mut seen);
             // Some pages are nothing but a menu or a form.
             if page["content"].as_str().unwrap_or("").chars().count() >= NOTHING_BELOW {
                 covered.extend(link.topics);
@@ -655,11 +705,12 @@ impl Visit<'_> {
         page: &FetchedPage,
         role: &str,
         several: bool,
-        point: Option<GeoNear>,
+        whole: bool,
         seen: &mut HashSet<String>,
     ) -> Value {
-        let (content, cut) =
-            place_page::worth_reading(&page.content, seen, self.reader.page_tokens);
+        let limit = self.reader.page_chars;
+        let most = if whole { limit * 2 } else { limit };
+        let (content, cut) = place_page::worth_reading(&page.content, seen, limit, most);
         let mut out = json!({
             "url": page.url, "final_url": page.final_url, "status": page.status,
             "title": page.title, "published_at": page.published_at, "content": content,
@@ -672,10 +723,6 @@ impl Visit<'_> {
             && !self.place.named_in(page.title.as_deref().unwrap_or(""))
         {
             out["names_the_place"] = json!(false);
-        }
-        let hours = place_page::structured_hours(&page.structured_data, &self.place, point);
-        if !hours.is_empty() {
-            out["structured_hours"] = json!(hours);
         }
         out
     }
@@ -702,7 +749,20 @@ mod tests {
             (&json!("official"), &json!(2))
         );
         assert_eq!(second["retry"], true);
-        assert_eq!(after(bad, Some(second))["retry"], Value::Null);
+        assert_eq!(after(bad, Some(second.clone()))["retry"], Value::Null);
+        // A registry that is down spends no tries, however many there are.
+        let down = json!({"id": 1, "status": "none", "unavailable": ["overpass: 504"]});
+        let mut third = second;
+        for _ in 0..5 {
+            third = after(down.clone(), Some(third));
+        }
+        let fields = ["status", "attempts", "retry"].map(|k| third[k].clone());
+        assert_eq!(fields, [json!("official"), json!(2), json!(true)]);
+        let found = after(json!({"id": 1, "status": "site"}), Some(third));
+        assert_eq!(
+            (&found["retry"], &found["unavailable"]),
+            (&Value::Null, &Value::Null)
+        );
     }
 
     #[test]

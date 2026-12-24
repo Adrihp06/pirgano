@@ -840,43 +840,53 @@ JSONL
 ```
 
 `id` and `name` are required, together with `lat` and `lon`, `wikidata` (`Q…`) or `osm`
-(`way/123`). `country` (a code or a name), `type`, `locality` and `website` are optional. A
+(`way/123`). `country` (a code or a name), `type`, `locality`, `website` and `aliases` are optional. A
 `website` is an unverified candidate and passes stricter checks than an address from open data.
+`aliases` are other names of the place, as a list or per language (`{"it":"Museo Egizio"}`). They
+have to agree in kind, country and distance like the name, and "The castle" alone is ignored.
 
 | `status` | Meaning |
 | --- | --- |
-| `official` | `site.official_proof` says why: who runs it, a public body's domain, a domain that is the place's name, or Wikidata and OpenStreetMap giving the same site. |
+| `official` | `site.official_proof` says why: who runs it, a public body's domain, or Wikidata and OpenStreetMap giving the same site. A domain called like the place is not enough. |
 | `site` | A site about the place, with `proposed_by` and `proof`, and nothing that shows it is the official one. |
 | `no_site` | The place is known, but no address passed. `failures` has the cause of each. |
 | `ambiguous`, `none` | Two places fit, or none does. No page is read; `candidates` lists the given addresses. |
 | `error` | The line could not be used. |
 
 `identity` holds the Wikidata or OpenStreetMap object and the evidence for it: name, kind of
-place, distance and country have to agree. Addresses are judged by where they lead today, so
-public platforms, domains for sale and redirections to somebody else are refused and the next
-candidate is tried.
+place, distance and country have to agree. `identity.wikipedia` has the addresses of its articles
+in English, Spanish and the languages of the country, when they exist. They are not read.
+
+Addresses are judged by where they lead today. Public platforms, domains for sale, block pages,
+redirections to another site, addresses with a session, and news or events are refused, with the
+`cause` in `failures`, and the next candidate is tried. A page that is gone (404 or 410) gives way
+to the home page of its site.
 
 Each of the up to four `pages` has the `url`, `final_url`, `status`, `title`, `published_at` and
 `content` of `fetch --json`, plus `role` (`main`, `visit`, `hours`, `prices`, `access`),
-`retrieved_at` and `several_places`: the page is about other places too, so check which one a
-figure belongs to. `names_the_place: false` marks a page of the site that never names it.
+`retrieved_at` and `several_places`: the page may be about other places too, or the site belongs to
+someone near a lake or a mountain, so check what a figure belongs to. If that first page links one
+of opening hours, it is always among the four. `names_the_place: false` marks a page of the site
+that never names it.
 
 `content` is the text of `fetch --selector body`, in its order and with whole tables. Menus,
-notices above the main heading and headers or footers already seen on another page of the site
-are left out, and `[…]` marks each gap: a quote must not span one. Pages longer than
-`page_tokens` keep their beginning and their visit sections, and say `cut: true`.
-`structured_hours` are the page's JSON-LD hours, only when they are of this place. `hints.osm`
+headers or footers already seen on another page of the site, and paragraphs with a public IP
+address are left out, and `[…]` marks each gap: a quote must not span one. Pages longer than
+`page_chars` (8,000 characters) are cut there and say `cut: true`. The page of opening hours, or
+any page with times past that point if the site has none, stays whole up to twice that. `hints.osm`
 holds OpenStreetMap tags (ODbL), which nobody at the place has confirmed.
 
 Each answer is written as soon as its place is finished, in no particular order. Run the same
 command again to continue a batch: answered places are skipped, and the ones marked `retry` (a
 timeout, a server error, a 429) are read again, three times at most and never for a worse answer.
+A registry that is down (`unavailable`) spends none of those times. If Overpass fails, the batch
+goes on without it for ten minutes, and the next run completes those places.
 The last line for an `id` is the valid one. Only one process can write to an output.
 
 Up to 10 requests run at once and never two to the same site. A site that answers 429 is not
 asked again in that run. robots.txt is always checked, and this command waits longer for it
-(`[places_batch]` in `config.example.toml`). Every 100 places take one Overpass query and about
-eight Wikimedia requests. Wikimedia allows 10 a minute to clients that do not say how to reach
+(`[places_batch]` in `config.example.toml`). Every 100 places take four Overpass queries and about
+ten Wikimedia requests. Wikimedia allows 10 a minute to clients that do not say how to reach
 them, so a `[general] user_agent` with a contact address makes identification much faster. The
 operator of the default Overpass server welcomes any project, but asks for that contact and for
 notice before a large batch.

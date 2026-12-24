@@ -1236,7 +1236,7 @@ fn extract_links(doc: &Html, base_url: &str) -> Vec<ExtractedLink> {
         let mut clean = resolved;
         clean.set_fragment(None);
         let url_str = clean.to_string();
-        if !seen.insert(url_str.clone()) {
+        if seen.contains(&url_str) {
             return;
         }
         let text = el
@@ -1246,9 +1246,11 @@ fn extract_links(doc: &Html, base_url: &str) -> Vec<ExtractedLink> {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
+        // A picture may link there first, and words later.
         if text.is_empty() {
             return;
         }
+        seen.insert(url_str.clone());
         let internal = extract_domain(&url_str) == base_domain;
         out.push(ExtractedLink {
             url: url_str,
@@ -1616,9 +1618,9 @@ static VISIT_TOPICS: LazyLock<Vec<(&'static str, i32, Regex)>> = LazyLock::new(|
         topic(
             "hours",
             6,
-            r"opening|\bhours\b|öffnungszeit|oeffnungszeit|horari|horário|horaire|\borari[oe]?\b|
+            r"opening|\bhours\b|timetable|öffnungszeit|oeffnungszeit|horari|horário|horaire|\borari[oe]?\b|
               öppettid|oppettid|öppet|åpningstid|apningstid|åbningstid|openingstijd|opnunart|ωράριο|ώρες|
-              営業時間|開館|開園|拝観|参拝",
+              営業時間|開[館園](時間|日)|拝観|参拝",
         ),
         topic(
             "visit",
@@ -1674,7 +1676,7 @@ pub fn rank_visit_links(
 ) -> Vec<VisitLink> {
     static SKIP: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)privacy|privacidad|cookie|terms|legal|log-?in|signin|\bcart\b|checkout|account|wp-admin|wp-content|wp-json|/feed|\.(pdf|jpe?g|png|webp|zip|ics|docx?)\b|\b(news|blog|press|events?|groups?|schools?|jobs|careers?)\b",
+            r"(?i)privacy|privacidad|cookie|terms|legal|log-?in|signin|\bcart\b|checkout|account|wp-admin|wp-content|wp-json|/feed|\.(pdf|jpe?g|png|webp|zip|ics|docx?)\b|\b(news|blog|press|events?|groups?|schools?|jobs|careers?|noticias|notizie|actualites?|aktuelles|nyheter|nieuws|eventos?|eventi|evenements?|veranstaltung(en)?|agenda)\b",
         )
         .unwrap()
     });

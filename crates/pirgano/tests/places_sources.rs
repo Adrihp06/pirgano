@@ -42,13 +42,17 @@ fn claim(value: Value) -> Value {
     json!([{"rank": "normal", "mainsnak": {"datavalue": {"value": value}}}])
 }
 
-/// The map answers at most `most` places per query, and says it ran out of time beyond that.
+/// The map answers at most `most` places per query, and says it ran out of time beyond that. With
+/// none it is down.
 fn registries(spots: Vec<Spot>, most: usize) -> TestServer {
     TestServer::start(move |request| {
         let form = form_urlencoded::parse(request.body.as_bytes());
         let query = form.map(|(_, v)| v.into_owned()).collect::<String>();
         if request.path == "/overpass" {
             let parts: Vec<&str> = query.split("make part").skip(1).collect();
+            if most == 0 {
+                return HttpResponse::new(504, "");
+            }
             if parts.len() > most {
                 let body = json!({"elements": [], "remark": "runtime error: Query timed out"});
                 return HttpResponse::new(200, body.to_string());
@@ -75,13 +79,21 @@ fn registries(spots: Vec<Spot>, most: usize) -> TestServer {
                 json!({"i": {"value": format!("http://www.wikidata.org/entity/{id}")},
                        "n": {"value": name, "xml:lang": "en"}, "main": {"value": "1"}})
             };
+            let mut extra = Vec::new();
             let known = [("Q2", "Lakeside"), ("Q29", "Spain"), ("Q29", "ES")];
+            // The codes of the languages of a country come as a third kind of name.
+            if query.contains("wd:Q29") && query.contains("P424") {
+                let mut spoken = row("Q29", "ca");
+                spoken["main"]["value"] = json!("2");
+                extra.push(spoken);
+            }
             let asked = known.iter().filter(|(id, _)| {
                 query
                     .split([' ', '{', '}'])
                     .any(|w| w == format!("wd:{id}"))
             });
-            let rows: Vec<Value> = asked.map(|(id, name)| row(id, name)).collect();
+            let rows = asked.map(|(id, name)| row(id, name)).chain(extra);
+            let rows: Vec<Value> = rows.collect();
             return HttpResponse::new(200, json!({"results": {"bindings": rows}}).to_string());
         }
         let query = request.path.split_once('?').map_or("", |(_, q)| q);
@@ -102,6 +114,8 @@ fn registries(spots: Vec<Spot>, most: usize) -> TestServer {
             entities.insert(
                 s.qid.clone(),
                 json!({"labels": {"en": {"value": s.name}}, "claims": claims,
+                       "sitelinks": {"enwiki": {"title": s.name}, "cawiki": {"title": "Castell"},
+                                     "frwiki": {"title": "Château"}},
                        "descriptions": {"en": {"value": "castle in Lakeside"}}}),
             );
         }
@@ -205,14 +219,17 @@ fn an_address_that_leads_elsewhere_gives_way_to_the_next() {
         robots(&r).unwrap_or_else(|| match r.path.as_str() {
             "/moved" => HttpResponse::new(302, "").header("Location", &news),
             "/sale" => page("rowancastle.example", "<p>This domain is for sale</p>"),
-            "/hotel" => page("Hotel Rowan Castle", "<p>Rowan Castle, Lakeside</p>"),
+            "/wall" => page(
+                "Captcha",
+                "<p>Rowan Castle, Lakeside. Your IP: 93.184.216.34</p>",
+            ),
             // Another castle with the same name, in another town.
             _ => page("Rowan Castle", "<p>Rowan Castle, Hillside</p>"),
         })
     });
     let mut spots = Vec::new();
     let mut places = Vec::new();
-    for (n, path) in [(1, "/moved"), (2, "/sale"), (3, "/hotel")] {
+    for (n, path) in [(1, "/moved"), (2, "/sale"), (3, "/wall")] {
         let mut s = spot(n, "Rowan Castle", Some(good.url("/")));
         s.websites[0] = Some(bad.url(path));
         spots.push(s);
@@ -232,11 +249,17 @@ fn an_address_that_leads_elsewhere_gives_way_to_the_next() {
         assert_eq!(row["site"]["official_proof"], Value::Null);
         assert_eq!(row["failures"][0]["proposed_by"], "wikidata");
     }
-    let causes = ["p2", "p3", "p4"].map(|id| row(&rows, id)["failures"][0]["cause"].clone());
+    let causes = ["p1", "p2", "p3", "p4"].map(|id| row(&rows, id)["failures"][0]["cause"].clone());
     assert_eq!(
         causes,
-        ["domain_for_sale", "other_entity", "place_not_confirmed"]
+        [
+            "redirected_elsewhere",
+            "domain_for_sale",
+            "blocked",
+            "place_not_confirmed"
+        ]
     );
+    assert!(!format!("{rows:?}").contains("93.184"), "our address");
     let namesake = row(&rows, "p4");
     assert_eq!(namesake["status"], "no_site");
     assert_eq!(namesake["hints"]["osm"][0]["licence"], "ODbL");
@@ -254,7 +277,8 @@ fn a_site_with_several_venues_gives_each_place_its_own_pages() {
             let links = "<a href='/en/rowan-castle/'>Rowan Castle</a> \
                          <a href='/en/birch-castle/'>Birch Castle</a> \
                          <a href='/en/birch-castle/opening-hours'>Opening hours</a> \
-                         <a href='/en/tickets'>Tickets</a>";
+                         <a href='/en/tickets'><img src='/t.png'></a> \
+                         <a href='/en/tickets'>Tickets</a> <a href='/en/prices'>Prices</a>";
             let answer = robots(&r).unwrap_or_else(|| match r.path.trim_end_matches('/') {
                 "/en" => {
                     homes.fetch_add(1, Ordering::SeqCst);
@@ -273,7 +297,8 @@ fn a_site_with_several_venues_gives_each_place_its_own_pages() {
                 "/en/birch-castle/opening-hours" => {
                     page("Birch Castle: hours", "<p>Open daily 9:00-12:00</p>")
                 }
-                _ => page("Tickets", "<p>Adults €7</p>"),
+                "/en/tickets" => page("Tickets", "<p>Rowan Castle €9</p><p>Birch Castle €7</p>"),
+                _ => page("Prices", "<p>Adults €7</p>"),
             });
             busy.fetch_sub(1, Ordering::SeqCst);
             answer
@@ -299,7 +324,10 @@ fn a_site_with_several_venues_gives_each_place_its_own_pages() {
         let of = |p: &Value| p["final_url"].as_str().unwrap().to_owned();
         assert_eq!(of(&pages[0]), site.url(own), "{row}");
         assert_eq!(of(&pages[1]), site.url(&format!("{own}/opening-hours")));
-        assert_eq!(pages.len(), 2, "the common ticket page names neither");
+        assert_eq!(pages.len(), 3, "the common price page names neither: {row}");
+        assert_eq!(of(&pages[2]), site.url("/en/tickets"));
+        let several = |i: usize| pages[i]["several_places"].clone();
+        assert_eq!([several(1), several(2)], [json!(false), json!(true)]);
         assert_eq!(pages[1]["role"], "hours");
         assert!(pages[1]["content"].as_str().unwrap().contains(hours));
         assert!(pages[1]["retrieved_at"].is_string());
@@ -424,4 +452,104 @@ fn a_429_stops_that_site_and_a_later_run_finishes_the_batch() {
         assert_eq!(row(&rows, id)["status"], "official");
     }
     assert_eq!(log.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn the_page_with_the_hours_is_always_among_the_few() {
+    let site = TestServer::start(|r| {
+        let links = "<a href='/visit-tickets-access'>Visit: tickets and access</a> \
+                     <a href='/visit-tickets'>Visit: tickets</a> <a href='/visit'>Visit</a> \
+                     <a href='/plan-your-visit'>Plan your visit</a> \
+                     <a href='/2025/03/opening-hours'>Opening hours at Easter</a> \
+                     <a href='/a/b/c/opening'>Opening</a>";
+        robots(&r).unwrap_or_else(|| match r.path.as_str() {
+            "/" => page("Rowan Castle", links),
+            "/old" => HttpResponse::new(404, "gone"),
+            "/a/b/c/opening" => {
+                let days = "<tr><td>Some day of the year</td><td>10:00-17:00</td></tr>".repeat(250);
+                let table = format!("<table><tr><th>Day</th><th>Hours</th></tr>{days}</table>");
+                page("Opening", &format!("<p>Closed on Mondays</p>{table}"))
+            }
+            path => page(&format!("Page {path}"), &format!("<p>{path}</p>")),
+        })
+    });
+    let registry = registries(vec![spot(1, "Rowan Castle", Some(site.url("/old")))], 100);
+    let rows = run(&registry, &[place(1, "Rowan Castle")]);
+    let row = row(&rows, "p1");
+    assert_eq!(row["failures"][0]["cause"], "http_404");
+    assert_eq!(row["site"]["url"], site.url("/"), "the home page instead");
+    let pages = row["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 4);
+    let hours = &pages[1];
+    assert_eq!(hours["final_url"], site.url("/a/b/c/opening"), "{row}");
+    let content = hours["content"].as_str().unwrap();
+    assert!(content.len() > 8_000 && hours["cut"].is_null());
+    assert!(content.contains("Closed on Mondays"));
+    let articles = json!({"en": "https://en.wikipedia.org/wiki/Rowan_Castle",
+                          "ca": "https://ca.wikipedia.org/wiki/Castell"});
+    assert_eq!(row["identity"]["wikipedia"], articles);
+}
+
+#[test]
+fn a_map_that_is_down_delays_and_spends_no_tries() {
+    let site = TestServer::start(|r| robots(&r).unwrap_or_else(|| page("Rowan Castle", "")));
+    let mut known = spot(1, "Rowan Castle", Some(site.url("/")));
+    let mut asked = place(1, "Rowan Castle");
+    asked["wikidata"] = json!(known.qid);
+    known.websites[1] = None;
+    let input = lines(&[asked]);
+    let root = TempDir::new("places-sources-");
+    let down = registries(vec![known.clone()], 0);
+    for _ in 0..4 {
+        let rows = run_with(root.path(), &down, &input, 5_000);
+        let last = rows.last().unwrap();
+        assert_eq!(last["status"], "site", "{last}");
+        assert_eq!(last["retry"], true);
+        assert_eq!(last["attempts"], 0);
+        assert!(
+            last["unavailable"][0]
+                .as_str()
+                .unwrap()
+                .contains("overpass")
+        );
+    }
+    let rows = run_with(root.path(), &registries(vec![known], 100), &input, 5_000);
+    let last = rows.last().unwrap();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(
+        (&last["retry"], &last["attempts"]),
+        (&Value::Null, &json!(1))
+    );
+}
+
+#[test]
+fn other_names_identify_a_place_only_when_they_are_its_own() {
+    let registry = registries(
+        vec![spot(1, "Rowan Castle", None), spot(2, "Birch Castle", None)],
+        100,
+    );
+    let named = |number, aliases: Value| {
+        let mut place = place(number, "Alcázar del Serbal");
+        place["aliases"] = aliases;
+        place
+    };
+    let mut abroad = named(1, json!(["Rowan Castle"]));
+    abroad["id"] = json!("abroad");
+    abroad["country"] = json!("PT");
+    let mut far = named(1, json!(["Rowan Castle"]));
+    far["id"] = json!("far");
+    far["lon"] = json!(1.9);
+    let rows = run(
+        &registry,
+        &[
+            named(1, json!({"en": "Rowan Castle", "ca": ["Castell"]})),
+            named(2, json!(["The Castle", "Castle"])),
+            abroad,
+            far,
+        ],
+    );
+    assert_eq!(row(&rows, "p1")["identity"]["wikidata"], "Q100");
+    for id in ["p2", "abroad", "far"] {
+        assert_eq!(row(&rows, id)["identity"], Value::Null, "{id}");
+    }
 }

@@ -16,8 +16,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Around the given point, for names without a word of their own.
 const NEAR_M: u32 = 300;
@@ -26,13 +25,23 @@ const HERE_M: u32 = 60;
 const CANDIDATES: usize = 3;
 /// Items per Action API request without special rights.
 const IDS: usize = 50;
-/// An item whose own point is this far from its place on the map is about another place.
+/// An item whose own point is this far from its place on the map is about another place, except
+/// for rivers and areas.
 const ELSEWHERE_KM: f64 = 5.0;
-/// Longest run asked of Overpass, which stops by itself.
-const QUERY_SECONDS: u64 = 90;
+/// Places per Overpass query and its longest run: public servers cut an answer at a minute.
+const MAP_GROUP: usize = 25;
+const QUERY_SECONDS: u64 = 50;
+/// How long a batch goes on without a map server that did not answer.
+const MAP_PAUSE: Duration = Duration::from_secs(600);
+/// Places per query around their points, which Wikidata also cuts at a minute.
+const NEAR_GROUP: usize = 50;
+/// This close, the only candidate with the very name is the place, whatever its kind.
+const HERE_KM: f64 = 0.2;
 /// Tries of a registry request, about a minute in all when it refuses at once.
 const ATTEMPTS: u32 = 5;
 const MAX_BYTES: usize = 48 * 1024 * 1024;
+/// Goes before the item of a country to keep the codes of its languages among the names.
+const LANGUAGES: &str = "languages of ";
 /// Where it stands: administrative entity, location.
 const TOWNS: [&str; 2] = ["P131", "P276"];
 /// Operator, owner, maintained by.
@@ -48,6 +57,9 @@ const CONFLICT_KM: f64 = 25.0;
 #[serde(default)]
 pub struct PlaceInput {
     pub name: String,
+    /// Other names of the place: a list, or one or several per language.
+    #[serde(deserialize_with = "texts")]
+    pub aliases: Vec<String>,
     /// ISO 3166-1 alpha-2 code, or the country's name in any language.
     #[serde(deserialize_with = "filled")]
     pub country: Option<String>,
@@ -75,6 +87,22 @@ fn filled<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<String>
     Ok(text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()))
 }
 
+fn texts<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<String>, D::Error> {
+    fn collect(value: Value, out: &mut Vec<String>) {
+        match value {
+            Value::String(text) => out.push(text.trim().to_owned()),
+            Value::Array(all) => all.into_iter().for_each(|v| collect(v, out)),
+            Value::Object(all) => all.into_iter().for_each(|(_, v)| collect(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    collect(Value::deserialize(d)?, &mut out);
+    // "The castle" names any castle.
+    out.retain(|name| !distinctive(name).is_empty());
+    Ok(out)
+}
+
 fn number<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<f64>, D::Error> {
     match Value::deserialize(d)? {
         Value::Null => Ok(None),
@@ -96,6 +124,16 @@ impl PlaceInput {
         })
     }
 
+    fn names(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.name).chain(&self.aliases)
+    }
+
+    /// How well a name found somewhere agrees with any of the given ones.
+    fn score(&self, found: &str) -> u8 {
+        let scores = self.names().map(|name| name_score(name, found));
+        scores.max().unwrap_or(0)
+    }
+
     fn kinds(&self) -> BTreeSet<&'static str> {
         let mut out = kinds(&self.name);
         out.extend(self.r#type.as_deref().map(kinds).unwrap_or_default());
@@ -113,8 +151,9 @@ pub struct Identity {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub distance_km: Option<f64>,
     pub evidence: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub wikipedia: Option<String>,
+    /// Its articles in English, Spanish and the languages of the country, unread.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub wikipedia: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -240,7 +279,8 @@ pub struct PlaceIdentifier {
     cfg: PlacesBatchConfig,
     wikimedia: RequestBudget,
     overpass: RequestBudget,
-    map_down: AtomicBool,
+    /// When the map server may be asked again.
+    map_back: Mutex<Option<Instant>>,
     /// Names of towns, kinds and operators repeat all along a batch.
     labels: Mutex<HashMap<String, Vec<String>>>,
 }
@@ -312,10 +352,10 @@ fn entity_names(entity: &Value) -> Vec<String> {
 }
 
 /// Whether this is how the item is called, and not one more of its names.
-fn is_label(entity: &Value, name: &str) -> bool {
+fn is_label(entity: &Value, place: &PlaceInput) -> bool {
     let labels = entity["labels"].as_object().into_iter().flatten();
     let mut names = labels.filter_map(|(_, v)| v["value"].as_str());
-    names.any(|n| name_score(name, n) == 3)
+    names.any(|n| place.score(n) == 3)
 }
 
 fn label(entity: &Value) -> String {
@@ -327,22 +367,18 @@ fn label(entity: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// Its Wikipedia article, in English or in one of the languages it has.
-fn article(entity: &Value) -> Option<String> {
-    let links = entity["sitelinks"].as_object()?;
-    let edition = |s: &&String| {
-        let lang = s.strip_suffix("wiki");
-        lang.is_some_and(|l| (2..=3).contains(&l.len()))
+/// Its Wikipedia articles in these languages, by language.
+fn articles(entity: &Value, languages: &[String]) -> BTreeMap<String, String> {
+    let article = |lang: &String| {
+        let title =
+            entity["sitelinks"][format!("{}wiki", lang.replace('-', "_"))]["title"].as_str()?;
+        let mut url = url::Url::parse(&format!("https://{lang}.wikipedia.org/")).ok()?;
+        let mut path = url.path_segments_mut().ok()?;
+        path.push("wiki").push(&title.replace(' ', "_"));
+        drop(path);
+        Some((lang.clone(), url.into()))
     };
-    let known = ["enwiki", "eswiki"]
-        .into_iter()
-        .find(|s| links.contains_key(*s));
-    let site = known.or_else(|| links.keys().find(edition).map(String::as_str))?;
-    let title = links[site]["title"].as_str()?.replace(' ', "_");
-    let host = format!("https://{}.wikipedia.org/", site.strip_suffix("wiki")?);
-    let mut url = url::Url::parse(&host).ok()?;
-    url.path_segments_mut().ok()?.push("wiki").push(&title);
-    Some(url.into())
+    languages.iter().filter_map(article).collect()
 }
 
 /// "church in Milan, Italy" is about a church, and "constituency of the House" about no house.
@@ -403,23 +439,17 @@ impl Candidate<'_> {
             }),
             distance_km: self.distance.map(round),
             evidence: evidence.join(", "),
-            wikipedia: self.entity.and_then(article),
+            wikipedia: BTreeMap::new(),
         }
     }
 }
 
-/// The best candidate, unless another one fits as well. Namesakes some way off do not compete with
-/// one at the given point.
+/// The best candidate, unless another one fits as well.
 fn choose(candidates: &[Candidate<'_>]) -> Option<usize> {
-    let rank = |c: &Candidate<'_>| (c.score, c.fits_kind);
-    let km = |i: &usize| candidates[*i].distance.unwrap_or(f64::MAX);
-    let best = candidates.iter().map(rank).max()?;
-    let top = (0..candidates.len()).filter(|i| rank(&candidates[*i]) == best);
-    let mut top: Vec<usize> = top.collect();
-    top.sort_by(|a, b| km(a).total_cmp(&km(b)));
-    let far = |a: f64, b: f64| b > 0.5 && b > 5.0 * a.max(0.1);
-    let clear = top.get(1).is_none_or(|second| far(km(&top[0]), km(second)));
-    clear.then(|| top[0])
+    let rank = |i: &usize| (candidates[*i].score, candidates[*i].fits_kind);
+    let best = (0..candidates.len()).max_by_key(rank)?;
+    let same = (0..candidates.len()).filter(|i| rank(i) == rank(&best));
+    (same.count() == 1).then_some(best)
 }
 
 fn post(client: &Client, url: &str, field: &str, value: &str) -> RequestBuilder {
@@ -458,7 +488,7 @@ impl PlaceIdentifier {
                 .map_err(http_error)?,
             wikimedia: RequestBudget::with_quota("wikidata", gap(wikimedia)),
             overpass: RequestBudget::with_quota("overpass", gap(overpass)),
-            map_down: AtomicBool::new(false),
+            map_back: Mutex::default(),
             cfg,
             labels: Mutex::default(),
         })
@@ -507,7 +537,7 @@ impl PlaceIdentifier {
             let (Some(lat), Some(lon)) = (place.lat, place.lon) else {
                 continue;
             };
-            let (km, named) = match name_pattern(&place.name) {
+            let (km, named) = match name_pattern(place) {
                 Some(word) => (
                     reach_km(&place.kinds(), true),
                     format!("FILTER(REGEX(STR(?name),\"{word}\",\"i\"))"),
@@ -543,25 +573,44 @@ impl PlaceIdentifier {
         Ok(places.iter().zip(found).map(closest).collect())
     }
 
-    /// One list per query, in order. A group the server cannot finish is asked again in halves.
+    /// One list per query, in order. A batch goes on without a server that does not answer.
     async fn overpass(
         &self,
         queries: &[String],
     ) -> Vec<std::result::Result<Vec<OsmElement>, String>> {
-        if self.cfg.overpass_url.is_empty() {
-            return queries.iter().map(|_| Ok(Vec::new())).collect();
+        let mut out = Vec::new();
+        for group in queries.chunks(MAP_GROUP) {
+            let back = *self.map_back.lock().unwrap();
+            if self.cfg.overpass_url.is_empty() {
+                out.extend(group.iter().map(|_| Ok(Vec::new())));
+            } else if back.is_some_and(|at| at > Instant::now()) {
+                let why = "overpass: not asked, it was not answering";
+                out.extend(group.iter().map(|_| Err(why.to_owned())));
+            } else {
+                out.extend(self.overpass_halves(group).await);
+            }
         }
+        out
+    }
+
+    /// Out of time or memory, a smaller question may work.
+    async fn overpass_halves(
+        &self,
+        queries: &[String],
+    ) -> Vec<std::result::Result<Vec<OsmElement>, String>> {
         match self.overpass_group(queries).await {
             Ok(Some(found)) => found.into_iter().map(Ok).collect(),
-            // Out of time or memory: a smaller question may work.
             Ok(None) if queries.len() > 1 => {
                 let (a, b) = queries.split_at(queries.len() / 2);
-                let mut out = Box::pin(self.overpass(a)).await;
-                out.extend(Box::pin(self.overpass(b)).await);
+                let mut out = Box::pin(self.overpass_halves(a)).await;
+                out.extend(Box::pin(self.overpass_halves(b)).await);
                 out
             }
             Ok(None) => vec![Err("overpass: the query did not finish".to_owned())],
-            Err(e) => queries.iter().map(|_| Err(e.to_string())).collect(),
+            Err(e) => {
+                *self.map_back.lock().unwrap() = Some(Instant::now() + MAP_PAUSE);
+                queries.iter().map(|_| Err(e.to_string())).collect()
+            }
         }
     }
 
@@ -572,14 +621,7 @@ impl PlaceIdentifier {
             text += &format!("make part n={i};out;{query}out tags bb;");
         }
         let request = || post(&self.client, &self.cfg.overpass_url, "data", &text);
-        // Known to be down, it gets one chance per group instead of holding up the whole batch.
-        let attempts = if self.map_down.swap(true, Ordering::Relaxed) {
-            1
-        } else {
-            ATTEMPTS
-        };
-        let resp = self.overpass.send_patiently(attempts, request).await?;
-        self.map_down.store(false, Ordering::Relaxed);
+        let resp = self.overpass.send_patiently(3, request).await?;
         let bytes = self.overpass.body(resp, MAX_BYTES).await?;
         let body: Value = self.overpass.action_json(&bytes)?;
         // Out of time or memory, it answers 200 with what it had and says so here.
@@ -650,10 +692,8 @@ impl PlaceIdentifier {
             let mut names = entity_names(entity);
             // A villa in the city may carry the city's item: what it is called has to agree too.
             let agrees = |e: &&OsmElement| {
-                let known = |a: &String| {
-                    let mut known = names.iter().chain([&place.name]);
-                    known.any(|b| name_score(a, b) > 0)
-                };
+                let known =
+                    |a: &String| place.score(a) > 0 || names.iter().any(|b| name_score(a, b) > 0);
                 e.is(place) || e.names().iter().any(known)
             };
             let linked = osm.iter().filter(|e| e.tags.get("wikidata") == Some(id));
@@ -666,7 +706,7 @@ impl PlaceIdentifier {
                 continue;
             }
             names.extend(own.iter().flat_map(|e| e.names()));
-            let score = names.iter().map(|n| name_score(&place.name, n)).max();
+            let score = names.iter().map(|n| place.score(n)).max();
             let score = score.unwrap_or(0);
             let mut found = described_kinds(entity);
             for class in claim_ids(entity, "P31") {
@@ -674,19 +714,25 @@ impl PlaceIdentifier {
                 found.extend(names.first().into_iter().flat_map(|n| main_kinds(n, "en")));
             }
             // "Library of the monastery" shares its words, and says what it is.
-            let another = !found.is_empty() && found.is_disjoint(&wanted);
+            let fits_item = !found.is_disjoint(&wanted);
+            let another = !found.is_empty() && !fits_item;
             found.extend(own.iter().flat_map(|e| e.kinds()));
-            // Whatever else a town is, it is not the ruin or the church that bears its name.
-            let town =
-                !own.is_empty() && own.iter().all(|e| e.is_town()) && !wanted.contains("town");
-            let neighbour = town || is_neighbour(&found, &wanted);
+            // Whatever else a town is, it is not the ruin or the church that bears its name, unless
+            // its item says so.
+            let town = !own.is_empty()
+                && own.iter().all(|e| e.is_town())
+                && !wanted.contains("town")
+                && !fits_item;
+            // A square may be the sight itself. The station and the hotel by it never are.
+            let neighbour = is_neighbour(&found, &wanted);
+            let square = score == 3 && found.iter().all(|k| matches!(*k, "street" | "other"));
             let unknown = found.is_empty() && own.is_empty();
             // "Historic site" and "family attraction" may be anything.
             let vague = wanted.iter().all(|kind| matches!(*kind, "ruins" | "other"));
             found.extend(
                 names
                     .iter()
-                    .filter(|n| name_score(&place.name, n) == score)
+                    .filter(|n| place.score(n) == score)
                     .flat_map(|n| kinds(n)),
             );
             let fits_kind = !found.is_disjoint(&wanted);
@@ -708,17 +754,18 @@ impl PlaceIdentifier {
                     .any(|km| km <= ELSEWHERE_KM)
             };
             let close = distance.is_some_and(|km| km <= reach)
-                && own_point
-                    .is_none_or(|km| km <= reach.max(ELSEWHERE_KM) || at.is_some_and(within));
+                && (wanted.contains("land")
+                    || own_point
+                        .is_none_or(|km| km <= reach.max(ELSEWHERE_KM) || at.is_some_and(within)));
             // The same words under another kind may be the town, or the museum by the castle.
             let sure = score == 3
                 || score == 2 && !another && kinds(&place.name).is_subset(&found) && fits_kind;
-            if given || sure && !neighbour && close {
+            if given || sure && !town && close && (!neighbour || square) {
                 out.push(Candidate {
                     qid: Some(id.clone()),
-                    score: score + u8::from(score == 3 && is_label(entity, &place.name)),
+                    score: score + u8::from(score == 3 && is_label(entity, place)),
                     fits_kind,
-                    doubtful: !given && !fits_kind && (unknown || !vague),
+                    doubtful: !given && (neighbour || !fits_kind && (unknown || !vague)),
                     distance,
                     entity: Some(entity),
                     osm: own,
@@ -759,7 +806,16 @@ impl PlaceIdentifier {
             .collect();
         if wikidata.is_ok() && !open.is_empty() {
             let asked: Vec<&PlaceInput> = open.iter().map(|i| &places[*i]).collect();
-            wikidata = match self.nearby(&asked).await {
+            let mut found = Ok(Vec::new());
+            for group in asked.chunks(NEAR_GROUP) {
+                if let Ok(all) = &mut found {
+                    match self.nearby(group).await {
+                        Ok(more) => all.extend(more),
+                        Err(e) => found = Err(e),
+                    }
+                }
+            }
+            wikidata = match found {
                 Ok(found) => {
                     for (i, found) in open.iter().zip(found) {
                         let known = std::mem::take(&mut ids[*i]);
@@ -803,9 +859,7 @@ impl PlaceIdentifier {
             let Some(entity) = entities.get(id) else {
                 continue;
             };
-            let named = entity_names(entity)
-                .iter()
-                .any(|n| name_score(&place.name, n) > 0);
+            let named = entity_names(entity).iter().any(|n| place.score(n) > 0);
             if named || place.wikidata.is_some() || place.osm.is_some() {
                 wanted.extend(ABOUT.iter().flat_map(|p| claim_ids(entity, p)));
             }
@@ -822,7 +876,8 @@ impl PlaceIdentifier {
         let items: Vec<String> = wanted.iter().map(|id| format!("wd:{id}")).collect();
         let query = format!(
             "SELECT DISTINCT ?i ?n ?main {{VALUES ?i {{{}}} \
-             {{?i rdfs:label ?n BIND(1 AS ?main)}} UNION {{?i skos:altLabel|wdt:P297 ?n}}}}",
+             {{?i rdfs:label ?n BIND(1 AS ?main)}} UNION {{?i skos:altLabel|wdt:P297 ?n}} \
+             UNION {{?i wdt:P37/wdt:P424 ?n BIND(2 AS ?main)}}}}",
             items.join(" ")
         );
         let rows = self.sparql(&query).await;
@@ -831,9 +886,13 @@ impl PlaceIdentifier {
             known.retain(|id, _| !wanted.contains(id));
         }
         for row in rows? {
-            if let (Some(id), Some(name)) = (item_id(&row["i"]), row["n"]["value"].as_str())
-                && let Some(names) = known.get_mut(id)
-            {
+            let (Some(id), Some(name)) = (item_id(&row["i"]), row["n"]["value"].as_str()) else {
+                continue;
+            };
+            if row["main"]["value"] == "2" {
+                let spoken = known.entry(format!("{LANGUAGES}{id}")).or_default();
+                spoken.push(name.to_owned());
+            } else if let Some(names) = known.get_mut(id) {
                 // The English label first: kinds are told by that name alone.
                 let english = row["n"]["xml:lang"] == "en" && !row["main"].is_null();
                 names.insert(if english { 0 } else { names.len() }, name.to_owned());
@@ -854,7 +913,7 @@ impl PlaceIdentifier {
         // Something mapped under this very name that has no item. Only the name and the point tie
         // them, so ask for the kind too: a bicycle stand is named after the church beside it.
         let known = |e: &&OsmElement| {
-            let same = e.names().iter().any(|n| name_score(&place.name, n) == 3);
+            let same = e.names().iter().any(|n| place.score(n) == 3);
             !e.tags.contains_key("wikidata")
                 && (e.is(place) || same && (e.is_sight() || !e.kinds().is_disjoint(&place.kinds())))
         };
@@ -872,7 +931,13 @@ impl PlaceIdentifier {
         }
         let far = |c: &Candidate<'_>| c.distance.is_some_and(|km| km > CONFLICT_KM);
         let doubtful = |c: &Candidate<'_>| c.doubtful || far(c);
-        let chosen = choose(&candidates).filter(|i| !doubtful(&candidates[*i]));
+        let alone = |c: &Candidate<'_>| {
+            candidates.len() == 1 && c.score >= 3 && c.distance.is_some_and(|km| km <= HERE_KM)
+        };
+        let chosen = choose(&candidates).filter(|i| {
+            let c = &candidates[*i];
+            !doubtful(c) || alone(c)
+        });
         out.alternatives = candidates
             .iter()
             .enumerate()
@@ -880,15 +945,21 @@ impl PlaceIdentifier {
             .map(|(_, c)| c.identity())
             .take(5)
             .collect();
-        out.names.push(place.name.clone());
+        out.names.extend(place.names().cloned());
         out.towns.extend(place.locality.clone());
         let Some(chosen) = chosen else {
             out.ambiguous = !candidates.is_empty();
             return;
         };
         let best = &candidates[chosen];
-        out.identity = Some(best.identity());
+        let mut identity = best.identity();
         if let Some(entity) = best.entity {
+            let mut languages = vec!["en".to_owned(), "es".to_owned()];
+            for country in claim_ids(entity, "P17") {
+                let spoken = self.names_of(&[format!("{LANGUAGES}{country}")]);
+                languages.extend(spoken);
+            }
+            identity.wikipedia = articles(entity, &languages);
             out.names.extend(entity_names(entity));
             for value in claims(entity, "P856") {
                 if let Some(url) = value.as_str() {
@@ -900,6 +971,7 @@ impl PlaceIdentifier {
             out.operators
                 .extend(OPERATORS.iter().flat_map(|p| named(p)));
         }
+        out.identity = Some(identity);
         for e in &best.osm {
             out.add(e);
         }
@@ -922,19 +994,26 @@ fn reach_km(wanted: &BTreeSet<&str>, same_name: bool) -> f64 {
     if same_name { same } else { similar }
 }
 
-/// The longest word of its own in a name, as an Overpass pattern that forgives accents.
-fn name_pattern(name: &str) -> Option<String> {
-    let own = distinctive(name);
-    let word = name
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| own.contains(&fold(w)) && (w.chars().count() > 2 || is_cjk(w)))
-        .max_by_key(|w| w.chars().count())?;
-    let forgiving = |c: char| match c {
-        'a' | 'e' | 'i' | 'o' | 'u' | 'A' | 'E' | 'I' | 'O' | 'U' => ".".to_owned(),
-        c if c.is_ascii() || is_cjk(&c.to_string()) => c.to_string(),
-        _ => ".".to_owned(),
-    };
-    Some(word.chars().map(forgiving).collect())
+/// The longest word of its own in each name, as a pattern that forgives accents.
+fn name_pattern(place: &PlaceInput) -> Option<String> {
+    let mut words: Vec<String> = Vec::new();
+    for name in place.names() {
+        let own = distinctive(name);
+        let all = name.split(|c: char| !c.is_alphanumeric());
+        let own = all.filter(|w| own.contains(&fold(w)) && (w.chars().count() > 2 || is_cjk(w)));
+        let forgiving = |c: char| match c {
+            'a' | 'e' | 'i' | 'o' | 'u' | 'A' | 'E' | 'I' | 'O' | 'U' => '.',
+            c if c.is_ascii() || is_cjk(&c.to_string()) => c,
+            _ => '.',
+        };
+        if let Some(word) = own.max_by_key(|w| w.chars().count()) {
+            let word: String = word.chars().map(forgiving).collect();
+            if words.len() < 6 && !words.contains(&word) {
+                words.push(word);
+            }
+        }
+    }
+    (!words.is_empty()).then(|| words.join("|"))
 }
 
 /// One statement whose result is everything the map has under the given identifiers or, without
@@ -956,7 +1035,7 @@ fn osm_query(place: &PlaceInput) -> String {
     // What stands on the very point may go by another name on the map.
     let here = format!("nwr(around:{HERE_M},{lat},{lon})[\"wikidata\"][\"name\"];");
     let linked = "[~\"^(wikidata|website)$\"~\".\"]";
-    let Some(word) = name_pattern(&place.name) else {
+    let Some(word) = name_pattern(place) else {
         return format!("({here}nwr(around:{NEAR_M},{lat},{lon})[\"name\"]{linked};);");
     };
     let named = format!("[~\"^(name|alt_name|official_name|int_name)(:.*)?$\"~\"{word}\",i]");
@@ -976,14 +1055,17 @@ fn closest<'a>(
     place: &PlaceInput,
     found: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Vec<String> {
-    let own = distinctive(&place.name);
+    let own: Vec<_> = place.names().map(|n| distinctive(n)).collect();
     let mut best: BTreeMap<&str, usize> = BTreeMap::new();
     for (id, name) in found {
-        let closeness = match name_score(&place.name, name) {
+        let closeness = match place.score(name) {
             0 => {
                 let words = distinctive(name);
-                (own.intersection(&words).count() * 10)
-                    .saturating_sub(own.symmetric_difference(&words).count())
+                let shared = own.iter().map(|own| {
+                    (own.intersection(&words).count() * 10)
+                        .saturating_sub(own.symmetric_difference(&words).count())
+                });
+                shared.max().unwrap_or(0)
             }
             score => 100 * usize::from(score),
         };
@@ -1093,9 +1175,11 @@ mod tests {
             (vec![item(name, "station in Milan", 40.0)], None, false),
             (vec![item("Santa Maria", "church", 40.0)], None, false),
             (vec![item(library, "library in Italy", 40.0)], None, false),
-            // Two that fit: at the same spot, and with the second one well away.
+            // A square of that very name may be the sight, though nothing says so.
+            (vec![item(name, "square in Milan", 40.0)], Some("Q1"), false),
+            (vec![item(name, "square in Milan", 40.005)], None, true),
+            // Two that fit.
             (vec![church_at(40.0), church_at(40.001)], None, true),
-            (vec![church_at(40.0), church_at(40.006)], Some("Q1"), false),
         ] {
             let got = settle(&church(), &items, &[]);
             let id = got.identity.as_ref().and_then(|i| i.wikidata.as_deref());
@@ -1111,7 +1195,11 @@ mod tests {
             ("清水寺", Some("清水寺")),
             ("Village Museum", None),
         ] {
-            assert_eq!(name_pattern(name).as_deref(), word);
+            let place = PlaceInput {
+                name: name.into(),
+                ..PlaceInput::default()
+            };
+            assert_eq!(name_pattern(&place).as_deref(), word);
         }
         let place = PlaceInput {
             name: "rowan\"];out;".into(),

@@ -1,14 +1,14 @@
 //! Judge a page that claims to be about a place: does it name this place, is the site its own, and
 //! which part of the text is worth handing on.
 
-use crate::extract::{schema_hours, states_a_time, visit_topics};
-use crate::fetcher::site_key;
-use crate::place_text::{distinctive, fold, is_cjk, kind_words, kinds, name_score};
-use pirgano_core::GeoNear;
-use pirgano_core::tokens::estimate_tokens;
+use crate::extract::states_a_time;
+use crate::fetcher::{is_garbage_or_blocked_subpage, site_key};
+use crate::place_text::{distinctive, fold, is_cjk, kind_words, kinds};
+use pirgano_core::FetchedPage;
 use regex::Regex;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::LazyLock;
 use url::Url;
 
@@ -92,13 +92,24 @@ impl PlaceNames {
 
     /// A title or a link may drop the articles or change the order.
     fn in_title(&self, title: &str) -> Option<String> {
+        self.said_in(title, |a, b| a == b)
+    }
+
+    /// The same, with one letter of difference in the long words: "Rivadulla" and "Ribadulla".
+    fn nearly_in_title(&self, title: &str) -> Option<String> {
+        self.said_in(title, |a, b| a == b || nearly(a, b))
+    }
+
+    fn said_in(&self, title: &str, same: impl Fn(&str, &str) -> bool) -> Option<String> {
         let title = fold(title);
         if let Some(name) = find(&self.names, &title) {
             return Some(name.to_owned());
         }
         let said: BTreeSet<&str> = title.split(' ').collect();
-        let own = self.words.iter();
-        let mut own = own.filter(|own| own.iter().all(|w| said.contains(w.as_str())));
+        let mut own = self.words.iter().filter(|own| {
+            own.iter()
+                .all(|w| said.contains(w.as_str()) || said.iter().any(|s| same(w, s)))
+        });
         own.next()
             .map(|own| own.iter().cloned().collect::<Vec<_>>().join(" "))
     }
@@ -111,6 +122,26 @@ impl PlaceNames {
     pub fn named_by_path(&self, url: &Url) -> bool {
         let path = percent_encoding::percent_decode_str(url.path()).decode_utf8_lossy();
         self.in_title(&path).is_some()
+    }
+
+    /// The link or its address is called like the place, give or take a word: a page about it and
+    /// not about something that happens there.
+    pub fn titled_by_link(&self, url: &Url, text: &str) -> bool {
+        let known: BTreeSet<&str> = self
+            .names
+            .iter()
+            .chain(&self.towns)
+            .flat_map(|n| n.split(' '))
+            .collect();
+        let short = |text: &str| {
+            let more = distinctive(text);
+            more.iter().filter(|w| !known.contains(w.as_str())).count() < 2
+        };
+        let path = percent_encoding::percent_decode_str(url.path()).decode_utf8_lossy();
+        let last = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+        [text, last]
+            .iter()
+            .any(|t| self.in_title(t).is_some() && short(t))
     }
 
     /// The site is called like the place and nothing else, with a word of its own and one that is
@@ -141,7 +172,7 @@ impl PlaceNames {
     }
 
     /// Nobody owns a lake or a mountain, and whoever sells rooms there takes its name.
-    fn is_open_land(&self) -> bool {
+    pub fn is_open_land(&self) -> bool {
         let named: BTreeSet<&str> = self.names.iter().flat_map(|n| kinds(n)).collect();
         if named.is_empty() {
             self.kinds.contains("land")
@@ -162,6 +193,18 @@ impl PlaceNames {
                 || initials.len() > 2 && initials == site
         })
     }
+}
+
+/// Long words that differ in one letter: another, one more or one less.
+fn nearly(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let (short, long) = if a.len() < b.len() { (a, b) } else { (b, a) };
+    if short.len() < 8 || long.len() > short.len() + 1 {
+        return false;
+    }
+    let same = short.iter().zip(&long).take_while(|(x, y)| x == y).count();
+    long[(same + 1).min(long.len())..]
+        == short[(same + short.len() + 1 - long.len()).min(short.len())..]
 }
 
 /// `nts` for "National Trust for Scotland".
@@ -197,6 +240,89 @@ fn is_for_sale(page: &Page<'_>) -> bool {
         .any(|t| FOR_SALE.is_match(t) && (short || t.to_lowercase().contains(&site)))
 }
 
+/// Why a page read without errors is no page of a site: it is for sale, missing, empty or a wall.
+pub fn unusable(page: &FetchedPage, at: &Url) -> Option<&'static str> {
+    let read = Page {
+        url: at,
+        title: page.title.as_deref().unwrap_or(""),
+        text: &page.content,
+    };
+    let length = read.text.trim().chars().count();
+    if is_for_sale(&read) {
+        Some("domain_for_sale")
+    } else if NOT_FOUND.is_match(read.title) {
+        Some("page_not_found")
+    } else if fold(read.title).contains("captcha")
+        || length >= 80 && is_garbage_or_blocked_subpage(page)
+        // Whoever greets a visitor with their address is a guard, not a place.
+        || length < 2_500 && (shows_an_ip(read.text) || shows_an_ip(read.title))
+    {
+        Some("blocked")
+    } else if length < 100 {
+        Some("js_or_empty")
+    } else {
+        None
+    }
+}
+
+/// A public address, which in a page read by us is most likely ours.
+fn shows_an_ip(text: &str) -> bool {
+    let mut parts = text.split(|c: char| !c.is_ascii_hexdigit() && c != ':' && c != '.');
+    parts.any(|part| {
+        let part = part.trim_matches('.');
+        if part.matches('.').count() == 3 {
+            part.parse::<Ipv4Addr>().is_ok_and(|ip| {
+                !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.octets()[0] == 0)
+            })
+        } else {
+            part.matches(':').count() > 1
+                && part
+                    .parse::<Ipv6Addr>()
+                    .is_ok_and(|ip| ip.segments()[0] & 0xe000 == 0x2000)
+        }
+    })
+}
+
+/// An address made for one visit, which nobody else can open: `asked` led to it with a session,
+/// our own address or a long code.
+pub fn is_session(at: &Url, asked: &Url) -> bool {
+    static SESSION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)[;?&/](jsessionid|phpsessid|aspsessionid\w*|session_?id|sid|cftoken|zenid|oscsid)=|/\(S\(\w+\)\)/").unwrap()
+    });
+    let path =
+        percent_encoding::percent_decode_str(&at[url::Position::BeforePath..]).decode_utf8_lossy();
+    let code = |part: &str| {
+        part.len() >= 16
+            && part.bytes().all(|b| b.is_ascii_hexdigit())
+            && part.bytes().any(|b| b.is_ascii_digit())
+            && !asked.as_str().contains(part)
+    };
+    SESSION.is_match(&path)
+        || shows_an_ip(&path)
+        || path.split(|c: char| !c.is_alphanumeric()).any(code)
+}
+
+/// The page tells something that happened or will, by its own markup or by the date in its
+/// address. It says little about the place on any other day.
+pub fn is_news_or_event(page: &FetchedPage, at: &Url) -> bool {
+    static DATED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"/(19|20)\d\d/(0?[1-9]|1[0-2])(/|$)").unwrap());
+    let title = fold(page.title.as_deref().unwrap_or(""));
+    let is = |object: &Value| {
+        let types = &object["@type"];
+        let types = types
+            .as_array()
+            .map_or(vec![types], |all| all.iter().collect());
+        let mut types = types.iter().filter_map(|t| t.as_str());
+        types.any(|t| {
+            let name = fold(object["name"].as_str().unwrap_or(""));
+            matches!(t, "NewsArticle" | "BlogPosting")
+                || t.ends_with("Event") && !name.is_empty() && title.contains(&name)
+        })
+    };
+    !is_home(at) && (DATED.is_match(at.path()) || page.structured_data.iter().any(is))
+}
+
 /// Why the page is taken for one about this place, or the cause of the refusal in one word.
 /// `registry`: the address comes from the open-data record of this very place. Any other origin,
 /// such as an unverified catalogue, needs more evidence.
@@ -205,22 +331,8 @@ pub fn confirm(
     place: &PlaceNames,
     registry: bool,
 ) -> Result<Vec<String>, &'static str> {
-    if is_for_sale(page) {
-        return Err("domain_for_sale");
-    }
-    if page.text.trim().chars().count() < 100 {
-        return Err("js_or_empty");
-    }
-    if NOT_FOUND.is_match(page.title) {
-        return Err("page_not_found");
-    }
-    // A hotel or a restaurant that borrows the name.
-    let borrowed = |k: &&str| matches!(*k, "lodging" | "food") && !place.kinds.contains(*k);
-    if kinds(page.title).iter().any(borrowed) {
-        return Err("other_entity");
-    }
     let text = fold(page.text);
-    let in_title = place.in_title(page.title);
+    let in_title = place.nearly_in_title(page.title);
     let in_text = find(&place.names, &text);
     let town = find(&place.towns, &fold(page.title)).or_else(|| find(&place.towns, &text));
     let own_site = place.has_site(page.url);
@@ -253,7 +365,7 @@ pub fn confirm(
 }
 
 /// What makes a site, already proposed by an open registry, the official one. Naming the place is
-/// not enough: guides, neighbours and sellers name it too.
+/// not enough, nor is a domain called like it: guides, neighbours, fans and sellers do both.
 pub fn official_proof(page: &Page<'_>, place: &PlaceNames) -> Option<String> {
     let host = page.url.host_str().unwrap_or("");
     if let Some(operator) = place.operator_of(page) {
@@ -261,11 +373,8 @@ pub fn official_proof(page: &Page<'_>, place: &PlaceNames) -> Option<String> {
     }
     // Domains that a State keeps for its own bodies.
     let body = |l: &str| matches!(l, "gov" | "gob" | "gouv" | "gub" | "govt" | "museum");
-    if host.split('.').skip(1).any(body) {
-        return Some(format!("public body: {host}"));
-    }
-    (place.has_site(page.url) && !place.is_open_land())
-        .then(|| format!("named after the place: {host}"))
+    let public = host.split('.').skip(1).any(body);
+    public.then(|| format!("public body: {host}"))
 }
 
 /// The first page of a site, in whatever language: `/`, `/pt/`, `/en/index.html`.
@@ -284,34 +393,6 @@ pub fn is_home(url: &Url) -> bool {
             .any(|known| known == stem)
     };
     url.query().is_none() && rest.iter().all(first)
-}
-
-/// Hours of the JSON-LD objects that carry this place's name and, if any, its point.
-pub fn structured_hours(data: &[Value], place: &PlaceNames, at: Option<GeoNear>) -> Vec<String> {
-    let number = |v: &Value| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok());
-    let mut found: Vec<Vec<String>> = Vec::new();
-    for object in data {
-        let name = object["name"].as_str().unwrap_or("");
-        if !place.names.iter().any(|n| name_score(n, name) > 0) {
-            continue;
-        }
-        let geo = number(&object["geo"]["latitude"]).zip(number(&object["geo"]["longitude"]));
-        if let (Some(at), Some((lat, lon))) = (at, geo)
-            && at.distance_km(lat, lon) > 1.0
-        {
-            continue;
-        }
-        let hours = schema_hours(object);
-        if !hours.is_empty() && !found.contains(&hours) {
-            found.push(hours);
-        }
-    }
-    // Two different timetables under one name: the page will have to explain them.
-    if found.len() == 1 {
-        found.remove(0)
-    } else {
-        Vec::new()
-    }
 }
 
 /// Stands for whatever was left out, so that every run between two marks is a literal copy.
@@ -339,9 +420,14 @@ fn is_menu(block: &str) -> bool {
 const REPEATED: usize = 3;
 
 /// The text without menus and without the header and footer that `seen` holds from another page of
-/// the site, up to `limit` tokens. Beyond that, the sections with visitor information go first and
-/// the rest from the top, always in the page's own order.
-pub fn worth_reading(content: &str, seen: &mut HashSet<String>, limit: usize) -> (String, bool) {
+/// the site. It stays whole up to `limit` characters, or up to `most` when there are times past
+/// that limit. Otherwise it is cut at the limit.
+pub fn worth_reading(
+    content: &str,
+    seen: &mut HashSet<String>,
+    limit: usize,
+    most: usize,
+) -> (String, bool) {
     // Each block takes the blank ones after it, so that what stays is an exact copy.
     let (mut starts, mut at) = (Vec::new(), 0);
     for part in content.split("\n\n") {
@@ -353,14 +439,8 @@ pub fn worth_reading(content: &str, seen: &mut HashSet<String>, limit: usize) ->
     starts.push(content.len());
     let whole: Vec<&str> = starts.windows(2).map(|w| &content[w[0]..w[1]]).collect();
     let blocks: Vec<&str> = whole.iter().map(|b| b.trim()).collect();
-    let mut keep: Vec<bool> = blocks.iter().map(|b| !is_menu(b)).collect();
-    // Cookie notices and menus with descriptions come before the main heading. Figures stay,
-    // unless they only name what a link leads to.
-    let heading = blocks.iter().position(|b| b.starts_with("# "));
-    for i in 0..heading.filter(|h| *h < blocks.len() / 2).unwrap_or(0) {
-        let own = LINK.replace_all(blocks[i], "");
-        keep[i] &= own.chars().any(char::is_numeric) || states_a_time(blocks[i]);
-    }
+    let keep = blocks.iter().map(|b| !is_menu(b) && !shows_an_ip(b));
+    let mut keep: Vec<bool> = keep.collect();
     let mut run = Vec::new();
     for (i, block) in blocks.iter().enumerate() {
         if keep[i] && seen.contains(*block) {
@@ -376,47 +456,8 @@ pub fn worth_reading(content: &str, seen: &mut HashSet<String>, limit: usize) ->
     }
     seen.extend(blocks.iter().map(|b| (*b).to_owned()));
 
-    let cost: Vec<usize> = blocks.iter().map(|b| estimate_tokens(b) + 1).collect();
-    let total: usize = (0..blocks.len())
-        .filter(|i| keep[*i])
-        .map(|i| cost[i])
-        .sum();
-    let cut = total > limit;
-    if cut {
-        // A section runs from one heading to the next.
-        let mut useful = vec![false; blocks.len()];
-        let mut start = 0;
-        for end in 1..=blocks.len() {
-            if end < blocks.len() && !blocks[end].starts_with('#') {
-                continue;
-            }
-            let heading = blocks[start]
-                .starts_with('#')
-                .then(|| visit_topics(blocks[start]));
-            let promising =
-                heading.is_some_and(|t| t.iter().any(|t| *t != "about" && *t != "branches"));
-            if promising || blocks[start..end].iter().any(|b| states_a_time(b)) {
-                useful[start..end].fill(true);
-            }
-            start = end;
-        }
-        let mut left = limit;
-        let mut chosen = vec![false; blocks.len()];
-        // The top says what the page is about, whatever comes later.
-        let top = (0..blocks.len()).filter(|i| keep[*i]).take(3);
-        let order = top
-            .chain((0..blocks.len()).filter(|i| useful[*i]))
-            .chain(0..blocks.len());
-        for i in order.collect::<Vec<_>>() {
-            if keep[i] && !chosen[i] && cost[i] <= left {
-                left -= cost[i];
-                chosen[i] = true;
-            }
-        }
-        keep = chosen;
-    }
-    let mut out = String::new();
     let mark = format!("{CUT}\n\n");
+    let mut out = String::new();
     for (block, keep) in whole.into_iter().zip(keep) {
         if keep {
             out += block;
@@ -424,7 +465,21 @@ pub fn worth_reading(content: &str, seen: &mut HashSet<String>, limit: usize) ->
             out += &mark;
         }
     }
-    (out.trim_end().to_owned(), cut)
+    out.truncate(out.trim_end().len());
+    let Some((end, _)) = out.char_indices().nth(limit) else {
+        return (out, false);
+    };
+    if states_a_time(&out[end..]) && out.chars().count() <= most {
+        return (out, false);
+    }
+    // At the end of a line, or of a word if the line is very long.
+    let line = out[..end].rfind('\n').filter(|at| *at > end / 2);
+    let end = line.or_else(|| out[..end].rfind(' ')).unwrap_or(end);
+    out.truncate(end);
+    out.truncate(out.trim_end().len());
+    out += "\n\n";
+    out += CUT;
+    (out, true)
 }
 
 #[cfg(test)]
@@ -467,6 +522,23 @@ mod tests {
     }
 
     #[test]
+    fn a_link_to_the_place_is_not_one_to_an_event_there() {
+        for (path, text, own) in [
+            ("/en/monserrate-palace/", "Read more", true),
+            ("/en/7", "Visit Monserrate Palace", true),
+            (
+                "/en/christmas-eve-in-monserrate-palace",
+                "Christmas Eve in Monserrate Palace",
+                false,
+            ),
+            ("/en/monserrate-palace/news", "News", false),
+        ] {
+            let url = url(&format!("https://a.example{path}"));
+            assert_eq!(place().titled_by_link(&url, text), own, "{path}");
+        }
+    }
+
+    #[test]
     fn official_needs_more_than_the_name() {
         let of = |place: &PlaceNames, address: &str, title: &str| {
             let (url, text) = (&url(address), "");
@@ -479,6 +551,17 @@ mod tests {
         assert!(proof("https://muze.gov.tr/x", "Monserrate").is_some());
         let lake = PlaceNames::new(["Lake Savalen"], [], [], Some("nature.water"));
         assert!(of(&lake, "https://savalen.example/", "Savalen").is_none());
+        // Its fans may own the domain.
+        assert!(proof("https://www.monserratepalace.example/", "Monserrate Palace").is_none());
+    }
+
+    fn fetched(title: &str, content: &str) -> FetchedPage {
+        let page = json!({
+            "url": "", "final_url": "", "domain": "", "status": "ok", "extraction_quality": 1.0,
+            "token_count": 0, "cached": false, "latency_ms": 0, "source_trust": "untrusted_web",
+            "title": title, "content": content,
+        });
+        serde_json::from_value(page).unwrap()
     }
 
     #[test]
@@ -488,10 +571,6 @@ mod tests {
         let name = "Monserrate Palace";
         for (title, text, registry, want) in [
             (name, &filler, false, ""),
-            ("a.example is for sale", &filler, true, "domain_for_sale"),
-            ("Hotel Monserrate Palace", &filler, true, "other_entity"),
-            ("404", &filler, true, "page_not_found"),
-            (name, &String::new(), true, "js_or_empty"),
             ("Welcome", &lawns, true, "does_not_name_the_place"),
             ("Welcome", &filler, false, "place_not_confirmed"),
         ] {
@@ -499,6 +578,68 @@ mod tests {
             let got = confirm(&Page { url, title, text }, &place(), registry);
             assert_eq!(got.err().unwrap_or(""), want, "{title}");
         }
+        let wall = format!("{lawns} Your IP is 93.184.216.34.");
+        for (title, text, want) in [
+            (name, &filler, None),
+            ("a.example is for sale", &filler, Some("domain_for_sale")),
+            ("404", &filler, Some("page_not_found")),
+            (name, &String::new(), Some("js_or_empty")),
+            ("Radware Captcha Page", &filler, Some("blocked")),
+            ("Welcome", &wall, Some("blocked")),
+        ] {
+            let got = unusable(&fetched(title, text), &url("https://a.example/"));
+            assert_eq!(got, want, "{title}");
+        }
+    }
+
+    #[test]
+    fn long_names_forgive_one_letter() {
+        let pazo = PlaceNames::new(["Pazo de Rivadulla"], ["Vedra"], [], None);
+        assert!(pazo.nearly_in_title("Pazo Ribadulla").is_some());
+        assert!(pazo.nearly_in_title("Pazo Ribadula").is_none());
+        assert!(pazo.in_title("Pazo Ribadulla").is_none());
+        for (a, b, same) in [
+            ("Beaumaris", "Beaumariss", true),
+            ("Beaumaris", "eaumaris", true),
+            ("Beaumaris", "Beaumraiz", false),
+            ("Potenza", "Potenze", false),
+        ] {
+            assert_eq!(nearly(a, b), same, "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn addresses_for_one_visit_and_ours_are_recognised() {
+        let asked = url("https://a.example/museum/0123456789abcdef01");
+        for (address, session) in [
+            ("https://a.example/museum/0123456789abcdef01", false),
+            ("https://a.example/7f7c01e221604f25/", true),
+            ("https://a.example/visit;jsessionid=A1B2", true),
+            ("https://a.example/visit?lang=en&PHPSESSID=a1", true),
+            ("https://a.example/wait?from=93.184.216.34", true),
+            ("https://a.example/visit?lang=en", false),
+        ] {
+            assert_eq!(is_session(&url(address), &asked), session, "{address}");
+        }
+        for (text, ip) in [
+            ("Request from 93.184.216.34.", true),
+            ("Address: 2606:2800:220:1::1946", true),
+            ("Tel. 02.41.82.25.60, 10:00:00, v10.0.0.1", false),
+        ] {
+            assert_eq!(shows_an_ip(text), ip, "{text}");
+        }
+    }
+
+    #[test]
+    fn news_and_events_are_told_by_their_markup_or_date() {
+        let mut page = fetched("Charity run | Castle", "");
+        let about = |p: &FetchedPage, at: &str| is_news_or_event(p, &url(at));
+        assert!(!about(&page, "https://a.example/run"));
+        assert!(about(&page, "https://a.example/2025/03/run"));
+        page.structured_data = vec![json!({"@type": "Event", "name": "Night visit"})];
+        assert!(!about(&page, "https://a.example/visit"));
+        page.structured_data = vec![json!({"@type": ["SportsEvent"], "name": "Charity run"})];
+        assert!(about(&page, "https://a.example/run"));
     }
 
     #[test]
@@ -518,44 +659,26 @@ mod tests {
     }
 
     #[test]
-    fn hours_in_the_markup_belong_to_the_entity_that_holds_them() {
-        let object = |name: &str, lat: f64| {
-            json!({"name": name, "openingHours": "Mo-Su 09:00-18:00",
-                   "geo": {"latitude": lat, "longitude": "1"}})
-        };
-        let at = GeoNear {
-            lat: 40.0,
-            lon: 1.0,
-            radius_km: 1.0,
-        };
-        for (data, found) in [
-            (vec![object("Monserrate Palace", 40.0)], true),
-            (vec![object("Queluz Palace", 40.0)], false),
-            (vec![object("Monserrate Palace", 41.0)], false),
-        ] {
-            let hours = structured_hours(&data, &place(), Some(at));
-            assert_eq!(!hours.is_empty(), found);
-        }
-    }
-
-    #[test]
     fn menus_and_repeated_footers_go_and_tables_stay_whole() {
         let menu = "* [Home](https://a.example/)\n* [Tickets](https://a.example/t)";
         let table = "  | Day | Hours |\n| --- | --- |\n| Monday | 10:00-17:00 |";
         let footer = "Open daily 10:00-17:00.\n\n \n\nCall us.\n\nLakeside road.";
-        let first = format!("{menu}\n\nWe use cookies.\n\n# Castle\n\nThe keep.\n\n{footer}");
+        let first = format!("{menu}\n\nClosed on Mondays.\n\n# Castle\n\nThe keep.\n\n{footer}");
         let mut seen = HashSet::new();
-        let (text, cut) = worth_reading(&first, &mut seen, 1_000);
-        assert_eq!(text, format!("{CUT}\n\n# Castle\n\nThe keep.\n\n{footer}"));
+        let (text, cut) = worth_reading(&first, &mut seen, 1_000, 1_000);
+        let notice = "Closed on Mondays.\n\n# Castle\n\nThe keep.";
+        assert_eq!(text, format!("{CUT}\n\n{notice}\n\n{footer}"));
         assert!(!cut);
-        let long = "Old stones and older stories, told slowly. ".repeat(20);
-        let second =
-            format!("# Visit\n\nIntro.\n\n{long}\n\n## Opening hours\n\n{table}\n\n{footer}");
-        let (text, cut) = worth_reading(&second, &mut seen, 80);
-        assert_eq!(
-            text,
-            format!("# Visit\n\nIntro.\n\n{CUT}\n\n## Opening hours\n\n{table}\n\n{CUT}")
-        );
+        let intro = "# Visit\n\nSeen from 93.184.216.34.\n\nIntro.";
+        let second = format!("{intro}\n\n## Opening hours\n\n{table}\n\n{footer}");
+        let kept = format!("# Visit\n\n{CUT}\n\nIntro.\n\n## Opening hours");
+        // Times past the limit keep the page whole if it is not too long.
+        let (text, cut) = worth_reading(&second, &mut seen, 60, 1_000);
+        assert_eq!(text, format!("{kept}\n\n{table}\n\n{CUT}"));
+        assert!(!cut);
+        let (text, cut) = worth_reading(&second, &mut HashSet::new(), 80, 100);
+        let start = "  | Day | Hours |\n| --- | --- |";
+        assert_eq!(text, format!("{kept}\n\n{start}\n\n{CUT}"));
         assert!(cut);
     }
 }
