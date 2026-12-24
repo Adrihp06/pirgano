@@ -144,9 +144,18 @@ pub fn is_cjk(text: &str) -> bool {
     text.chars().any(|c| c as u32 >= 0x3040)
 }
 
-/// The name without what catalogues add to it: a town after a comma or in brackets, or "and
-/// Gardens". Nothing if it has no such thing, or if what is left names no place of its own.
-pub fn without_additions(name: &str) -> Option<String> {
+/// A name without what a catalogue adds to it.
+pub struct Shorter {
+    pub name: String,
+    /// What was cut after a comma or in brackets. Each has to be a town or a region of the place:
+    /// it may as well be a part of it, or what tells it from its neighbour.
+    pub added: Vec<String>,
+}
+
+/// The name without what comes after a comma or in brackets, and without "and Gardens". Nothing if
+/// it has no such thing, or if what is left names no place of its own.
+pub fn without_additions(name: &str) -> Option<Shorter> {
+    const MARKS: [char; 6] = ['(', ')', ',', '[', ']', ';'];
     let name = name.trim();
     let cut = name.find(['(', ',', '[']).unwrap_or(name.len());
     let (mut short, added) = name.split_at(cut);
@@ -164,11 +173,36 @@ pub fn without_additions(name: &str) -> Option<String> {
     if let Some((at, length)) = last.max()
         && distinctive(&short[at + length..]).is_empty()
         && !kinds(&short[at + length..]).is_empty()
+        // The station and the hotel are other places, and not more of this one.
+        && !is_neighbour(&kinds(&short[at + length..]), &BTreeSet::new())
     {
         short = &short[..at];
     }
     let short = short.trim();
-    (short != name && !distinctive(short).is_empty()).then(|| short.to_owned())
+    let added = added.split(MARKS).map(str::trim).filter(|t| !t.is_empty());
+    (short != name && !distinctive(short).is_empty()).then(|| Shorter {
+        name: short.to_owned(),
+        added: added.map(str::to_owned).collect(),
+    })
+}
+
+/// Whether two names are of one administrative area: "Hillshire" and "County of Hillshire".
+pub fn same_area(a: &str, b: &str) -> bool {
+    const OFFICES: &str = "province provincia provinz prowincja region regione regiao comarca county \
+         comte condado district distrito distretto districte kreis landkreis department \
+         departement departamento canton kanton cantone municipality municipio municipi comune \
+         commune concelho freguesia gemeinde gmina powiat okres metropolitan";
+    let words = |text: &str| -> Vec<String> {
+        let text = fold(text);
+        let words = text.split(' ').filter(|w| !w.is_empty());
+        let plain = words.filter(|w| {
+            let mut dropped = OFFICES.split_whitespace().chain(STOP.split(' '));
+            !dropped.any(|no| no == *w)
+        });
+        plain.map(str::to_owned).collect()
+    };
+    let (own, other) = (words(a), words(b));
+    fold(a) == fold(b) || !own.is_empty() && own == other
 }
 
 /// Gates and walls are part of a town, and "city" says of which kind they are.

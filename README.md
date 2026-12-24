@@ -865,27 +865,37 @@ sites and the first is unproven, the other is read too and wins if it is proven.
 place, distance and country have to agree. If the given name, point and `website` all disagree with
 a place that only an alias leads to, the answer is `ambiguous`: the data may mix two neighbours.
 What a catalogue adds to a name is ignored when the rest is the very name of something of that kind
-within 200 m: a town after a comma or in brackets, or an ending such as "and Gardens". If a
+within 200 m: an ending such as "and Gardens", or a town or region after a comma or in brackets if
+that thing stands in it. "Rowan Castle, Silver Collection" is not taken for the castle. If a
 neighbour could go by the shorter name too, the answer is `ambiguous`. A
 neighbourhood is the place only if it has the same name, stands within 200 m, nothing else fits and
 the `type` is no more precise than "historic site" or "attraction".
 
-If the registries answer and none knows the place, the given `website` is read. It is accepted only
-if it names the place and says where it is: a town within 3 km or the municipality of the point
-(from OpenStreetMap), or coordinates within 5 km. Then `status` is `site` and `identity` is null.
+If the registries answer and none knows the place, the given `website` is read. It is accepted
+only if it names the place and says where it is: an address with a postal code of the area next to
+the municipality of the point or a town within 3 km (both from OpenStreetMap), or coordinates within
+1 km and no others far away. The name of the town alone is not enough, for it may be a common word.
+Lists of many addresses are refused, and so are hotels, restaurants and stations unless `type` asks
+for one. Then `status` is `site` and **`identity` is null**: whoever reads `status` alone will not
+notice that no registry knows the place.
 
 #### Languages
 
-`languages` lists what is spoken at the place, by the official languages in Wikidata of the areas
-it belongs to and of its country. Those of the region go first: `["ca","es"]` in Barcelona, `["fr"]`
-in Geneva. They put sources in order and prove nothing about identity.
+`languages` lists what is spoken at the place, by Wikidata: the official languages of the areas it
+belongs to and those these areas have a name in, and the languages of the country. Those of the
+nearest area go first, and among them the ones that are not of the whole country: `["ca","es"]` in
+Barcelona, `["fr"]` in Geneva. A language without official status goes after the official ones.
+Where Wikidata gives several to the same region and nothing tells them apart, they go by their code.
+They put sources in order and prove nothing about identity.
 
 - `identity.articles` has the Wikipedia articles, unread, as `language`, `url` and `local`. The local
   ones go first, then English and Spanish, then the other official languages of the country. If there
   are none, up to three in any language, without
   the editions written mostly by programs. `identity.wikipedia` has the same addresses by language.
-- If a site declares (`hreflang`) or links the same page in a local language, that version is read
-  and goes first. It has to pass the same checks. The page found first is then the last of `pages`, if
+- `identity.automatic_articles` has those last ones when there is nothing else. Programs wrote them
+  from databases that mix up places, so check them. They do not count as `found`.
+- If a site declares (`hreflang`) or links the same page in a more local language, that version is
+  read and goes first. It has to pass the same checks. The page found first is then the last of `pages`, if
   there is room, and a topic missing from the local version is looked for in the other one.
 - `site.language` and `language` in each page say in which language the text is. It is never
   translated. A null means that neither the page nor its text tells.
@@ -897,10 +907,11 @@ in Geneva. They put sources in order and prove nothing about identity.
 | Outcome | Meaning |
 | --- | --- |
 | `found` | There are pages or articles. |
-| `technical_failure` | A registry or a site was down, slow or refused for being asked too much. Try again, even if `retry` is gone after three times. |
-| `blocked` | The site refuses programs (401, 403, robots.txt, a guard). Use other sources. |
+| `technical_failure` | A registry or a site was down, slow or refused for being asked too much: try again, even if `retry` is gone after three times. Or the page is there and this command cannot read it (`javascript`, `js_or_empty`, `too_large`, `unsupported_content`): use another reader. |
+| `blocked` | The site refuses programs (401, 403, 406 and the like, robots.txt, a guard). Use other sources. |
 | `not_found` | Everything answered and nothing passed. |
 | `not_identifiable` | Several places fit, or the given data contradict each other. Only better data will help. |
+| `not_asked` | Only in `search.site`: the given `website` was not read, because the place is ambiguous or a registry was down. |
 
 `search.names` has the names used, and `search.asked` every registry (`source`, `answered`) and address
 (`url`, `result`: `read` or the cause of the failure), each with the time in `at`.
@@ -934,7 +945,7 @@ The last line for an `id` is the valid one. Only one process can write to an out
 Up to 10 requests run at once and never two to the same site. A site that answers 429 is not
 asked again in that run. robots.txt is always checked, and this command waits longer for it
 (`[places_batch]` in `config.example.toml`). Every 100 places take four Overpass queries, one or two more
-if some are in no registry, and about eleven Wikimedia requests. Wikimedia allows 10 a minute to clients that do not say how to reach
+if some are in no registry, and about twelve Wikimedia requests. Wikimedia allows 10 a minute to clients that do not say how to reach
 them, so a `[general] user_agent` with a contact address makes identification much faster. The
 operator of the default Overpass server welcomes any project, but asks for that contact and for
 notice before a large batch.

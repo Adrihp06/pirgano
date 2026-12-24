@@ -409,7 +409,29 @@ pub fn page_language(declared: Option<&str>, text: &str) -> Option<String> {
             let trusted = !visible || both || ALIKE.iter().any(alike);
             Some(if trusted { declared } else { seen.to_owned() })
         }
-        (None, None) => Some(detect_language(text)).filter(|code| code != "en"),
+        (None, seen) => {
+            // A link to the version in Korean does not make a page Korean, and Japanese has no
+            // spaces to count words by: what most of the text is written in decides.
+            let own = words.join(" ");
+            let count = |of: fn(char) -> bool| own.chars().filter(|c| of(*c)).count();
+            let hangul = count(|c| matches!(c, '\u{AC00}'..='\u{D7AF}'));
+            let kana = count(|c| matches!(c, '\u{3041}'..='\u{30FA}'));
+            let han = count(|c| matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}'));
+            let asian = hangul + kana + han;
+            if asian >= 10 && asian * 3 >= count(char::is_alphabetic) {
+                let language = if hangul * 2 > asian {
+                    "ko"
+                } else if kana * 10 >= asian {
+                    "ja"
+                } else {
+                    "zh"
+                };
+                return Some(language.to_owned());
+            }
+            let plain: String = own.chars().filter(|c| (*c as u32) < 0x2E80).collect();
+            let guess = || Some(detect_language(&plain)).filter(|code| code != "en");
+            seen.map(str::to_owned).or_else(guess)
+        }
         (declared, seen) => declared.or(seen.map(str::to_owned)),
     }
 }
@@ -450,6 +472,22 @@ mod tests {
             Some("eu")
         );
         assert_eq!(page_language(None, "Menu"), None);
+        let japanese =
+            "全国に三万社あるといわれるお社の総本宮です。毎日、朝から夕方まで参拝できます。";
+        for menu in [
+            "",
+            " 한국어 ",
+            " [한국어 안내](https://a.example/ko) English ",
+        ] {
+            let text = format!("{japanese}{menu}");
+            assert_eq!(page_language(None, &text).as_deref(), Some("ja"));
+        }
+        let chinese = "清朝皇帝的宫殿位于北京城的中心，每天早上开放参观。";
+        assert_eq!(page_language(None, chinese).as_deref(), Some("zh"));
+        let korean = "매일 아침부터 저녁까지 궁궐을 관람할 수 있습니다. 日本語";
+        assert_eq!(page_language(None, korean).as_deref(), Some("ko"));
+        let menu = "The castle opens every day of the year from ten to five. 한국어 日本語";
+        assert_ne!(page_language(None, menu).as_deref(), Some("ko"));
         let both = "四季折々の庭園や現代アートの展示を、限定公開期間中にご覧いただけます。Our garden offers \
                     seasonal beauty, from cherry blossoms and hydrangeas to autumn leaves and snow. \
                     Reservation is not required, and the visit takes about an hour.";

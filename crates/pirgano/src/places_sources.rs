@@ -303,6 +303,8 @@ fn cause(page: &FetchedPage) -> Option<String> {
     let error = page.error.as_deref().unwrap_or("");
     let cause = match page.status {
         FetchStatus::Ok | FetchStatus::Cached | FetchStatus::NotModified => return None,
+        // Also when a site leads there: no page to read, now or later.
+        FetchStatus::SsrfBlocked => "internal_address",
         _ if error.contains(SITE_STOPPED) || page.http_status == Some(429) => "rate_limited",
         _ if error.starts_with("could not verify robots.txt") => {
             if page.status == FetchStatus::Timeout {
@@ -323,11 +325,22 @@ fn cause(page: &FetchedPage) -> Option<String> {
     Some(cause.to_owned())
 }
 
+/// The page is not there, whoever asks.
+fn is_gone(cause: &str) -> bool {
+    matches!(cause, "http_404" | "http_410")
+}
+
 /// The site does not let programs in: insisting is of no use.
 fn refuses(cause: &str) -> bool {
+    matches!(cause, "blocked" | "robots_disallowed")
+        || cause.starts_with("http_4") && !temporary(cause) && !is_gone(cause)
+}
+
+/// The page is there and this reader could not make it out: it may hold the answer.
+fn unreadable(cause: &str) -> bool {
     matches!(
         cause,
-        "blocked" | "robots_disallowed" | "http_401" | "http_403" | "http_451"
+        "javascript" | "js_or_empty" | "too_large" | "unsupported_content"
     )
 }
 
@@ -337,7 +350,7 @@ fn outcome(found: bool, retry: bool, failures: &[Value]) -> &'static str {
     let causes = || failures.iter().filter_map(|f| f["cause"].as_str());
     if found {
         "found"
-    } else if retry || causes().any(temporary) {
+    } else if retry || causes().any(|cause| temporary(cause) || unreadable(cause)) {
         "technical_failure"
     } else if causes().any(refuses) {
         "blocked"
@@ -349,7 +362,14 @@ fn outcome(found: bool, retry: bool, failures: &[Value]) -> &'static str {
 fn temporary(cause: &str) -> bool {
     matches!(
         cause,
-        "rate_limited" | "timeout" | "robots_timeout" | "robots_unavailable" | "network"
+        "rate_limited"
+            | "timeout"
+            | "robots_timeout"
+            | "robots_unavailable"
+            | "network"
+            | "http_408"
+            | "http_425"
+            | "http_429"
     ) || cause.starts_with("http_5")
 }
 
@@ -391,7 +411,13 @@ impl Reader {
             job.place.r#type.as_deref(),
         )
         .at(job.place.lat.zip(job.place.lon))
-        .contacts(found.contacts.iter().map(String::as_str));
+        .contacts(found.contacts.iter().map(String::as_str))
+        .around(
+            found.around.iter().map(String::as_str),
+            found.codes.iter().map(String::as_str),
+        )
+        // Without a registry that knows the place, the site has to say on its own where it is.
+        .alone(found.identity.is_none());
         let mut visit = Visit {
             reader: self,
             place,
@@ -440,7 +466,6 @@ impl Reader {
         let mut row = json!({"id": job.id, "line": job.line, "identity": found.identity});
         let mut status = if found.ambiguous { "ambiguous" } else { "none" };
         let mut settled = false;
-        // Without a registry that knows the place, the site has to say on its own where it is.
         let alone = found.identity.is_none();
         if alone && !candidates.is_empty() {
             // Nothing else ties these addresses to this place and not to a namesake.
@@ -449,7 +474,9 @@ impl Reader {
                 .map(|(url, by)| json!({"url": url.as_str(), "proposed_by": by}));
             row["candidates"] = list.collect();
         }
-        if !alone || !found.ambiguous && found.unavailable.is_empty() && !found.towns.is_empty() {
+        let unasked = alone && (found.ambiguous || !found.unavailable.is_empty());
+        let proposed_any = !candidates.is_empty();
+        if !unasked {
             if !alone {
                 status = "no_site";
             }
@@ -496,9 +523,11 @@ impl Reader {
         if let Some(asked) = asked.as_array_mut() {
             asked.append(&mut visit.read);
         }
+        let site = outcome(read, visit.retry, &visit.failures);
         row["search"] = json!({
             "outcome": ends, "names": place_names, "asked": asked,
-            "site": outcome(read, visit.retry, &visit.failures),
+            // Nobody looked at the site given for a place that may be another one.
+            "site": if unasked && proposed_any { "not_asked" } else { site },
         });
         for (key, value) in [
             ("languages", json!(found.languages)),
@@ -561,18 +590,46 @@ fn same_language(a: &str, b: &str) -> bool {
     a == b || norwegian(a) && norwegian(b)
 }
 
+/// `de` for `de`, `DE-ch` and `de_CH`.
+fn code(text: &str) -> Option<String> {
+    let mut parts = text.split(['-', '_']);
+    let two = |p: &str| p.len() == 2 && p.bytes().all(|b| b.is_ascii_alphabetic());
+    let language = parts.next().filter(|p| two(p))?.to_lowercase();
+    parts.all(two).then_some(language)
+}
+
 /// The language that an address says in its path or in its query: `/de/visit`, `/?lang=de`.
 fn address_language(url: &Url) -> Option<String> {
     let first = url.path_segments().and_then(|mut parts| parts.next());
     let mut asked = url.query_pairs();
     let asked = asked.find(|(key, _)| matches!(key.as_ref(), "lang" | "language" | "hl"));
-    let code = asked.map_or(first.unwrap_or("").to_owned(), |(_, code)| {
+    code(&asked.map_or(first.unwrap_or("").to_owned(), |(_, code)| {
         code.into_owned()
-    });
-    let mut parts = code.split(['-', '_']);
-    let two = |p: &str| p.len() == 2 && p.bytes().all(|b| b.is_ascii_alphabetic());
-    let language = parts.next().filter(|p| two(p))?.to_lowercase();
-    parts.all(two).then_some(language)
+    }))
+}
+
+/// The languages of two addresses that differ in nothing else, wherever they say it:
+/// `/visit?idiom=gl` and `/visit?idiom=es`.
+fn other_language(url: &Url, at: &Url) -> Option<String> {
+    let parts = |url: &Url| -> Vec<(String, String)> {
+        let path = url.path().trim_matches('/').split('/');
+        let path = path.map(|part| (String::new(), part.to_owned()));
+        let asked = url.query_pairs().into_owned();
+        path.chain(asked).collect()
+    };
+    let (theirs, ours) = (parts(url), parts(at));
+    if theirs.len() != ours.len() {
+        return None;
+    }
+    // Some say it twice: `/gl?idiom=gl` and `/es?idiom=es`.
+    let mut found = None;
+    for (their, our) in theirs.iter().zip(&ours).filter(|(a, b)| a != b) {
+        let change = (code(&our.1)?, code(&their.1)?);
+        if their.0 != our.0 || *found.get_or_insert_with(|| change.clone()) != change {
+            return None;
+        }
+    }
+    found.map(|(_, language)| language)
 }
 
 /// The path without the language it may start with.
@@ -670,7 +727,7 @@ impl Visit<'_> {
             }
             let Some((page, at)) = self.read(&url, by).await else {
                 let cause = self.failures.last().map(|f| &f["cause"]);
-                let gone = cause.is_some_and(|c| c == "http_404" || c == "http_410");
+                let gone = cause.is_some_and(|c| c.as_str().is_some_and(is_gone));
                 let home = url.join("/").ok().filter(|_| gone);
                 // The site may have moved its pages.
                 if let Some(home) = home.filter(|h| {
@@ -756,12 +813,15 @@ impl Visit<'_> {
         second
     }
 
-    fn is_local(&self, page: &FetchedPage) -> bool {
-        let language = page.language.as_deref();
-        language.is_some_and(|l| self.languages.iter().any(|own| same_language(l, own)))
+    /// How local the language of a page is: 0 for the most local one.
+    fn locality(&self, page: &FetchedPage) -> Option<usize> {
+        let language = page.language.as_deref()?;
+        let mut own = self.languages.iter();
+        own.position(|own| same_language(language, own))
     }
 
-    /// The address of the same page in the first language of the place that the site has.
+    /// The address of the same page in the first language of the place that the site has, if it is
+    /// more local than the one of the page.
     fn local_address(&self, page: &FetchedPage, at: &Url) -> Option<Url> {
         let site = site_key(at);
         let declared = page.versions.iter().filter_map(|v| {
@@ -770,11 +830,14 @@ impl Visit<'_> {
         });
         let declared: Vec<_> = declared.collect();
         // Many sites declare nothing and have a menu of languages.
-        let linked = links_within(page, at)
-            .filter(|(url, _)| plain_path(url) == plain_path(at))
-            .filter_map(|(url, _)| Some((address_language(&url)?, url)));
+        let linked = links_within(page, at).filter_map(|(url, _)| {
+            let same = plain_path(&url) == plain_path(at);
+            let said = same.then(|| address_language(&url)).flatten();
+            Some((said.or_else(|| other_language(&url, at))?, url))
+        });
         let all: Vec<_> = declared.into_iter().chain(linked).collect();
-        self.languages.iter().find_map(|wanted| {
+        let more = self.locality(page).unwrap_or(self.languages.len());
+        self.languages.iter().take(more).find_map(|wanted| {
             let mut found = all.iter().filter(|(language, url)| {
                 same_language(language, wanted) && site_key(url) == site && !same_address(url, at)
             });
@@ -785,9 +848,6 @@ impl Visit<'_> {
     /// Change the page of the site for the one in the language of the place, if there is one and
     /// it passes the same checks. Returns the one that was there.
     async fn local_version(&mut self, site: &mut Site) -> Option<(Arc<FetchedPage>, Url)> {
-        if self.is_local(&site.page) {
-            return None;
-        }
         let url = self.local_address(&site.page, &site.at)?;
         let (page, at) = self.read(&url, "site").await?;
         let located = self.place.located_by(&page);
@@ -798,7 +858,11 @@ impl Visit<'_> {
         };
         let registry = site.by != "catalogue";
         let elsewhere = site_key(&at) != site_key(&site.at) || same_address(&at, &site.at);
-        if elsewhere || !self.is_local(&page) || place_page::is_news_or_event(&page, &at) {
+        let gained = match (self.locality(&page), self.locality(&site.page)) {
+            (Some(new), Some(old)) => new < old,
+            (new, _) => new.is_some(),
+        };
+        if elsewhere || !gained || place_page::is_news_or_event(&page, &at) {
             return None;
         }
         let mut proof =
@@ -1011,6 +1075,45 @@ mod tests {
             (&found["retry"], &found["unavailable"]),
             (&Value::Null, &Value::Null)
         );
+    }
+
+    #[test]
+    fn a_search_says_whether_it_can_be_repeated() {
+        for (causes, retry, want) in [
+            (&["http_404"][..], false, "not_found"),
+            (&["does_not_name_the_place"], false, "not_found"),
+            (&["javascript"], false, "technical_failure"),
+            (&["js_or_empty"], false, "technical_failure"),
+            (&["too_large"], false, "technical_failure"),
+            (&["http_408"], false, "technical_failure"),
+            (&["http_425"], false, "technical_failure"),
+            (&["http_503"], false, "technical_failure"),
+            (&["http_406"], false, "blocked"),
+            (&["http_418"], false, "blocked"),
+            (&["http_403", "http_404"], false, "blocked"),
+        ] {
+            let failures: Vec<Value> = causes.iter().map(|c| json!({"cause": c})).collect();
+            assert_eq!(outcome(false, retry, &failures), want, "{causes:?}");
+            assert_eq!(outcome(true, retry, &failures), "found");
+        }
+    }
+
+    #[test]
+    fn a_link_to_the_same_page_says_its_language_wherever_it_can() {
+        let at = |path: &str| Url::parse(&format!("https://a.example{path}")).unwrap();
+        for (ours, theirs, language) in [
+            ("/visit?idiom=gl", "/visit?idiom=es", Some("es")),
+            ("/a/gl/visit", "/a/eu-ES/visit", Some("eu")),
+            ("/a/gl?idiom=gl", "/a/es?idiom=es", Some("es")),
+            ("/a/gl?idiom=gl", "/a/es?idiom=eu", None),
+            ("/visit?idiom=gl", "/visit?idiom=gl", None),
+            ("/visit?idiom=gl", "/hours?idiom=es", None),
+            ("/visit?idiom=gl&p=es", "/visit?idiom=es&p=gl", None),
+            ("/visit?p=12", "/visit?p=es", None),
+        ] {
+            let got = other_language(&at(theirs), &at(ours));
+            assert_eq!(got.as_deref(), language, "{ours} {theirs}");
+        }
     }
 
     #[test]
