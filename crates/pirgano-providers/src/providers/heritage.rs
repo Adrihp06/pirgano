@@ -1412,7 +1412,7 @@ fn parse_beweb_html(html: &str, limit: usize) -> Vec<RawHit> {
             .unwrap_or(after.len());
         let clean_url = after[..end].to_string();
         // Capture nearby card text (contains diocese/municipality like "San Giuliano Milanese")
-        let card_slice = &after[end..after.len().min(end + 600)];
+        let card_slice = &after[end..after.floor_char_boundary(end + 600)];
         let card_text: String = strip_html_tags(card_slice).chars().take(220).collect();
         rest = &after[end..];
         if !seen.insert(clean_url.clone()) {
@@ -2035,6 +2035,22 @@ fn parse_sorapedia_json(json_str: &str, limit: usize) -> Vec<RawHit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beweb_cards_are_cut_between_characters() {
+        let url = "https://www.beweb.chiesacattolica.it/edificidiculto/edificio/1/San+Siro";
+        // The cut falls inside one of two consecutive offsets of a two-byte letter.
+        for spaces in ["", " "] {
+            let html = format!("<a href=\"{url}\">{spaces}{}</a>", "è".repeat(400));
+            let hits = parse_beweb_html(&html, 5);
+            assert_eq!(hits.len(), 1);
+            assert!(
+                hits[0].snippet.contains("San Siro | "),
+                "{}",
+                hits[0].snippet
+            );
+        }
+    }
 
     #[test]
     fn nearcoord_pages_merge_nearest_first() {

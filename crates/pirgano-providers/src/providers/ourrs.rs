@@ -824,8 +824,8 @@ fn parse_date_loose(s: &str) -> Option<DateTime<Utc>> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
         return Some(dt.with_timezone(&Utc));
     }
-    if s.len() >= 10 {
-        let iso = format!("{}T00:00:00Z", &s[..10]);
+    if let Some(day) = s.get(..10) {
+        let iso = format!("{day}T00:00:00Z");
         if let Ok(dt) = DateTime::parse_from_rfc3339(&iso) {
             return Some(dt.with_timezone(&Utc));
         }
@@ -836,6 +836,16 @@ fn parse_date_loose(s: &str) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_in_any_script_are_read_or_skipped() {
+        let day = |s| parse_date_loose(s).map(|date| date.to_rfc3339());
+        assert_eq!(day("2026年12月24日"), None);
+        assert_eq!(day("2026-12"), None);
+        let expected = Some("2026-12-24T00:00:00+00:00".to_owned());
+        assert_eq!(day("2026-12-24"), expected);
+        assert_eq!(day("2026-12-24（木）"), expected);
+    }
 
     #[test]
     fn general_queries_drop_function_words_and_require_capitalised_words() {

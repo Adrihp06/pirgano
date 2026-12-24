@@ -9,6 +9,7 @@ mod document_context;
 pub mod extract;
 pub mod fetcher;
 pub mod map;
+mod markdown;
 #[cfg_attr(not(feature = "pdf"), path = "pdf_off.rs")]
 pub mod pdf;
 pub mod robots;

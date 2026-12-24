@@ -1,3 +1,4 @@
+use crate::markdown;
 use chrono::{DateTime, Utc};
 use pirgano_core::tokens::{detect_language, estimate_tokens};
 use pirgano_core::url_norm::extract_domain;
@@ -24,6 +25,8 @@ static BASE64_MD_IMG_RE: LazyLock<Regex> =
 static TIME_PATTERN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:[01]?\d|2[0-3])(?:[:h\.][0-5]\d|\s*(?:am|pm)|時)\b").unwrap()
 });
+static SPANS: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse("td[colspan], th[colspan]").unwrap());
 static MULTI_NL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
 static WIKI_EDIT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\\?\[(?:\[(?:edit|editar)\]\([^)]+\)|(?:edit|editar))\\?\]\s*").unwrap()
@@ -101,6 +104,42 @@ pub fn visible_dom(html: &str) -> Html {
     let mut doc = parse_page(html);
     remove_hidden(&mut doc);
     doc
+}
+
+/// rs-trafilatura reserves memory for each column that a cell spans and repeats its text in all
+/// of them. Cells that ask for too much span one, as they do in Markdown.
+fn limit_spans(doc: &mut Html) {
+    // The most that a browser accepts.
+    const MAX_COLUMNS: usize = 1000;
+    let mut repeats: usize = 4 << 20;
+    let mut absurd = Vec::new();
+    for cell in doc.select(&SPANS) {
+        let span = cell.attr("colspan").and_then(|v| v.trim().parse().ok());
+        let Some(copies) = span.and_then(|span: usize| span.checked_sub(1)) else {
+            continue;
+        };
+        if copies >= MAX_COLUMNS {
+            absurd.push(cell.id());
+            continue;
+        }
+        let mut size = 0;
+        if cell.text().all(|text| {
+            size += text.len() * copies;
+            size <= repeats
+        }) {
+            repeats -= size;
+        } else {
+            repeats = 0;
+            absurd.push(cell.id());
+        }
+    }
+    for id in absurd {
+        if let Some(mut node) = doc.tree.get_mut(id)
+            && let scraper::Node::Element(cell) = node.value()
+        {
+            cell.attrs.retain(|(name, _)| &*name.local != "colspan");
+        }
+    }
 }
 
 fn remove_hidden(doc: &mut Html) {
@@ -394,6 +433,7 @@ fn extract_html_policy(
         Vec::new()
     };
     remove_hidden(&mut doc);
+    limit_spans(&mut doc);
     let cleaned_html = doc.html();
     drop(doc);
     if want_links && !use_data_island {
@@ -418,7 +458,6 @@ fn extract_html_policy(
         include_links: true,
         include_formatting: true,
         deduplicate: true,
-        output_markdown: matches!(format, FetchFormat::Markdown),
         ..Options::default()
     };
 
@@ -427,13 +466,15 @@ fn extract_html_policy(
     let (mut title, mut author, mut published_at, mut lang, page_type, mut quality, mut content) =
         if let Some(res) = traf {
             let body = match format {
+                // Not the Markdown of the library, whose tables may need gigabytes.
                 FetchFormat::Markdown => res
-                    .content_markdown
+                    .content_html
+                    .as_deref()
+                    .map(markdown::from_article)
                     .filter(|m| !m.trim().is_empty())
                     .or_else(|| {
-                        res.content_html
-                            .as_deref()
-                            .and_then(|h| htmd::convert(h).ok())
+                        let html = res.content_html.as_deref()?;
+                        markdown::from_html(html).ok()
                     })
                     .unwrap_or(res.content_text),
                 FetchFormat::Text => res.content_text,
@@ -480,7 +521,9 @@ fn extract_html_policy(
         content = body.trim_start().to_owned();
     }
     content = normalize_whitespace(&content);
-    let opening_hours_hints = extract_opening_hours(data_island.as_ref(), &content);
+    let lines = content.replace(markdown::CELL_LINE, "\n");
+    let opening_hours_hints = extract_opening_hours(data_island.as_ref(), &lines);
+    content = content.replace(markdown::CELL_LINE, " ");
 
     // Detect JS-only shells or anti-bot block pages cleanly
     let status = if content.len() < 100 {
@@ -718,9 +761,20 @@ fn extract_by_css_selector(
         .filter(|s| !s.is_empty());
 
     let mut parts = Vec::new();
+    // Each match has the text of those inside it.
+    let (mut matched, mut repeated) = (HashSet::new(), 0);
     for el in doc.select(&sel) {
+        matched.insert(el.id());
+        if el.ancestors().any(|a| matched.contains(&a.id())) {
+            if repeated <= markdown::repeat_limit(cleaned_html) {
+                repeated += el.html().len();
+            }
+            if repeated > markdown::repeat_limit(cleaned_html) {
+                continue;
+            }
+        }
         let fragment = match format {
-            FetchFormat::Markdown => htmd::convert(&el.html())
+            FetchFormat::Markdown => markdown::from_html(&el.html())
                 .unwrap_or_else(|_| el.text().collect::<Vec<_>>().join(" ")),
             FetchFormat::Text => el.text().collect::<Vec<_>>().join(" "),
         };
@@ -2035,6 +2089,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// In every format, because the library makes the plain text of a page first.
+    #[test]
+    fn huge_spans_cost_nothing() {
+        let words = "Open every day from nine to five. ".repeat(20);
+        let page = |span: &str, text: &str| {
+            format!(
+                "<article><h1>Hours</h1><p>{words}</p><table><tr><td>Monday</td><td>9:00</td></tr>\
+                 <tr><td colspan={span} rowspan={span}>{text}</td></tr></table></article>"
+            )
+        };
+        let long = "closed ".repeat(20_000);
+        for (span, text) in [("99999999999", "closed"), ("1000", &long)] {
+            for format in [FetchFormat::Markdown, FetchFormat::Text] {
+                let html = page(span, text);
+                let doc = extract_html(&html, "https://example.com/hours", format, false);
+                assert!(doc.content.len() < 2 * html.len(), "{}", doc.content.len());
+                assert_eq!(
+                    doc.content.matches("closed").count(),
+                    text.matches("closed").count()
+                );
+            }
+        }
+        // An ordinary one is left as it was.
+        let doc = extract_html(
+            &page("3", "closed"),
+            "https://example.com/hours",
+            FetchFormat::Text,
+            false,
+        );
+        assert_eq!(doc.content.matches("closed").count(), 3);
     }
 
     #[test]
