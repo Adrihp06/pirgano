@@ -593,8 +593,9 @@ pub struct FetchedPage {
     /// Deterministically extracted Schema.org / JSON-LD objects matching `extract_schema`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub structured_data: Vec<serde_json::Value>,
-    /// Only for the callers that ask for them.
+    /// Only for the callers that ask for them. The tools never do, so their contract leaves it out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
     pub versions: Vec<PageVersion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

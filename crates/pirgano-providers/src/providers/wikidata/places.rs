@@ -1045,7 +1045,14 @@ impl PlaceIdentifier {
                         let id = e.tags.get("wikidata").filter(|id| is_qid(id));
                         id.filter(|_| e.tags.contains_key("admin_level")).cloned()
                     });
-                    out.towns.extend(towns.iter().flat_map(OsmElement::names));
+                    for name in towns.iter().flat_map(OsmElement::names) {
+                        // "Elm and Birch" are two villages, and a page may say one of them.
+                        let halves = [" and ", " y ", " e ", " et ", " und "];
+                        let halves = halves.iter().find_map(|and| name.split_once(and));
+                        let halves = halves.into_iter().flat_map(|(a, b)| [a, b]);
+                        out.towns.extend(halves.map(str::to_owned));
+                        out.towns.push(name);
+                    }
                 }
                 Err(e) => {
                     out.ask("openstreetmap", false);

@@ -400,10 +400,12 @@ impl Reader {
             failures: Vec::new(),
             retry: false,
         };
-        let place_names: Vec<&String> = [&job.place.name]
-            .into_iter()
-            .chain(&job.place.aliases)
-            .collect();
+        let mut place_names = vec![&job.place.name];
+        for name in &job.place.aliases {
+            if !place_names.contains(&name) {
+                place_names.push(name);
+            }
+        }
         let mut candidates: Vec<(Url, &'static str)> = Vec::new();
         let mut proposed = Vec::new();
         let given = job.place.website.iter().map(|url| (url, "catalogue"));
