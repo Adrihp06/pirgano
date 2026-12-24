@@ -192,6 +192,17 @@ impl PlaceInput {
     }
 }
 
+/// The place asked for by a shorter name is not what stands there, going by the kinds this says it
+/// is. "Rowan Street (Lakeside)", asked as a museum, is no street and no stop of that name, though
+/// all of them say "street". Whatever does not say what it is may be any of them.
+fn is_of_another_kind(place: &PlaceInput, own: &BTreeSet<&'static str>) -> bool {
+    let asked = place.r#type.as_deref().map(kinds).unwrap_or_default();
+    let vague = asked.iter().all(|kind| matches!(*kind, "ruins" | "other"));
+    let beside =
+        |kind: &&str| matches!(*kind, "transport" | "lodging" | "food" | "town" | "street");
+    !vague && own.is_disjoint(&asked) && (own.is_empty() || own.iter().any(beside))
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Identity {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1069,6 +1080,9 @@ impl PlaceIdentifier {
                 .into_iter()
                 .take(1 + usize::from(short))
             {
+                if short && is_of_another_kind(place, &own_kinds) {
+                    break;
+                }
                 let mut found = own_kinds.clone();
                 // Whatever else a town is, it is not the ruin or the church that bears its name, unless
                 // its item says so.
@@ -1518,6 +1532,7 @@ impl PlaceIdentifier {
             let at = place.point().and_then(|p| e.km_from(&p));
             let areas = e.areas();
             at.is_some_and(|km| km <= HERE_KM)
+                && !is_of_another_kind(place, &e.kinds())
                 && e.names().iter().any(|n| place.is_short_for(n, &areas))
         };
         let known = |e: &&OsmElement| {
@@ -2019,6 +2034,22 @@ mod tests {
             let mut out = Identified::default();
             identifier.settle(&place, &["Q1".into()], &entities, &[], &mut out);
             assert_eq!(out.identity.is_some(), found, "{class}");
+        }
+        // Nor is a stop or a street with a kind in its name the museum asked for.
+        for (kind, class, found) in [
+            ("museum", "bus stop", false),
+            ("museum", "street", false),
+            ("museum", "", false),
+            ("museum", "museum", true),
+            ("street", "street", true),
+        ] {
+            let place = PlaceInput {
+                name: "Rowan Street (Lakeside)".into(),
+                r#type: Some(kind.into()),
+                ..church()
+            };
+            let got = settle(&place, &[item("Rowan Street", class, 40.0)], &[]);
+            assert_eq!(got.identity.is_some(), found, "{kind}: {class}");
         }
         // Only on the map.
         let on_map =
