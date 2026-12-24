@@ -7,6 +7,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from contraste import comprobar_registro, restricciones
 from control import motivos, revisar_aviso
 from entrada import leer_jsonl
 from texto import norma
@@ -109,6 +110,11 @@ with open(D / "borradores.partial", "w") as out:
         for i, s in enumerate(F, 1):
             key = f"S{i}"
             motivo = motivos(V[key]) + s["reparos"]
+            motivo += restricciones(
+                s["frase"],
+                s["es"] or "",
+                " ".join(H[k]["cita"] for k in s["hechos"] if k in H),
+            )
             if not s["es"] or not s["hechos"] or not set(s["hechos"]) <= H.keys():
                 motivo.append("sin traducción o prueba")
             if motivo:
@@ -156,6 +162,11 @@ with open(D / "borradores.partial", "w") as out:
             )
         elif frases:
             a.update(estado="con borrador", motivo="")
+        comprobar_registro(
+            [f"S{i}" for i, s in enumerate(F, 1) if any(s is t for t in frases)]
+            + [f"P{i}" for i, p in enumerate(P, 1) if any(p is t for t in datos)],
+            fallos,
+        )
         C[a["estado"]] += 1
         C["frases"] += len(frases)
         C["prácticos"] += len(datos)

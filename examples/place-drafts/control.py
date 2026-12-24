@@ -2,6 +2,7 @@
 
 import re
 
+from contraste import restricciones
 from texto import cifras
 from verifica import mismas_cifras
 
@@ -59,6 +60,7 @@ def revisar_aviso(d, v, hoy):
         [d["cita"], d.get("temporada") or ""]
         + [x["cita"] for x in d.get("condiciones", [])]
     )
+    errores += restricciones(en, es, evidencia)
     if not cifras(d["valor"]) <= cifras(en) <= cifras(evidencia):
         errores.append("cifras sin respaldo o valor omitido")
     for condicion in d.get("condiciones", []):
