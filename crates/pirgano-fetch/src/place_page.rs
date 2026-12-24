@@ -84,7 +84,7 @@ fn point_near(text: &str, at: &GeoNear) -> Option<String> {
 /// Without a registry that knows the place, a page has to point to the very spot.
 const THIS_SPOT_KM: f64 = 1.0;
 /// Words of an address between its postal code and its town.
-const ADDRESS_WORDS: usize = 8;
+const ADDRESS_WORDS: usize = 5;
 /// Postal codes of other areas in a page about one place: more are a list of places.
 const OTHER_CODES: usize = 5;
 
@@ -98,11 +98,10 @@ fn shape(code: &str) -> String {
     code.chars().map(form).collect()
 }
 
-/// The area of a postal code. Four digits may be a year, so those have to be the very ones.
+/// The area of a postal code: its first part, or all of it if it has one. Two churches of one saint
+/// in the same city share the first digits.
 fn code_area(code: &str) -> &str {
-    let year = code.len() == 4 && (code.starts_with("19") || code.starts_with("20"));
-    let end = code.char_indices().nth(2).map_or(code.len(), |(i, _)| i);
-    if year { code } else { &code[..end] }
+    code.split(' ').next().unwrap_or(code)
 }
 
 /// The words of a folded text. Japanese and Chinese write the town right after the code.
@@ -207,7 +206,7 @@ impl PlaceNames {
         self
     }
 
-    /// An address at the place: a postal code of the area with one of its towns by it. The name of
+    /// An address at the place: a postal code found around it with one of its towns by it. The name of
     /// a town alone may be any word, or a town far away. Nothing in a list of many places.
     fn addressed(&self, folded: &str) -> Option<String> {
         let words = address_words(folded);
@@ -941,7 +940,9 @@ mod tests {
                 false,
             ),
             ("Rowan Cellar", "Markt 14, 29221 Celle", true),
-            ("Rowan Cellar", "Markt 14, D-29225 Celle", true),
+            ("Rowan Cellar", "Markt 14, D-29223 Celle", true),
+            // The one across the city.
+            ("Rowan Cellar", "Dorfplatz 2, 29229 Celle", false),
             (
                 "Rowan Cellar",
                 "29221 visitors came last year from everywhere in the world to see it, and Celle too",
@@ -981,6 +982,7 @@ mod tests {
             ("CB24 5NA", "It is over. SW1A 1AA", false),
             ("2011", "Over, since 2010", false),
             ("2011", "2011 Over", true),
+            ("2011", "2015 people came to Over", false),
         ] {
             let got = place(&[code], "museum").located_by(&fetched("", content));
             assert_eq!(got.is_some(), located, "{content} {got:?}");

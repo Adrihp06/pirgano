@@ -872,7 +872,7 @@ neighbourhood is the place only if it has the same name, stands within 200 m, no
 the `type` is no more precise than "historic site" or "attraction".
 
 If the registries answer and none knows the place, the given `website` is read. It is accepted
-only if it names the place and says where it is: an address with a postal code of the area next to
+only if it names the place and says where it is: an address with a postal code found within 1 km next to
 the municipality of the point or a town within 3 km (both from OpenStreetMap), or coordinates within
 1 km and no others far away. The name of the town alone is not enough, for it may be a common word.
 Lists of many addresses are refused, and so are hotels, restaurants and stations unless `type` asks

@@ -1274,11 +1274,17 @@ impl PlaceIdentifier {
     /// The languages of each place, by the areas its item is in, and its articles in that order.
     async fn languages(&self, entities: &HashMap<String, Value>, out: &mut [Identified]) {
         let items: BTreeSet<&String> = out.iter().filter_map(|o| o.item.as_ref()).collect();
-        // The name of a castle is not one of the languages of the area.
-        let places: BTreeSet<String> = out
+        // The name of a castle says nothing of the languages of the area. The one of a town does,
+        // and towns have a population.
+        let named = out
             .iter()
-            .filter_map(|o| o.identity.as_ref()?.wikidata.clone())
-            .collect();
+            .filter_map(|o| o.identity.as_ref()?.wikidata.clone());
+        let people = |id: &String| {
+            entities
+                .get(id)
+                .is_some_and(|e| !claims(e, "P1082").is_empty())
+        };
+        let places: BTreeSet<String> = named.filter(|id| !people(id)).collect();
         let items: Vec<String> = items.into_iter().map(|id| format!("wd:{id}")).collect();
         type Languages = (BTreeMap<String, Spoken>, BTreeSet<String>);
         let mut found: HashMap<String, Languages> = HashMap::new();
@@ -1287,8 +1293,11 @@ impl PlaceIdentifier {
             // The steps up from a village to its region. As many as there are, the query service
             // runs out of time; so it does if it chooses the order. A town says its own languages.
             let steps = (1..=AREAS).map(|n| {
-                let path = ["wdt:P131"].repeat(n).join("/");
-                format!(" UNION {{?i {path} ?a BIND({n} AS ?s)}}")
+                let path = "/wdt:P131".repeat(n - 1);
+                format!(
+                    " UNION {{?i p:P131 ?m. ?m a wikibase:BestRank; ps:P131{path} ?a. \
+                     FILTER NOT EXISTS {{?m pq:P582 []}} BIND({n} AS ?s)}}"
+                )
             });
             // What an area is called in its own languages, or officially.
             let names = ["P1705", "P1448"].map(|p| {
@@ -1297,15 +1306,18 @@ impl PlaceIdentifier {
                      FILTER NOT EXISTS {{?x pq:P582 []}} BIND(LANG(?t) AS ?n) BIND(1 AS ?named)}}"
                 )
             });
-            // Provinces that no longer exist spoke other languages, and so did countries.
+            let official = "?a p:P37 ?o. ?o a wikibase:BestRank; ps:P37 ?l. \
+                            FILTER NOT EXISTS {?o pq:P582 []} ?l wdt:P424 ?n";
+            // Provinces that no longer exist, or no longer hold the place, spoke other languages, and so
+            // did countries.
             let query = format!(
                 "SELECT DISTINCT ?i ?s ?n ?main ?named {{hint:Query hint:optimizer \"None\". \
                  VALUES ?i {{{}}} {{?i p:P17 ?c. ?c a wikibase:BestRank; ps:P17 ?a. \
                  FILTER NOT EXISTS {{?c pq:P582 []}} BIND(1 AS ?main) \
-                 ?a wdt:P37 ?l. ?l wdt:P424 ?n}} UNION \
+                 {official}}} UNION \
                  {{{{{{?i wdt:P131? ?a FILTER(?i = ?a) BIND(0 AS ?s)}}{}}} \
                  FILTER NOT EXISTS {{?i wdt:P17 ?a}} FILTER NOT EXISTS {{?a wdt:P576 []}} \
-                 {{?a wdt:P37 ?l. ?l wdt:P424 ?n}}{}}}}}",
+                 {{{official}}}{}}}}}",
                 items.join(" "),
                 steps.collect::<String>(),
                 names.concat()
