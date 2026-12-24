@@ -2016,7 +2016,7 @@ checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
 
 [[package]]
 name = "pirgano-core"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "directories",
@@ -2033,7 +2033,7 @@ dependencies = [
 
 [[package]]
 name = "pirgano-fetch"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "dom_query",
@@ -2065,7 +2065,7 @@ dependencies = [
 
 [[package]]
 name = "pirgano-providers"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "chrono",

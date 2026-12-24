@@ -1,4 +1,4 @@
-# Optional social extraction (experimental in 0.2.3)
+# Optional social extraction (experimental in 0.3.0)
 
 Use `pirgano extract` for one public post or a local media file. The ordinary
 `search` command still returns small snippets. This extension adds a CLI only.
