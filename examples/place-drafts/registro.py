@@ -6,16 +6,11 @@ import os
 import sys
 from pathlib import Path
 
+from entrada import leer_jsonl
+
 D = sys.argv[1]
-S = {
-    a["id"]: a
-    for a in map(json.loads, Path(D + "/fuentes.jsonl").read_text().splitlines())
-    if a.get("id")
-}
-E = {
-    l["id"]
-    for l in map(json.loads, Path(D + "/lugares.jsonl").read_text().splitlines())
-}
+S = {a["id"]: a for a in leer_jsonl(D + "/fuentes.jsonl") if a.get("id")}
+E = {l["id"] for l in leer_jsonl(D + "/lugares.jsonl")}
 X = (
     json.loads(Path(D + "/fallos.json").read_text())
     if os.path.exists(D + "/fallos.json")
@@ -106,7 +101,7 @@ def estado(l):
 
 T = collections.Counter()
 with open(D + "/registro.jsonl", "w") as o:
-    for l in map(json.loads, Path(D + "/todos.jsonl").read_text().splitlines()):
+    for l in leer_jsonl(D + "/todos.jsonl"):
         e, m, r, red = estado(l)
         a = S.get(l["id"], {})
         T[e, m if e != "error técnico pendiente de reintento" else ""] += 1

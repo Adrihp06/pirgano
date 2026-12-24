@@ -6,6 +6,7 @@ import re
 import sys
 from pathlib import Path
 
+from entrada import leer_jsonl
 from texto import norma
 from verifica import dentro
 
@@ -39,12 +40,9 @@ def exacta(q, t):
     return ""
 
 
-reg = {
-    r["id"]: r
-    for r in map(json.loads, Path(D / "registro.jsonl").read_text().splitlines())
-}
+reg = {r["id"]: r for r in leer_jsonl(D / "registro.jsonl")}
 with open(D / "borradores.partial", "w") as out:
-    for item in map(json.loads, Path(D / "lugares.jsonl").read_text().splitlines()):
+    for item in leer_jsonl(D / "lugares.jsonl"):
         f = D / "lugares" / (item["id"] + ".json")
         r = json.loads(f.read_text())
         k = r["id"]

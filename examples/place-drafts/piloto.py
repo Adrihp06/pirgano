@@ -14,6 +14,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from entrada import leer_jsonl
+
 AQUI = os.path.dirname(os.path.abspath(__file__))
 ap = argparse.ArgumentParser()
 ap.add_argument("lugares")
@@ -790,7 +792,7 @@ def hecho(l, a):
     return r.get("fuentes_sha") == huella(a) and not r.get("sin_leer")
 
 
-L = {l["id"]: l for l in map(json.loads, Path(A.lugares).read_text().splitlines())}
+L = {l["id"]: l for l in leer_jsonl(A.lugares)}
 if not all(re.fullmatch(r"[A-Za-z0-9_-]+", k) for k in L):
     raise ValueError("id no válido")
 S = A.fuentes or D + "/fuentes.jsonl"
@@ -811,9 +813,7 @@ def uno(l, a):
 
 
 t0 = time.time()
-sources = {
-    a["id"]: a for a in map(json.loads, Path(S).read_text().splitlines()) if a.get("id")
-}
+sources = {a["id"]: a for a in leer_jsonl(S) if a.get("id")}
 with ThreadPoolExecutor(12) as pool:
     jobs = []
     for k, l in L.items():

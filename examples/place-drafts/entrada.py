@@ -5,6 +5,15 @@ import sys
 from pathlib import Path
 
 
+def leer_jsonl(ruta, *, omitir_vacias=False):
+    """Los separadores Unicode dentro de cadenas JSON son parte del texto."""
+    with Path(ruta).open(encoding="utf-8") as archivo:
+        for linea in archivo:
+            if omitir_vacias and not linea.strip():
+                continue
+            yield json.loads(linea)
+
+
 def lugar(r):
     return {
         "id": r["id"],
@@ -22,6 +31,5 @@ def lugar(r):
 
 
 if __name__ == "__main__":
-    for l in Path(sys.argv[1]).read_text().splitlines():
-        if l.strip():
-            print(json.dumps(lugar(json.loads(l)), ensure_ascii=False))
+    for fila in leer_jsonl(sys.argv[1], omitir_vacias=True):
+        print(json.dumps(lugar(fila), ensure_ascii=False))

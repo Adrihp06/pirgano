@@ -12,6 +12,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from entrada import leer_jsonl
+
 VACIAS = {
     "the",
     "of",
@@ -170,14 +172,8 @@ def dudosas(L, S):
 
 
 if __name__ == "__main__":
-    S = {
-        a["id"]: a
-        for a in map(json.loads, Path(sys.argv[2]).read_text().splitlines())
-        if a.get("id")
-    }
-    d, n = dudosas(
-        [json.loads(l) for l in Path(sys.argv[1]).read_text().splitlines()], S
-    )
+    S = {a["id"]: a for a in leer_jsonl(sys.argv[2]) if a.get("id")}
+    d, n = dudosas(list(leer_jsonl(sys.argv[1])), S)
     Path(sys.argv[3]).write_text(json.dumps(d, ensure_ascii=False))
     print(
         f"la etiqueta no es el nombre pedido: {n}; solo por alias y a más de 300 m o sin punto: {len(d)}"
