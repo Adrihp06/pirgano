@@ -70,6 +70,25 @@ with open(D / "borradores.partial", "w") as out:
             if p["filtro"]["respuesta"] == "es del lugar"
         ]
 
+        dia = datetime.now(timezone.utc).date()
+        ctx = {
+            "nombre": l["name"],
+            "hoy": dia.isoformat(),
+            "paginas": {
+                str(p["n"]): {
+                    "nombre": l["name"],
+                    "fecha": p.get("leida") or "",
+                    "url": p["url"],
+                    "actual": p.get("fuente") in {"official", "site"}
+                    and p.get("nombra_el_lugar")
+                    and not p.get("varios_lugares")
+                    and not p.get("cortada"),
+                    "lineas": dict(enumerate(t.split("\n"))),
+                }
+                for p, t in pags
+            },
+        }
+
         def prueba(h, pags=pags):
             for p, t in pags:
                 if h.get("url", p["url"]) != p["url"] or not p["leida"]:
@@ -135,13 +154,16 @@ with open(D / "borradores.partial", "w") as out:
                 s["frase"],
                 s["es"] or "",
                 " ".join(H[k]["cita"] for k in s["hechos"] if k in H),
+                citas=[H[k]["cita"] for k in s["hechos"] if k in H],
+                **ctx,
             )
             motivo += revisar_par(
                 {
                     "en": s["frase"],
                     "es": s["es"] or "",
                     "citas": [H[k]["cita"] for k in s["hechos"] if k in H],
-                }
+                },
+                **ctx,
             )
             if not s["es"] or not s["hechos"] or not set(s["hechos"]) <= H.keys():
                 motivo.append("sin traducción o prueba")
@@ -151,7 +173,15 @@ with open(D / "borradores.partial", "w") as out:
                 frases.append(s)
         for i, p in enumerate(P, 1):
             key = f"P{i}"
-            motivo = revisar_aviso(p, V[key], datetime.now(timezone.utc).date())
+            motivo = revisar_aviso(
+                p,
+                V[key],
+                dia,
+                contexto=ctx
+                | {
+                    "citas": [p["cita"]] + [q["cita"] for q in p.get("condiciones", [])]
+                },
+            )
             if not motivo:
                 motivo += revisar_par(
                     {
@@ -159,7 +189,8 @@ with open(D / "borradores.partial", "w") as out:
                         "es": p["aviso_es"],
                         "citas": [p["cita"]]
                         + [q["cita"] for q in p.get("condiciones", [])],
-                    }
+                    },
+                    **ctx,
                 )
             if (
                 p["campo"] == "horario"

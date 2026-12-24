@@ -48,7 +48,7 @@ def motivos(v):
     ]
 
 
-def revisar_aviso(d, v, hoy):
+def revisar_aviso(d, v, hoy, *, contexto=None):
     errores = motivos(v)
     en, es = v["aviso_en"].strip(), v["aviso_es"].strip()
     if not en or not es or not mismas_cifras(en, es):
@@ -62,7 +62,7 @@ def revisar_aviso(d, v, hoy):
         [d["cita"], d.get("temporada") or ""]
         + [x["cita"] for x in d.get("condiciones", [])]
     )
-    errores += restricciones(en, es, evidencia)
+    errores += restricciones(en, es, evidencia, **(contexto or {}))
     if not cifras(d["valor"]) <= cifras(en) <= cifras(evidencia):
         errores.append("cifras sin respaldo o valor omitido")
     for condicion in d.get("condiciones", []):

@@ -417,3 +417,40 @@ class Sujeto(unittest.TestCase):
                 ),
                 ok,
             )
+
+    def test_clase_subordinada(self):
+        for texto, ok in [
+            ("Old Mill is a building that houses a museum in Bayside.", False),
+            ("Old Mill is a complex containing a museum in Bayside.", False),
+            ("Old Mill contains a museum in Bayside.", False),
+            ("Old Mill is a museum that houses a library in Bayside.", True),
+            ("Old Mill is an art museum within the city of Bayside.", True),
+            ("Old Mill es un edificio que alberga un museo en Bayside.", False),
+            ("Old Mill es un museo en el centro de Bayside.", True),
+        ]:
+            with self.subTest(texto=texto):
+                self.assertEqual(
+                    self.acepta(
+                        "Old Mill", "attraction.museum", texto, localidad="Bayside"
+                    ),
+                    ok,
+                )
+
+    def test_etiqueta_con_id_comun(self):
+        l = {
+            "name": "Blue Abbey",
+            "type": "culture.worship",
+            "wikidata": "test",
+            "locality": "Valle",
+        }
+        v = {
+            "categoria": l["type"],
+            "cita": "La Abadía Azul es una abadía en Valle.",
+            "alcance": "mismo objeto",
+        }
+        for codigo, ok in [("test", True), ("other", False)]:
+            i = {"wikidata": codigo, "label": "Abadía Azul"}
+            self.assertEqual(
+                not prueba(l["type"], l["name"], v, [v["cita"]], lugar=l, identidad=i),
+                ok,
+            )

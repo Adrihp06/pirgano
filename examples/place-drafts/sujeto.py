@@ -13,7 +13,7 @@ CLASE = {
     "nature.mountain": r"mountain|mount|peak|summit|montana|monte|cerro|pico|berg|sierra|cordillera|ridge",
     "nature.area": r"caves?|grotte|grotto|cuevas?|area|island|isla|valley|valle|park|parque|reserve|reserva|parco",
     "nature.beach": r"beach|playa|praia|plage|strand|spiaggia",
-    "culture.worship": r"lugar de culto|church|cathedral|iglesia|catedral|basilica|synagogue|sinagoga|mosque|mezquita|temple|templo|monastery|monasterio|mosteiro|convent|abbey|shrine|santuario|chiesa|kerk|kapelle|chapel|ermita|sanctuary",
+    "culture.worship": r"lugar de culto|church|cathedral|iglesia|catedral|basilica|synagogue|sinagoga|mosque|mezquita|temple|templo|monastery|monasterio|mosteiro|convent|abbey|abadia|convento|capilla|shrine|santuario|chiesa|kerk|kapelle|chapel|ermita|sanctuary",
     "attraction.museum": r"museo|museu|museum|gallery|galeria|galleria|musee",
     "entertainment.venue": r"stadium|stadion|estadio|stade|theatre|theater|teatro|arena",
     "attraction.family": r"zoo|zoologico|aquarium|acuario|amusement park|theme park|parque tematico",
@@ -51,7 +51,11 @@ def nombres(l, i, t):
         return
     alias = {normal(a) for a in frases(l.get("aliases", {}))}
     etiqueta = normal(i.get("label") or "")
-    if etiqueta == principal or etiqueta in alias:
+    if (
+        etiqueta == principal
+        or etiqueta in alias
+        or any(l.get(k) and l[k] == i.get(k) for k in ("osm", "wikidata"))
+    ):
         yield etiqueta, "etiqueta de entidad"
     ligado = (
         etiqueta == principal
@@ -93,7 +97,7 @@ def evaluar(l, i, linea):
     m = re.search(r"\b(?:" + VERBO + r")\b", t)
     if not m:
         m = re.search(r"\be\b", t)
-    if not m or len(t.split()) < 5:
+    if not m or len(t.split()) < 4:
         return None
     sujeto = t[: m.start()].strip()
     atributo = t[m.end() :].strip()
@@ -488,7 +492,7 @@ def ubicacion(l, i, texto, linea, dato):
         ):
             return False
         if not re.search(
-            r"\b(?:in|en|at|dans|a|bei|within|inside|nel|em) (?:the (?:city|town|village|municipality|district|centre|center) of |(?:el|la) (?:ciudad|municipio|localidad|centro|pueblo|villa) de )?"
+            r"\b(?:in|en|at|dans|a|bei|within|inside|nel|em|situado en|situada en) (?:the (?:city|town|village|municipality|district|centre|center) of |(?:el|la) (?:ciudad|municipio|localidad|centro|pueblo|villa) de )?"
             + re.escape(local)
             + r"\b",
             t,
@@ -629,13 +633,25 @@ def clase_independiente(l, i, linea, dato, texto):
         return False
     atributo = t[m.end() :].strip()
     cabeza = re.split(
-        r"\b(?:near|next to|beside|opposite|overlooking|by|with|junto a|cerca de|frente a|con|inside|within|part of|parte de|in the grounds of)\b",
+        r"\b(?:which|whose|where|that houses|that contains|that includes|that serves|that features|in which|home of|site of a|site of the|sede de|sede del|lugar donde|containing|housing|including|featuring|surrounding|leading to|home to|known for|famous for|que|donde|cuyo|cuya|incluye|alberga|contiene|rodeando|conocid[oa] por|junto al|delante de|near|next to|beside|opposite|overlooking|by|with|junto a|cerca de|frente a|con|inside|within|part of|parte de|in the grounds of)\b",
         atributo,
         maxsplit=1,
     )[0]
     if re.match(
         r"(?:an? |the |una? |el |la )?(?:part of|parte de|wing of|section of|annex of|anexo de|hotel|cafe|shop|park entrance|station|village|brand|book|film|festival|company|association|street|bus stop|road|painting|novel|novela|concert hall|event venue|empresa|calle|pelicula|libro|cuadro)\b",
         atributo,
+    ):
+        return False
+    if m[0] in {"contains", "alberga", "ocupa", "occupies"} and not re.search(
+        r"\b(?:" + CLASE[tipo] + r")\b", normal(i.get("description") or "")
+    ):
+        return False
+    if re.match(
+        r"(?:(?:the|a|an|un|una|el|la) )?(?:[a-z]+ ){0,2}(?:building|complex|site|district|collection|route|edificio|conjunto|complejo|barrio|coleccion|ruta) (?:of|del|de|in|en|for|para|around|surrounding) ",
+        cabeza,
+    ) and not re.search(
+        r"\b(?:" + CLASE[tipo] + r")\b",
+        re.split(r"\b(?:of|del|de|in|en|for|para|around) ", cabeza, maxsplit=1)[0],
     ):
         return False
     # Admitir una segunda descripción solo en el mismo bloque expositivo.
@@ -687,6 +703,13 @@ def clase_independiente(l, i, linea, dato, texto):
         return True
     if re.search(
         r"\b(?:about|named after|in honour of|dedicated to a |sobre|en honor de|llamado como)\b",
+        cabeza,
+    ):
+        return False
+    if re.search(
+        r"\b(?:"
+        + CLASE[tipo]
+        + r") (?:shop|store|cafe|parking|station|entrance|ticket office|visitor centre|bus stop|restaurant|foundation|project|association|model|replica)\b",
         cabeza,
     ):
         return False

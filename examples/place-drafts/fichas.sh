@@ -6,6 +6,7 @@ export TMPDIR="${XDG_CACHE_HOME:-$HOME/.cache}/place-drafts/tmp"
 mkdir -p "$TMPDIR"
 export PYTHONDONTWRITEBYTECODE=1
 P=$(dirname "$(realpath "$0")")
+if [[ "$1" == "--reproducir" ]]; then exec python3 "$P/reproducir.py" "$2" "$3" "$4"; fi
 D=$(realpath -m "$2")
 cfg=$(realpath "${4:-$P/ejemplo.toml}")
 bin=$(command -v "${PIRGANO:-pirgano}")

@@ -19,6 +19,7 @@ USO = (
 
 OTROS = r"has (?:since |subsequently )?(?:operated|served|functioned)|currently houses|works as|alberga actualmente|sirve de|is now a|es actualmente|se celebran|continues to operate|continua en activo"
 SERVICIOS = {
+    "funcion": r"en activo|activ[ao]|active|functioning|operational|en funcionamiento|en uso|in use",
     "misa": r"mass(?:es)?|misas?",
     "culto": r"worship|culto|religious services|servicios religiosos|services|prayers|oraciones",
     "conciertos": r"concerts?|conciertos?",
@@ -31,7 +32,23 @@ NEGACION = r"no longer|not currently|no services|does not|cancelled|closed perma
 
 
 def clase(t):
-    return {k for k, v in SERVICIOS.items() if re.search(r"\b(?:" + v + r")\b", t)}
+    servicios = {k for k, v in SERVICIOS.items() if re.search(r"\b(?:" + v + r")\b", t)}
+    if not servicios:
+        for rol, patron in (
+            ("iglesia", r"church|iglesia"),
+            ("abadia", r"abbey|abadia"),
+            ("monasterio", r"monastery|monasterio"),
+            ("sinagoga", r"synagogue|sinagoga"),
+            ("mezquita", r"mosque|mezquita"),
+        ):
+            if re.search(
+                r"\b(?:as|como|still|siendo|now) (?:a |an |una? )?(?:"
+                + patron
+                + r")\b",
+                t,
+            ):
+                servicios.add(rol)
+    return servicios
 
 
 def actividad(en, es, *, nombre="", paginas=None, hoy="", citas=()):
@@ -97,7 +114,14 @@ def actividad(en, es, *, nombre="", paginas=None, hoy="", citas=()):
                 continue
             if re.search(r"\b(?:" + NEGACION + r")\b", t):
                 return error
-            if s not in citas or not re.search(marca, t) or servicio != clase(t):
+            if (
+                not any(
+                    c.strip() and c.strip() in s and servicio == clase(normal(c))
+                    for c in citas
+                )
+                or not re.search(marca, t)
+                or servicio != clase(t)
+            ):
                 continue
             if re.search(
                 r"\b(?:nearby|next door|near|beside|cerca de|junto a|another|otro|otra|previously|formerly|until|hasta)\b",
@@ -105,6 +129,28 @@ def actividad(en, es, *, nombre="", paginas=None, hoy="", citas=()):
             ):
                 continue
             if not any(t == v for v in textos):
-                continue
+                if not any(
+                    re.search(marca, normal(c))
+                    and normal(c) in t
+                    and servicio == clase(normal(c))
+                    for c in citas
+                ):
+                    continue
+                if any(
+                    bool(re.search(pat, t)) != bool(re.search(pat, textos[0]))
+                    for pat in (
+                        r"daily|diari[ao]s?|cada dia",
+                        r"weekly|semanal(?:es)?|cada semana",
+                        r"sunday|domingos?",
+                    )
+                ):
+                    continue
+                if re.search(
+                    r"\b(?:formerly|historically|not|if|except|only|excepto|salvo|solo|antes|previously|hasta|until|during)\b",
+                    t,
+                ):
+                    continue
+                if set(re.findall(r"\d+", t)) != set(re.findall(r"\d+", textos[0])):
+                    continue
             confirmado = True
     return "" if confirmado else error
