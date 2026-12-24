@@ -38,8 +38,14 @@ fn hostile() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     let font = |entries: &str| format!("<</Type/Font{entries}>>");
     let nested = "[".repeat(100_000);
     let words = "<p>some ordinary words</p>".repeat(20);
+    let japanese = "長い段落です。".repeat(50_000);
     vec![
         // Panics.
+        (
+            "long-japanese-paragraph",
+            "text/html",
+            format!("<main>{words}<p>{japanese}</p></main>").into_bytes(),
+        ),
         (
             "no-media-box",
             "application/pdf",
