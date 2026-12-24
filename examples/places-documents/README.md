@@ -19,6 +19,7 @@ The [complementary source replay](complement-replay.md) measures slot reuse afte
 The [title discovery replay](title-replay.md) compares the same eight queries with and without a public article prefix.
 The [table replay](table-replay.md) separates navigation through ambiguous titles from scoped table rows and verified evidence.
 The [public time budget comparison](clock-replay.md) measures the default and optional extended workflows.
+The [passage and signal comparison](verification-replay.md) counts places with a passage that answers a requested facet, and false citations.
 Positive means a source contains evidence about the named
 entity, not just an HTTP 200, a preview, or similar words. No AI writing, browser
 rendering, paid search, proxy changes or TravelRuter changes were involved.

@@ -414,12 +414,13 @@ pub fn extract_html_full(
         want_links,
         want_images,
         css_selector,
-        true,
+        None,
     )
 }
 
 /// Public document mode never promotes hidden hydration or JSON-LD bodies to visible evidence.
-pub(crate) fn extract_public_html(raw_html: &str, final_url: &str) -> ExtractedDocument {
+/// `dom` is the visible DOM of `raw_html`; it is released before the main extraction.
+pub(crate) fn extract_public_dom(raw_html: &str, dom: Html, final_url: &str) -> ExtractedDocument {
     extract_html_policy(
         raw_html,
         final_url,
@@ -427,8 +428,27 @@ pub(crate) fn extract_public_html(raw_html: &str, final_url: &str) -> ExtractedD
         true,
         false,
         None,
-        false,
+        Some(dom),
     )
+}
+
+/// Minified pages leave nothing between two blocks ("…Kingdom.</p><p>The…"),
+/// and the text extractor joins them into one sentence. Add a line break. The Markdown writer
+/// keeps cells apart by itself, and a break in each one would double the memory of a table.
+fn separate_blocks(html: &str) -> String {
+    static END: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"</(?:p|li|h[1-6]|div|d[dt]|blockquote|section|article|header|footer|figcaption|[uo]l|table|caption)>").unwrap()
+    });
+    END.replace_all(html, |tag: &regex::Captures<'_>| {
+        let end = tag.get(0).map_or(0, |m| m.end());
+        let gap = if html[end..].starts_with('<') {
+            "\n"
+        } else {
+            ""
+        };
+        format!("{}{gap}", &tag[0])
+    })
+    .into_owned()
 }
 
 fn extract_html_policy(
@@ -438,27 +458,30 @@ fn extract_html_policy(
     want_links: bool,
     want_images: bool,
     css_selector: Option<&str>,
-    use_data_island: bool,
+    public_dom: Option<Html>,
 ) -> ExtractedDocument {
+    let use_data_island = public_dom.is_none();
     // Extract data islands, images, and links from one parse BEFORE sanitization strips tags.
-    let mut doc = parse_page(raw_html);
+    let mut doc = public_dom.unwrap_or_else(|| parse_page(raw_html));
     let data_island = use_data_island.then(|| extract_data_island(&doc)).flatten();
     let images = if want_images {
         extract_images(&doc, final_url, data_island.as_ref())
     } else {
         Vec::new()
     };
-    let mut links = if want_links && use_data_island {
+    let links = if want_links {
         extract_links(&doc, final_url)
     } else {
         Vec::new()
     };
-    remove_hidden(&mut doc);
-    let cleaned_html = doc.html();
+    let cleaned_html = if use_data_island {
+        remove_hidden(&mut doc);
+        doc.html()
+    } else {
+        // Already visible. Only quoted public documents depend on paragraph boundaries.
+        separate_blocks(&doc.html())
+    };
     drop(doc);
-    if want_links && !use_data_island {
-        links = extract_links_from_html(&cleaned_html, final_url);
-    }
 
     // If caller asked for a specific CSS selector, extract matching DOM regions directly
     if let Some(sel_str) = css_selector.filter(|s| !s.trim().is_empty()) {
@@ -2169,7 +2192,7 @@ mod tests {
             read(None),
             read(Some("table")),
             read(Some("main")),
-            extract_public_html(html, url),
+            extract_public_dom(html, visible_dom(html), url),
         ] {
             let table =
                 "| Day | Hours |\n| --- | --- |\n| Mon | 9-17 |\n| Tue | 10-14 |\n| Sun | closed |";
@@ -2255,7 +2278,7 @@ mod tests {
             "Some ordinary words. ".repeat(20)
         );
         assert!(
-            extract_public_html(&html, "https://example.com/")
+            extract_public_dom(&html, visible_dom(&html), "https://example.com/")
                 .content
                 .contains("| a | b | c |")
         );
@@ -2779,5 +2802,24 @@ mod tests {
         assert!(extract_pdf_text(b"").is_empty());
         assert!(extract_pdf_text(b"<html><body>not a pdf</body></html>").is_empty());
         assert!(extract_pdf_text(b"%PDF-1.4\nthis is truncated").is_empty());
+    }
+
+    #[test]
+    fn minified_paragraphs_stay_apart() {
+        let html = "<html><title>T</title><article><p>Orchid Library is located in Kenton, United Kingdom.</p><p>The reading room welcomes researchers by appointment. Its holdings include books and maps donated by members of the local community.</p></article></html>";
+        let doc = extract_public_dom(html, visible_dom(html), "https://x.test/");
+        assert!(
+            doc.content.contains("Kingdom.\nThe reading room"),
+            "{:?}",
+            doc.content
+        );
+        assert_eq!(
+            super::separate_blocks("<p>a</p><p>b</p></span><b>c</b>"),
+            "<p>a</p>\n<p>b</p>\n</span><b>c</b>"
+        );
+        assert_eq!(
+            super::separate_blocks("<td>x</td> <td>y</td>"),
+            "<td>x</td> <td>y</td>"
+        );
     }
 }

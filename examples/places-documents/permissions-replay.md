@@ -41,7 +41,8 @@ fuentes y permisos en ambas versiones.
 - **Verificación.** Una sede en otro país y un texto demasiado corto quedaron
   sin cita. De las tres páginas que pedían dos facetas, una aportó ambas,
   otra solo identidad y la versión compacta fusionó el encabezado con los
-  párrafos y quedó sin verificar. Una coincidencia de términos no acredita
+  párrafos y quedó sin verificar (desde la separación de bloques minificados
+  se lee como la primera; véase [la comparación](verification-replay.md)). Una coincidencia de términos no acredita
   la vigencia del contenido.
 - **Registro.** El tokenizador eliminaba los calificadores ES y DE. El permiso
   para una entidad en una ciudad de España alcanzaba por error a la petición
