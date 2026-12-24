@@ -1313,13 +1313,10 @@ impl PlaceIdentifier {
                      FILTER NOT EXISTS {{?m pq:P582 []}} BIND({n} AS ?s)}}"
                 )
             });
-            // What an area is called in its own languages, or officially.
-            let names = ["P1705", "P1448"].map(|p| {
-                format!(
-                    " UNION {{?a p:{p} ?x. ?x a wikibase:BestRank; ps:{p} ?t. \
-                     FILTER NOT EXISTS {{?x pq:P582 []}} BIND(LANG(?t) AS ?n) BIND(1 AS ?named)}}"
-                )
-            });
+            // What an area is called in its own languages. Its official names are in any language:
+            // Bavaria has one in English.
+            let names = " UNION {?a p:P1705 ?x. ?x a wikibase:BestRank; ps:P1705 ?t. \
+                         FILTER NOT EXISTS {?x pq:P582 []} BIND(LANG(?t) AS ?n) BIND(1 AS ?named)}";
             let official = "?a p:P37 ?o. ?o a wikibase:BestRank; ps:P37 ?l. \
                             FILTER NOT EXISTS {?o pq:P582 []} ?l wdt:P424 ?n";
             // Provinces that no longer exist, or no longer hold the place, spoke other languages, and so
@@ -1334,7 +1331,7 @@ impl PlaceIdentifier {
                  {{{official}}}{}}}}}",
                 items.join(" "),
                 steps.collect::<String>(),
-                names.concat()
+                names
             );
             match self.sparql(&query).await {
                 Ok(rows) => {

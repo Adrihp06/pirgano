@@ -882,7 +882,7 @@ notice that no registry knows the place.
 #### Languages
 
 `languages` lists what is spoken at the place, by Wikidata: the official languages of the areas it
-belongs to and those these areas have a name in, and the languages of the country. Those of the
+belongs to and those of their native names, and the languages of the country. Those of the
 nearest area go first, and among them the ones that are not of the whole country: `["ca","es"]` in
 Barcelona, `["fr"]` in Geneva. A language without official status goes after the official ones.
 Where Wikidata gives several to the same region and nothing tells them apart, they go by their code.
