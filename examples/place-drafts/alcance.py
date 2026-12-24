@@ -5,6 +5,8 @@ import json
 import re
 from pathlib import Path
 
+from sujeto import evidencia
+
 
 def firma(*datos):
     return hashlib.sha256(
@@ -91,42 +93,26 @@ def vincular(r):
     }
 
 
-def prueba(tipo, nombre, v, textos, alias=()):
-    q = v.get("cita", "").strip()
+def prueba(tipo, nombre, v, textos, *, lugar=None, identidad=None, registro=None):
     if not tipo or v.get("categoria") != tipo or v.get("alcance") != "mismo objeto":
         return "tipo o alcance sin comprobar"
-    if (
-        not q
-        or q.casefold() == nombre.strip().casefold()
-        or not any(q in t for t in textos)
-    ):
-        return "sin descripción literal del objeto"
-    if re.search(
-        r"\b(?:near|nearby|next to|close to|cerca de|junto a|próxim[oa] a|a pocos metros de)\b",
-        q,
-        re.IGNORECASE,
-    ):
-        return "relación de proximidad pendiente de verificar"
-    nombres = [nombre, *(alias or ())]
-    if not any(
-        isinstance(n, str) and n.strip() and n.strip().casefold() in q.casefold()
-        for n in nombres
-    ):
-        return "la cita no identifica al sujeto"
-    if len(re.findall(r"[^\W\d_]+", q)) < 4:
-        return "descripción insuficiente"
-    # Evitar que una descripción del entorno avale un elemento concreto.
-    clases = {
-        "attraction.historic_site": r"historic(?:al)? site|archaeological site|memorial|monument\w*|yacimiento|sitio histórico|conjunto histórico|ruins|ruinas|necrópolis|necropolis|vestigios|heritage site|standing stone|lighthouse|faro|fortress|fortaleza|castillo|castle|palacio|palace|theatre|teatro|atalaya|watchtower|torre|tower|shrine|santuario",
-        "nature.trail": r"trail|footpath|sendero|sentiero|ruta|sentier|caminho",
-        "attraction.castle": r"castillo|castle|castello|castelo|château|schloss|burg|fortress|fortaleza",
-        "nature.park_garden": r"parque|park|garden|jardín|jardim|giardino|parco|parc",
-    }
-    if tipo in clases and not re.search(
-        r"\b(?:" + clases[tipo] + r")\b", q, re.IGNORECASE
-    ):
-        return "la cita no acredita la clase pedida"
-    return ""
+    l = lugar or {"name": nombre, "type": tipo}
+    i = identidad or {}
+    if incompatible(tipo, i):
+        return incompatible(tipo, i)
+    cita = v.get("cita", "").strip()
+    if not cita or "\n" in cita:
+        return "se requiere una descripción de cuerpo en una línea"
+    for indice, texto in enumerate(textos):
+        for num, linea in enumerate(texto.split("\n"), 1):
+            if cita not in linea:
+                continue
+            dato = evidencia(l, i, texto, linea)
+            if dato and (linea.strip() == cita or evidencia(l, i, texto, cita)):
+                if registro is not None:
+                    registro.update(dato, indice=indice, linea=num)
+                return ""
+    return "sin sujeto y clase en la descripción literal"
 
 
 def proteger(entrada, salida):
@@ -191,6 +177,16 @@ def comprobar_contexto(item, r, a, previo):
 def incompatible(tipo, identidad):
     """Solo contradicciones explícitas en la clase del sujeto. Nunca acredita por sí sola."""
     descripcion = ((identidad or {}).get("description") or "").strip().casefold()
+    if tipo == "nature.trail" and re.match(
+        r"^(?:laguna|lago|lake|lagoon)\b", descripcion
+    ):
+        return "masa de agua frente a sendero"
+    if (
+        tipo == "attraction.castle"
+        and re.match(r"^(?:palace|palacio|palazzo|palais) (?:and|y|et|e) ", descripcion)
+        and not re.search(r"castle|castillo|chateau", descripcion)
+    ):
+        return "palacio sin prueba de castillo"
     sujeto = re.split(
         r"\s+(?:in|of|en|on|located|situado|situada|near|de)\s+",
         descripcion,

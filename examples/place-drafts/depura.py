@@ -109,13 +109,16 @@ with open(D / "borradores.partial", "w") as out:
         conflicto = motivos(V["identidad"]) if V else []
         if anterior:
             conflicto.append(anterior)
+        soporte = {}
         if (F or P) and (
             razon := prueba_identidad(
                 item.get("type"),
                 item.get("name", ""),
                 V.get("identidad", {}),
                 [t for _, t in pags],
-                [r["identidad"].get("label", "") if r.get("identidad") else ""],
+                lugar=item,
+                identidad=r.get("identidad"),
+                registro=soporte,
             )
         ):
             conflicto.append(razon)
@@ -209,6 +212,12 @@ with open(D / "borradores.partial", "w") as out:
         )
         a["vinculo"] = vinculo(a)
         a["prueba_identidad"] = V.get("identidad", {})
+        if soporte:
+            pagina = pags[soporte.pop("indice")][0]
+            a["soporte_identidad"] = soporte | {
+                "pagina": pagina["n"],
+                "url": pagina["url"],
+            }
         C[a["estado"]] += 1
         C["frases"] += len(frases)
         C["prácticos"] += len(datos)
