@@ -4,6 +4,7 @@ import re
 
 from afirmaciones import filtrar, huellas
 from alcance import bloqueo, proteger
+from condiciones import vigilar
 from texto import cifras, norma
 from verifica import romanos
 
@@ -196,4 +197,7 @@ def cerrar(resultado, control, paginas=None):
         vetos.update(huellas(actuales[k]))
     resultado = resultado | {"vetos": sorted(vetos)}
     comprobar_registro(incluidos, registro)
-    return filtrar(resultado | {"incluidos": incluidos, "descartes": registro}, paginas)
+    return vigilar(
+        filtrar(resultado | {"incluidos": incluidos, "descartes": registro}, paginas),
+        paginas,
+    )

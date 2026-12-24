@@ -11,6 +11,7 @@ from datetime import date
 from pathlib import Path
 
 from alcance import bloqueo, proteger
+from condiciones import detectar
 from contraste import aplicar, cerrar
 from entrada import leer_jsonl
 
@@ -57,7 +58,12 @@ def revisar(a, hoy, pedir, carpeta):
         (carpeta / (nombre + ".json")).write_text(json.dumps(v, ensure_ascii=False))
         return v
 
-    v = llamar("contraste", a, "high", lambda v: validar(v, a))
+    v = llamar(
+        "contraste",
+        a | {"condiciones": detectar(a["paginas"])},
+        "high",
+        lambda v: validar(v, a),
+    )
     salida = aplicar(a, v, hoy)
     items = salida["incluidos"]
     if not items:
@@ -78,6 +84,7 @@ def revisar(a, hoy, pedir, carpeta):
         "incluidos": items,
         "pendiente": salida["pendiente"],
         "paginas": a["paginas"],
+        "condiciones": detectar(a["paginas"]),
     }
     return proteger(
         a,
