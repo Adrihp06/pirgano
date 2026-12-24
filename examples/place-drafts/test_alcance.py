@@ -156,3 +156,28 @@ class Alcance(unittest.TestCase):
         r = proteger(self.a | {"estado": "sin información"}, {"incluidos": {"N1": {}}})
         self.assertEqual(r["estado"], "sin información")
         self.assertFalse(r["incluidos"])
+
+    def test_recalculo_acotado(self):
+        from alcance import abstencion, reanudar
+
+        base = self.a | {
+            "incluidos": {"S1": {"es": "Dato", "en": "Fact"}},
+            "descartes": {},
+        }
+        l = {"id": "obj", "name": base["nombre"], "type": self.tipo}
+        q = "Piedra Blanca es un monumento en Valle."
+        v = {"categoria": self.tipo, "alcance": "mismo objeto", "cita": q}
+        previo = abstencion(base)
+
+        def run(prev, texto=q):
+            return reanudar(base, prev, l, {"wikidata": "q"}, [texto], v)
+
+        self.assertEqual(run(previo), run(base))
+        self.assertEqual(run(run(previo)), run(base))
+        self.assertFalse(run(previo, "Sin cita")["incluidos"])
+        for campo in [
+            {"duda": "otro objeto"},
+            {"identidad_dudosa": True},
+            {"vetos": ["consulta"]},
+        ]:
+            self.assertFalse(run(previo | campo)["incluidos"])

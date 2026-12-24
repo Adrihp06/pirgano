@@ -41,3 +41,56 @@ class Actividad(unittest.TestCase):
             ]:
                 self.assertTrue(restricciones(en, es, cita))
                 self.assertTrue(revisar_par({"en": en, "es": es, "citas": [cita]}))
+
+    def test_fuente_del_mismo_lugar(self):
+        for en, es in [
+            ("Elm Abbey holds daily Mass.", "La abadía Elm celebra misas diarias."),
+            ("Elm Abbey hosts concerts.", "La abadía Elm acoge conciertos."),
+            ("Elm Abbey is open for worship.", "La abadía Elm está abierta al culto."),
+            ("Elm Abbey offers guided tours.", "La abadía Elm ofrece visitas guiadas."),
+        ]:
+            p = {
+                "actual": True,
+                "fecha": "2030-07-01",
+                "url": "https://example.org",
+                "lineas": {"a:1": en},
+            }
+            ctx = {"nombre": "Elm Abbey", "hoy": p["fecha"], "paginas": {"a": p}}
+            par = {"es": es, "en": en, "citas": [en]}
+            self.assertFalse(revisar_par(par, **ctx))
+            self.assertFalse(restricciones(en, es, en, citas=[en], **ctx))
+            for cambio in (
+                {"nombre": "Oak Abbey"},
+                {"hoy": "2030-07-02"},
+                {"paginas": {"a": p | {"actual": False}}},
+                {
+                    "paginas": {
+                        "a": p
+                        | {
+                            "lineas": {
+                                "a:1": en,
+                                "a:2": "Elm Abbey closed permanently.",
+                            }
+                        }
+                    }
+                },
+            ):
+                self.assertTrue(revisar_par(par, **(ctx | cambio)))
+
+    def test_lista_de_otra_sede(self):
+        q = "Guided tours every Sunday"
+        par = {
+            "es": "Ofrece visitas guiadas los domingos.",
+            "en": "It offers guided tours every Sunday.",
+            "citas": [q],
+        }
+        p = {
+            "actual": True,
+            "fecha": "2030-07-01",
+            "nombre": "Elm Abbey",
+            "url": "https://example.org",
+            "lineas": {"a:1": q},
+        }
+        ctx = {"hoy": p["fecha"], "paginas": {"a": p}}
+        self.assertTrue(revisar_par(par, nombre="Oak Abbey", **ctx))
+        self.assertFalse(revisar_par(par, nombre="Elm Abbey", **ctx))

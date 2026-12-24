@@ -11,8 +11,8 @@ from datetime import date
 from pathlib import Path
 
 from alcance import bloqueo, proteger
-from condiciones import detectar
-from contraste import aplicar, cerrar
+from condiciones import afecta, detectar, pendientes
+from contraste import aplicar, cerrar, completar_aviso
 from entrada import leer_jsonl
 
 
@@ -41,7 +41,7 @@ def revisar(a, hoy, pedir, carpeta):
     if bloqueo(a):
         return proteger(a, {})
 
-    def llamar(nombre, data, nivel, valida):
+    def llamar(nombre, data, nivel, valida, sufijo=""):
         prompt = (
             Path(__file__).parent / "instrucciones" / (nombre + ".txt")
         ).read_text()
@@ -55,7 +55,9 @@ def revisar(a, hoy, pedir, carpeta):
         )
         if e:
             raise ValueError(e)
-        (carpeta / (nombre + ".json")).write_text(json.dumps(v, ensure_ascii=False))
+        (carpeta / (nombre + sufijo + ".json")).write_text(
+            json.dumps(v, ensure_ascii=False)
+        )
         return v
 
     v = llamar(
@@ -86,12 +88,72 @@ def revisar(a, hoy, pedir, carpeta):
         "paginas": a["paginas"],
         "condiciones": detectar(a["paginas"]),
     }
-    return proteger(
+    final = proteger(
         a,
         cerrar(
             salida, llamar("contraste-final", datos, "low", verificar), a["paginas"]
         ),
     )
+
+    if not final.get("incluidos") or bloqueo(final):
+        return final
+    for j, h in enumerate(pendientes(a["paginas"], final["incluidos"])):
+        clase = h["clase"]
+        pg = a["paginas"][h["pagina"]]
+        if (
+            clase not in {"movilidad", "justificante"}
+            or not pg.get("actual")
+            or pg["fecha"][:10] != hoy
+        ):
+            continue
+        par = None
+        if clase == "justificante":
+            afectados = [
+                x
+                for x in items.values()
+                if x.get("url") == pg["url"] and afecta(h, x, pg)
+            ]
+            if len(afectados) != 1:
+                continue
+            par = afectados[0]
+        msg = {
+            "nombre": a["nombre"],
+            "clase": clase,
+            "alerta": h["linea"],
+            "pagina": pg,
+            "par": par,
+        }
+
+        def valida(x, pg=pg):
+            if (
+                not isinstance(x, dict)
+                or set(x) != {"es", "en", "pruebas"}
+                or not isinstance(x["pruebas"], list)
+                or not all(
+                    isinstance(k, str) and k in pg["lineas"] for k in x["pruebas"]
+                )
+                or not all(isinstance(x[k], str) for k in ("es", "en"))
+            ):
+                return "esquema"
+            return ""
+
+        v = llamar("completar", msg, "low", valida, f"-{j}")
+        if not v["pruebas"]:
+            continue
+        msg["avisos"] = [
+            {"clase": clase, "es": v["es"], "en": v["en"], "lineas": v["pruebas"]}
+        ]
+        control = llamar(
+            "validar-condiciones",
+            msg,
+            "low",
+            lambda v, clase=clase: (
+                "" if isinstance(v, dict) and set(v) == {clase} else "clase"
+            ),
+            f"-{j}",
+        )
+        final = completar_aviso(final, a["paginas"], hoy, h, v, control, "C-" + clase)
+    return final
 
 
 if __name__ == "__main__":

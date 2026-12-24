@@ -10,15 +10,11 @@ from texto import cifras, norma
 from verifica import romanos
 
 
-def restricciones(en, es, evidencia):
+def restricciones(en, es, evidencia, **contexto):
     errores = []
-    if motivo := actividad(en, es):
+    if motivo := actividad(en, es, **contexto):
         errores.append(motivo)
     cita = evidencia.casefold()
-    # Un uso continuado exige comprobación institucional aparte. Retener para revisión.
-    uso = r"\b(?:has (?:since |subsequently )?(?:operated|served|functioned)|(?:operates|functions|serves) as|currently houses|works as|funciona como|alberga actualmente|sirve de|se utiliza como|is now a|es actualmente)\b"
-    if re.search(uso, en + " " + es, re.IGNORECASE):
-        errores.append("uso actual pendiente de confirmación institucional")
     if re.search(
         r"geräumt|gestreut|own risk|propio riesgo|propia responsabilidad|eigene verantwortung|not gritted",
         cita,
@@ -87,7 +83,7 @@ def comprobar_registro(publicados, excluidos):
         raise ValueError("un elemento figura a la vez como excluido y publicado")
 
 
-def comprobar_par(x, paginas, hoy):
+def comprobar_par(x, paginas, hoy, nombre=""):
     keys = x["pruebas"]
     ids = {k.split(":")[0] for k in keys}
     if len(ids) != 1 or not ids <= paginas.keys():
@@ -104,7 +100,15 @@ def comprobar_par(x, paginas, hoy):
         <= (cifras(q) | romanos(q))
     ):
         return ["cifras"]
-    return restricciones(x["en"], x["es"], q)
+    return restricciones(
+        x["en"],
+        x["es"],
+        q,
+        nombre=nombre,
+        paginas=paginas,
+        hoy=hoy,
+        citas=[p["lineas"][k] for k in keys],
+    )
 
 
 def aplicar(entrada, propuesta, hoy):
@@ -116,7 +120,15 @@ def aplicar(entrada, propuesta, hoy):
     vetos = set(entrada.get("vetos", []))
     duda = propuesta["duda"].strip()
     for key, (es, en, citas) in entrada["items"].items():
-        errores = restricciones(en, es, " ".join(citas))
+        errores = restricciones(
+            en,
+            es,
+            " ".join(citas),
+            nombre=entrada["nombre"],
+            paginas=entrada["paginas"],
+            hoy=hoy,
+            citas=citas,
+        )
         if key in propuesta["quitar"]:
             errores.append(propuesta["quitar"][key] or "retirado en contraste")
         if duda or errores:
@@ -143,7 +155,7 @@ def aplicar(entrada, propuesta, hoy):
             re.IGNORECASE,
         ):
             x = x | {"bloque": "aviso"}
-        errores = comprobar_par(x, entrada["paginas"], hoy)
+        errores = comprobar_par(x, entrada["paginas"], hoy, entrada["nombre"])
         if duda or errores:
             descartes[key] = [duda] if duda else errores
             continue
@@ -159,6 +171,7 @@ def aplicar(entrada, propuesta, hoy):
         entrada,
         {
             "incluidos": incluidos,
+            "dia_revision": hoy,
             "descartes": descartes,
             "duda": duda,
             "pendiente": propuesta["pendiente"],
@@ -203,4 +216,62 @@ def cerrar(resultado, control, paginas=None):
     return vigilar(
         filtrar(resultado | {"incluidos": incluidos, "descartes": registro}, paginas),
         paginas,
+    )
+
+
+def completar_aviso(resultado, paginas, hoy, hallazgo, propuesta, control, clave):
+    """Solo añade el par comprobado, conservando el veto al original incompleto."""
+    from condiciones import anclado, pendientes
+
+    if (
+        bloqueo(resultado)
+        or not resultado.get("incluidos")
+        or hallazgo not in pendientes(paginas, resultado["incluidos"])
+    ):
+        return resultado
+    if clave in resultado["incluidos"] or clave in resultado["descartes"]:
+        return resultado
+    clase = hallazgo["clase"]
+    if control != {clase: ""} or clase not in ("movilidad", "justificante"):
+        return resultado
+    p = paginas[hallazgo["pagina"]]
+    keys = propuesta.get("pruebas", [])
+    if not keys or hallazgo["linea"] not in keys or not set(keys) <= p["lineas"].keys():
+        return resultado
+    par = {k: propuesta[k] for k in ("es", "en", "pruebas")}
+    par.update(
+        bloque="aviso",
+        url=p["url"],
+        fecha=p["fecha"],
+        citas=[p["lineas"][k] for k in keys],
+    )
+    if not anclado(hallazgo, par, p) or comprobar_par(
+        par, paginas, hoy, resultado["nombre"]
+    ):
+        return resultado
+    if set(huellas(par)) & set(resultado.get("vetos", [])):
+        return resultado
+    if clase == "movilidad":
+        for patron, es, en in [
+            (r"footbridge|bridge", r"puente", r"bridge"),
+            (r"steps", r"escalones|peldanos", r"steps"),
+            (r"wheelchairs", r"sillas? de ruedas", r"wheelchairs?"),
+            (r"latched", r"pestillo", r"latched"),
+        ]:
+            from sujeto import normal
+
+            for k, s in hallazgo["contexto"].items():
+                if re.match(
+                    r"^(?:entry to|entrance to|access to|entrada a|acceso a) (?:the |la |el )?(?:\w+ ){0,3}(?:shop|cafe|restaurant|tienda|cafeteria)\b",
+                    normal(s),
+                ):
+                    continue
+                if re.search(patron, normal(s)) and (
+                    k not in keys
+                    or not re.search(es, normal(par["es"]))
+                    or not re.search(en, normal(par["en"]))
+                ):
+                    return resultado
+    return vigilar(
+        resultado | {"incluidos": resultado["incluidos"] | {clave: par}}, paginas
     )

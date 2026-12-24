@@ -130,3 +130,85 @@ class Condiciones(unittest.TestCase):
                 lines,
             )
         )
+
+    def test_completar_sin_otra_seccion(self):
+        from alcance import vinculo
+        from contraste import completar_aviso
+
+        base = {
+            "id": "obj",
+            "tipo": "attraction.castle",
+            "identidad": "q",
+            "nombre": "Oak Castle",
+            "estado": "con borrador",
+            "incluidos": {"S": {"es": "Histórico", "en": "Historic"}},
+            "descartes": {},
+        }
+        base["vinculo"] = vinculo(base)
+        lines = [
+            "The route is not suitable for visitors with limited mobility.",
+            "### Approach",
+            "A bridge with steps.",
+            "### Shop",
+            "Entry to the shop is up steps.",
+        ]
+        p = self.paginas(lines)
+        p["a"]["fecha"] = "2030-01-01"
+        h = detectar(p)[0]
+        par = {
+            "es": "Ruta no apta para movilidad reducida. Puente con escalones.",
+            "en": "Route not suitable for visitors with limited mobility. Bridge with steps.",
+            "pruebas": ["a:0", "a:2"],
+        }
+
+        def run(x, control=""):
+            return completar_aviso(
+                base, p, "2030-01-01", h, x, {"movilidad": control}, "C"
+            )["incluidos"]
+
+        self.assertIn("C", run(par))
+        self.assertNotIn("C", run(par | {"pruebas": ["a:0"]}))
+        self.assertNotIn("C", run(par, "duda"))
+
+    def test_revision_completa(self):
+        import tempfile
+        from pathlib import Path
+
+        from alcance import vinculo
+        from revisar_pares import revisar
+
+        pages = self.paginas(self.lines)
+        pages["a"]["fecha"] = "2030-01-01"
+        a = {
+            "id": "obj",
+            "tipo": "attraction.castle",
+            "identidad": "q",
+            "nombre": "Oak Castle",
+            "estado": "con borrador",
+            "alcance": "",
+            "paginas": pages,
+            "items": {
+                "S1": ["Torre.", "Tower.", ["Tower."]],
+                "P1": [self.par["es"], self.par["en"], self.par["citas"]],
+            },
+        }
+        a["vinculo"] = vinculo(a)
+        respuestas = {
+            "contraste": {"quitar": {}, "agregar": [], "duda": "", "pendiente": ""},
+            "contraste-final": {"S1": "", "P1": ""},
+            "completar": {
+                "es": "Gratis para menores de 6 con justificante.",
+                "en": "Free for children under 6 with proof.",
+                "pruebas": ["a:0", "a:32", "a:34"],
+            },
+            "validar-condiciones": {"justificante": ""},
+        }
+
+        def pedir(prompt, data, nivel, nombre, carpeta, valida):
+            v = respuestas[nombre]
+            return v, valida(v)
+
+        with tempfile.TemporaryDirectory() as carpeta:
+            out = revisar(a, "2030-01-01", pedir, Path(carpeta))
+            self.assertEqual(set(out["incluidos"]), {"S1", "C-justificante"})
+            self.assertIn("P1", out["descartes"])

@@ -226,3 +226,55 @@ def pendiente(base, clave):
         if v.get("objeto") or v.get("tipo"):
             return v.get("objeto") or v["tipo"]
     return ""
+
+
+ABSTENCION = (
+    "Sin prueba descriptiva suficiente de sujeto y clase en el cuerpo aceptado."
+)
+
+
+def abstencion(base):
+    """Una abstención mecánica no reemplaza ni borra un veto anterior."""
+    if bloqueo(base) or not base.get("incluidos"):
+        return base
+    out = base | {
+        "incluidos": {},
+        "duda": ABSTENCION,
+        "estado": "dudoso",
+        "descartes": base["descartes"]
+        | {k: ["identidad sin acreditar en alta nueva"] for k in base["incluidos"]},
+    }
+    return out | {"vinculo": vinculo(out)}
+
+
+def reanudar(base, previo, lugar, identidad, textos, dictamen):
+    """Requiere el original congelado, coincidencia íntegra y nueva prueba literal."""
+    if bloqueo(base) or not base.get("incluidos"):
+        return base
+    sin_soporte = {k: v for k, v in previo.items() if k != "soporte_nuevo"}
+    if sin_soporte != base and previo != abstencion(base):
+        return (
+            previo
+            if retencion(previo) and not previo.get("incluidos")
+            else abstencion(base)
+        )
+    if (
+        lugar.get("id") != base["id"]
+        or (identidad.get("wikidata") or identidad.get("osm")) != base["identidad"]
+        or retencion(lugar)
+    ):
+        return abstencion(base)
+    soporte = {}
+    if prueba(
+        base["tipo"],
+        base["nombre"],
+        dictamen,
+        textos,
+        lugar=lugar,
+        identidad=identidad,
+        registro=soporte,
+    ):
+        return abstencion(base)
+    return base | {
+        "soporte_nuevo": soporte | {"cita": dictamen["cita"], "huella": firma(textos)}
+    }

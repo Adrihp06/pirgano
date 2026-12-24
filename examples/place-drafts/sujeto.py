@@ -393,10 +393,16 @@ def contradiccion(l, i, textos):
         if i.get(campo) and l.get(campo) and i[campo] != l[campo]:
             return "identificadores discordantes"
     for texto in textos:
+        referido = False
         for frase in re.split(r"(?<=[.!?])\s+|\n", texto):
             t = normal(frase)
             if not t:
                 continue
+            if re.match(
+                r"^(?:this page is about|this article describes|esta pagina trata de) ",
+                t,
+            ) and not any(contiene(t, n) for n, _ in nombres(l, i, t)):
+                return "sujeto principal distinto"
             sujeto = re.split(
                 r"\b(?:is|es|was|fue|stands|lies|never|not to be confused|no confundir)\b",
                 t,
@@ -416,6 +422,15 @@ def contradiccion(l, i, textos):
                 "this site",
                 "este sitio",
             }
+            if (
+                not vinculado
+                and referido
+                and re.match(
+                    r"^(?:never built|never completed|demolished|nunca se construyo|fue demolido|fue demolida|no existe|no llego a construirse|in reality|en realidad)",
+                    t,
+                )
+            ):
+                vinculado = True
             if not vinculado:
                 continue
             if re.search(
@@ -423,6 +438,15 @@ def contradiccion(l, i, textos):
                 sujeto,
             ) and not contiene(normal(l["name"]), sujeto):
                 continue
+            referido = True
+            if re.search(
+                r"\b(?:fictional|imaginary|fictici[oa]|imaginari[oa]|proposed|planned but|unbuilt|never (?:actually )?(?:built|constructed|existed|completed)|does not exist|only exists|exists only|no longer (?:exists|stands)|no physical|demolished|razed|torn down|destroyed completely|completely destroyed|never materialized|virtual only|virtual museum|digital only|scale model|replica of|reconstruction of|project for|never opened|nunca (?:se construyo|existio)|no llego a construirse|no existe(?! peligro| riesgo| evidencia)|solo existe|ya no existe|demolid[oa]|derribad[oa]|proyecto de|maqueta de|replica de|museo virtual)\b",
+                t,
+            ) and not re.search(
+                r"\b(?:not demolished|never demolished|no fue demolido|no fue demolida|rebuilt|reconstruid[oa])\b",
+                t,
+            ):
+                return "existencia física sin acreditar"
             local = normal(l.get("locality") or "")
             if local and re.search(
                 r"\b(?:not in|no (?:esta )?en|outside|fuera de) "
@@ -464,7 +488,7 @@ def ubicacion(l, i, texto, linea, dato):
         ):
             return False
         if not re.search(
-            r"\b(?:in|en|at|dans|a|bei) (?:the (?:city|town) of |la ciudad de )?"
+            r"\b(?:in|en|at|dans|a|bei|within|inside|nel|em) (?:the (?:city|town|village|municipality|district|centre|center) of |(?:el|la) (?:ciudad|municipio|localidad|centro|pueblo|villa) de )?"
             + re.escape(local)
             + r"\b",
             t,
@@ -515,11 +539,11 @@ def ubicacion(l, i, texto, linea, dato):
     # Solo topónimos en la descripción, no enlaces, coordenadas ni encabezados.
     return bool(
         re.search(
-            r"\b(?:in|en|at|within|of|entre|de|da|del|della|sobre|dans|bei|from|above|near|along|im|der) (?:[a-zà-ÿ]+ ){0,6}[A-ZÀ-ÞĀ-Ž][^\W\d_]{2,}",
+            r"\b(?:in|en|at|within|inside|em|nel|of|entre|de|da|del|della|sobre|dans|bei|from|above|near|along|im|der) (?:[a-zà-ÿ]+ ){0,6}[A-ZÀ-ÞĀ-Ž][^\W\d_]{2,}",
             linea,
         )
         and re.search(
-            r"\b(?:in|en|at|within|of|entre|de|da|del|della|sobre|dans|bei|from|above|near|along|im|der) ",
+            r"\b(?:in|en|at|within|inside|em|nel|of|entre|de|da|del|della|sobre|dans|bei|from|above|near|along|im|der) ",
             atributo,
         )
     )
@@ -533,6 +557,23 @@ def principal(l, i, texto, linea, dato):
         return True
     # Una descripción incidental en un itinerario no convierte la página en monografía.
     antes = texto.partition(linea)[0]
+    if re.search(
+        r"(?im)^#{1,6}\s+(?:fictional|imaginary|unbuilt|proposed|virtual|planned|proyectos|ficcion|fiction|novel|film|game|nearby|excursions|itinerary|itinerario|alrededores)\b",
+        antes,
+    ):
+        return False
+    if re.search(
+        r"\b(?:this page (?:is about|describes)|this article (?:concerns|describes|is about)|el objeto de esta pagina es|esta pagina trata de) ",
+        normal(texto),
+    ) and any(
+        not contiene(normal(s), dato["nombre"])
+        for s in texto.split("\n")
+        if re.match(
+            r"^(?:this page|this article|esta pagina|el objeto de esta pagina) ",
+            normal(s),
+        )
+    ):
+        return False
     titulos = [normal(t) for t in antes.split("\n") if t.startswith("# ")]
     if (
         titulos

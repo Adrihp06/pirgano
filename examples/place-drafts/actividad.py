@@ -6,7 +6,7 @@ from sujeto import normal
 
 USO = (
     r"(?:(?:is|remains|still is|continues to be) (?:today |currently |still |now )?(?:an? )?(?:active|working|functioning|operating|practising|in use|in operation)|(?:is|are) (?:still |currently |now )?used (?:as|for)|(?:remains|is) (?:a )?place of worship|"
-    r"(?:continues to (?:host|hold|offer)|holds?|hosts?|offers?|celebrates?|provides?|conducts?) (?:regular |religious |daily |weekly |public |sunday )*(?:services?|mass(?:es)?|worship|prayers?|concerts?|events?|tours?)|(?:services?|mass(?:es)?|worship|prayers?) (?:are|is|continue|take place)|"
+    r"(?:continues to (?:host|hold|offer)|holds?|hosts?|offers?|celebrates?|provides?|conducts?) (?:regular |religious |daily |weekly |public |guided |sunday )*(?:services?|mass(?:es)?|worship|prayers?|concerts?|events?|tours?)|(?:services?|mass(?:es)?|worship|prayers?) (?:are|is|continue|take place)|"
     r"(?:church|cathedral|mosque|synagogue|chapel|temple) (?:remains|is still) open|(?:still|currently|today) (?:a |an )?(?:church|synagogue|mosque|museum|cathedral)|"
     r"continua (?:celebrando|ofreciendo)|sigue (?:abiert[ao]|funcionando|celebrando|ofreciendo)|mantiene el culto|se oficia|se imparte culto|culto regular|religious services continue|abiert[oa] (?:al culto|a los fieles)|in regular use|is still (?:a|an)|is now used|is in active use|is operational|is a functioning|offers worship|continues to function|still in use|still used|weekly worship|regular worship|daily mass|"
     r"active (?:church|synagogue|mosque|temple|monastery|cathedral)|active parish|active congregation|parroquia activa|se mantiene abierto|se mantiene abierta|presta servicio|permanece en uso|da misa|se ofician misas|se sigue utilizando|aun se celebra|aun funciona|sigue siendo (?:una? )?(?:iglesia|museo|sinagoga|templo)|"
@@ -17,9 +17,94 @@ USO = (
 )
 
 
-def actividad(en, es):
-    for s in (en, es):
-        t = normal(s)
-        if re.search(r"\b" + USO + r"\b", t):
-            return "actividad actual pendiente de prueba institucional vigente del mismo lugar"
-    return ""
+OTROS = r"has (?:since |subsequently )?(?:operated|served|functioned)|currently houses|works as|alberga actualmente|sirve de|is now a|es actualmente|se celebran|continues to operate|continua en activo"
+SERVICIOS = {
+    "misa": r"mass(?:es)?|misas?",
+    "culto": r"worship|culto|religious services|servicios religiosos|services|prayers|oraciones",
+    "conciertos": r"concerts?|conciertos?",
+    "visitas": r"guided tours?|visitas guiadas|fuhrungen",
+    "eventos": r"cultural events|actividades culturales|kulturelle veranstaltungen",
+    "museo": r"museum|museo",
+    "apertura": r"open to the public|abiert[ao] al publico",
+}
+NEGACION = r"no longer|not currently|no services|does not|cancelled|closed permanently|ceased|deconsecrated|desacralizad[oa]|ya no|no se|suspendid[oa]s?|clausurad[ao]|sin culto|ceased operations|moved to|relocated"
+
+
+def clase(t):
+    return {k for k, v in SERVICIOS.items() if re.search(r"\b(?:" + v + r")\b", t)}
+
+
+def actividad(en, es, *, nombre="", paginas=None, hoy="", citas=()):
+    textos = [normal(x) for x in (en, es)]
+    marca = r"\b(?:" + USO + "|" + OTROS + r")\b"
+    if not any(re.search(marca, t) for t in textos):
+        return ""
+    error = "uso actual pendiente de confirmación institucional del mismo lugar"
+    if not nombre or not hoy or not citas or not paginas:
+        return error
+    servicio = clase(textos[0])
+    if not servicio or servicio != clase(textos[1]):
+        return error
+    for patron in (
+        r"daily|diari[ao]s?|cada dia",
+        r"weekly|semanal(?:es)?|cada semana",
+        r"sunday|domingos?",
+    ):
+        if bool(re.search(patron, textos[0])) != bool(re.search(patron, textos[1])):
+            return error
+    if any(re.search(r"\b(?:" + NEGACION + r")\b", t) for t in textos):
+        return error
+    nombre = normal(nombre)
+    confirmado = False
+    for p in paginas.values():
+        if p.get("nombre") and normal(p["nombre"]) != nombre:
+            continue
+        if not p.get("actual") or p.get("fecha", "")[:10] != hoy or not p.get("url"):
+            continue
+        lineas = list(p.get("lineas", {}).values())
+        # La página marcada actual ya tiene identidad, autoridad y día verificados.
+        # Una lista del propio operador puede no repetir su nombre en cada fila.
+        if "visitas" in servicio and all(c in lineas for c in citas):
+            q = normal(" ".join(citas))
+            if (
+                servicio == clase(q)
+                and re.match(
+                    r"^(?:visitas guiadas |guided tours |im (?:\w+ ){0,3}schloss werden fuhrungen angeboten )",
+                    q,
+                )
+                and not re.search(
+                    r"\b(?:other|nearby|another|otro|otra|vecino|vecina|nachbar|closed permanently|suspended|suspendidas|canceladas|abgesagt|cancelled|no tours|no hay)\b",
+                    normal(" ".join(lineas)),
+                )
+            ):
+                confirmado = True
+        sujeto = False
+        for s in lineas:
+            t = normal(s)
+            if (
+                sujeto
+                and re.match(
+                    r"^(?:it |this site |the building |este lugar |el edificio |all services |services |las misas |worship )",
+                    t,
+                )
+                and re.search(r"\b(?:" + NEGACION + r")\b", t)
+            ):
+                return error
+            sujeto = any(
+                t.startswith(pre + nombre + " ") for pre in ("", "the ", "el ", "la ")
+            )
+            if not sujeto:
+                continue
+            if re.search(r"\b(?:" + NEGACION + r")\b", t):
+                return error
+            if s not in citas or not re.search(marca, t) or servicio != clase(t):
+                continue
+            if re.search(
+                r"\b(?:nearby|next door|near|beside|cerca de|junto a|another|otro|otra|previously|formerly|until|hasta)\b",
+                t,
+            ):
+                continue
+            if not any(t == v for v in textos):
+                continue
+            confirmado = True
+    return "" if confirmado else error

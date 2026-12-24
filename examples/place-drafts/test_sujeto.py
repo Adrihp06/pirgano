@@ -396,3 +396,24 @@ class Sujeto(unittest.TestCase):
                 entidad={"wikidata": "test", "description": "hotel in Bayside"},
             )
         )
+
+    def test_existencia(self):
+        q = "Moon Castle is a castle in the town of Bayside."
+        for contexto, ok in [
+            (q, True),
+            (q + " It was never built.", False),
+            (q + " The building was demolished.", False),
+            ("# Fictional places\n" + q, False),
+            (q + " The shop was demolished.", True),
+            (q + " This page is about a novel.", False),
+        ]:
+            self.assertEqual(
+                self.acepta(
+                    "Moon Castle",
+                    "attraction.castle",
+                    q,
+                    localidad="Bayside",
+                    texto=contexto,
+                ),
+                ok,
+            )
