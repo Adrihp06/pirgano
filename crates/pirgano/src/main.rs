@@ -8,6 +8,7 @@ mod mcp;
 mod mcp_guard;
 mod mcp_lite;
 mod places_batch;
+mod places_sources;
 mod profile;
 #[cfg(feature = "scrape")]
 use pirgano_doc as scrape;
@@ -74,7 +75,14 @@ enum Command {
         request: PathBuf,
     },
     /// Read place requests as JSON Lines from stdin and write one response per line
-    PlacesBatch,
+    PlacesBatch {
+        /// Identify each place in open data and quote its official site instead of searching
+        #[arg(long)]
+        sources: bool,
+        /// Append to this file, skipping the places it already answers
+        #[arg(long, requires = "sources")]
+        output: Option<PathBuf>,
+    },
     /// Validate local configuration and test connectivity to selected search providers
     Doctor {
         /// Skip connectivity checks
@@ -773,6 +781,14 @@ async fn run(args: Args) -> Result<()> {
         }
         return Ok(());
     }
+    if let Command::PlacesBatch {
+        sources: true,
+        output,
+    } = args.command
+    {
+        let cache = open_cache(&cfg)?;
+        return places_sources::run((*cfg).clone(), cache, output).await;
+    }
     let engine = build_engine(cfg.clone())?;
 
     match args.command {
@@ -780,7 +796,7 @@ async fn run(args: Args) -> Result<()> {
         Command::Extract { .. } | Command::SocialSource => unreachable!(),
         #[cfg(feature = "scrape")]
         Command::Scrape(_) | Command::Watch(_) => unreachable!(),
-        Command::PlacesBatch => places_batch::run(&engine).await?,
+        Command::PlacesBatch { .. } => places_batch::run(&engine).await?,
         Command::Documents { request } => {
             use std::io::Read;
             const MAX_REQUEST_BYTES: u64 = 128 * 1024;

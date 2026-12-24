@@ -525,3 +525,96 @@ fn scraping_reports_the_document() {
         assert!(text.contains("\"total\":\"12345\""), "{name}: {text}");
     }
 }
+
+/// `places-batch --sources`: each broken page costs its own place and nothing else.
+#[test]
+fn a_batch_of_places_goes_past_every_broken_page() {
+    let nested = |open: &str, times: usize| {
+        let words = "<p>Rowan Castle, some ordinary words by Lakeside</p>".repeat(20);
+        format!(
+            "<title>Rowan Castle</title>{words}{}{words}",
+            open.repeat(times)
+        )
+        .into_bytes()
+    };
+    let mut files = hostile();
+    for (name, body) in [
+        ("tables", nested("<table><tr><td>", 3_000)),
+        ("lists", nested("<ul><li>", 3_000)),
+        ("divs", nested("<div>", 20_000)),
+        ("links", {
+            let link = |n| format!("<a href='/rowan-castle/{n}/visit'>Visit Rowan Castle {n}</a> ");
+            nested(&(0..40_000).map(link).collect::<String>(), 1)
+        }),
+        ("calm", nested("", 0)),
+    ] {
+        files.push((name, "text/html", body));
+    }
+    let names: Vec<_> = files.iter().map(|(name, kind, _)| (*name, *kind)).collect();
+    let site = TestServer::start(move |request| {
+        let name = request.path.trim_start_matches('/');
+        let file = files.iter().find(|(file, ..)| *file == name);
+        file.map_or(HttpResponse::new(404, Vec::new()), |(_, kind, body)| {
+            HttpResponse::new(200, body.clone()).header("Content-Type", *kind)
+        })
+    });
+    let addresses: Vec<_> = names
+        .iter()
+        .map(|(name, _)| site.url(&format!("/{name}")))
+        .collect();
+    let registry = TestServer::start(move |request| {
+        let mut entities = serde_json::Map::new();
+        for (n, address) in addresses.iter().enumerate() {
+            let claim = |value: Value| json!([{"mainsnak": {"datavalue": {"value": value}}}]);
+            let item = json!({"labels": {"en": {"value": "Rowan Castle"}}, "claims": {
+                "P625": claim(json!({"latitude": n, "longitude": 1})), "P856": claim(json!(address))}});
+            entities.insert(format!("Q{}", n + 100), item);
+        }
+        let empty = json!({"results": {"bindings": []}, "entities": entities});
+        assert!(!request.path.is_empty());
+        HttpResponse::new(200, empty.to_string())
+    });
+    let tmp = TempDir::new("hostile-places");
+    let mut cmd = pirgano(tmp.path());
+    let config = format!(
+        "[fetch]\nallow_private_ips=true\nper_domain_rps=1000\n[places_batch]\noverpass_url=\"\"\n\
+         wikidata_url=\"{0}\"\nwikidata_query_url=\"{0}\"\n",
+        registry.url("/")
+    );
+    std::fs::write(tmp.path().join("config.toml"), config).unwrap();
+    cmd.args(["places-batch", "--sources"]);
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for (n, (name, _)) in names.iter().enumerate() {
+        let place = json!({"id": name, "name": "Rowan Castle", "locality": "Lakeside", "lat": n, "lon": 1,
+                           "wikidata": format!("Q{}", n + 100)});
+        writeln!(input, "{place}").unwrap();
+    }
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", output.status);
+    let rows = String::from_utf8(output.stdout).unwrap();
+    let rows: Vec<Value> = rows
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(rows.len(), names.len());
+    for row in rows {
+        let id = row["id"].as_str().unwrap();
+        match id {
+            "tables" | "lists" | "divs" | "links" | "calm" => {
+                assert_eq!(row["status"], "site", "{id}: {:?}", row["failures"]);
+                let content = row["pages"][0]["content"].as_str().unwrap();
+                assert!(content.contains("ordinary words"), "{id}");
+                // An index of 40,000 links used to take 38 s in a release build.
+                let ms = row["elapsed_ms"].as_u64().unwrap();
+                assert!(id != "links" || ms < 20_000, "{ms}");
+            }
+            _ => assert!(row["identity"].is_object(), "{id}: {row}"),
+        }
+    }
+}

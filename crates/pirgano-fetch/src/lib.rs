@@ -19,6 +19,8 @@ mod markdown;
 mod parse;
 #[cfg_attr(not(feature = "pdf"), path = "pdf_off.rs")]
 pub mod pdf;
+pub mod place_page;
+pub mod place_text;
 pub mod robots;
 pub mod ssrf;
 

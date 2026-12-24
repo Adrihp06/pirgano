@@ -1,5 +1,7 @@
 #[path = "adaptive.rs"]
 mod adaptive;
+#[path = "lane.rs"]
+mod lane;
 
 use crate::cache::{CacheStore, CachedPageEntry};
 use crate::extract::{
@@ -16,6 +18,8 @@ use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252, X_USER_DEFI
 use futures::FutureExt;
 use futures::stream::{self, StreamExt};
 use governor::{Quota, RateLimiter};
+use lane::Lane;
+pub use lane::site_key;
 use pirgano_core::tokens::{detect_language, estimate_tokens};
 use pirgano_core::url_norm::{domain_matches_filter, extract_domain, normalize_url};
 use pirgano_core::{
@@ -39,6 +43,8 @@ const MAX_SCRAPE_RETRIES: u8 = 2;
 /// Error prefixes, since `PirganoError::Http` carries only a message.
 const TRANSPORT_ERROR: &str = "transport: ";
 const COOLDOWN_ERROR: &str = "host cooldown";
+/// The site answered 429 earlier in this batch.
+pub const SITE_STOPPED: &str = "site stopped after HTTP 429";
 
 /// Redirects a document read may follow. Every hop repeats all checks.
 #[derive(Clone, Copy, PartialEq)]
@@ -106,6 +112,7 @@ pub struct Fetcher {
     renderer: Arc<OnceLock<reqwest::Client>>,
     pub(crate) semaphore: Arc<Semaphore>,
     scope: Option<Arc<DomainScope>>,
+    lane: Option<Arc<Lane>>,
 }
 
 struct DomainScope {
@@ -188,7 +195,15 @@ impl Fetcher {
             renderer: Arc::default(),
             semaphore,
             scope: None,
+            lane: None,
         })
+    }
+
+    /// For long batches: at most `limit` requests in flight, one at a time per site, and no more
+    /// requests to a site that answers 429.
+    pub fn one_request_per_site(mut self, limit: usize) -> Self {
+        self.lane = Some(Arc::new(Lane::new(limit)));
+        self
     }
 
     /// Apply a per-request policy without creating another client, quota or cache.
@@ -1700,8 +1715,16 @@ impl Fetcher {
 
         let robots_url = Url::parse(&format!("{origin}/robots.txt"))
             .map_err(|e| PirganoError::InvalidUrl(e.to_string()))?;
+        // Queueing behind another read of the site must not use up the wait for its answer.
+        let _turn = match &self.lane {
+            Some(lane) => Some(lane.enter(&robots_url).await?),
+            None => None,
+        };
+        if let Some(rules) = self.robots.get(&origin).await {
+            return Ok(rules);
+        }
         let rules = match tokio::time::timeout(
-            Duration::from_millis(2_500),
+            Duration::from_millis(self.cfg.fetch.robots_timeout_ms),
             self.safe_http_get(&robots_url, None, None, None),
         )
         .await
@@ -1977,6 +2000,10 @@ impl Fetcher {
                     return Err(PirganoError::Http("scrape disallowed by robots.txt".into()));
                 }
             }
+            let _turn = match &self.lane {
+                Some(lane) if gate != Gate::Internal => Some(lane.enter(&current).await?),
+                _ => None,
+            };
             let ticket = if gate == Gate::Internal {
                 None
             } else {
@@ -2050,6 +2077,11 @@ impl Fetcher {
             })?;
 
             let status = resp.status();
+            if status.as_u16() == 429
+                && let Some(lane) = &self.lane
+            {
+                lane.stop(&current);
+            }
             let location = resp
                 .headers()
                 .get(reqwest::header::LOCATION)
@@ -2590,7 +2622,7 @@ fn error_page(
 /// `follow_place_links`): drops HTTP 200 WAF/Cloudflare/CAPTCHA challenges, soft-404s,
 /// parked domains, and short cookie/login walls so they never pollute the parent page's
 /// context window. Deliberately does NOT judge topical relevance — the LLM decides that.
-fn is_garbage_or_blocked_subpage(sp: &FetchedPage) -> bool {
+pub(crate) fn is_garbage_or_blocked_subpage(sp: &FetchedPage) -> bool {
     // Always trust structured API/URL-metadata shortcuts.
     if matches!(
         sp.render_engine.as_deref(),

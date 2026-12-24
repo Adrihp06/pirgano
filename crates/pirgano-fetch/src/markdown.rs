@@ -370,6 +370,8 @@ fn push_text(node: &NodeRef, out: &mut String) {
 pub(crate) fn html_converter(page: &str) -> htmd::HtmlToMarkdown {
     let (in_cell, repeats) = (AtomicBool::new(false), AtomicUsize::new(repeat_limit(page)));
     htmd::HtmlToMarkdown::builder()
+        // Code is not something the page says.
+        .skip_tags(vec!["script", "style", "noscript", "template", "svg"])
         .add_handler(
             vec!["table"],
             move |handlers: &dyn Handlers, table: &Element| {
