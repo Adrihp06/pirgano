@@ -39,7 +39,41 @@ fn hostile() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     let nested = "[".repeat(100_000);
     let words = "<p>some ordinary words</p>".repeat(20);
     let japanese = "長い段落です。".repeat(50_000);
+    let wide = format!(
+        "<tr><th>a</th></tr><tr><td>{}</td></tr>{}",
+        "long ".repeat(6000),
+        "<tr><td>b</td></tr>".repeat(3000)
+    );
+    let spans = "<tr><td>a</td><td>b</td></tr><tr><td colspan=9999999999>c</td></tr>";
+    let merged =
+        "<tr><td rowspan=65534>x</td><td colspan=1000 rowspan=0>9-17</td></tr>".repeat(5000);
+    let gaps = format!(
+        "<tr>{}<td rowspan=65534>z</td></tr>{}",
+        "<td>a".repeat(10_000),
+        "<tr><td>a".repeat(10_000)
+    );
     vec![
+        // Tables that need memory for cells they do not have.
+        (
+            "wide-table",
+            "text/html",
+            format!("<main>{words}<table>{wide}</table></main>").into_bytes(),
+        ),
+        (
+            "wide-span",
+            "text/html",
+            format!("<main>{words}<table>{spans}</table></main>").into_bytes(),
+        ),
+        (
+            "merged-cells",
+            "text/html",
+            format!("<main>{words}<table>{merged}</table></main>").into_bytes(),
+        ),
+        (
+            "gaps-before-a-merged-cell",
+            "text/html",
+            format!("<main>{words}<table>{gaps}</table></main>").into_bytes(),
+        ),
         // Panics.
         (
             "long-japanese-paragraph",
@@ -193,6 +227,7 @@ fn check(name: &str, kind: &str, page: &Value) {
     } else {
         assert_eq!(page["status"], "ok", "{name}: {:?}", page["error"]);
         assert!(content.contains("ordinary words"), "{name}");
+        assert!(content.len() < 2 << 20, "{name}: {}", content.len());
     }
 }
 

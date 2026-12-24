@@ -78,6 +78,14 @@ The [local document extension](../extensions/documents/README.md) handles Office
 
 A file that breaks its parser is one failed read. HTML nested deeper than 512 levels is flattened from there on: text, tables, lists and links below that depth can be lost.
 
+Markdown tables are not aligned with spaces, so their size follows that of the page. Every row keeps its `th` and `td` cells, each under the column where the page shows it. A merged cell repeats its text in every row and column it covers, so "Closed" across Monday and Tuesday is under both. An empty cell stays empty. Some tables lose their shape, not their text:
+
+* A table inside another one is written inside its cell and again as rows. Once that repeats more than eight times the page plus 1 MB, the remaining nested tables are only text in their cell. With a CSS selector, matches inside other matches stop repeating at the same point.
+* With a CSS selector, a table that only places things on the page is written as paragraphs: one without `th` that has a single row or column, or other tables or headings inside.
+* A merged text over 300 characters, without counting links or styles, is written once, and so is a title over 60 characters that fills a whole row. The other cells they cover are empty.
+* A `colspan` over 1,000 counts as 1, and a `rowspan` ends with its `thead`, `tbody` or `tfoot`. Past 4 MB of repeated text in a page, the remaining cells count as not merged.
+* What merged cells add, in memory, is at most eight times the page plus 1 MB. That includes their copies and the gaps in the rows they cover. A table that does not fit is written without merging. If only the texts do not fit, the other cells they cover are empty.
+
 `pirgano` and `pirgano-doc` read each PDF in a short-lived child of the same executable, without the environment variables of the main process. The page reports which limit stopped it:
 
 | Limit for each PDF | Value | Linux | macOS | Windows |

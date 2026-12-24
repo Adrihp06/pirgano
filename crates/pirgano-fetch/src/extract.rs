@@ -1,3 +1,4 @@
+use crate::markdown;
 use chrono::{DateTime, Utc};
 use pirgano_core::tokens::{detect_language, estimate_tokens};
 use pirgano_core::url_norm::extract_domain;
@@ -7,6 +8,7 @@ use rs_trafilatura::page_type::PageType;
 use rs_trafilatura::{ExtractResult, Options};
 use scraper::node::Element;
 use scraper::{Html, Selector};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::panic::catch_unwind;
 use std::sync::LazyLock;
@@ -24,6 +26,8 @@ static BASE64_MD_IMG_RE: LazyLock<Regex> =
 static TIME_PATTERN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:[01]?\d|2[0-3])(?:[:h\.][0-5]\d|\s*(?:am|pm)|時)\b").unwrap()
 });
+static SPANS: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse("[colspan], [rowspan]").unwrap());
 static MULTI_NL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
 static WIKI_EDIT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\\?\[(?:\[(?:edit|editar)\]\([^)]+\)|(?:edit|editar))\\?\]\s*").unwrap()
@@ -103,6 +107,61 @@ pub fn visible_dom(html: &str) -> Html {
     doc
 }
 
+/// rs-trafilatura reserves memory for each column that a cell spans and repeats its text in all
+/// of them and in the rows below. Cells that ask for too much span one.
+fn limit_spans(doc: &mut Html) {
+    // The most that a browser accepts.
+    const MAX_COLUMNS: usize = 1000;
+    let mut repeats: usize = 4 << 20;
+    let mut spans = Vec::new();
+    for cell in doc.select(&SPANS) {
+        let span = |name| cell.attr(name).and_then(|v| v.trim().parse::<usize>().ok());
+        let columns = span("colspan").unwrap_or(1).max(1);
+        if columns > MAX_COLUMNS {
+            spans.push((cell.id(), 1, 1));
+            continue;
+        }
+        let mut rows = span("rowspan").unwrap_or(1);
+        // A cell ends with its `thead`, `tbody` or `tfoot`, and 0 stands for that.
+        if rows != 1
+            && let Some(tr) = cell.parent()
+        {
+            let below = tr.next_siblings().filter(|n| n.value().is_element());
+            // Enough to see that it is too much.
+            let limit = if rows == 0 { usize::MAX } else { rows - 1 };
+            rows = 1 + below.take(limit.min(repeats + 1)).count();
+        }
+        let copies = columns.saturating_mul(rows) - 1;
+        let mut size = copies;
+        let fits = size <= repeats
+            && cell.text().all(|text| {
+                size += text.len() * copies;
+                size <= repeats
+            });
+        if fits {
+            repeats -= size;
+            spans.push((cell.id(), columns, rows));
+        } else {
+            repeats = 0;
+            spans.push((cell.id(), 1, 1));
+        }
+    }
+    for (id, columns, rows) in spans {
+        if let Some(mut node) = doc.tree.get_mut(id)
+            && let scraper::Node::Element(cell) = node.value()
+        {
+            for (name, value) in cell.attrs.iter_mut() {
+                match &*name.local {
+                    "colspan" => *value = columns.to_string().into(),
+                    "rowspan" => *value = rows.to_string().into(),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// Every reader of a page goes through here, so this limits the spans too.
 fn remove_hidden(doc: &mut Html) {
     let mut drop_ids = Vec::new();
     for node in doc.tree.nodes() {
@@ -126,6 +185,7 @@ fn remove_hidden(doc: &mut Html) {
             node.detach();
         }
     }
+    limit_spans(doc);
 }
 
 fn element_is_non_rendered(el: &Element) -> bool {
@@ -407,7 +467,8 @@ fn extract_html_policy(
         {
             sel_doc.images = images;
             sel_doc.opening_hours_hints =
-                extract_opening_hours(data_island.as_ref(), &sel_doc.content);
+                take_cell_lines(&mut sel_doc.content, data_island.as_ref());
+            sel_doc.token_count = estimate_tokens(&sel_doc.content);
             return sel_doc;
         }
     }
@@ -418,7 +479,6 @@ fn extract_html_policy(
         include_links: true,
         include_formatting: true,
         deduplicate: true,
-        output_markdown: matches!(format, FetchFormat::Markdown),
         ..Options::default()
     };
 
@@ -427,13 +487,15 @@ fn extract_html_policy(
     let (mut title, mut author, mut published_at, mut lang, page_type, mut quality, mut content) =
         if let Some(res) = traf {
             let body = match format {
+                // Not the Markdown of the library, whose tables may need gigabytes.
                 FetchFormat::Markdown => res
-                    .content_markdown
+                    .content_html
+                    .as_deref()
+                    .map(markdown::from_article)
                     .filter(|m| !m.trim().is_empty())
                     .or_else(|| {
-                        res.content_html
-                            .as_deref()
-                            .and_then(|h| htmd::convert(h).ok())
+                        let html = res.content_html.as_deref()?;
+                        markdown::html_converter(html).convert(html).ok()
                     })
                     .unwrap_or(res.content_text),
                 FetchFormat::Text => res.content_text,
@@ -480,7 +542,7 @@ fn extract_html_policy(
         content = body.trim_start().to_owned();
     }
     content = normalize_whitespace(&content);
-    let opening_hours_hints = extract_opening_hours(data_island.as_ref(), &content);
+    let opening_hours_hints = take_cell_lines(&mut content, data_island.as_ref());
 
     // Detect JS-only shells or anti-bot block pages cleanly
     let status = if content.len() < 100 {
@@ -636,7 +698,7 @@ pub(crate) use extract_pdf_bytes as extract_public_pdf;
 
 #[cfg(feature = "pdf")]
 fn pdf_document(content: String, final_url: &str) -> ExtractedDocument {
-    let opening_hours_hints = extract_opening_hours(None, &content);
+    let opening_hours_hints = extract_opening_hours(None, content.lines().map(Cow::Borrowed));
     let token_count = estimate_tokens(&content);
     let lang = if content.is_empty() {
         None
@@ -718,9 +780,22 @@ fn extract_by_css_selector(
         .filter(|s| !s.is_empty());
 
     let mut parts = Vec::new();
+    // Each match has the text of those inside it.
+    let converter = markdown::html_converter(cleaned_html);
+    let (mut matched, mut repeated) = (HashSet::new(), 0);
     for el in doc.select(&sel) {
+        matched.insert(el.id());
+        if el.ancestors().any(|a| matched.contains(&a.id())) {
+            if repeated <= markdown::repeat_limit(cleaned_html) {
+                repeated += el.html().len();
+            }
+            if repeated > markdown::repeat_limit(cleaned_html) {
+                continue;
+            }
+        }
         let fragment = match format {
-            FetchFormat::Markdown => htmd::convert(&el.html())
+            FetchFormat::Markdown => converter
+                .convert(el.html().as_str())
                 .unwrap_or_else(|_| el.text().collect::<Vec<_>>().join(" ")),
             FetchFormat::Text => el.text().collect::<Vec<_>>().join(" "),
         };
@@ -1388,9 +1463,50 @@ fn is_noisy_image_url(url: &str, alt: Option<&str>) -> bool {
     false
 }
 
+/// The hours of a page, with each line of a table cell apart. Then the cells become one line.
+fn take_cell_lines(content: &mut String, island: Option<&DataIsland>) -> Vec<String> {
+    let hours = extract_opening_hours(island, content.lines().flat_map(cell_lines));
+    *content = content.replace(markdown::CELL_LINE, " ");
+    hours
+}
+
+/// The lines of a table row. Each one starts with what the first cell says before it: whose hours
+/// or which dates they are.
+fn cell_lines(row: &str) -> impl Iterator<Item = Cow<'_, str>> {
+    let first = row.find("| ").map_or(0, |start| start + 2);
+    let end = row[first..]
+        .find(" | ")
+        .map_or(row.len(), |end| first + end);
+    let mut next = 0;
+    row.split(markdown::CELL_LINE).map(move |line| {
+        let start = next;
+        next += line.len() + markdown::CELL_LINE.len_utf8();
+        let (name, separator) = if start > end {
+            (row[first..end].trim(), " | ")
+        } else if start > first && start + line.len() > end {
+            (row[first..start].trim_end_matches(markdown::CELL_LINE), " ")
+        } else {
+            ("", "")
+        };
+        let fits = name.len() + separator.len() + line.len() <= MAX_HOURS_LINE;
+        // Hours in the first cell are not a name.
+        if name.is_empty() || !fits || start <= end && TIME_PATTERN_RE.is_match(name) {
+            return Cow::Borrowed(line);
+        }
+        let name = name.replace(markdown::CELL_LINE, " ");
+        Cow::Owned(format!("{name}{separator}{line}"))
+    })
+}
+
+/// Longer lines are prose.
+const MAX_HOURS_LINE: usize = 220;
+
 /// Extracts opening hours from JSON-LD (`openingHours` / `openingHoursSpecification`) AND
 /// multilingual text lines containing both hours/day cues and concrete times.
-fn extract_opening_hours(island: Option<&DataIsland>, content: &str) -> Vec<String> {
+fn extract_opening_hours<'a>(
+    island: Option<&DataIsland>,
+    lines: impl Iterator<Item = Cow<'a, str>>,
+) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<String> = Vec::new();
 
@@ -1458,7 +1574,7 @@ fn extract_opening_hours(island: Option<&DataIsland>, content: &str) -> Vec<Stri
         "sábado",
     ];
 
-    for line in content.lines() {
+    for line in lines {
         if out.len() >= 8 {
             break;
         }
@@ -1466,7 +1582,7 @@ fn extract_opening_hours(island: Option<&DataIsland>, content: &str) -> Vec<Stri
             .trim()
             .trim_start_matches(['-', '*', '•', '#', '|', ' '])
             .trim();
-        if clean.len() < 8 || clean.len() > 220 {
+        if clean.len() < 8 || clean.len() > MAX_HOURS_LINE {
             continue;
         }
         if !TIME_PATTERN_RE.is_match(clean) {
@@ -2035,6 +2151,146 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_reader_keeps_a_timetable() {
+        // The library leaves the table out of a shorter page.
+        let words = "The museum opens every day of the week, except on holidays. ".repeat(5);
+        let html = &format!(
+            "<main><h1>Hours</h1><p>{words}</p>\
+            <table><thead><tr><td>Day</td><th>Hours</th></tr></thead>\
+            <tbody><tr><th>Mon</th><td>9-17</td></tr><tr><th>Tue</th><td>10-14</td></tr></tbody>\
+            <tfoot><tr><td>Sun</td><td>closed</td></tr></tfoot></table></main>"
+        );
+        let url = "https://example.com/hours";
+        let read = |css| extract_html_with_selector(html, url, FetchFormat::Markdown, false, css);
+        for doc in [
+            read(None),
+            read(Some("table")),
+            read(Some("main")),
+            extract_public_html(html, url),
+        ] {
+            let table =
+                "| Day | Hours |\n| --- | --- |\n| Mon | 9-17 |\n| Tue | 10-14 |\n| Sun | closed |";
+            assert!(doc.content.contains(table), "{}", doc.content);
+        }
+    }
+
+    #[test]
+    fn hours_of_a_cell_are_found_with_and_without_a_selector() {
+        let words = "The museum opens every day of the week, except on holidays. ".repeat(5);
+        let days = [
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday",
+        ];
+        let hours = days.map(|day| format!("{day}: from 9:00 to 14:00 and from 16:00 to 20:00"));
+        for (start, end) in [("", "<br>"), ("<p>", "</p>")] {
+            let cell: String = hours
+                .iter()
+                .map(|line| format!("{start}{line}{end}"))
+                .collect();
+            let html = format!(
+                "<main><h1>Hours</h1><p>{words}</p><table><tr><td>Address</td><td>Main St</td></tr>\
+                 <tr><td>Opening hours</td><td>{cell}</td></tr></table></main>"
+            );
+            for css in [None, Some("table"), Some("main")] {
+                let url = "https://example.com/hours";
+                let doc = extract_html_with_selector(&html, url, FetchFormat::Markdown, false, css);
+                assert_eq!(
+                    doc.opening_hours_hints.len(),
+                    7,
+                    "{css:?} {:?}",
+                    doc.opening_hours_hints
+                );
+                assert!(
+                    doc.content.contains("20:00 Tuesday: from"),
+                    "{}",
+                    doc.content
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hours_of_a_cell_keep_the_name_of_their_row() {
+        let html = "<table><tr><th>Date</th><th>Hours</th></tr>\
+            <tr><td>1-9 May</td><td>Special nights<br>Open until 9:30 PM</td></tr>\
+            <tr><td></td><td>Every day<br>Open until 6:00 PM</td></tr>\
+            <tr><td>Villa<br>(closed on Tuesday)</td><td>9:00</td></tr></table>";
+        let url = "https://example.com/hours";
+        let table = Some("table");
+        let doc = extract_html_with_selector(html, url, FetchFormat::Markdown, false, table);
+        assert_eq!(
+            doc.opening_hours_hints,
+            [
+                "1-9 May | Open until 9:30 PM |",
+                "Open until 6:00 PM |",
+                "Villa (closed on Tuesday) | 9:00 |"
+            ]
+        );
+    }
+
+    /// Whoever cleans a page also has to limit its spans: the library gets it from several places.
+    #[test]
+    fn a_visible_page_has_no_absurd_spans() {
+        let html = "<table><tr><td colspan=9999999999>a</td><td rowspan=0>b</td><td rowspan=9>c</td></tr>\
+            <tr><td colspan=2>d</td></tr></table>";
+        let dom = visible_dom(html).html();
+        for span in [
+            r#"colspan="1">a"#,
+            r#"rowspan="2">b"#,
+            r#"rowspan="2">c"#,
+            r#"colspan="2">d"#,
+        ] {
+            assert!(dom.contains(span), "{span}: {dom}");
+        }
+        let html = format!(
+            "<article><p>{}</p>{html}</article>",
+            "Some ordinary words. ".repeat(20)
+        );
+        assert!(
+            extract_public_html(&html, "https://example.com/")
+                .content
+                .contains("| a | b | c |")
+        );
+    }
+
+    /// In every format, because the library makes the plain text of a page first.
+    #[test]
+    fn huge_spans_cost_nothing() {
+        let words = "Open every day from nine to five. ".repeat(20);
+        let page = |span: &str, text: &str| {
+            format!(
+                "<article><h1>Hours</h1><p>{words}</p><table><tr><td>Monday</td><td>9:00</td></tr>\
+                 <tr><td colspan={span} rowspan={span}>{text}</td></tr></table></article>"
+            )
+        };
+        let long = "closed ".repeat(20_000);
+        for (span, text) in [("99999999999", "closed"), ("1000", &long)] {
+            for format in [FetchFormat::Markdown, FetchFormat::Text] {
+                let html = page(span, text);
+                let doc = extract_html(&html, "https://example.com/hours", format, false);
+                assert!(doc.content.len() < 2 * html.len(), "{}", doc.content.len());
+                assert_eq!(
+                    doc.content.matches("closed").count(),
+                    text.matches("closed").count()
+                );
+            }
+        }
+        // An ordinary one is left as it was.
+        let doc = extract_html(
+            &page("3", "closed"),
+            "https://example.com/hours",
+            FetchFormat::Text,
+            false,
+        );
+        assert_eq!(doc.content.matches("closed").count(), 3);
     }
 
     #[test]
