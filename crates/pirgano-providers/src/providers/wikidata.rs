@@ -1,4 +1,5 @@
 mod facts;
+pub mod places;
 use super::budget::RequestBudget;
 use crate::providers::{ProviderQuery, RawHit, SearchProvider, until_deadline};
 use async_trait::async_trait;

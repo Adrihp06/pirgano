@@ -15,6 +15,40 @@ pub struct PirganoConfig {
     pub synthesizer: SynthesizerConfig,
     pub server: ServerConfig,
     pub documents: DocumentsConfig,
+    pub places_batch: PlacesBatchConfig,
+}
+
+/// `pirgano places-batch --sources`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlacesBatchConfig {
+    /// Requests in flight at once, never more than one per site.
+    pub concurrency: usize,
+    /// Slow official sites need longer here than in an interactive read.
+    pub robots_timeout_ms: u64,
+    pub wikidata_url: String,
+    pub wikidata_query_url: String,
+    /// Its rules must allow batches: overpass-api.de keeps its servers for the OSM community.
+    /// Empty to go without the map.
+    pub overpass_url: String,
+    /// Pages handed over per place.
+    pub pages: usize,
+    /// Longest text of each page, twice as long when that keeps opening hours whole.
+    pub page_chars: usize,
+}
+
+impl Default for PlacesBatchConfig {
+    fn default() -> Self {
+        Self {
+            concurrency: 10,
+            robots_timeout_ms: 9_000,
+            wikidata_url: "https://www.wikidata.org/w/api.php".into(),
+            wikidata_query_url: "https://query.wikidata.org/sparql".into(),
+            overpass_url: "https://overpass.private.coffee/api/interpreter".into(),
+            pages: 4,
+            page_chars: 8_000,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -93,6 +127,8 @@ pub struct FetchConfig {
     pub max_redirects: usize,
     pub max_concurrency: usize,
     pub respect_robots: bool,
+    /// Longest wait for a site's robots.txt before giving up on the page (not used by `documents`).
+    pub robots_timeout_ms: u64,
     /// Extra attempts for transient scrape/watch failures (0 by default, capped at 2).
     pub scrape_retries: u8,
     pub per_domain_rps: u32,
@@ -118,6 +154,7 @@ impl Default for FetchConfig {
             max_redirects: 5,
             max_concurrency: 8,
             respect_robots: true,
+            robots_timeout_ms: 2_500,
             scrape_retries: 0,
             per_domain_rps: 2,
             per_domain_burst: None,

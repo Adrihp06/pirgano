@@ -1259,7 +1259,7 @@ fn extract_links(doc: &Html, base_url: &str) -> Vec<ExtractedLink> {
         let mut clean = resolved;
         clean.set_fragment(None);
         let url_str = clean.to_string();
-        if !seen.insert(url_str.clone()) {
+        if seen.contains(&url_str) {
             return;
         }
         let text = el
@@ -1269,9 +1269,11 @@ fn extract_links(doc: &Html, base_url: &str) -> Vec<ExtractedLink> {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
+        // A picture may link there first, and words later.
         if text.is_empty() {
             return;
         }
+        seen.insert(url_str.clone());
         let internal = extract_domain(&url_str) == base_domain;
         out.push(ExtractedLink {
             url: url_str,
@@ -1623,183 +1625,134 @@ fn extract_opening_hours<'a>(
     out
 }
 
-/// Scores same-site links on a place's homepage to discover up to `max_links` high-value
-/// internal subpages (opening hours, visit info, access/directions, about/history, contact, menu).
-pub fn rank_place_subpage_links(raw_html: &str, base_url: &str, max_links: usize) -> Vec<String> {
-    if max_links == 0 {
-        return Vec::new();
+/// Whether a clock time or a range of them appears.
+pub(crate) fn states_a_time(text: &str) -> bool {
+    TIME_PATTERN_RE.is_match(text)
+}
+
+/// What a visitor finds behind a link or under a heading of a place's own site, with its weight.
+/// The words cover the languages of the pages read so far, in paths and in anchor text.
+static VISIT_TOPICS: LazyLock<Vec<(&'static str, i32, Regex)>> = LazyLock::new(|| {
+    let topic = |name, weight, words: &str| {
+        let words = words.split_whitespace().collect::<Vec<_>>().join("");
+        (name, weight, Regex::new(&format!("(?i){words}")).unwrap())
+    };
+    vec![
+        topic(
+            "hours",
+            6,
+            r"opening|\bhours\b|timetable|öffnungszeit|oeffnungszeit|horari|horário|horaire|\borari[oe]?\b|
+              öppettid|oppettid|öppet|åpningstid|apningstid|åbningstid|openingstijd|opnunart|ωράριο|ώρες|
+              営業時間|開[館園](時間|日)|拝観|参拝",
+        ),
+        topic(
+            "visit",
+            6,
+            r"\bvisit|visita|visite|besuch|info\w*.{0,3}(pratique|pratic|prátic|práctic|practic|útil|utili)|
+              praktisk|besök|besøk|bezoek|heimsókn|επίσκεψη|επισκεπ|案内|ご利用",
+        ),
+        topic(
+            "prices",
+            4,
+            r"ticket|admission|\bprices?\b|entrada|tarif|preis|eintritt|bigliett|bilhete|billet|
+              priser|biljett|inträde|entr[ée]es?\b|εισιτήρι|料金|入館",
+        ),
+        topic(
+            "access",
+            4,
+            r"access|acceso|accès|getting.?here|how.?to.?(get|find)|directions|location|ubicaci[oó]n|
+              anfahrt|anreise|c[oó]mo.?(llegar|chegar)|dove.?siamo|come.?(arrivare|raggiunger)|venir\b|
+              hitta.?hit|finn.?(oss|frem)|πρόσβαση|アクセス|交通|地図",
+        ),
+        topic(
+            "branches",
+            4,
+            r"cafeteria|coffee-shop|locales|tiendas|stores|venues|店舗情報|施設案内",
+        ),
+        topic(
+            "about",
+            2,
+            r"about|nosotros|quienes-somos|historia|history|storia|contact|contatti|contato|menu|carta|
+              メニュー|概要|english",
+        ),
+    ]
+});
+
+/// `hours`, `visit`, `prices`, `access`, `branches` or `about`, the heaviest first.
+pub fn visit_topics(text: &str) -> Vec<&'static str> {
+    let found = VISIT_TOPICS.iter().filter(|(_, _, re)| re.is_match(text));
+    found.map(|(name, ..)| *name).collect()
+}
+
+pub struct VisitLink {
+    pub url: Url,
+    pub text: String,
+    pub topics: Vec<&'static str>,
+    score: i32,
+}
+
+/// Links of a place's site by how much they promise to a visitor, the best first. The caller
+/// decides which hosts belong to that site.
+pub fn rank_visit_links(
+    links: impl IntoIterator<Item = (Url, String)>,
+    base: &Url,
+) -> Vec<VisitLink> {
+    static SKIP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)privacy|privacidad|cookie|terms|legal|log-?in|signin|\bcart\b|checkout|account|wp-admin|wp-content|wp-json|/feed|\.(pdf|jpe?g|png|webp|zip|ics|docx?)\b|\b(news|blog|press|events?|groups?|schools?|jobs|careers?|noticias|notizie|actualites?|aktuelles|nyheter|nieuws|eventos?|eventi|evenements?|veranstaltung(en)?|agenda)\b",
+        )
+        .unwrap()
+    });
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    for (mut url, text) in links {
+        url.set_fragment(None);
+        let same = url.path().trim_end_matches('/') == base.path().trim_end_matches('/');
+        if !matches!(url.scheme(), "http" | "https")
+            || same && url.query().is_none()
+            || SKIP.is_match(url.as_str())
+            || !seen.insert(url.to_string())
+        {
+            continue;
+        }
+        let path = percent_encoding::percent_decode_str(url.path()).decode_utf8_lossy();
+        let hay = format!("{text} {path}");
+        let hits: Vec<_> = VISIT_TOPICS
+            .iter()
+            .filter(|(_, _, re)| re.is_match(&hay))
+            .collect();
+        if hits.is_empty() {
+            continue;
+        }
+        // Prefer /horarios over /blog/2021/horarios-verano.
+        let depth = url.path().split('/').filter(|p| !p.is_empty()).count();
+        found.push(VisitLink {
+            score: hits.iter().map(|(_, weight, _)| weight).sum::<i32>() + i32::from(depth <= 2),
+            topics: hits.iter().map(|(name, ..)| *name).collect(),
+            url,
+            text,
+        });
     }
-    let Ok(base) = Url::parse(base_url) else {
+    found.sort_by_key(|l| (std::cmp::Reverse(l.score), l.url.as_str().len()));
+    found
+}
+
+/// Up to `max_links` pages of a place's site worth reading after its homepage (opening hours, visit
+/// info, access, about, contact, menu).
+pub fn rank_place_subpage_links(raw_html: &str, base_url: &str, max_links: usize) -> Vec<String> {
+    let (Ok(base), Ok(sel)) = (Url::parse(base_url), Selector::parse("a[href]")) else {
         return Vec::new();
     };
     let base_domain = extract_domain(base_url);
-    let base_path = base.path().trim_end_matches('/');
-
     let doc = Html::parse_document(raw_html);
-    let Ok(sel) = Selector::parse("a[href]") else {
-        return Vec::new();
-    };
-
-    const HIGH_CUES: &[&str] = &[
-        "horario",
-        "horarios",
-        "horário",
-        "hours",
-        "opening",
-        "orari",
-        "orario",
-        "horaires",
-        "öffnungszeiten",
-        "visitar",
-        "visita",
-        "visit",
-        "営業時間",
-        "開館",
-        "開園",
-        "拝観",
-        "ご案内",
-    ];
-    const MED_CUES: &[&str] = &[
-        "acceso",
-        "access",
-        "como-llegar",
-        "cómo llegar",
-        "ubicacion",
-        "ubicación",
-        "location",
-        "locations",
-        "directions",
-        "dove-siamo",
-        "dove siamo",
-        "como-chegar",
-        "cafeteria",
-        "cafeterias",
-        "coffee-shop",
-        "coffee-shops",
-        "locales",
-        "tiendas",
-        "stores",
-        "venues",
-        "entradas",
-        "tickets",
-        "tarifas",
-        "アクセス",
-        "交通",
-        "地図",
-        "店舗情報",
-        "施設案内",
-    ];
-    const INFO_CUES: &[&str] = &[
-        "about",
-        "nosotros",
-        "quienes-somos",
-        "historia",
-        "history",
-        "storia",
-        "contacto",
-        "contact",
-        "contatti",
-        "contato",
-        "menu",
-        "carta",
-        "メニュー",
-        "概要",
-        "english",
-    ];
-    const SKIP_PATHS: &[&str] = &[
-        "privacy",
-        "privacidad",
-        "cookie",
-        "terms",
-        "aviso-legal",
-        "legal",
-        "login",
-        "signin",
-        "cart",
-        "checkout",
-        "account",
-        "wp-admin",
-        "wp-content",
-        "/feed",
-        ".pdf",
-        ".jpg",
-        ".jpeg",
-        ".png",
-        ".webp",
-        ".zip",
-        "mailto:",
-        "tel:",
-    ];
-
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut scored: Vec<(i32, String)> = Vec::new();
-
-    for el in doc.select(&sel) {
-        let Some(href) = el.value().attr("href") else {
-            continue;
-        };
-        let href_t = href.trim();
-        if href_t.is_empty() || href_t.starts_with('#') {
-            continue;
-        }
-        let Ok(mut resolved) = base.join(href_t) else {
-            continue;
-        };
-        if !matches!(resolved.scheme(), "http" | "https") {
-            continue;
-        }
-        resolved.set_fragment(None);
-        if extract_domain(resolved.as_str()) != base_domain {
-            continue;
-        }
-        if resolved.path().trim_end_matches('/') == base_path && resolved.query().is_none() {
-            continue;
-        }
-
-        let url_str = resolved.to_string();
-        let url_low = url_str.to_ascii_lowercase();
-        if SKIP_PATHS.iter().any(|s| url_low.contains(s)) {
-            continue;
-        }
-        if !seen.insert(url_str.clone()) {
-            continue;
-        }
-
-        let anchor_text = el
-            .text()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase();
-        let hay = format!("{anchor_text} {}", resolved.path().to_lowercase());
-
-        let mut score = 0i32;
-        if HIGH_CUES.iter().any(|c| hay.contains(c)) {
-            score += 6;
-        }
-        if MED_CUES.iter().any(|c| hay.contains(c)) {
-            score += 4;
-        }
-        if INFO_CUES.iter().any(|c| hay.contains(c)) {
-            score += 2;
-        }
-        if score > 0 {
-            // Prefer shorter, cleaner top-level paths (e.g. /horarios over /blog/2021/horarios-verano)
-            let depth = resolved
-                .path_segments()
-                .map(|s| s.filter(|p| !p.is_empty()).count())
-                .unwrap_or(0);
-            if depth <= 2 {
-                score += 1;
-            }
-            scored.push((score, url_str));
-        }
-    }
-
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.len().cmp(&b.1.len())));
-    scored.into_iter().take(max_links).map(|(_, u)| u).collect()
+    let links = doc.select(&sel).filter_map(|el| {
+        let url = base.join(el.value().attr("href")?.trim()).ok()?;
+        let text = el.text().collect::<Vec<_>>().join(" ");
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        (extract_domain(url.as_str()) == base_domain).then_some((url, text))
+    });
+    let ranked = rank_visit_links(links, &base).into_iter();
+    ranked.take(max_links).map(|l| l.url.into()).collect()
 }
 
 /// Smart 1-hop hyperlink ranker for `follow_links`: scores outgoing `ExtractedLink`s (from HTML

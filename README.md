@@ -826,6 +826,79 @@ can be a directory listing. Separate `opening_hours_hints` can include text abou
 other establishments on the same page. Confirm the venue before using those hints.
 Without `fetch_top` the search does not open result pages.
 
+### Place batches: the right pages of the right place
+
+`places-batch --sources` finds the site of each place and hands over the pages a visitor needs:
+its first page and those about the visit, hours, prices and access. It does not decide which
+sentence is the opening time; whoever reads the text does. It needs no search engine and no key.
+
+```bash
+pirgano places-batch --sources --output sources.jsonl <<'JSONL'
+{"id":"a","name":"Burg Eltz","type":"castle","country":"DE","lat":50.2052,"lon":7.3366}
+{"id":"b","name":"Museo Egizio","type":"museo","country":"Italia","lat":45.0684,"lon":7.6843,"website":"https://www.museoegizio.it/"}
+JSONL
+```
+
+`id` and `name` are required, together with `lat` and `lon`, `wikidata` (`Q…`) or `osm`
+(`way/123`). `country` (a code or a name), `type`, `locality`, `website` and `aliases` are optional. A
+`website` is an unverified candidate and passes stricter checks than an address from open data.
+`aliases` are other names of the place, as a list or per language (`{"it":"Museo Egizio"}`). They
+have to agree in kind, country and distance like the name, and "The castle" alone is ignored.
+
+| `status` | Meaning |
+| --- | --- |
+| `official` | `site.official_proof` says why: who runs it, a public body's domain, or Wikidata and OpenStreetMap giving the same site. A domain called like the place is not enough. |
+| `site` | A site about the place, with `proposed_by` and `proof`, and nothing that shows it is the official one. |
+| `unproven` | A site that names the place, but nothing on it says where that place is: it may be a namesake's. There is no `pages`; what was read is in `unproven_pages`. |
+| `no_site` | The place is known, but no address passed. `failures` has the cause of each. |
+| `ambiguous`, `none` | Two places fit, or none does. No page is read; `candidates` lists the given addresses. |
+| `error` | The line could not be used. |
+
+`site.proof` lists what the site was accepted for. `title`, `text` and `host` say where it names the
+place. `town`, `postcode`, `phone` and `point` (coordinates within 5 km) say that it is the one in
+that spot, and a `site` always has one of these four. A town that is already in the name or the
+aliases is not listed: every namesake has it. An `unproven` site is often the right one all the
+same, so check it before using `unproven_pages`. If Wikidata and OpenStreetMap give different
+sites and the first is unproven, the other is read too and wins if it is proven.
+
+`identity` holds the Wikidata or OpenStreetMap object and the evidence for it: name, kind of
+place, distance and country have to agree. `identity.wikipedia` has the addresses of its articles
+in English, Spanish and the languages of the country, when they exist. They are not read.
+
+Addresses are judged by where they lead today. Public platforms, domains for sale, block pages,
+redirections to another site, addresses with a session, and news or events are refused, with the
+`cause` in `failures`, and the next candidate is tried. A page that is gone (404 or 410) gives way
+to the home page of its site.
+
+Each of the up to four `pages` (or `unproven_pages`) has the `url`, `final_url`, `status`, `title`, `published_at` and
+`content` of `fetch --json`, plus `role` (`main`, `visit`, `hours`, `prices`, `access`),
+`retrieved_at` and `several_places`: the page may be about other places too, or the site belongs to
+someone near a lake or a mountain, so check what a figure belongs to. If that first page links one
+of opening hours, it is always among the four. `names_the_place: false` marks a page of the site
+that never names it.
+
+`content` is the text of `fetch --selector body`, in its order and with whole tables. Menus,
+headers or footers already seen on another page of the site are left out, and so are public IP
+addresses, without the rest of their paragraph. `[…]` marks each gap: a quote must not span one. Pages longer than
+`page_chars` (8,000 characters) are cut there and say `cut: true`. The page of opening hours, or
+any page with times past that point if the site has none, stays whole up to twice that. `hints.osm`
+holds OpenStreetMap tags (ODbL), which nobody at the place has confirmed.
+
+Each answer is written as soon as its place is finished, in no particular order. Run the same
+command again to continue a batch: answered places are skipped, and the ones marked `retry` (a
+timeout, a server error, a 429) are read again, three times at most and never for a worse answer.
+A registry that is down (`unavailable`) spends none of those times. If Overpass fails, the batch
+goes on without it for ten minutes, and the next run completes those places.
+The last line for an `id` is the valid one. Only one process can write to an output.
+
+Up to 10 requests run at once and never two to the same site. A site that answers 429 is not
+asked again in that run. robots.txt is always checked, and this command waits longer for it
+(`[places_batch]` in `config.example.toml`). Every 100 places take four Overpass queries and about
+ten Wikimedia requests. Wikimedia allows 10 a minute to clients that do not say how to reach
+them, so a `[general] user_agent` with a contact address makes identification much faster. The
+operator of the default Overpass server welcomes any project, but asks for that contact and for
+notice before a large batch.
+
 ### Places: the town at `near`
 
 A places search with `near` coordinates looks up the municipality at that point (Nominatim reverse
