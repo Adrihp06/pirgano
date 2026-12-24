@@ -156,13 +156,16 @@ impl PlaceInput {
             .any(|short| name_score(&short, found) == 3)
     }
 
-    /// Whether a name found somewhere has every word of a given one without its additions, as
-    /// "Rowan Castle (old)" has those of "Rowan Castle (Lakeside)".
-    fn shares_short_name(&self, found: &str) -> bool {
-        let words = distinctive(found);
-        self.names()
-            .filter_map(|name| without_additions(name))
-            .any(|short| distinctive(&short).is_subset(&words))
+    /// Whether a name found somewhere, without its own additions, has every word of a given one
+    /// without them, and whether it has no more. "Rowan Castle (old)" is as good a "Rowan Castle"
+    /// as any, "Rowan Castle Hill" may be, and "North Lodge, Rowan Castle" is not.
+    fn shares_short_name(&self, found: &str) -> Option<bool> {
+        let cut = found.split([',', '(', '[']).next().unwrap_or(found);
+        let words = distinctive(cut);
+        let shorts = self.names().filter_map(|name| without_additions(name));
+        let shorts = shorts.map(|short| distinctive(&short));
+        let shared = shorts.filter(|short| short.is_subset(&words));
+        shared.map(|short| short == words).max()
     }
 
     /// How well a name found somewhere agrees with any of the given ones.
@@ -858,8 +861,8 @@ impl PlaceIdentifier {
         (found, classes)
     }
 
-    /// Whether another item on the spot, of the kind asked for or of none known, could go by the
-    /// shorter name too: the old church and the new one. What was cut may be what told them apart.
+    /// Whether another item on the spot could go by the shorter name too: the old church and the
+    /// new one. What was cut may be what told them apart.
     fn has_namesake(
         &self,
         place: &PlaceInput,
@@ -867,18 +870,24 @@ impl PlaceIdentifier {
         ids: &[String],
         entities: &HashMap<String, Value>,
     ) -> bool {
+        let wanted = place.kinds();
+        // "Historic site" may be anything.
+        let vague = wanted.iter().all(|kind| matches!(*kind, "ruins" | "other"));
         let others = ids.iter().filter(|id| Some(*id) != chosen);
         others.filter_map(|id| entities.get(id)).any(|entity| {
             let at = extract_p625(entity).zip(place.point());
-            let (kinds, wanted) = (self.kinds_of(entity).0, place.kinds());
-            // "Historic site" may be anything.
-            let vague = wanted.iter().all(|kind| matches!(*kind, "ruins" | "other"));
-            at.is_some_and(|((lat, lon), p)| p.distance_km(lat, lon) <= ANOTHER_POINT_KM)
-                && !names_a_thing_instead(entity)
-                && (vague || kinds.is_empty() || !kinds.is_disjoint(&wanted))
-                && entity_names(entity)
-                    .iter()
-                    .any(|n| place.shares_short_name(n))
+            let here = at.is_some_and(|((lat, lon), p)| p.distance_km(lat, lon) <= HERE_KM);
+            // Registers of monuments turn names round in the aliases: "Rowan Castle, North Lodge".
+            let labels = entity["labels"].as_object().into_iter().flatten();
+            let names = labels.filter_map(|(_, v)| v["value"].as_str());
+            let shared = names.filter_map(|n| place.shares_short_name(n));
+            let Some(same) = shared.max().filter(|_| here) else {
+                return false;
+            };
+            let kinds = self.kinds_of(entity).0;
+            let of_the_kind = !kinds.is_disjoint(&wanted);
+            !names_a_thing_instead(entity)
+                && (of_the_kind && !vague || same && (vague || kinds.is_empty() || of_the_kind))
         })
     }
 
@@ -1401,7 +1410,7 @@ fn closest<'a>(
         let score = place
             .score(name)
             // Whatever could be meant by the shorter name has to be weighed.
-            .max(2 * u8::from(place.shares_short_name(name)));
+            .max(2 * u8::from(place.shares_short_name(name).is_some()));
         let closeness = match score {
             0 => {
                 let words = distinctive(name);
@@ -1692,6 +1701,7 @@ mod tests {
         for (other, about, found) in [
             ("Rowan Church (old)", "church in Lakeside", false),
             ("Basilica of Rowan Hill", "church in Lakeside", false),
+            ("North Hall, Rowan Church", "church hall in Lakeside", true),
             ("Rowan Church Station", "metro station in Lakeside", true),
             ("Birch Church", "church in Lakeside", true),
         ] {
