@@ -617,7 +617,12 @@ fn other_language(url: &Url, at: &Url) -> Option<String> {
         let asked = url.query_pairs().into_owned();
         path.chain(asked).collect()
     };
-    let (theirs, ours) = (parts(url), parts(at));
+    let (mut theirs, ours) = (parts(url), parts(at));
+    // The address without a language is the one in the main language of the site.
+    if theirs.len() == ours.len() + 1 && url.path() == at.path() {
+        let (_, added) = theirs.pop()?;
+        return code(&added).filter(|_| theirs == ours);
+    }
     if theirs.len() != ours.len() {
         return None;
     }
@@ -1106,6 +1111,9 @@ mod tests {
             ("/a/gl/visit", "/a/eu-ES/visit", Some("eu")),
             ("/a/gl?idiom=gl", "/a/es?idiom=es", Some("es")),
             ("/a/gl?idiom=gl", "/a/es?idiom=eu", None),
+            ("/visit", "/visit?idiom=gl", Some("gl")),
+            ("/visit", "/visit?page=2", None),
+            ("/visit", "/hours?idiom=gl", None),
             ("/visit?idiom=gl", "/visit?idiom=gl", None),
             ("/visit?idiom=gl", "/hours?idiom=es", None),
             ("/visit?idiom=gl&p=es", "/visit?idiom=es&p=gl", None),

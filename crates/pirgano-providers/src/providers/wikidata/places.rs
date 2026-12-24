@@ -583,6 +583,9 @@ struct Spoken {
     official: BTreeSet<usize>,
     /// Which have a name in it.
     named: BTreeSet<usize>,
+    /// One of those names is in the area's own language. Official ones are in any: Bavaria has one
+    /// in English.
+    native: bool,
 }
 
 /// What is spoken at a place, out of the languages of the areas it belongs to and of its country,
@@ -592,6 +595,9 @@ struct Spoken {
 /// German is not local.
 fn spoken(region: &BTreeMap<String, Spoken>, country: &BTreeSet<String>) -> Vec<String> {
     let mut own: Vec<(&String, &Spoken)> = region.iter().collect();
+    own.retain(|(code, known)| {
+        known.native || !known.official.is_empty() || country.contains(*code)
+    });
     own.sort_by_key(|(code, known)| {
         let national = country.contains(*code);
         let minority = known.official.is_empty() && !national;
@@ -1327,10 +1333,14 @@ impl PlaceIdentifier {
                      FILTER NOT EXISTS {{?m pq:P582 []}} BIND({n} AS ?s)}}"
                 )
             });
-            // What an area is called in its own languages. Its official names are in any language:
-            // Bavaria has one in English.
-            let names = " UNION {?a p:P1705 ?x. ?x a wikibase:BestRank; ps:P1705 ?t. \
-                         FILTER NOT EXISTS {?x pq:P582 []} BIND(LANG(?t) AS ?n) BIND(1 AS ?named)}";
+            // What an area is called in its own languages, and officially.
+            let names = [("P1705", 1), ("P1448", 2)].map(|(p, how)| {
+                format!(
+                    " UNION {{?a p:{p} ?x. ?x a wikibase:BestRank; ps:{p} ?t. \
+                     FILTER NOT EXISTS {{?x pq:P582 []}} BIND(LANG(?t) AS ?n) \
+                     BIND({how} AS ?named)}}"
+                )
+            });
             let official = "?a p:P37 ?o. ?o a wikibase:BestRank; ps:P37 ?l. \
                             FILTER NOT EXISTS {?o pq:P582 []} ?l wdt:P424 ?n";
             // Provinces that no longer exist, or no longer hold the place, spoke other languages, and so
@@ -1345,7 +1355,7 @@ impl PlaceIdentifier {
                  {{{official}}}{}}}}}",
                 items.join(" "),
                 steps.collect::<String>(),
-                names
+                names.concat()
             );
             match self.sparql(&query).await {
                 Ok(rows) => {
@@ -1369,6 +1379,7 @@ impl PlaceIdentifier {
                                 continue;
                             }
                             let known = region.entry(code).or_default();
+                            known.native |= row["named"]["value"] == "1";
                             let steps = if named {
                                 &mut known.named
                             } else {
@@ -2098,7 +2109,7 @@ mod tests {
     fn the_languages_of_the_region_go_before_those_of_the_country() {
         // Code, steps up to the areas where it is official, and to those with a name in it.
         type Known<'a> = (&'a str, &'a [usize], &'a [usize]);
-        let cases: [(&[Known<'_>], &str, &str); 9] = [
+        let cases: [(&[Known<'_>], &str, &str); 10] = [
             (&[], "it", "it"),
             (&[("ca", &[3], &[3]), ("es", &[3], &[1])], "es", "ca es"),
             (&[("gd", &[1], &[])], "en", "gd en"),
@@ -2125,11 +2136,19 @@ mod tests {
             (&[("tt", &[1], &[1]), ("ru", &[1], &[1])], "ru", "tt ru"),
             // Only a name: a minority, after the official ones.
             (&[("de", &[3], &[]), ("da", &[], &[0])], "de", "de da"),
+            // An official name in a language of nobody there.
+            (&[("de", &[3], &[]), ("en", &[], &[3])], "de", "de"),
         ];
         for (region, country, local) in cases {
             let of = |(code, official, named): &Known<'_>| {
                 let [official, named] = [official, named].map(|s| s.iter().copied().collect());
-                ((*code).to_owned(), Spoken { official, named })
+                let native = *code != "en";
+                let known = Spoken {
+                    official,
+                    named,
+                    native,
+                };
+                ((*code).to_owned(), known)
             };
             let region = region.iter().map(of).collect();
             let country = country.split_whitespace().map(str::to_owned).collect();
