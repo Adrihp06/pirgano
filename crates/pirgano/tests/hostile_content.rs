@@ -354,7 +354,9 @@ fn endless_pages_stop_with_the_requests_that_wanted_them() {
         thread::sleep(Duration::from_millis(1500));
         drop(request);
         let start = Instant::now();
-        assert_eq!(fetch(&addr, &site, "page")["status"], "ok", "{n}");
+        // Another address each time, or it comes from the cache.
+        let page = fetch(&addr, &site, &format!("page?{n}"));
+        assert_eq!(page["status"], "ok", "{n}");
         assert!(start.elapsed() < PROMPT, "{n}: {:?}", start.elapsed());
     }
 }
