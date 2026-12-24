@@ -7,7 +7,7 @@ from dictamen import ACTIVIDAD, IDENTIDAD, citas_ausentes, defecto
 from texto import cifras, con_meses, del_lote, exacta, literal
 from verifica import mismas_cifras
 
-FRASE = {"reparo_en", "reparo_es", "reparo_utilidad", "uso"}
+FRASE = {"reparo_en", "reparo_es", "reparo_utilidad", "arreglo_es", "uso"}
 PRACTICO = {
     "fuente",
     "vigencia",
@@ -121,7 +121,7 @@ def motivos(v):
     return [
         f"{k}: {s.strip()}"
         for k, s in v.items()
-        if isinstance(s, str) and not k.startswith("aviso_") and s.strip()
+        if isinstance(s, str) and not k.startswith(("aviso_", "arreglo_")) and s.strip()
     ]
 
 

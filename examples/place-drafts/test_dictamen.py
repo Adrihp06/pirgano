@@ -62,6 +62,15 @@ class Identidad(unittest.TestCase):
             self.assertTrue(prueba(self.lugar, self.ident, v, [self.t]))
         self.assertTrue(prueba(self.lugar, self.ident, self.v, []))
 
+    def test_articulo_de_la_entidad(self):
+        """El artículo asignado a la entidad puede llamarla de otra forma."""
+        url = self.ident["wikipedia"]["es"]
+        v = self.v | {"nombre": "Fuerte de los Vale", "cita": self.q}
+        textos = [self.q + "\nEs el Fuerte de los Vale."]
+        for u, ok in ((url, True), ("https://example.org/", False)):
+            r = prueba(self.lugar, self.ident, v, textos, titulos=["Fuerte"], urls=[u])
+            self.assertEqual(not r, ok, u)
+
     def test_nombre_en_otra_pagina_no_basta(self):
         textos = [self.q, "El castillo del Río domina Valle."]
         self.assertTrue(prueba(self.lugar, self.ident, self.v, textos))

@@ -120,6 +120,7 @@ with open(D / "borradores.partial", "w") as out:
                 V["identidad"],
                 [t for _, t in pags],
                 titulos=[p["titulo"] or "" for p, _ in pags],
+                urls=[p["url"] for p, _ in pags],
                 registro=soporte,
             )
         ):
@@ -129,6 +130,9 @@ with open(D / "borradores.partial", "w") as out:
             fallos["identidad"] = conflicto
         frases = []
         datos = []
+        # La tabla de una página que solo trata de este lugar es de este lugar.
+        solas = {p["url"] for p, _ in pags if p.get("varios_lugares") is False}
+        tablas = [(p["url"], p["cita"]) for p in P if p["url"] in solas]
         avisos = set()
         for i, s in enumerate(F, 1):
             key = f"S{i}"
@@ -136,6 +140,7 @@ with open(D / "borradores.partial", "w") as out:
                 fallos[key] = ["auditoría pendiente"]
                 continue
             motivo = motivos(V[key]) + s["reparos"]
+            s["es"] = V[key].get("arreglo_es") or s["es"]
             if "invalido" not in V[key]:
                 s["uso"] = V[key]["uso"]
                 if razon := actividad(s["uso"], ctx, hoy):
@@ -175,7 +180,9 @@ with open(D / "borradores.partial", "w") as out:
                         "es": p["aviso_es"],
                         "citas": [p["cita"]]
                         + [q["cita"] for q in p.get("condiciones", [])],
-                    }
+                        "url": p["url"],
+                    },
+                    tablas=tablas,
                 )
             if (
                 p["campo"] == "horario"
@@ -216,6 +223,14 @@ with open(D / "borradores.partial", "w") as out:
                     fallos[f"O{n}"] = [o.get("reparo", "sin segunda lectura")]
                     continue
                 pag = pags[o["indice"]][0]
+                if any(
+                    norma(o["cita"]) in norma(H[h]["cita"])
+                    or norma(H[h]["cita"]) in norma(o["cita"])
+                    for s in frases
+                    for h in s["hechos"]
+                ):
+                    fallos[f"O{n}"] = ["ya lo cuenta otra frase"]
+                    continue
                 H[f"O{n}"] = {
                     "cita": o["cita"],
                     "url": pag["url"],

@@ -78,7 +78,7 @@ def aviso_tipo(lugar, v):
     return f"el catálogo pide {lugar.get('type')} y las páginas describen: {v.get('clase', '').strip()}"
 
 
-def prueba(lugar, identidad, v, textos, *, titulos=(), registro=None):
+def prueba(lugar, identidad, v, textos, *, titulos=(), urls=(), registro=None):
     """'' si el dictamen acredita el objeto pedido. Si no, el motivo de la duda."""
     if motivo := defecto(v, IDENTIDAD):
         return "dictamen de identidad inválido: " + motivo
@@ -100,21 +100,22 @@ def prueba(lugar, identidad, v, textos, *, titulos=(), registro=None):
     if v["sujeto"].strip() and not literal(v["sujeto"], v["cita"]):
         return "el sujeto no está en la cita"
     nombres = conocidos(lugar, identidad)
+    articulos = set(((identidad or {}).get("wikipedia") or {}).values())
     mismo_nombre = any(casa(v["nombre"], n) for n in nombres)
     for indice, texto in enumerate(textos):
         if not literal(v["cita"], texto):
             continue
         titulo = titulos[indice : indice + 1]
+        # El artículo de la propia entidad trata de ella la llame como la llame.
+        propio = bool(urls[indice : indice + 1]) and urls[indice] in articulos
         if not literal(v["nombre"], texto, *titulo) and not (
             # Una página interior puede abreviar el nombre que otra da entero.
-            mismo_nombre
-            and titulo
-            and pariente(titulo[0], v["nombre"])
+            (propio or (mismo_nombre and titulo and pariente(titulo[0], v["nombre"])))
             and literal(v["nombre"], *textos, *titulos)
         ):
             return "la página no contiene el nombre dado"
         # Una sigla o una variante valen si la misma página da también el nombre pedido.
-        if not mismo_nombre and not any(
+        if not (mismo_nombre or propio) and not any(
             pariente(v["nombre"], n)
             and literal(n, texto, *titulos[indice : indice + 1])
             for n in nombres
@@ -178,7 +179,8 @@ def contexto_fuentes(l, pags, hoy, identidad=None):
     for p, t in pags:
         clave = "a" + str(p["n"])
         fecha = p.get("leida") or ""
-        cuerpo = norma((p.get("titulo") or "") + "\n" + t)
+        titulo = p.get("titulo") or ""
+        cuerpo = norma(titulo + "\n" + t)
         paginas[clave] = {
             "nombre": l["name"],
             "fecha": fecha,
@@ -191,6 +193,12 @@ def contexto_fuentes(l, pags, hoy, identidad=None):
                 and (
                     p.get("nombra_el_lugar") is True
                     or any(n in cuerpo for n in nombres)
+                    # «Casa Museo María Pita» por «Casa Museo de María Pita».
+                    or any(
+                        casa(titulo, n)
+                        or len(set(palabras(titulo)) & set(palabras(n))) > 1
+                        for n in nombres
+                    )
                 )
                 and (
                     not p.get("varios_lugares")

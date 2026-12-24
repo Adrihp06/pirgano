@@ -85,9 +85,13 @@ def pedir(s, msg, n, e, id, valida, rescate=True):
             v['identidad']['mismo'] = 'no consta'
         cierre = 'The doors shut for good in May.'
         uso = dict(hoy=c, estado='cesado', apoyo='', cierre=cierre) if cierre in msg else dict(hoy=c, estado='vigente', apoyo=c, cierre='')
+        if os.getenv('MAL_ES'):
+            uso = dict(hoy='', estado='no aplica', apoyo='', cierre='')
         nada = dict(hoy='', estado='no aplica', apoyo='', cierre='')
         v['borrador'] = json.loads(os.getenv('BORRADOR', '{"contradicciones": [], "omisiones": []}'))
-        v.update({k: dict(reparo_en='', reparo_es='', reparo_utilidad='', uso=uso if k == 'S2' else nada) for k in items})
+        v.update({k: dict(reparo_en='', reparo_es='', reparo_utilidad='', arreglo_es='', uso=uso if k == 'S2' else nada) for k in items})
+        if os.getenv('MAL_ES'):
+            v['S1'] |= dict(reparo_es='calco', arreglo_es='La abadía se halla en Bayside.', reparo_en=os.getenv('MAL_EN', ''))
     else:
         v = {'filtro': {'respuesta': 'es del lugar', 'cita': q},
              'extraccion': {'hechos': [dict(tema='identidad', afirmacion=q, cita=q), dict(tema='uso', afirmacion=c, cita=c)], 'practicos': []},
@@ -234,6 +238,17 @@ class Ordinario(Base):
         self.assertEqual(
             set(self.salida("d")["oak"]["incluidos"]), {"S1", "S2", "C-movilidad"}
         )
+
+    def test_traduccion_corregida(self):
+        for d, env, ok in (
+            ("a", {}, True),
+            ("b", {"REPARO": "no es fiel"}, False),
+            ("c", {"MAL_EN": "añade un dato"}, False),
+        ):
+            self.lanzar(d, MAL_ES="1", **env)
+            textos = {x["es"] for x in self.salida(d)["oak"]["incluidos"].values()}
+            self.assertEqual("La abadía se halla en Bayside." in textos, ok, d)
+            self.assertNotIn("La abadía está en Bayside.", textos)
 
     def test_empate_entre_avisos(self):
         for d, invertir in (("lote", ""), ("otro", "1")):

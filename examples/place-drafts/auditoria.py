@@ -116,6 +116,7 @@ def dudas(v, lugar, identidad, pags, dia):
                 x,
                 [t for _, t in pags],
                 titulos=[p.get("titulo") or "" for p, _ in pags],
+                urls=[p["url"] for p, _ in pags],
             ):
                 out.add(k)
         elif actividad(x["uso"], ctx, dia):
@@ -170,6 +171,14 @@ def main(D, dia, reintentar=False):
         avisos |= {
             f"O{n}": [o["en"], o["es"], o["cita"]] for n, o in enumerate(faltan, 1)
         }
+        # Una frase buena con la traducción mal se corrige y pasa también por ella.
+        for k in items:
+            x = v[k]
+            if not k.startswith("S") or "invalido" in x:
+                continue
+            fijo, x["arreglo_es"] = x["arreglo_es"].strip(), ""
+            if fijo and motivos(x) and not (x["reparo_en"] or x["reparo_utilidad"]):
+                avisos[k] = [items[k][0], fijo, items[k][2]]
         if not avisos or motivos(v["identidad"]):
             return v
 
@@ -193,6 +202,9 @@ def main(D, dia, reintentar=False):
         for k in avisos:
             if k.startswith("O"):
                 faltan[int(k[1:]) - 1]["reparo"] = error or revision[k]
+            elif k.startswith("S"):
+                if not error and not revision[k].strip():
+                    v[k] |= {"reparo_es": "", "arreglo_es": avisos[k][1]}
             elif error:
                 v[k] = {"invalido": "segunda revisión inválida: " + error}
             else:
