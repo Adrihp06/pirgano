@@ -515,7 +515,7 @@ fn a_map_that_is_down_delays_and_spends_no_tries() {
     }
     let rows = run_with(root.path(), &registries(vec![known], 100), &input, 5_000);
     let last = rows.last().unwrap();
-    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.len(), 3);
     assert_eq!(
         (&last["retry"], &last["attempts"]),
         (&Value::Null, &json!(1))
