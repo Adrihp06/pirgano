@@ -1228,24 +1228,32 @@ pub fn parse_date_flexible(raw: &str) -> Option<DateTime<Utc>> {
     None
 }
 
-/// The language in `<html lang>` and the addresses of the same page in others.
+/// The language in `<html lang>` and the addresses of the same page in others: those in the head
+/// first, then those of the menu of languages.
 pub fn page_versions(raw_html: &str, base_url: &str) -> (Option<String>, Vec<PageVersion>) {
     static LANG: LazyLock<Selector> = LazyLock::new(|| Selector::parse("html[lang]").unwrap());
-    static VERSIONS: LazyLock<Selector> =
-        LazyLock::new(|| Selector::parse("link[rel~=alternate][hreflang][href]").unwrap());
+    static VERSIONS: LazyLock<[Selector; 2]> = LazyLock::new(|| {
+        ["link[rel~=alternate]", "a"]
+            .map(|tag| Selector::parse(&format!("{tag}[hreflang][href]")).unwrap())
+    });
     let doc = Html::parse_document(raw_html);
     let declared = doc.select(&LANG).next().and_then(|el| el.attr("lang"));
     let declared = declared.map(|l| l.trim().to_owned());
     let base = Url::parse(base_url).ok();
     let version = |el: scraper::ElementRef<'_>| {
-        let mut url = base.as_ref()?.join(el.attr("href")?.trim()).ok()?;
+        let href = el.attr("href")?.trim();
+        let mut url = base.as_ref()?.join(href).ok()?;
         url.set_fragment(None);
+        if href.starts_with('#') {
+            return None;
+        }
         matches!(url.scheme(), "http" | "https").then(|| PageVersion {
             language: el.attr("hreflang").unwrap_or("").trim().to_owned(),
             url: url.into(),
         })
     };
-    let versions = doc.select(&VERSIONS).filter_map(version).take(60);
+    let versions = VERSIONS.iter().flat_map(|tag| doc.select(tag));
+    let versions = versions.filter_map(version).take(60);
     (declared.filter(|l| !l.is_empty()), versions.collect())
 }
 
@@ -2108,6 +2116,24 @@ fn fold_link_str(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_are_declared_in_the_head_or_in_the_menu() {
+        let html = "<html lang='en-US'><head><link rel='alternate' hreflang='fr' href='/fr/'></head>\
+                    <a href='#' hreflang='en'>English</a><a href='/' hreflang='nl'>Nederlands</a>\
+                    <a href='/about'>About</a></html>";
+        let (language, versions) = page_versions(html, "https://example.org/en/");
+        assert_eq!(language.as_deref(), Some("en-US"));
+        let versions: Vec<_> = versions
+            .iter()
+            .map(|v| (v.language.as_str(), v.url.as_str()))
+            .collect();
+        let expected = [
+            ("fr", "https://example.org/fr/"),
+            ("nl", "https://example.org/"),
+        ];
+        assert_eq!(versions, expected);
+    }
 
     #[test]
     fn links_for_a_visitor_are_known_in_the_languages_of_the_place() {

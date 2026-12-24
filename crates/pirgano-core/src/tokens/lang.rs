@@ -379,6 +379,7 @@ pub fn page_language(declared: Option<&str>, text: &str) -> Option<String> {
         &["hr", "sr", "bs", "sh"],
         &["id", "ms"],
     ];
+    const OTHER_SCRIPTS: &str = "ja zh ko el ru uk bg sr mk be ar he fa hi th ka hy";
     let declared = declared.and_then(|code| code.split(['-', '_']).next());
     let declared = declared.map(|code| code.trim().to_lowercase());
     let declared = declared.filter(|code| (2..=3).contains(&code.len()));
@@ -397,7 +398,15 @@ pub fn page_language(declared: Option<&str>, text: &str) -> Option<String> {
                 .any(|l| two_letters(*l) == Some(&declared));
             let alike =
                 |group: &&[&str]| group.contains(&declared.as_str()) && group.contains(&seen);
-            let trusted = !visible || ALIKE.iter().any(alike);
+            // A page in Japanese and English is a Japanese page, and has more spaces in English.
+            let letters = text.chars().filter(|c| c.is_alphabetic());
+            let (mut all, mut other) = (0, 0);
+            for c in letters {
+                all += 1;
+                other += usize::from(!matches!(c as u32, 0..=0x24F | 0x1E00..=0x1EFF));
+            }
+            let both = OTHER_SCRIPTS.split(' ').any(|l| l == declared) && other * 10 >= all;
+            let trusted = !visible || both || ALIKE.iter().any(alike);
             Some(if trusted { declared } else { seen.to_owned() })
         }
         (None, None) => Some(detect_language(text)).filter(|code| code != "en"),
@@ -441,6 +450,12 @@ mod tests {
             Some("eu")
         );
         assert_eq!(page_language(None, "Menu"), None);
+        let both = "四季折々の庭園や現代アートの展示を、限定公開期間中にご覧いただけます。Our garden offers \
+                    seasonal beauty, from cherry blossoms and hydrangeas to autumn leaves and snow. \
+                    Reservation is not required, and the visit takes about an hour.";
+        assert_eq!(page_language(Some("ja"), both).as_deref(), Some("ja"));
+        let english = both.split_once('。').unwrap().1;
+        assert_eq!(page_language(Some("ja"), english).as_deref(), Some("en"));
     }
 
     fn check(cases: &[(&str, &str)]) {
