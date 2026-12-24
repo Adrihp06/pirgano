@@ -156,6 +156,15 @@ impl PlaceInput {
             .any(|short| name_score(&short, found) == 3)
     }
 
+    /// Whether a name found somewhere has every word of a given one without its additions, as
+    /// "Rowan Castle (old)" has those of "Rowan Castle (Lakeside)".
+    fn shares_short_name(&self, found: &str) -> bool {
+        let words = distinctive(found);
+        self.names()
+            .filter_map(|name| without_additions(name))
+            .any(|short| distinctive(&short).is_subset(&words))
+    }
+
     /// How well a name found somewhere agrees with any of the given ones.
     fn score(&self, found: &str) -> u8 {
         let scores = self.names().map(|name| name_score(name, found));
@@ -838,6 +847,41 @@ impl PlaceIdentifier {
         found.flatten().cloned().collect()
     }
 
+    /// What kinds of place an item says it is, and the names of its classes.
+    fn kinds_of(&self, entity: &Value) -> (BTreeSet<&'static str>, Vec<String>) {
+        let mut found = described_kinds(entity);
+        let mut classes = Vec::new();
+        for class in claim_ids(entity, "P31") {
+            classes.extend(self.names_of(&[class]).into_iter().next());
+        }
+        found.extend(classes.iter().flat_map(|n| main_kinds(n, "en")));
+        (found, classes)
+    }
+
+    /// Whether another item on the spot, of the kind asked for or of none known, could go by the
+    /// shorter name too: the old church and the new one. What was cut may be what told them apart.
+    fn has_namesake(
+        &self,
+        place: &PlaceInput,
+        chosen: Option<&String>,
+        ids: &[String],
+        entities: &HashMap<String, Value>,
+    ) -> bool {
+        let others = ids.iter().filter(|id| Some(*id) != chosen);
+        others.filter_map(|id| entities.get(id)).any(|entity| {
+            let at = extract_p625(entity).zip(place.point());
+            let (kinds, wanted) = (self.kinds_of(entity).0, place.kinds());
+            // "Historic site" may be anything.
+            let vague = wanted.iter().all(|kind| matches!(*kind, "ruins" | "other"));
+            at.is_some_and(|((lat, lon), p)| p.distance_km(lat, lon) <= ANOTHER_POINT_KM)
+                && !names_a_thing_instead(entity)
+                && (vague || kinds.is_empty() || !kinds.is_disjoint(&wanted))
+                && entity_names(entity)
+                    .iter()
+                    .any(|n| place.shares_short_name(n))
+        })
+    }
+
     fn candidates<'a>(
         &self,
         place: &PlaceInput,
@@ -879,12 +923,7 @@ impl PlaceIdentifier {
             // "Rowan Castle and Gardens (Lakeside)" is Rowan Castle when it stands right there.
             let short = here && score < 3 && names.iter().any(|n| place.is_short_for(n));
             let score = if short { 3 } else { score };
-            let mut found = described_kinds(entity);
-            let mut classes = Vec::new();
-            for class in claim_ids(entity, "P31") {
-                classes.extend(self.names_of(&[class]).into_iter().next());
-            }
-            found.extend(classes.iter().flat_map(|n| main_kinds(n, "en")));
+            let (mut found, classes) = self.kinds_of(entity);
             // "Library of the monastery" shares its words, and says what it is.
             let fits_item = !found.is_disjoint(&wanted);
             let another = !found.is_empty() && !fits_item;
@@ -1223,7 +1262,9 @@ impl PlaceIdentifier {
         };
         let chosen = choose(&candidates).filter(|i| {
             let c = &candidates[*i];
-            (!doubtful(c) || alone(c)) && !c.is_next_door(place)
+            (!doubtful(c) || alone(c))
+                && !c.is_next_door(place)
+                && !(c.short && self.has_namesake(place, c.qid.as_ref(), ids, entities))
         });
         out.alternatives = candidates
             .iter()
@@ -1359,7 +1400,8 @@ fn closest<'a>(
     for (id, name) in found {
         let score = place
             .score(name)
-            .max(2 * u8::from(place.is_short_for(name)));
+            // Whatever could be meant by the shorter name has to be weighed.
+            .max(2 * u8::from(place.shares_short_name(name)));
         let closeness = match score {
             0 => {
                 let words = distinctive(name);
@@ -1636,6 +1678,28 @@ mod tests {
             let twin = settle(&place, &[item.clone(), item], &[]);
             assert!(twin.identity.is_none(), "two of them: {name}");
         }
+        // The old one and the new one, a few steps away.
+        let place = PlaceInput {
+            name: "Rowan Church (Lakeside)".into(),
+            ..church()
+        };
+        let one = item("Rowan Church", "church in Lakeside", 40.0);
+        assert!(
+            settle(&place, std::slice::from_ref(&one), &[])
+                .identity
+                .is_some()
+        );
+        for (other, about, found) in [
+            ("Rowan Church (old)", "church in Lakeside", false),
+            ("Basilica of Rowan Hill", "church in Lakeside", false),
+            ("Rowan Church Station", "metro station in Lakeside", true),
+            ("Birch Church", "church in Lakeside", true),
+        ] {
+            let got = settle(&place, &[one.clone(), item(other, about, 40.001)], &[]);
+            assert_eq!(got.identity.is_some(), found, "{other}");
+        }
+        let near = [("Q1", "Rowan Church"), ("Q2", "Rowan Church (old)")];
+        assert_eq!(closest(&place, near).len(), 2);
     }
 
     #[test]
