@@ -53,6 +53,7 @@ use reqwest::Client;
 use sha2::{Digest, Sha256};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -1364,7 +1365,17 @@ impl SearchEngine {
                         });
                         let res = tokio::time::timeout(
                             Duration::from_millis(effective_timeout_ms),
-                            provider.search_grouped(&pq, &group),
+                            // One provider's answer must not end the search in the others.
+                            AssertUnwindSafe(provider.search_grouped(&pq, &group))
+                                .catch_unwind()
+                                .map(|answer| {
+                                    answer.unwrap_or_else(|_| {
+                                        Err(PirganoError::Provider {
+                                            provider: name.to_string(),
+                                            message: "internal error reading the answer".into(),
+                                        })
+                                    })
+                                }),
                         )
                         .await;
                         let elapsed = t0.elapsed().as_millis() as u64;
@@ -5199,6 +5210,28 @@ mod tests {
             assert_eq!(status_of(&response, "official_docs"), ["ok"], "{query}");
         }
         assert_eq!(docs.seen.lock().unwrap().as_slice(), queries);
+    }
+
+    #[tokio::test]
+    async fn a_panicking_provider_fails_alone() {
+        struct Broken;
+        #[async_trait::async_trait]
+        impl SearchProvider for Broken {
+            fn name(&self) -> &'static str {
+                "wikidata"
+            }
+            async fn search(&self, _: &ProviderQuery) -> Result<Vec<RawHit>> {
+                panic!("unexpected answer")
+            }
+        }
+        // The other provider answers later, so its task must outlive the panic.
+        let osm = FakeProvider::new("osm", 50);
+        let engine = fake_engine(PirganoConfig::default(), vec![Arc::new(Broken), osm]);
+        let req = places_req("Parque Baena Madrid", &["osm", "wikidata"]);
+        let response = engine.search(&req).await;
+        assert_eq!(status_of(&response, "wikidata"), ["error"]);
+        assert_eq!(status_of(&response, "osm"), ["ok"]);
+        assert!(!response.results.is_empty());
     }
 
     #[tokio::test]

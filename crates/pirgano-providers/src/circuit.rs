@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Default)]
@@ -43,8 +43,7 @@ impl Attempt<'_> {
 impl Drop for Attempt<'_> {
     fn drop(&mut self) {
         if self.probe
-            && let Ok(mut map) = self.breaker.state.lock()
-            && let Some(entry) = map.get_mut(self.name)
+            && let Some(entry) = self.breaker.state().get_mut(self.name)
             && entry.generation == self.generation
         {
             entry.probe_active = false;
@@ -72,15 +71,20 @@ impl CircuitBreaker {
         }
     }
 
+    /// Entries are always complete: a panic elsewhere must not silence every provider.
+    fn state(&self) -> MutexGuard<'_, HashMap<String, BreakerEntry>> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Health checks must not consume the next probe.
     pub fn allow(&self, provider: &str) -> bool {
-        self.state
-            .lock()
-            .is_ok_and(|map| map.get(provider).is_none_or(BreakerEntry::available))
+        self.state()
+            .get(provider)
+            .is_none_or(BreakerEntry::available)
     }
 
     pub(crate) fn try_acquire<'a>(&'a self, name: &'a str) -> Option<Attempt<'a>> {
-        let mut map = self.state.lock().ok()?;
+        let mut map = self.state();
         let (generation, probe) = if let Some(entry) = map.get_mut(name) {
             if !entry.available() {
                 return None;
@@ -111,9 +115,7 @@ impl CircuitBreaker {
     }
 
     fn record(&self, provider: &str, generation: Option<u64>, outcome: Outcome) {
-        let Ok(mut map) = self.state.lock() else {
-            return;
-        };
+        let mut map = self.state();
         if matches!(outcome, Outcome::Success) && !map.contains_key(provider) {
             return;
         }
@@ -187,6 +189,21 @@ mod tests {
         cb.try_acquire("source").unwrap().success();
         other.failure(false);
         assert!(cb.allow("source"));
+    }
+
+    #[test]
+    fn a_panic_elsewhere_does_not_silence_the_providers() {
+        let cb = CircuitBreaker::new(1, 30);
+        std::thread::scope(|scope| {
+            let broken = scope.spawn(|| {
+                let _state = cb.state();
+                panic!("while holding the lock")
+            });
+            assert!(broken.join().is_err());
+        });
+        assert!(cb.state.is_poisoned() && cb.allow("source"));
+        cb.try_acquire("source").unwrap().failure(false);
+        assert!(!cb.allow("source"));
     }
 
     #[test]

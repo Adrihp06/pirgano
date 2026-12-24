@@ -5,6 +5,7 @@ mod http;
 mod install;
 mod lazy;
 mod mcp;
+mod mcp_guard;
 mod mcp_lite;
 mod places_batch;
 mod profile;
@@ -410,6 +411,7 @@ fn build_engine(cfg: Arc<PirganoConfig>) -> Result<ResearchEngine> {
 }
 
 fn main() -> Result<()> {
+    pirgano_fetch::init_process();
     // Parse first, so `--help` and `--version` exit without starting a runtime.
     let args = Args::parse();
     // Searches wait on the network, not the CPU: a few workers are enough, and spawning one per
@@ -758,12 +760,13 @@ async fn run(args: Args) -> Result<()> {
     if let Command::Mcp { http: None, full } = args.command {
         let engine = lazy::LazyEngine::spawn(cfg.clone());
         if full {
-            let service = mcp::PirganoMcp::new(engine)
+            let service = mcp_guard::Guarded(mcp::PirganoMcp::new(engine))
                 .serve(rmcp::transport::stdio())
                 .await?;
             service.waiting().await?;
         } else {
-            let service = mcp_lite::PirganoMcpLite::new(engine, cfg.clone(), args.config.clone())
+            let server = mcp_lite::PirganoMcpLite::new(engine, cfg.clone(), args.config.clone());
+            let service = mcp_guard::Guarded(server)
                 .serve(rmcp::transport::stdio())
                 .await?;
             service.waiting().await?;

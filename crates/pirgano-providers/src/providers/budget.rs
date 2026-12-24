@@ -10,7 +10,7 @@ use pirgano_fetch::fetcher::retry_after_duration;
 use reqwest::{RequestBuilder, Response, StatusCode, header::RETRY_AFTER};
 use std::{
     num::NonZeroU32,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -54,7 +54,7 @@ impl RequestBudget {
         if self
             .resume
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .is_some_and(|at| at > Instant::now())
         {
             return Err(self.error("paced: cooldown active"));
@@ -74,7 +74,7 @@ impl RequestBudget {
                 .and_then(|v| retry_after_duration(v, Utc::now()))
                 .unwrap_or(Duration::from_secs(30))
                 .clamp(Duration::from_secs(1), Duration::from_secs(86400));
-            let mut resume = self.resume.lock().unwrap();
+            let mut resume = self.resume.lock().unwrap_or_else(PoisonError::into_inner);
             *resume = (*resume).max(Some(Instant::now() + wait));
             // A throttled service must not open the breaker for its siblings.
             return Err(self.error(format!("paced: HTTP {status}, cooldown")));

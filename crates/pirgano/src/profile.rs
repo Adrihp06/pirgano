@@ -1,5 +1,6 @@
 //! An explicit profile is an independent process configuration. It never merges
 //! the user's default config, provider credentials or PIRGANO_* overrides.
+use crate::mcp_guard::Guarded;
 use anyhow::{Context, Result, bail, ensure};
 use axum::{Router, extract::State, routing::post};
 use pirgano_core::{FetchRequest, MapRequest, PirganoConfig, SearchRequest};
@@ -257,7 +258,7 @@ impl Profile {
             let app = tools.router();
             axum::serve(tokio::net::TcpListener::bind(addr).await?, app).await?;
         } else {
-            Server::new(tools)
+            Guarded(Server::new(tools))
                 .serve(rmcp::transport::stdio())
                 .await?
                 .waiting()
@@ -283,7 +284,7 @@ impl Tools {
     fn router(self) -> Router {
         let state = self.clone();
         let mcp = StreamableHttpService::new(
-            move || Ok(Server::new(state.clone())),
+            move || Ok(Guarded(Server::new(state.clone()))),
             Arc::new(LocalSessionManager::default()),
             StreamableHttpServerConfig::default(),
         );
@@ -381,7 +382,8 @@ impl Tools {
                 ),
             );
         }
-        app.with_state(self)
+        app.layer(tower_http::catch_panic::CatchPanicLayer::new())
+            .with_state(self)
     }
 }
 

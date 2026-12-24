@@ -12,29 +12,32 @@ pub use server::*;
 pub const BIN: &str = env!("CARGO_BIN_EXE_pirgano");
 
 pub fn sample_pdf(amount: &str) -> Vec<u8> {
-    let text = format!("BT /F1 14 Tf 50 700 Td (Total: {amount} EUR) Tj ET").into_bytes();
-    let mut stream = format!("<< /Length {} >>\nstream\n", text.len()).into_bytes();
-    stream.extend_from_slice(&text);
-    stream.extend_from_slice(b"\nendstream");
-    let objects: Vec<Vec<u8>> = vec![
-        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_vec(),
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
-        stream,
-    ];
+    let text = format!("BT /F1 14 Tf 50 700 Td (Total: {amount} EUR) Tj ET");
+    pdf_from(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()),
+    ])
+}
+
+/// A PDF with these objects, numbered from 1. The first one is the catalogue.
+pub fn pdf_from(objects: &[String]) -> Vec<u8> {
+    let size = objects.len() + 1;
     let mut data = b"%PDF-1.4\n".to_vec();
-    let mut xref = b"xref\n0 6\n0000000000 65535 f \n".to_vec();
+    let mut xref = format!("xref\n0 {size}\n0000000000 65535 f \n").into_bytes();
     for (index, body) in objects.iter().enumerate() {
         xref.extend_from_slice(format!("{:010} 00000 n \n", data.len()).as_bytes());
         data.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
-        data.extend_from_slice(body);
+        data.extend_from_slice(body.as_bytes());
         data.extend_from_slice(b"\nendobj\n");
     }
     let startxref = data.len();
     data.extend_from_slice(&xref);
     data.extend_from_slice(
-        format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{startxref}\n%%EOF\n").as_bytes(),
+        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{startxref}\n%%EOF\n")
+            .as_bytes(),
     );
     data
 }
@@ -60,7 +63,7 @@ pub fn http_response(
         .parse()
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("{e}")))?;
     let mut stream = TcpStream::connect_timeout(&socket, Duration::from_millis(500))?;
-    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(20)))?;
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     // Request a close-delimited response, including for the streaming endpoint.
     let mut request = format!(

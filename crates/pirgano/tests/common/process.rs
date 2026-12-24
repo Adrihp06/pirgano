@@ -27,8 +27,11 @@ impl TempDir {
 /// Clear inherited variables so tests cannot read real credentials or user config.
 pub fn isolated_env(cmd: &mut Command, root: &Path) {
     cmd.env_clear();
-    if let Some(path) = std::env::var_os("PATH") {
-        cmd.env("PATH", path);
+    // Windows networking does not work without SystemRoot.
+    for name in ["PATH", "SystemRoot"] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
     }
     cmd.env("HOME", root)
         .env("XDG_CONFIG_HOME", root)
@@ -140,7 +143,7 @@ impl McpClient {
         Ok(client)
     }
 
-    fn send(&mut self, value: &Value) -> Result<(), String> {
+    pub fn send(&mut self, value: &Value) -> Result<(), String> {
         let stdin = self.stdin.as_mut().ok_or("MCP stdin closed")?;
         let line = serde_json::to_string(value).map_err(|e| e.to_string())?;
         stdin
@@ -148,6 +151,19 @@ impl McpClient {
             .and_then(|_| stdin.write_all(b"\n"))
             .and_then(|_| stdin.flush())
             .map_err(|e| format!("writing MCP request: {e}"))
+    }
+
+    /// Close the input, as a client that leaves, and return how long the server takes to end.
+    pub fn close(mut self, limit: Duration) -> Option<Duration> {
+        let start = Instant::now();
+        drop(self.stdin.take());
+        while start.elapsed() < limit {
+            if self.child.as_mut()?.try_wait().ok()?.is_some() {
+                return Some(start.elapsed());
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        None
     }
 
     fn notify(&mut self, method: &str) -> Result<(), String> {

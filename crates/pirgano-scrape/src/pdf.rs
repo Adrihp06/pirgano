@@ -86,38 +86,12 @@ fn excerpt(text: &str, chars: usize, tokens: Option<usize>) -> Option<String> {
     Some(out)
 }
 
-#[cfg(feature = "pdf")]
-fn fast_text(bytes: &[u8]) -> Option<String> {
-    let doc = lopdf::Document::load_mem(bytes).ok()?;
-    if doc.is_encrypted() {
-        return None;
-    }
-    let pages = doc.get_pages();
-    if pages.len() > 128 {
-        return None;
-    }
-    let mut text = String::new();
-    for page in pages.keys() {
-        let block = doc.extract_text(&[*page]).ok()?;
-        if block.trim().is_empty()
-            || block.contains('\u{fffd}')
-            || block.contains('\x0c')
-            || text.len() + block.len() > 8_000_000
-        {
-            return None;
-        }
-        text.push_str(&block);
-        text.push('\x0c');
-    }
-    Some(text)
-}
-
 impl Plan {
     pub(crate) fn read_pdf(&self, bytes: &[u8], url: &str, chars: usize) -> Result<Fields> {
         ensure!(bytes.starts_with(b"%PDF-"), "expected PDF bytes");
         #[cfg(feature = "pdf")]
         if self.fast_pdf
-            && let Some(raw) = fast_text(bytes)
+            && let Some(raw) = pirgano_fetch::pdf::extract_pdf_text_fast(bytes)
             && let Ok(data) = self.pdf_fields(&raw, url, chars)
             && !data.contains_key("_missing")
         {
@@ -218,8 +192,10 @@ async fn load(
     let mut data = if let Some(saved) = cached {
         saved.clone()
     } else {
-        tokio::task::spawn_blocking(move || plan.read_pdf(&doc.bytes, doc.url.as_str(), chars))
-            .await??
+        pirgano_fetch::pdf::blocking(None, move || {
+            plan.read_pdf(&doc.bytes, doc.url.as_str(), chars)
+        })
+        .await??
     };
     for (name, value) in [
         ("_pdf_sha256", hash),
