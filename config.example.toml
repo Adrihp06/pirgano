@@ -51,10 +51,13 @@ allow_private_ips = false
 [places_batch]
 concurrency = 10          # Requests in flight at once, never more than one per site.
 robots_timeout_ms = 9000  # Replaces [fetch] robots_timeout_ms in this command only.
+pages = 4                 # Pages handed over per place.
+page_tokens = 4000        # Longest text of each page.
 # Point these at mirrors if you run them.
 # wikidata_url = "https://www.wikidata.org/w/api.php"
-# overpass_url = "https://overpass-api.de/api/interpreter"
-# wikipedia_url = "https://{lang}.wikipedia.org/w/api.php"
+# wikidata_query_url = "https://query.wikidata.org/sparql"
+# The server must allow batches (overpass-api.de asks for none). "" goes without OpenStreetMap.
+# overpass_url = "https://overpass.private.coffee/api/interpreter"
 
 [search]
 provider_timeout_ms = 2800

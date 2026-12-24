@@ -27,9 +27,13 @@ pub struct PlacesBatchConfig {
     /// Slow official sites need longer here than in an interactive read.
     pub robots_timeout_ms: u64,
     pub wikidata_url: String,
+    pub wikidata_query_url: String,
+    /// Its rules must allow batches: overpass-api.de keeps its servers for the OSM community.
+    /// Empty to go without the map.
     pub overpass_url: String,
-    /// `{lang}` is the language of the edition.
-    pub wikipedia_url: String,
+    /// Pages handed over per place, and the longest text of each one.
+    pub pages: usize,
+    pub page_tokens: usize,
 }
 
 impl Default for PlacesBatchConfig {
@@ -38,8 +42,10 @@ impl Default for PlacesBatchConfig {
             concurrency: 10,
             robots_timeout_ms: 9_000,
             wikidata_url: "https://www.wikidata.org/w/api.php".into(),
-            overpass_url: "https://overpass-api.de/api/interpreter".into(),
-            wikipedia_url: "https://{lang}.wikipedia.org/w/api.php".into(),
+            wikidata_query_url: "https://query.wikidata.org/sparql".into(),
+            overpass_url: "https://overpass.private.coffee/api/interpreter".into(),
+            pages: 4,
+            page_tokens: 4_000,
         }
     }
 }

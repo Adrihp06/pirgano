@@ -148,6 +148,10 @@ impl RequestBudget {
                 .check()
                 .map_err(|_| self.error("paced: no spare slot"))?;
         }
+        self.answer(request).await
+    }
+
+    async fn answer(&self, request: RequestBuilder) -> Result<Response> {
         let resp = request
             .send()
             .await
@@ -162,10 +166,11 @@ impl RequestBudget {
     }
 
     /// For batches, where a late answer is better than none: sleep through a cooldown (up to five
-    /// minutes) and insist for about a minute after a refusal or a transport failure.
+    /// minutes) and insist, waiting longer each time, after a refusal or a transport failure.
     pub async fn send_patiently(
         &self,
-        request: impl Fn(u32) -> RequestBuilder,
+        attempts: u32,
+        request: impl Fn() -> RequestBuilder,
     ) -> Result<Response> {
         let mut attempt = 1;
         loop {
@@ -177,18 +182,11 @@ impl RequestBudget {
                 tokio::time::sleep(wait).await;
             }
             self.limiter.until_ready().await;
-            let result = match request(attempt).send().await {
-                Ok(resp) => {
-                    let retry = resp.headers().get(RETRY_AFTER);
-                    self.pause(resp.status(), retry.and_then(|v| v.to_str().ok()))
-                        .map(|()| resp)
-                }
-                Err(e) => Err(self.error(e.without_url().to_string())),
-            };
+            let result = self.answer(request()).await;
             if let Err(e) = &result {
                 tracing::warn!("{e} (attempt {attempt})");
             }
-            if result.is_ok() || attempt == 5 {
+            if result.is_ok() || attempt >= attempts {
                 return result;
             }
             tokio::time::sleep(Duration::from_secs(5 * u64::from(attempt))).await;
