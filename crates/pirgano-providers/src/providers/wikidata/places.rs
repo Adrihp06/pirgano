@@ -164,6 +164,8 @@ pub struct Identified {
     pub alternatives: Vec<Identity>,
     pub names: Vec<String>,
     pub towns: Vec<String>,
+    /// Its postal codes and telephone numbers.
+    pub contacts: Vec<String>,
     /// Who runs or owns the place.
     pub operators: Vec<String>,
     /// Address and the registry that proposed it.
@@ -966,6 +968,10 @@ impl PlaceIdentifier {
                     out.websites.push((url.to_owned(), "wikidata"));
                 }
             }
+            // Postal code and telephone number.
+            let contacts = ["P281", "P1329"].iter().flat_map(|p| claims(entity, p));
+            out.contacts
+                .extend(contacts.filter_map(|v| v.as_str().map(str::to_owned)));
             let named = |property| self.names_of(&claim_ids(entity, property));
             out.towns.extend(TOWNS.iter().flat_map(|p| named(p)));
             out.operators
@@ -1111,6 +1117,9 @@ impl Identified {
         }
         for key in ["addr:city", "addr:town", "addr:village"] {
             self.towns.extend(e.tags.get(key).cloned());
+        }
+        for key in ["addr:postcode", "phone", "contact:phone"] {
+            self.contacts.extend(e.tags.get(key).cloned());
         }
         self.operators.extend(e.tags.get("operator").cloned());
         if let Some(url) = e.website() {

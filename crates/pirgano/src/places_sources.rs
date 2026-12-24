@@ -106,12 +106,18 @@ fn key(row: &Value) -> String {
 
 /// Which of two answers for a place is worth more.
 fn worth(row: &Value) -> (usize, usize) {
-    let order = ["error", "none", "ambiguous", "no_site", "site", "official"];
+    let order = [
+        "error",
+        "none",
+        "ambiguous",
+        "no_site",
+        "unproven",
+        "site",
+        "official",
+    ];
     let status = order.iter().position(|s| row["status"] == *s);
-    (
-        status.unwrap_or(0),
-        row["pages"].as_array().map_or(0, Vec::len),
-    )
+    let pages = ["pages", "unproven_pages"].map(|key| row[key].as_array().map_or(0, Vec::len));
+    (status.unwrap_or(0), pages.iter().sum())
 }
 
 /// A failed second try never replaces a better answer, and tries are counted unless a registry was
@@ -355,7 +361,9 @@ impl Reader {
             found.towns.iter().map(String::as_str),
             found.operators.iter().map(String::as_str),
             job.place.r#type.as_deref(),
-        );
+        )
+        .at(job.place.lat.zip(job.place.lon))
+        .contacts(found.contacts.iter().map(String::as_str));
         let mut visit = Visit {
             reader: self,
             place,
@@ -398,19 +406,24 @@ impl Reader {
         let mut settled = false;
         if found.identity.is_some() {
             status = "no_site";
-            if let Some(site) = visit.site(candidates, &proposed).await {
+            if let Some(mut site) = visit.site(candidates, &proposed).await {
+                let pages = visit.pages(&mut site).await;
+                // It may be the site of a namesake: whoever wants its pages has to ask for them.
+                let mut key = "pages";
                 status = if site.official.is_some() {
                     "official"
-                } else {
+                } else if site.located {
                     "site"
+                } else {
+                    key = "unproven_pages";
+                    "unproven"
                 };
-                let pages = visit.pages(&site).await;
                 settled = site.official.is_some() && pages.len() > 1;
                 row["site"] = json!({
                     "url": site.at.as_str(), "proposed_by": site.by, "proof": site.proof,
                     "official_proof": site.official, "several_places": site.several,
                 });
-                row["pages"] = json!(pages);
+                row[key] = json!(pages);
             }
         } else if !candidates.is_empty() {
             // Nothing ties these addresses to this place and not to a namesake.
@@ -448,9 +461,18 @@ struct Site {
     by: &'static str,
     proof: Vec<String>,
     official: Option<String>,
+    /// Something in it says where the place is, other than the name of the place.
+    located: bool,
     /// The site covers other places too, so only what hangs from this page or names the place
     /// is about it.
     several: bool,
+}
+
+impl Site {
+    /// It cannot be the site of a namesake.
+    fn sure(&self) -> bool {
+        self.official.is_some() || self.located
+    }
 }
 
 /// The reading of one place.
@@ -472,8 +494,10 @@ fn links_within(page: &FetchedPage, at: &Url) -> impl Iterator<Item = (Url, Stri
 impl Visit<'_> {
     fn fail(&mut self, url: &str, by: &str, cause: &str) {
         self.retry |= temporary(cause);
-        self.failures
-            .push(json!({"url": url, "proposed_by": by, "cause": cause}));
+        let failure = json!({"url": url, "proposed_by": by, "cause": cause});
+        if !self.failures.contains(&failure) {
+            self.failures.push(failure);
+        }
     }
 
     /// A page of a site at the address where it stands today. Anything else is a failure.
@@ -519,8 +543,16 @@ impl Visit<'_> {
             .collect();
         let mut second: Option<Site> = None;
         while let Some((url, by, may_follow)) = queue.pop_front() {
-            if second.is_some() && by == "catalogue" {
-                break;
+            if by == "catalogue"
+                && let Some(known) = &mut second
+            {
+                // Its address may be on the page that says how to get there.
+                if !known.sure() {
+                    self.pages(known).await;
+                }
+                if known.sure() {
+                    break;
+                }
             }
             let Some((page, at)) = self.read(&url, by).await else {
                 let cause = self.failures.last().map(|f| &f["cause"]);
@@ -549,13 +581,14 @@ impl Visit<'_> {
                 .or_else(|| both.then(|| "wikidata and openstreetmap give this site".to_owned()));
             let follow = |visit: &Self| may_follow.then(|| visit.own_link(&page, &at)).flatten();
             let land = self.place.is_open_land();
+            let located = self.place.located_by(&page);
             let judged =
                 if key != site_key(&url) && !proposed("wikidata") && !proposed("openstreetmap") {
                     Err("redirected_elsewhere")
                 } else if place_page::is_news_or_event(&page, &at) {
                     Err("news_or_event")
                 } else {
-                    place_page::confirm(&read, &self.place, registry)
+                    place_page::confirm(&read, &self.place, registry, located.as_deref())
                 };
             let proof = match judged {
                 Ok(proof) => proof,
@@ -585,6 +618,7 @@ impl Visit<'_> {
                 by,
                 proof,
                 official,
+                located: located.is_some(),
                 several,
             };
             let better = |known: &Site| {
@@ -592,6 +626,7 @@ impl Visit<'_> {
                     (
                         s.official.is_some(),
                         !(s.several && place_page::is_home(&s.at)),
+                        s.sure(),
                     )
                 };
                 rank(&site) > rank(known)
@@ -608,8 +643,9 @@ impl Visit<'_> {
     }
 
     /// The page that identified the site and the best ones for a visitor, a new topic each time.
-    async fn pages(&mut self, site: &Site) -> Vec<Value> {
+    async fn pages(&mut self, site: &mut Site) -> Vec<Value> {
         let limit = self.reader.pages_per_place.max(1);
+        let mut located = None;
         let home = place_page::is_home(&site.at);
         let prefix = format!("{}/", site.at.path().trim_end_matches('/'));
         let inside = |url: &Url| !site.several || !home && url.path().starts_with(&prefix);
@@ -689,6 +725,9 @@ impl Visit<'_> {
             // Whoever runs several places may speak of another one here.
             let several = site.several && (home || !inside(&at));
             read.push(at);
+            if !site.located && !several && located.is_none() {
+                located = self.place.located_by(&page);
+            }
             let whole = role == "hours" || !elsewhere;
             let page = self.page(&page, role, several, whole, &mut seen);
             // Some pages are nothing but a menu or a form.
@@ -697,6 +736,8 @@ impl Visit<'_> {
                 out.push(page);
             }
         }
+        site.located |= located.is_some();
+        site.proof.extend(located);
         out
     }
 

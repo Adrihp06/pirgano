@@ -4,11 +4,12 @@
 use crate::extract::states_a_time;
 use crate::fetcher::{is_garbage_or_blocked_subpage, site_key};
 use crate::place_text::{distinctive, fold, is_cjk, kind_words, kinds};
-use pirgano_core::FetchedPage;
+use pirgano_core::{FetchedPage, GeoNear};
 use regex::Regex;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::ops::Range;
 use std::sync::LazyLock;
 use url::Url;
 
@@ -20,6 +21,12 @@ pub struct PlaceNames {
     /// The words that tell each name apart, for the names with two or more.
     words: Vec<BTreeSet<String>>,
     towns: Vec<String>,
+    /// The towns that no name of the place holds: a page that names one of these says where it is.
+    telling_towns: Vec<String>,
+    postcodes: Vec<String>,
+    /// The last digits of its telephone numbers, which every way of writing them shares.
+    phones: Vec<String>,
+    at: Option<GeoNear>,
     operators: Vec<String>,
     kinds: BTreeSet<&'static str>,
 }
@@ -38,6 +45,36 @@ fn find<'a>(names: &'a [String], folded: &str) -> Option<&'a str> {
         .iter()
         .find(|n| padded.contains(&format!(" {n} ")) || is_cjk(n) && folded.contains(*n))
         .map(String::as_str)
+}
+
+/// Digits of a telephone number that tell it from others.
+const PHONE: usize = 8;
+
+fn digits(text: &str) -> String {
+    text.chars().filter(char::is_ascii_digit).collect()
+}
+
+/// Points this close are the same place, give or take a coarse one.
+const SAME_SPOT_KM: f64 = 5.0;
+
+/// The first pair of coordinates of a text that falls by the place, whichever comes first.
+fn point_near(text: &str, at: &GeoNear) -> Option<String> {
+    static POINT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(-?\d{1,3}\.\d{3,})(?:%2C|!4d|!3d|[^\d-]{1,20})(-?\d{1,3}\.\d{3,})").unwrap()
+    });
+    let near = |a: f64, b: f64| a.abs() <= 90.0 && at.distance_km(a, b) <= at.radius_km;
+    POINT.captures_iter(text).find_map(|c| {
+        let (a, b) = (c[1].parse().ok()?, c[2].parse().ok()?);
+        (near(a, b) || near(b, a)).then(|| format!("{a}, {b}"))
+    })
+}
+
+/// Folded text without web or mail addresses: the "com" of one is not the town of Com.
+fn prose(text: &str) -> String {
+    static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\]\([^)]*\)|\S*(?:://|@)\S*|[a-z0-9-]+(?:\.[a-z0-9-]+)+").unwrap()
+    });
+    fold(&ADDRESS.replace_all(text, " "))
 }
 
 /// `muenchen` and `München` in the same letters.
@@ -61,9 +98,11 @@ impl PlaceNames {
         kind: Option<&str>,
     ) -> Self {
         let mut out = Self::default();
+        let mut said = Vec::new();
         for name in names {
             out.kinds.extend(kinds(name));
             let name = fold(name);
+            said.push(name.clone());
             if !distinctive(&name).is_empty() || name.split(' ').count() > 2 {
                 add(&mut out.names, name, 4);
             }
@@ -76,6 +115,12 @@ impl PlaceNames {
         for town in towns {
             add(&mut out.towns, fold(town), 3);
         }
+        let mut telling = out.towns.clone();
+        telling.retain(|town| {
+            let town = std::slice::from_ref(town);
+            said.iter().all(|name| find(town, name).is_none())
+        });
+        out.telling_towns = telling;
         for operator in operators.into_iter().map(fold) {
             // A town that owns the place does not run every site that names the town.
             if !out.towns.contains(&operator) {
@@ -84,6 +129,51 @@ impl PlaceNames {
         }
         out.kinds.extend(kind.map(kinds).unwrap_or_default());
         out
+    }
+
+    /// Where the place stands, to recognise the maps and the markup that point to it.
+    pub fn at(mut self, point: Option<(f64, f64)>) -> Self {
+        self.at = point.map(|(lat, lon)| GeoNear {
+            lat,
+            lon,
+            radius_km: SAME_SPOT_KM,
+        });
+        self
+    }
+
+    /// Its postal codes and telephone numbers, as the registries give them.
+    pub fn contacts<'a>(mut self, contacts: impl IntoIterator<Item = &'a str>) -> Self {
+        for contact in contacts.into_iter().flat_map(|c| c.split(';')) {
+            let number = digits(contact);
+            if number.len() > PHONE {
+                self.phones.push(number[number.len() - PHONE..].to_owned());
+            } else if !number.is_empty() {
+                // Four digits may be a year.
+                add(&mut self.postcodes, fold(contact), 5);
+            }
+        }
+        self
+    }
+
+    /// What in a page ties it to where the place is, and not to a namesake: its town, unless the
+    /// name of the place already says it, its postal code, its telephone or its point.
+    pub fn located_by(&self, page: &FetchedPage) -> Option<String> {
+        let title = page.title.as_deref().unwrap_or("");
+        let markup = serde_json::to_string(&page.structured_data).unwrap_or_default();
+        let texts = [title, &page.content, &markup];
+        let said = texts.map(prose);
+        let find = |names| said.iter().find_map(|t| find(names, t));
+        let phone = || {
+            let numbers = texts.map(digits);
+            let mut known = self.phones.iter();
+            known.find(|phone| numbers.iter().any(|n| n.contains(*phone)))
+        };
+        let point = || texts.iter().find_map(|t| point_near(t, self.at.as_ref()?));
+        find(&self.telling_towns)
+            .map(|town| format!("town: {town}"))
+            .or_else(|| Some(format!("postcode: {}", find(&self.postcodes)?)))
+            .or_else(|| Some(format!("phone: {}", phone()?)))
+            .or_else(|| Some(format!("point: {}", point()?)))
     }
 
     pub fn named_in(&self, text: &str) -> bool {
@@ -265,14 +355,16 @@ pub fn unusable(page: &FetchedPage, at: &Url) -> Option<&'static str> {
     }
 }
 
-/// A public address, which in a page read by us is most likely ours.
-fn shows_an_ip(text: &str) -> bool {
-    let mut parts = text.split(|c: char| !c.is_ascii_hexdigit() && c != ':' && c != '.');
-    parts.any(|part| {
-        let part = part.trim_matches('.');
+/// The public IP addresses of a text, which in a page read by us are most likely ours. A number
+/// with four small parts, such as `3.2.1.4`, is a section.
+fn public_ips(text: &str) -> Vec<Range<usize>> {
+    static ADDRESS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[0-9A-Fa-f]*[:.][0-9A-Fa-f:.]*[0-9A-Fa-f]").unwrap());
+    let public = |part: &str| {
         if part.matches('.').count() == 3 {
             part.parse::<Ipv4Addr>().is_ok_and(|ip| {
                 !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.octets()[0] == 0)
+                    && ip.octets().iter().any(|part| *part >= 20)
             })
         } else {
             part.matches(':').count() > 1
@@ -280,7 +372,16 @@ fn shows_an_ip(text: &str) -> bool {
                     .parse::<Ipv6Addr>()
                     .is_ok_and(|ip| ip.segments()[0] & 0xe000 == 0x2000)
         }
-    })
+    };
+    let found = ADDRESS.find_iter(text);
+    found
+        .filter(|m| public(m.as_str()))
+        .map(|m| m.range())
+        .collect()
+}
+
+fn shows_an_ip(text: &str) -> bool {
+    !public_ips(text).is_empty()
 }
 
 /// An address made for one visit, which nobody else can open: `asked` led to it with a session,
@@ -325,24 +426,27 @@ pub fn is_news_or_event(page: &FetchedPage, at: &Url) -> bool {
 
 /// Why the page is taken for one about this place, or the cause of the refusal in one word.
 /// `registry`: the address comes from the open-data record of this very place. Any other origin,
-/// such as an unverified catalogue, needs more evidence.
+/// such as an unverified catalogue, needs more evidence. `located`: what [`PlaceNames::located_by`]
+/// found in it.
 pub fn confirm(
     page: &Page<'_>,
     place: &PlaceNames,
     registry: bool,
+    located: Option<&str>,
 ) -> Result<Vec<String>, &'static str> {
     let text = fold(page.text);
     let in_title = place.nearly_in_title(page.title);
     let in_text = find(&place.names, &text);
-    let town = find(&place.towns, &fold(page.title)).or_else(|| find(&place.towns, &text));
+    let here = located.is_some()
+        || find(&place.towns, &prose(page.title)).is_some()
+        || find(&place.towns, &prose(page.text)).is_some();
     let own_site = place.has_site(page.url);
     let accepted = if registry {
-        in_title.is_some() && (town.is_some() || in_text.is_some())
-            || in_text.is_some() && (town.is_some() || own_site)
-            || own_site && town.is_some()
+        in_title.is_some() && (here || in_text.is_some())
+            || in_text.is_some() && (here || own_site)
+            || own_site && here
     } else {
-        in_title.is_some() && town.is_some()
-            || own_site && (in_title.is_some() || in_text.is_some())
+        in_title.is_some() && here || own_site && (in_title.is_some() || in_text.is_some())
     };
     if !accepted {
         return Err(if in_title.is_some() || in_text.is_some() {
@@ -355,13 +459,12 @@ pub fn confirm(
     let proof = [
         ("title", in_title.as_deref()),
         ("text", in_text),
-        ("town", town),
         ("host", host),
     ];
     let said = proof
         .iter()
         .filter_map(|(k, v)| Some(format!("{k}: {}", (*v)?)));
-    Ok(said.collect())
+    Ok(said.chain(located.map(str::to_owned)).collect())
 }
 
 /// What makes a site, already proposed by an open registry, the official one. Naming the place is
@@ -439,8 +542,7 @@ pub fn worth_reading(
     starts.push(content.len());
     let whole: Vec<&str> = starts.windows(2).map(|w| &content[w[0]..w[1]]).collect();
     let blocks: Vec<&str> = whole.iter().map(|b| b.trim()).collect();
-    let keep = blocks.iter().map(|b| !is_menu(b) && !shows_an_ip(b));
-    let mut keep: Vec<bool> = keep.collect();
+    let mut keep: Vec<bool> = blocks.iter().map(|b| !is_menu(b)).collect();
     let mut run = Vec::new();
     for (i, block) in blocks.iter().enumerate() {
         if keep[i] && seen.contains(*block) {
@@ -466,6 +568,9 @@ pub fn worth_reading(
         }
     }
     out.truncate(out.trim_end().len());
+    for ip in public_ips(&out).into_iter().rev() {
+        out.replace_range(ip, CUT);
+    }
     let Some((end, _)) = out.char_indices().nth(limit) else {
         return (out, false);
     };
@@ -575,7 +680,7 @@ mod tests {
             ("Welcome", &filler, false, "place_not_confirmed"),
         ] {
             let url = &url("https://a.example/");
-            let got = confirm(&Page { url, title, text }, &place(), registry);
+            let got = confirm(&Page { url, title, text }, &place(), registry, None);
             assert_eq!(got.err().unwrap_or(""), want, "{title}");
         }
         let wall = format!("{lawns} Your IP is 93.184.216.34.");
@@ -590,6 +695,42 @@ mod tests {
             let got = unusable(&fetched(title, text), &url("https://a.example/"));
             assert_eq!(got, want, "{title}");
         }
+    }
+
+    #[test]
+    fn a_page_is_located_by_what_the_name_does_not_say() {
+        let names = ["Montaner Castle", "Château de Montaner"];
+        let place = PlaceNames::new(names, ["Montaner", "Com", "Pau"], [], None);
+        let place = place.at(Some((43.355, -0.0)));
+        let place = place.contacts(["64460", "+33 5 59 81 98 29", "1010"]);
+        for (content, proof) in [
+            (
+                "The castle of Montaner. Montaner is lovely. See www.a.com",
+                None,
+            ),
+            (
+                "Write to [us](https://a.example/pau) or visit@pau.example",
+                None,
+            ),
+            ("Half an hour from Pau.", Some("town: pau")),
+            (
+                "Le bourg, 64460 Montaner, since 1010",
+                Some("postcode: 64460"),
+            ),
+            ("Tel. 05.59.81.98.29", Some("phone: 59819829")),
+            ("Open since 1010", None),
+            (
+                "[Map](https://maps.example/@43.3561,-0.0012,15z)",
+                Some("point: 43.3561, -0.0012"),
+            ),
+            ("[Map](https://maps.example/@38.8791,8.8451,15z)", None),
+        ] {
+            assert_eq!(place.located_by(&fetched("", content)).as_deref(), proof);
+        }
+        let mut page = fetched("", "");
+        page.structured_data =
+            vec![json!({"geo": {"latitude": "43.3561", "longitude": "-0.0012"}})];
+        assert!(place.located_by(&page).is_some());
     }
 
     #[test]
@@ -625,6 +766,7 @@ mod tests {
             ("Request from 93.184.216.34.", true),
             ("Address: 2606:2800:220:1::1946", true),
             ("Tel. 02.41.82.25.60, 10:00:00, v10.0.0.1", false),
+            ("3.2.1.4 Access. 12.1.1.2. Prices", false),
         ] {
             assert_eq!(shows_an_ip(text), ip, "{text}");
         }
@@ -671,12 +813,12 @@ mod tests {
         assert!(!cut);
         let intro = "# Visit\n\nSeen from 93.184.216.34.\n\nIntro.";
         let second = format!("{intro}\n\n## Opening hours\n\n{table}\n\n{footer}");
-        let kept = format!("# Visit\n\n{CUT}\n\nIntro.\n\n## Opening hours");
+        let kept = format!("# Visit\n\nSeen from {CUT}.\n\nIntro.\n\n## Opening hours");
         // Times past the limit keep the page whole if it is not too long.
         let (text, cut) = worth_reading(&second, &mut seen, 60, 1_000);
         assert_eq!(text, format!("{kept}\n\n{table}\n\n{CUT}"));
         assert!(!cut);
-        let (text, cut) = worth_reading(&second, &mut HashSet::new(), 80, 100);
+        let (text, cut) = worth_reading(&second, &mut HashSet::new(), 95, 100);
         let start = "  | Day | Hours |\n| --- | --- |";
         assert_eq!(text, format!("{kept}\n\n{start}\n\n{CUT}"));
         assert!(cut);

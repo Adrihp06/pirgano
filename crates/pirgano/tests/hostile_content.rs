@@ -518,7 +518,7 @@ fn scraping_reports_the_document() {
 #[test]
 fn a_batch_of_places_goes_past_every_broken_page() {
     let nested = |open: &str, times: usize| {
-        let words = "<p>Rowan Castle, some ordinary words</p>".repeat(20);
+        let words = "<p>Rowan Castle, some ordinary words by Lakeside</p>".repeat(20);
         format!(
             "<title>Rowan Castle</title>{words}{}{words}",
             open.repeat(times)
@@ -578,7 +578,7 @@ fn a_batch_of_places_goes_past_every_broken_page() {
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     for (n, (name, _)) in names.iter().enumerate() {
-        let place = json!({"id": name, "name": "Rowan Castle", "lat": n, "lon": 1,
+        let place = json!({"id": name, "name": "Rowan Castle", "locality": "Lakeside", "lat": n, "lon": 1,
                            "wikidata": format!("Q{}", n + 100)});
         writeln!(input, "{place}").unwrap();
     }

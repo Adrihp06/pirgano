@@ -212,7 +212,9 @@ fn namesakes_are_ambiguous_and_get_no_pages() {
 
 #[test]
 fn an_address_that_leads_elsewhere_gives_way_to_the_next() {
-    let good = TestServer::start(|r| robots(&r).unwrap_or_else(|| page("Rowan Castle", "")));
+    let good = TestServer::start(|r| {
+        robots(&r).unwrap_or_else(|| page("Rowan Castle", "<p>In Lakeside</p>"))
+    });
     let other = TestServer::start(|r| robots(&r).unwrap_or_else(|| page("Lake news", "")));
     let news = other.url("/");
     let bad = TestServer::start(move |r| {
@@ -492,7 +494,9 @@ fn the_page_with_the_hours_is_always_among_the_few() {
 
 #[test]
 fn a_map_that_is_down_delays_and_spends_no_tries() {
-    let site = TestServer::start(|r| robots(&r).unwrap_or_else(|| page("Rowan Castle", "")));
+    let site = TestServer::start(|r| {
+        robots(&r).unwrap_or_else(|| page("Rowan Castle", "<p>In Lakeside</p>"))
+    });
     let mut known = spot(1, "Rowan Castle", Some(site.url("/")));
     let mut asked = place(1, "Rowan Castle");
     asked["wikidata"] = json!(known.qid);
@@ -552,4 +556,46 @@ fn other_names_identify_a_place_only_when_they_are_its_own() {
     for id in ["p2", "abroad", "far"] {
         assert_eq!(row(&rows, id)["identity"], Value::Null, "{id}");
     }
+}
+
+#[test]
+fn a_site_that_may_be_a_namesakes_keeps_its_pages_apart() {
+    let site = TestServer::start(|r| {
+        robots(&r).unwrap_or_else(|| match r.path.as_str() {
+            "/blog" => page(
+                "Lakeside Castle",
+                "<p>Lakeside Castle, by a lover of Lakeside</p>",
+            ),
+            "/castle" => page("Lakeside Castle", "<p>Lakeside, near Hillside</p>"),
+            "/access" => page("Access", "<p>Elm Castle, Lakeside</p>"),
+            _ => page("Elm Castle", "<a href='/access'>Access</a>"),
+        })
+    });
+    let mut both = spot(1, "Lakeside Castle", Some(site.url("/blog")));
+    both.websites[1] = None;
+    // The next one tells its town on another page, and the catalogue has nothing to add.
+    let mut further = spot(3, "Elm Castle", Some(site.url("/")));
+    further.websites[1] = None;
+    let mut elm = place(3, "Elm Castle");
+    elm["website"] = json!(site.url("/castle"));
+    let mut alone = spot(2, "Lakeside Castle", Some(site.url("/blog")));
+    alone.websites[1] = None;
+    let mut asked = place(1, "Lakeside Castle");
+    asked["website"] = json!(site.url("/castle"));
+    asked["locality"] = json!("Hillside");
+    let rows = run(
+        &registries(vec![both, alone, further], 100),
+        &[asked, place(2, "Lakeside Castle"), elm],
+    );
+    // The town in the name proves nothing, so the catalogue has its say.
+    let proven = row(&rows, "p1");
+    assert_eq!(proven["status"], "site", "{proven}");
+    assert_eq!(proven["site"]["url"], site.url("/castle"));
+    let elm = row(&rows, "p3");
+    assert_eq!(elm["status"], "site", "{elm}");
+    assert_eq!(elm["site"]["url"], site.url("/"));
+    let unproven = row(&rows, "p2");
+    assert_eq!(unproven["status"], "unproven", "{unproven}");
+    assert_eq!(unproven["pages"], Value::Null);
+    assert_eq!(unproven["unproven_pages"].as_array().unwrap().len(), 1);
 }

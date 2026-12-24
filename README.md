@@ -849,9 +849,17 @@ have to agree in kind, country and distance like the name, and "The castle" alon
 | --- | --- |
 | `official` | `site.official_proof` says why: who runs it, a public body's domain, or Wikidata and OpenStreetMap giving the same site. A domain called like the place is not enough. |
 | `site` | A site about the place, with `proposed_by` and `proof`, and nothing that shows it is the official one. |
+| `unproven` | A site that names the place, but nothing on it says where that place is: it may be a namesake's. There is no `pages`; what was read is in `unproven_pages`. |
 | `no_site` | The place is known, but no address passed. `failures` has the cause of each. |
 | `ambiguous`, `none` | Two places fit, or none does. No page is read; `candidates` lists the given addresses. |
 | `error` | The line could not be used. |
+
+`site.proof` lists what the site was accepted for. `title`, `text` and `host` say where it names the
+place. `town`, `postcode`, `phone` and `point` (coordinates within 5 km) say that it is the one in
+that spot, and a `site` always has one of these four. A town that is already in the name or the
+aliases is not listed: every namesake has it. An `unproven` site is often the right one all the
+same, so check it before using `unproven_pages`. If Wikidata and OpenStreetMap give different
+sites and the first is unproven, the other is read too and wins if it is proven.
 
 `identity` holds the Wikidata or OpenStreetMap object and the evidence for it: name, kind of
 place, distance and country have to agree. `identity.wikipedia` has the addresses of its articles
@@ -862,7 +870,7 @@ redirections to another site, addresses with a session, and news or events are r
 `cause` in `failures`, and the next candidate is tried. A page that is gone (404 or 410) gives way
 to the home page of its site.
 
-Each of the up to four `pages` has the `url`, `final_url`, `status`, `title`, `published_at` and
+Each of the up to four `pages` (or `unproven_pages`) has the `url`, `final_url`, `status`, `title`, `published_at` and
 `content` of `fetch --json`, plus `role` (`main`, `visit`, `hours`, `prices`, `access`),
 `retrieved_at` and `several_places`: the page may be about other places too, or the site belongs to
 someone near a lake or a mountain, so check what a figure belongs to. If that first page links one
@@ -870,8 +878,8 @@ of opening hours, it is always among the four. `names_the_place: false` marks a 
 that never names it.
 
 `content` is the text of `fetch --selector body`, in its order and with whole tables. Menus,
-headers or footers already seen on another page of the site, and paragraphs with a public IP
-address are left out, and `[…]` marks each gap: a quote must not span one. Pages longer than
+headers or footers already seen on another page of the site are left out, and so are public IP
+addresses, without the rest of their paragraph. `[…]` marks each gap: a quote must not span one. Pages longer than
 `page_chars` (8,000 characters) are cut there and say `cut: true`. The page of opening hours, or
 any page with times past that point if the site has none, stays whole up to twice that. `hints.osm`
 holds OpenStreetMap tags (ODbL), which nobody at the place has confirmed.
