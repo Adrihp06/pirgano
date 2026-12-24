@@ -124,7 +124,7 @@ impl Kind {
         }
         let text = normalize(excerpt);
         let words: Vec<&str> = text.split(' ').collect();
-        let direct = match self {
+        match self {
             // A category or a menu entry only points to another page.
             Self::History if whole_link(excerpt) => 0,
             Self::History => {
@@ -149,15 +149,15 @@ impl Kind {
                     .any(|(i, w)| STREETS.contains(w) && near(i));
                 let label = ADDRESS_LABELS.contains(&words[0]) && words.len() > 2;
                 let stated = words.iter().any(|w| LOCATED.contains(w));
-                6 * usize::from(street) + 4 * usize::from(label || stated)
+                let direct = 6 * usize::from(street) + 4 * usize::from(label || stated);
+                // A visitor page also lists the streets of bus and bicycle stops.
+                let named = direct > 0
+                    && name.is_some_and(|name| {
+                        format!(" {text} ").contains(&format!(" {} ", normalize(name)))
+                    });
+                direct + 6 * usize::from(named)
             }
-        };
-        // Among passages that answer, prefer one that names the venue.
-        let named = direct > 0
-            && name.is_some_and(|name| {
-                format!(" {text} ").contains(&format!(" {} ", normalize(name)))
-            });
-        direct + 6 * usize::from(named)
+        }
     }
 }
 
@@ -223,9 +223,6 @@ mod tests {
     fn a_passage_that_answers_outranks_one_that_repeats_a_word() {
         let history = Kind::of("history", &["founded".into()]);
         let score = |text| history.score(text, Some("Orchid Library"));
-        assert!(
-            score("Orchid Library was built from 1493 to 1517.") > score("It was built in 1901.")
-        );
         assert!(score("It was built in 1901.") > score("The history room is open."));
         let address = Kind::of("a", &["dirección".into()]);
         let score = |text| address.score(text, None);

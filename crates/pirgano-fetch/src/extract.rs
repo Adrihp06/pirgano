@@ -52,61 +52,6 @@ pub fn sanitize_hidden_html(html: &str) -> String {
     visible_dom(html).html()
 }
 
-/// Minified pages close one block and open the next with no whitespace in
-/// between ("…Kingdom.</p><p>The…"). The text extractor then glues the two
-/// paragraphs into one sentence. A line break after a closing block tag
-/// keeps their boundary. The input is serializer output: lowercase tags.
-fn separate_blocks(html: &str) -> String {
-    const BLOCKS: &[&str] = &[
-        "</p>",
-        "</li>",
-        "</h1>",
-        "</h2>",
-        "</h3>",
-        "</h4>",
-        "</h5>",
-        "</h6>",
-        "</div>",
-        "</td>",
-        "</th>",
-        "</tr>",
-        "</dd>",
-        "</dt>",
-        "</blockquote>",
-        "</section>",
-        "</article>",
-        "</header>",
-        "</footer>",
-        "</figcaption>",
-        "</ul>",
-        "</ol>",
-        "</table>",
-        "</caption>",
-    ];
-    let mut out = String::with_capacity(html.len() + html.len() / 64);
-    let mut rest = html;
-    while let Some(at) = rest.find("</") {
-        let tail = &rest[at..];
-        let close = BLOCKS.iter().find(|tag| tail.starts_with(**tag));
-        match close {
-            Some(tag) => {
-                let end = at + tag.len();
-                out.push_str(&rest[..end]);
-                rest = &rest[end..];
-                if rest.starts_with('<') {
-                    out.push('\n');
-                }
-            }
-            None => {
-                out.push_str(&rest[..at + 2]);
-                rest = &rest[at + 2..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 /// Parse once for downstream CSS extraction without exposing hidden descendants.
 pub fn visible_dom(html: &str) -> Html {
     let mut doc = Html::parse_document(html);
@@ -381,6 +326,24 @@ pub(crate) fn extract_public_dom(raw_html: &str, dom: Html, final_url: &str) -> 
         None,
         Some(dom),
     )
+}
+
+/// Minified pages leave nothing between two blocks ("…Kingdom.</p><p>The…"),
+/// and the text extractor joins them into one sentence. Add a line break.
+fn separate_blocks(html: &str) -> String {
+    static END: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"</(?:p|li|h[1-6]|div|t[dhr]|d[dt]|blockquote|section|article|header|footer|figcaption|[uo]l|table|caption)>").unwrap()
+    });
+    END.replace_all(html, |tag: &regex::Captures<'_>| {
+        let end = tag.get(0).map_or(0, |m| m.end());
+        let gap = if html[end..].starts_with('<') {
+            "\n"
+        } else {
+            ""
+        };
+        format!("{}{gap}", &tag[0])
+    })
+    .into_owned()
 }
 
 fn extract_html_policy(
