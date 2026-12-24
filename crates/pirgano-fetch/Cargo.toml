@@ -27,6 +27,8 @@ quick-xml.workspace = true
 quick_html2md = "0.2"
 regex.workspace = true
 reqwest.workspace = true
+# The answers of the HTML readers. JSON may change the last digit of a number.
+rmp-serde = "1"
 rs-trafilatura.workspace = true
 rusqlite.workspace = true
 scraper.workspace = true

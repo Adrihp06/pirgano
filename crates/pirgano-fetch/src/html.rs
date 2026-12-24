@@ -47,12 +47,13 @@ pub(crate) enum Job {
 }
 
 impl Job {
-    fn answer(&self, body: &[u8]) -> serde_json::Result<Vec<u8>> {
-        match self {
-            Self::Page(job) => serde_json::to_vec(&job.run(body)),
-            Self::Document(job) => serde_json::to_vec(&job.run(body)),
-            Self::Directory(job) => serde_json::to_vec(&job.run(body)),
-        }
+    fn answer(&self, body: &[u8]) -> Option<Vec<u8>> {
+        let answer = match self {
+            Self::Page(job) => rmp_serde::to_vec_named(&job.run(body)),
+            Self::Document(job) => rmp_serde::to_vec_named(&job.run(body)),
+            Self::Directory(job) => rmp_serde::to_vec_named(&job.run(body)),
+        };
+        answer.ok()
     }
 }
 
@@ -111,7 +112,7 @@ impl Readers {
         let answer = self.ask(reader, &work.into(), &body).await;
         let answer = answer.and_then(|answer| {
             // Large answers take a while, but in proportion to their size.
-            serde_json::from_slice(&answer).map_err(|_| Failure::Broken)
+            rmp_serde::from_slice(&answer).map_err(|_| Failure::Broken)
         });
         if let Err(failure) = &answer {
             tracing::warn!(bytes = size, "the HTML reader failed: {failure}");
@@ -215,9 +216,9 @@ pub(crate) fn child() -> ! {
         .stack_size(process::STACK)
         .spawn(move || {
             for (job, body) in next {
-                let work = || serde_json::from_slice::<Job>(&job)?.answer(&body);
+                let work = || serde_json::from_slice::<Job>(&job).ok()?.answer(&body);
                 let answer = catch_unwind(AssertUnwindSafe(work));
-                let answer = answer.ok().and_then(Result::ok).unwrap_or_default();
+                let answer = answer.ok().flatten().unwrap_or_default();
                 let mut stdout = std::io::stdout().lock();
                 let sent = stdout
                     .write_all(&(answer.len() as u64).to_le_bytes())
@@ -249,13 +250,14 @@ pub(crate) fn child() -> ! {
 
 #[cfg(test)]
 mod tests {
-    /// The answer of a child goes through JSON, which by default may change the last digit.
+    use serde_json::{Value, json};
+
     #[test]
-    fn numbers_survive_the_trip() {
-        for n in 1..2_000 {
-            let number = f64::from(n) / 1.7 * 1e-7;
-            let text = serde_json::to_vec(&number).unwrap();
-            assert_eq!(serde_json::from_slice::<f64>(&text).unwrap(), number);
-        }
+    fn answers_come_back_as_they_were() {
+        let numbers: Vec<_> = (1..2_000).map(|n| f64::from(n) / 1.7e7).collect();
+        let answer =
+            json!({"numbers": numbers, "whole": [0, -5, u64::MAX], "none": null, "é": "ñ"});
+        let bytes = rmp_serde::to_vec_named(&answer).unwrap();
+        assert_eq!(rmp_serde::from_slice::<Value>(&bytes).unwrap(), answer);
     }
 }

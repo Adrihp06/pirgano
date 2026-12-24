@@ -66,8 +66,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 
 # Serialization & schemas
 serde = { version = "1", features = ["derive"] }
-# The HTML readers answer in JSON, and a number has to come back as it was.
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = "1"
 schemars = { version = "1", features = ["derive"] }
 toml = "0.8"
 toml_edit = "0.22"

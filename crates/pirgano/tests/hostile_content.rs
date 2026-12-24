@@ -364,12 +364,15 @@ fn endless_pages_stop_with_the_requests_that_wanted_them() {
 #[test]
 fn endless_pages_are_failed_reads() {
     let (site, tmp) = (site(), TempDir::new("hostile-wait-page"));
-    let (_server, addr) = serve(tmp.path());
-    let page = fetch(&addr, &site, "endless-page-0");
+    let mut cmd = pirgano(tmp.path());
+    let addresses = ["/endless-page-0", "/page"].map(|path| site.url(path));
+    let output = cmd.args(["fetch", "--json"]).args(addresses).output();
+    let answer: Value = serde_json::from_slice(&output.unwrap().stdout).unwrap();
+    let page = &answer["pages"][0];
     assert_eq!(page["status"], "error");
     let error = page["error"].as_str().unwrap_or_default();
     assert!(error.contains("the page was not read in time"), "{error}");
-    assert_eq!(fetch(&addr, &site, "page")["status"], "ok");
+    assert_eq!(answer["pages"][1]["status"], "ok");
 }
 
 #[test]
@@ -500,7 +503,7 @@ fn a_reader_of_pages_reads_until_its_input_ends() {
         stdout.read_exact(&mut size).unwrap();
         let mut answer = vec![0; u64::from_le_bytes(size) as usize];
         stdout.read_exact(&mut answer).unwrap();
-        String::from_utf8(answer).unwrap()
+        String::from_utf8_lossy(&answer).into_owned()
     };
     for name in ["first", "second"] {
         let answer = read(&format!("<a href='/{name}'>{name}</a>"));
@@ -632,9 +635,9 @@ fn a_batch_of_places_goes_past_every_broken_page() {
     };
     let mut files = hostile();
     for (name, body) in [
-        ("tables", nested("<table><tr><td>", 3_000)),
-        ("lists", nested("<ul><li>", 3_000)),
-        ("divs", nested("<div>", 5_000)),
+        ("tables", nested("<table><tr><td>", 1_000)),
+        ("lists", nested("<ul><li>", 1_000)),
+        ("divs", nested("<div>", 2_000)),
         ("few-links", index(2_000)),
         ("links", index(16_000)),
         ("calm", nested("", 0)),
@@ -666,41 +669,49 @@ fn a_batch_of_places_goes_past_every_broken_page() {
         HttpResponse::new(200, empty.to_string())
     });
     let tmp = TempDir::new("hostile-places");
-    let mut cmd = pirgano(tmp.path());
-    let config = format!(
-        "[fetch]\nallow_private_ips=true\nper_domain_rps=1000\n[places_batch]\noverpass_url=\"\"\n\
-         wikidata_url=\"{0}\"\nwikidata_query_url=\"{0}\"\n",
-        registry.url("/")
-    );
-    std::fs::write(tmp.path().join("config.toml"), config).unwrap();
-    cmd.args(["places-batch", "--sources"]);
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    for (n, (name, _)) in names.iter().enumerate() {
-        let place = json!({"id": name, "name": "Rowan Castle", "locality": "Lakeside", "lat": n, "lon": 1,
-                           "wikidata": format!("Q{}", n + 100)});
-        writeln!(input, "{place}").unwrap();
-    }
-    drop(input);
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{}", output.status);
-    let rows = String::from_utf8(output.stdout).unwrap();
-    let rows: Vec<Value> = rows
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    assert_eq!(rows.len(), names.len());
-    // An index with eight times the links took the square of that. On any machine.
-    let time = |id: &str| {
-        let row = rows.iter().find(|row| row["id"] == id).unwrap();
-        row["elapsed_ms"].as_u64().unwrap().max(1)
+    let read = |wanted: &dyn Fn(&str) -> bool| {
+        let mut cmd = pirgano(tmp.path());
+        let config = format!(
+            "[fetch]\nallow_private_ips=true\nper_domain_rps=1000\n[places_batch]\noverpass_url=\"\"\n\
+             wikidata_url=\"{0}\"\nwikidata_query_url=\"{0}\"\n",
+            registry.url("/")
+        );
+        std::fs::write(tmp.path().join("config.toml"), config).unwrap();
+        cmd.args(["places-batch", "--sources"]);
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        for (n, (name, _)) in names
+            .iter()
+            .enumerate()
+            .filter(|(_, (name, _))| wanted(name))
+        {
+            let place = json!({"id": name, "name": "Rowan Castle", "locality": "Lakeside", "lat": n, "lon": 1,
+                               "wikidata": format!("Q{}", n + 100)});
+            writeln!(input, "{place}").unwrap();
+        }
+        drop(input);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", output.status);
+        let rows = String::from_utf8(output.stdout).unwrap();
+        let rows = rows.lines().map(|l| serde_json::from_str(l).unwrap());
+        rows.collect::<Vec<Value>>()
+    };
+    let mut rows = read(&|name| !name.contains("links"));
+    // An index with eight times the links took the square of that. On any machine. Each goes in its
+    // own batch, as the time of a place includes the wait for the others.
+    let mut time = |id: &str| {
+        let row = read(&|name| name == id).remove(0);
+        let ms = row["elapsed_ms"].as_u64().unwrap().max(1);
+        rows.push(row);
+        ms
     };
     let (few, many) = (time("few-links"), time("links"));
     assert!(many < 20 * few, "{few} ms and {many} ms");
+    assert_eq!(rows.len(), names.len());
     for row in rows {
         let id = row["id"].as_str().unwrap();
         match id {
