@@ -2,7 +2,8 @@
 //!
 //! `html5ever` and `rs-trafilatura` have loops inside loops that ordinary pages never notice: over
 //! the attributes of a tag, over the open elements, over the ancestors of each node, over its
-//! children and over the blanks after each empty element. The limits here are several times what real pages need.
+//! children and over the blanks after each empty element. The limits here are several times what
+//! real pages need.
 
 use html5ever::TokenizerResult;
 use html5ever::buffer_queue::BufferQueue;
@@ -469,6 +470,22 @@ pub(crate) mod tests {
         );
         let mut doc = parse_page(&html);
         assert!(readable_html(&mut doc) == Html::parse_document(&html).html());
+    }
+
+    #[test]
+    fn groups_keep_the_order() {
+        for (parent, child) in [("ul", "li"), ("main", "p")] {
+            let items: Vec<_> = (0..3 * MAX_CHILDREN + 5).map(|i| i.to_string()).collect();
+            let html: String = items
+                .iter()
+                .map(|i| format!("<{child}>{i}</{child}> "))
+                .collect();
+            let mut doc = parse_page(&format!("<{parent}>{html}</{parent}>"));
+            // The parser of the libraries has to read the same.
+            let doc = Html::parse_document(&readable_html(&mut doc));
+            let text: String = doc.root_element().text().collect();
+            assert!(text.split_whitespace().eq(items.iter()), "{parent}");
+        }
     }
 
     #[test]
