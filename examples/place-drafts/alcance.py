@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from sujeto import contradiccion, evidencia
+from dictamen import prueba
 
 
 def firma(*datos):
@@ -93,32 +93,6 @@ def vincular(r):
     }
 
 
-def prueba(tipo, nombre, v, textos, *, lugar=None, identidad=None, registro=None):
-    if not tipo or v.get("categoria") != tipo or v.get("alcance") != "mismo objeto":
-        return "tipo o alcance sin comprobar"
-    l = lugar or {"name": nombre, "type": tipo}
-    i = identidad or {}
-    if incompatible(tipo, i):
-        return incompatible(tipo, i)
-    if l.get("type") != tipo or l.get("name") != nombre:
-        return "entrada incongruente"
-    if motivo := contradiccion(l, i, textos):
-        return motivo
-    cita = v.get("cita", "").strip()
-    if not cita or "\n" in cita:
-        return "se requiere una descripción de cuerpo en una línea"
-    for indice, texto in enumerate(textos):
-        for num, linea in enumerate(texto.split("\n"), 1):
-            if cita not in linea:
-                continue
-            dato = evidencia(l, i, texto, linea)
-            if dato and (linea.strip() == cita or evidencia(l, i, texto, cita)):
-                if registro is not None:
-                    registro.update(dato, indice=indice, linea=num)
-                return ""
-    return "sin sujeto y clase en la descripción literal"
-
-
 def proteger(entrada, salida):
     motivo = bloqueo(entrada) or retencion(salida)
     if not motivo and any(
@@ -159,8 +133,6 @@ def firma_auditoria(r, base):
 
 
 def comprobar_contexto(item, r, a, previo):
-    if retencion(previo):
-        return retencion(previo)
     if retencion(a) or retencion(item):
         return retencion(a) or retencion(item)
     if item != r["lugar"] or item.get("type") != a.get("tipo") or not item.get("type"):
@@ -213,24 +185,7 @@ def incompatible(tipo, identidad):
     return ""
 
 
-def pendiente(base, clave):
-    """También cubrir interrupciones entre la captura, la auditoría y la exportación."""
-    ruta = base / "lugares" / (clave + ".json")
-    if ruta.exists():
-        r = json.loads(ruta.read_text())
-        if r.get("estado_pirgano") == "ambiguous" or r.get("identidad_dudosa"):
-            return retencion(r) or "identidad ambigua"
-    ruta = base / "auditoria" / (clave + ".json")
-    if ruta.exists():
-        v = json.loads(ruta.read_text()).get("resultado", {}).get("identidad", {})
-        if v.get("objeto") or v.get("tipo"):
-            return v.get("objeto") or v["tipo"]
-    return ""
-
-
-ABSTENCION = (
-    "Sin prueba descriptiva suficiente de sujeto y clase en el cuerpo aceptado."
-)
+ABSTENCION = "Identidad sin acreditar en la auditoría."
 
 
 def abstencion(base):
@@ -247,7 +202,7 @@ def abstencion(base):
     return out | {"vinculo": vinculo(out)}
 
 
-def reanudar(base, previo, lugar, identidad, textos, dictamen):
+def reanudar(base, previo, lugar, identidad, textos, dictamen, titulos=()):
     """Requiere el original congelado, coincidencia íntegra y nueva prueba literal."""
     if bloqueo(base) or not base.get("incluidos"):
         return base
@@ -265,14 +220,11 @@ def reanudar(base, previo, lugar, identidad, textos, dictamen):
     ):
         return abstencion(base)
     soporte = {}
-    if prueba(
-        base["tipo"],
-        base["nombre"],
-        dictamen,
-        textos,
-        lugar=lugar,
-        identidad=identidad,
-        registro=soporte,
+    if (
+        lugar.get("type") != base["tipo"]
+        or lugar.get("name") != base["nombre"]
+        or incompatible(base["tipo"], identidad)
+        or prueba(lugar, identidad, dictamen, textos, titulos=titulos, registro=soporte)
     ):
         return abstencion(base)
     return base | {

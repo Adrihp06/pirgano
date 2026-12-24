@@ -6,13 +6,13 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from actividad import actividad
 from afirmaciones import huellas
 from alcance import abstencion, bloqueo, firma, reanudar, retencion, vinculo
 from condiciones import pendientes, vigilar
 from contraste import completar_aviso
+from dictamen import actividad
 from entrada import leer_jsonl
-from sujeto import normal
+from texto import normal
 
 
 def escribir(ruta, valor):
@@ -56,7 +56,8 @@ def compatible(f):
 def evaluar(f):
     compatible(f)
     return reanudar(
-        *(f[k] for k in ("base", "previo", "lugar", "identidad", "textos", "dictamen"))
+        *(f[k] for k in ("base", "previo", "lugar", "identidad", "textos", "dictamen")),
+        titulos=f.get("titulos", ()),
     )
 
 
@@ -103,14 +104,7 @@ def enriquecer(y, f, hoy):
     bajas = dict(out["descartes"])
     vetos = set(out.get("vetos", []))
     for k, z in list(pares.items()):
-        if motivo := actividad(
-            z["en"],
-            z["es"],
-            nombre=y["nombre"],
-            paginas=paginas,
-            hoy=hoy,
-            citas=z.get("citas", []),
-        ):
+        if motivo := actividad(z.get("uso"), paginas, hoy):
             bajas[k] = [motivo]
             vetos.update(huellas(z))
             del pares[k]
@@ -120,7 +114,12 @@ def enriquecer(y, f, hoy):
     return out
 
 
-def ejecutar(filas, dest, hoy, despues=None, generar=None):
+class Pendiente(Exception):
+    """Falta una respuesta del modelo. El lugar sale sin ese complemento y se reintenta."""
+
+
+def ejecutar(filas, dest, hoy, despues=None, generar=None, renovar=False):
+    """Con `renovar`, una fila que cambió se recalcula y las demás se conservan."""
     date.fromisoformat(hoy)
     filas = list(filas)
     if not filas or len({f["base"]["id"] for f in filas}) != len(filas):
@@ -130,14 +129,14 @@ def ejecutar(filas, dest, hoy, despues=None, generar=None):
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True, mode=0o700)
     manifiesto = dest / "entrada.sha256"
-    sello = firma("revision-2", hoy, codificar(filas))
+    sello = firma("revision-3", hoy, codificar(filas))
     if manifiesto.exists():
-        if manifiesto.read_text() != sello:
+        if manifiesto.read_text() != sello and not renovar:
             raise ValueError("entrada incompatible con la ejecución guardada")
     elif any(dest.iterdir()):
         raise ValueError("directorio sin manifiesto")
-    else:
-        escribir(manifiesto, sello)
+    escribir(manifiesto, sello)
+    sellos = [firma("revision-3", hoy, codificar(f)) for f in filas]
     estados = []
     for fase in ("identidad", "salida"):
         carpeta = dest / fase
@@ -145,22 +144,36 @@ def ejecutar(filas, dest, hoy, despues=None, generar=None):
         registros = []
         for n, f in enumerate(filas, 1):
             ruta = carpeta / f"{n}.json"
-            if ruta.exists():
-                firmado = json.loads(ruta.read_text())
+            s = sellos[n - 1]
+            firmado = json.loads(ruta.read_text()) if ruta.exists() else {}
+            if firmado and firmado["firma"] != firma(
+                firmado["sello"], fase, n, firmado["valor"]
+            ):
+                raise ValueError("estado dañado")
+            if firmado and firmado["sello"] == s:
                 v = firmado["valor"]
-                if firmado["firma"] != firma(sello, fase, n, v):
-                    raise ValueError("estado dañado")
             else:
+                falta = ""
                 if fase == "salida" and generar and not bloqueo(estados[n - 1]):
-                    f = f | {"opciones": generar(estados[n - 1], f, hoy)}
+                    try:
+                        f = f | {"opciones": generar(estados[n - 1], f, hoy)}
+                    except Pendiente as e:
+                        falta = str(e)
                 v = (
                     evaluar(f)
                     if fase == "identidad"
                     else enriquecer(estados[n - 1], f, hoy)
                 )
-                escribir(
-                    ruta, codificar({"firma": firma(sello, fase, n, v), "valor": v})
-                )
+                if falta:
+                    ruta.unlink(missing_ok=True)
+                    v = v | {"complemento_pendiente": falta}
+                else:
+                    escribir(
+                        ruta,
+                        codificar(
+                            {"sello": s, "firma": firma(s, fase, n, v), "valor": v}
+                        ),
+                    )
                 if despues:
                     despues(fase, n)
             registros.append(v)

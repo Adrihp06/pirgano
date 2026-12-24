@@ -4,81 +4,14 @@ Pírgano no dice si casó el nombre o un alias; se compara el nombre pedido con 
 
 import json
 import math
-import re
 import sys
 import time
-import unicodedata
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from entrada import leer_jsonl
-
-VACIAS = {
-    "the",
-    "of",
-    "de",
-    "del",
-    "la",
-    "le",
-    "les",
-    "los",
-    "las",
-    "el",
-    "il",
-    "lo",
-    "i",
-    "gli",
-    "a",
-    "da",
-    "di",
-    "du",
-    "des",
-    "der",
-    "die",
-    "das",
-    "den",
-    "dem",
-    "und",
-    "and",
-    "et",
-    "e",
-    "y",
-    "en",
-    "in",
-    "im",
-    "am",
-    "van",
-    "het",
-    "saint",
-    "st",
-    "san",
-    "santa",
-    "sankt",
-}
-
-
-def palabras(t):
-    t = unicodedata.normalize("NFKD", t or "")
-    t = (
-        "".join(c for c in t if not unicodedata.combining(c))
-        .casefold()
-        .replace("ß", "ss")
-    )
-    return [w for w in re.findall(r"\w+", re.sub(r"['’]s\b", "", t)) if w not in VACIAS]
-
-
-def casa(a, b):
-    """El mismo nombre: iguales sin acentos, orden ni artículos, o todas las palabras de uno están en el otro."""
-    x, y = set(palabras(a)), set(palabras(b))
-    if not x or not y:
-        return False
-    return (
-        x == y
-        or (len(x) > 1 and x <= y)
-        or (len(y) > 1 and y <= x)
-        or "".join(palabras(a)) == "".join(palabras(b))
-    )
+from texto import casa
 
 
 def nombres(ids):

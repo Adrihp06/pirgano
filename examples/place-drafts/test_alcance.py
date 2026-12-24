@@ -6,7 +6,6 @@ from alcance import (
     comprobar_contexto,
     huella,
     proteger,
-    prueba,
     vincular,
     vinculo,
 )
@@ -29,38 +28,6 @@ class Alcance(unittest.TestCase):
             "paginas": {},
         }
         self.a["vinculo"] = vinculo(self.a)
-
-    def test_fuente_positiva(self):
-        q = "Piedra Blanca es un yacimiento de época medieval en Valle."
-        v = {"categoria": self.tipo, "alcance": "mismo objeto", "cita": q}
-        self.assertFalse(prueba(self.tipo, "Piedra Blanca", v, [q]))
-        for texto in [
-            "Piedra Blanca",
-            "Piedra Blanca es un cerro calizo.",
-            "Piedra Blanca es un canal de navegación.",
-            "Piedra Blanca está junto a un yacimiento.",
-        ]:
-            self.assertTrue(
-                prueba(self.tipo, "Piedra Blanca", v | {"cita": texto}, [texto])
-            )
-        for k in v:
-            self.assertTrue(prueba(self.tipo, "Piedra Blanca", v | {k: ""}, [q]))
-        self.assertTrue(prueba(self.tipo, "Piedra Blanca", v, ["otro texto"]))
-
-    def test_tipo(self):
-        for tipo, q in [
-            ("nature.trail", "La laguna ocupa un valle"),
-            ("nature.park_garden", "El lago tiene un islote"),
-            ("attraction.castle", "El palacio es un museo"),
-        ]:
-            self.assertTrue(
-                prueba(
-                    tipo,
-                    "Lugar",
-                    {"categoria": tipo, "alcance": "mismo objeto", "cita": q},
-                    [q],
-                )
-            )
 
     def test_cache(self):
         a = self.a
@@ -101,7 +68,7 @@ class Alcance(unittest.TestCase):
         l = lugar(fila)
         r = {"lugar": l, "identidad": {"wikidata": "q"}}
         self.assertFalse(comprobar_contexto(l, r, fila, {}))
-        self.assertTrue(comprobar_contexto(l, r, fila, fila | {"estado": "dudoso"}))
+        self.assertTrue(comprobar_contexto(l, r, fila, fila | {"alcance": "x"}))
         self.assertTrue(comprobar_contexto(l, r, fila | {"identidad": "x"}, {}))
         self.assertTrue(comprobar_contexto(l | {"type": "otro"}, r, fila, {}))
         self.assertTrue(lugar(fila | {"estado": "dudoso"})["identidad_dudosa"])
@@ -132,26 +99,6 @@ class Alcance(unittest.TestCase):
         )
         self.assertTrue(incompatible("nature.trail", {"description": "crater lake"}))
 
-    def test_interrupcion(self):
-        import json
-        from pathlib import Path
-        from tempfile import TemporaryDirectory
-
-        from alcance import pendiente
-
-        with TemporaryDirectory() as tmp:
-            d = Path(tmp)
-            self.assertFalse(pendiente(d, "x"))
-            (d / "lugares").mkdir()
-            (d / "lugares/x.json").write_text(json.dumps({"identidad_dudosa": True}))
-            self.assertTrue(pendiente(d, "x"))
-            (d / "lugares/x.json").write_text("{}")
-            (d / "auditoria").mkdir()
-            (d / "auditoria/x.json").write_text(
-                json.dumps({"resultado": {"identidad": {"tipo": "otro tipo"}}})
-            )
-            self.assertTrue(pendiente(d, "x"))
-
     def test_vacio_no_se_rellena(self):
         r = proteger(self.a | {"estado": "sin información"}, {"incluidos": {"N1": {}}})
         self.assertEqual(r["estado"], "sin información")
@@ -166,7 +113,17 @@ class Alcance(unittest.TestCase):
         }
         l = {"id": "obj", "name": base["nombre"], "type": self.tipo}
         q = "Piedra Blanca es un monumento en Valle."
-        v = {"categoria": self.tipo, "alcance": "mismo objeto", "cita": q}
+        v = {
+            "cita": q,
+            "sujeto": "Piedra Blanca",
+            "nombre": "Piedra Blanca",
+            "clase": "monumento",
+            "naturaleza": "objeto físico",
+            "existe": "sí",
+            "mismo": "sí",
+            "tipo": "sí",
+            "reparo": "",
+        }
         previo = abstencion(base)
 
         def run(prev, texto=q):

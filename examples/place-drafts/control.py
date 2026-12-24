@@ -3,11 +3,11 @@
 import re
 
 from contraste import restricciones
-from texto import cifras
+from dictamen import ACTIVIDAD, IDENTIDAD, citas_ausentes, defecto
+from texto import cifras, del_lote
 from verifica import mismas_cifras
 
-IDENTIDAD = {"objeto", "tipo", "categoria", "alcance", "cita"}
-FRASE = {"en", "es", "utilidad", "vigencia"}
+FRASE = {"en", "es", "utilidad", "uso"}
 PRACTICO = {
     "fuente",
     "vigencia",
@@ -19,50 +19,75 @@ PRACTICO = {
     "traduccion",
     "aviso_en",
     "aviso_es",
+    "uso",
 }
 
 
-def valida_revision(v, items):
+def invalido(k, x):
+    if k == "identidad":
+        return defecto(x, IDENTIDAD)
+    campos = FRASE if k.startswith("S") else PRACTICO
+    if not isinstance(x, dict) or set(x) != campos:
+        return "campos incorrectos"
+    if not all(isinstance(s, str) for c, s in x.items() if c != "uso"):
+        return "campos incorrectos"
+    return defecto(x["uso"], ACTIVIDAD)
+
+
+def valida_revision(v, items, textos=None):
+    """Reparo para pedir otra respuesta. Con `textos`, también si alguna cita no es literal."""
     if not isinstance(v, dict) or set(v) != set(items) | {"identidad"}:
         return "faltan controles"
     for k, x in v.items():
-        required = (
-            IDENTIDAD if k == "identidad" else FRASE if k.startswith("S") else PRACTICO
-        )
-        if (
-            not isinstance(x, dict)
-            or set(x) != required
-            or not all(isinstance(s, str) for s in x.values())
+        if motivo := invalido(k, x):
+            return f"{motivo} en {k}"
+        if textos is not None and (
+            malas := citas_ausentes(x if k == "identidad" else x["uso"], textos)
         ):
-            return "campos incorrectos en " + k
+            return f"{', '.join(malas)} de {k} no es copia literal de una página"
     return ""
 
 
+def sanear(v, items):
+    """Cada control vale por sí solo: uno inválido deja en duda su frase o el lugar, no el resto."""
+    v = v if isinstance(v, dict) else {}
+    out = {}
+    for k in ["identidad", *items]:
+        motivo = invalido(k, v.get(k))
+        out[k] = (
+            {"invalido": "respuesta de control inválida: " + motivo} if motivo else v[k]
+        )
+    return out
+
+
 def motivos(v):
+    if "invalido" in v:
+        return [v["invalido"]]
+    if "naturaleza" in v:
+        v = {"reparo": v["reparo"]}
     return [
         f"{k}: {s.strip()}"
         for k, s in v.items()
-        if ("objeto" not in v or k not in {"categoria", "alcance", "cita"})
-        and not k.startswith("aviso_")
-        and s.strip()
+        if isinstance(s, str) and not k.startswith("aviso_") and s.strip()
     ]
 
 
-def revisar_aviso(d, v, hoy, *, contexto=None):
+def revisar_aviso(d, v, hoy):
     errores = motivos(v)
+    if "invalido" in v:
+        return errores
     en, es = v["aviso_en"].strip(), v["aviso_es"].strip()
     if not en or not es or not mismas_cifras(en, es):
         errores.append("aviso bilingüe incompleto")
-    if (
-        d.get("fuente") not in {"official", "site"}
-        or d.get("consultado") != hoy.isoformat()
+    if d.get("fuente") not in {"official", "site"} or not del_lote(
+        d.get("consultado"), hoy.isoformat()
     ):
         errores.append("sin comprobación primaria del día")
     evidencia = " ".join(
         [d["cita"], d.get("temporada") or ""]
         + [x["cita"] for x in d.get("condiciones", [])]
     )
-    errores += restricciones(en, es, evidencia, **(contexto or {}))
+    errores += restricciones(en, es, evidencia)
     if not cifras(d["valor"]) <= cifras(en) <= cifras(evidencia):
         errores.append("cifras sin respaldo o valor omitido")
     for condicion in d.get("condiciones", []):

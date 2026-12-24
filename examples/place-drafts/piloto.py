@@ -13,7 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from alcance import anteriores, huella, incompatible, pendiente, retencion
+from alcance import huella, incompatible, retencion
 from entrada import leer_jsonl
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
@@ -62,14 +62,11 @@ DUDOSAS = (
     if os.path.exists(D + "/dudosas.json")
     else {}
 )
-PREVIOS = anteriores(Path(D) / "borradores.jsonl")
 
 
 def duda_previa(l, a):
     return (
-        retencion(PREVIOS.get(l["id"], {}))
-        or retencion(l)
-        or pendiente(Path(D), l["id"])
+        retencion(l)
         or DUDOSAS.get(l["id"])
         or incompatible(l["type"], a.get("identity"))
     )
@@ -820,4 +817,5 @@ for f in fallos:
     print("FALLO", *f)
 with open(D + "/fallos.json", "w") as o:
     json.dump(dict(fallos), o, ensure_ascii=False)
-sys.exit(bool(fallos))
+# 75: faltan lugares y se puede repetir. 1: no queda saldo y no tiene sentido seguir.
+sys.exit(1 if sin_saldo.is_set() else 75 if fallos else 0)

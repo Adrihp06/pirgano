@@ -3,7 +3,7 @@
 import re
 
 from afirmaciones import huellas
-from sujeto import normal
+from texto import normal
 
 PATRONES = {
     "justificante": r"gratuit\w* (?:sur presentation|avec)|free admission (?:with|on presentation)|gratuidad (?:con|previa)|entrada gratuita (?:con|previa)|sur presentation d un justificatif|proof (?:of age )?required|se requiere justificante",

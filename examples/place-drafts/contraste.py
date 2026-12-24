@@ -2,18 +2,15 @@
 
 import re
 
-from actividad import actividad
 from afirmaciones import filtrar, huellas
 from alcance import bloqueo, proteger
 from condiciones import vigilar
-from texto import cifras, norma
+from texto import cifras, del_lote, norma, normal
 from verifica import romanos
 
 
-def restricciones(en, es, evidencia, **contexto):
+def restricciones(en, es, evidencia):
     errores = []
-    if motivo := actividad(en, es, **contexto):
-        errores.append(motivo)
     cita = evidencia.casefold()
     if re.search(
         r"geräumt|gestreut|own risk|propio riesgo|propia responsabilidad|eigene verantwortung|not gritted",
@@ -83,7 +80,7 @@ def comprobar_registro(publicados, excluidos):
         raise ValueError("un elemento figura a la vez como excluido y publicado")
 
 
-def comprobar_par(x, paginas, hoy, nombre=""):
+def comprobar_par(x, paginas, hoy):
     keys = x["pruebas"]
     ids = {k.split(":")[0] for k in keys}
     if len(ids) != 1 or not ids <= paginas.keys():
@@ -91,7 +88,7 @@ def comprobar_par(x, paginas, hoy, nombre=""):
     p = paginas[next(iter(ids))]
     if not set(keys) <= p["lineas"].keys():
         return ["línea desconocida"]
-    if x["bloque"] == "aviso" and (not p["actual"] or p["fecha"][:10] != hoy):
+    if x["bloque"] == "aviso" and (not p["actual"] or not del_lote(p["fecha"], hoy)):
         return ["sin consulta actual"]
     q = "\n".join(p["lineas"][k] for k in keys)
     if (
@@ -100,15 +97,7 @@ def comprobar_par(x, paginas, hoy, nombre=""):
         <= (cifras(q) | romanos(q))
     ):
         return ["cifras"]
-    return restricciones(
-        x["en"],
-        x["es"],
-        q,
-        nombre=nombre,
-        paginas=paginas,
-        hoy=hoy,
-        citas=[p["lineas"][k] for k in keys],
-    )
+    return restricciones(x["en"], x["es"], q)
 
 
 def aplicar(entrada, propuesta, hoy):
@@ -120,15 +109,7 @@ def aplicar(entrada, propuesta, hoy):
     vetos = set(entrada.get("vetos", []))
     duda = propuesta["duda"].strip()
     for key, (es, en, citas) in entrada["items"].items():
-        errores = restricciones(
-            en,
-            es,
-            " ".join(citas),
-            nombre=entrada["nombre"],
-            paginas=entrada["paginas"],
-            hoy=hoy,
-            citas=citas,
-        )
+        errores = restricciones(en, es, " ".join(citas))
         if key in propuesta["quitar"]:
             errores.append(propuesta["quitar"][key] or "retirado en contraste")
         if duda or errores:
@@ -155,7 +136,7 @@ def aplicar(entrada, propuesta, hoy):
             re.IGNORECASE,
         ):
             x = x | {"bloque": "aviso"}
-        errores = comprobar_par(x, entrada["paginas"], hoy, entrada["nombre"])
+        errores = comprobar_par(x, entrada["paginas"], hoy)
         if duda or errores:
             descartes[key] = [duda] if duda else errores
             continue
@@ -245,9 +226,7 @@ def completar_aviso(resultado, paginas, hoy, hallazgo, propuesta, control, clave
         fecha=p["fecha"],
         citas=[p["lineas"][k] for k in keys],
     )
-    if not anclado(hallazgo, par, p) or comprobar_par(
-        par, paginas, hoy, resultado["nombre"]
-    ):
+    if not anclado(hallazgo, par, p) or comprobar_par(par, paginas, hoy):
         return resultado
     if set(huellas(par)) & set(resultado.get("vetos", [])):
         return resultado
@@ -258,8 +237,6 @@ def completar_aviso(resultado, paginas, hoy, hallazgo, propuesta, control, clave
             (r"wheelchairs", r"sillas? de ruedas", r"wheelchairs?"),
             (r"latched", r"pestillo", r"latched"),
         ]:
-            from sujeto import normal
-
             for k, s in hallazgo["contexto"].items():
                 if re.match(
                     r"^(?:entry to|entrance to|access to|entrada a|acceso a) (?:the |la |el )?(?:\w+ ){0,3}(?:shop|cafe|restaurant|tienda|cafeteria)\b",

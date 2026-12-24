@@ -3,7 +3,6 @@
 import re
 from urllib.parse import urlsplit
 
-from actividad import actividad
 from alcance import firma
 from texto import norma
 
@@ -12,7 +11,7 @@ def dominio(url):
     return (urlsplit(url).hostname or "").removeprefix("www.")
 
 
-def revisar_par(par, pendiente="", operadores=(), tablas=(), **contexto):
+def revisar_par(par, pendiente="", operadores=(), tablas=()):
     es, en = par["es"].casefold(), par["en"].casefold()
     texto = es + " " + en
     q = " ".join(par.get("citas", [])).casefold()
@@ -22,8 +21,6 @@ def revisar_par(par, pendiente="", operadores=(), tablas=(), **contexto):
         return bool(re.search(patron, s))
 
     errores = []
-    if motivo := actividad(en, es, citas=par.get("citas", []), **contexto):
-        errores.append(motivo)
     if hay(r"visita (?:libera|libre|lliure)|self.guided|unguided", q) and hay(
         r"free visits?|free tours?|visitas? gratuitas?|visitas? gratis"
     ):
@@ -172,15 +169,7 @@ def filtrar(resultado, paginas=None):
     vetos = set(resultado.get("vetos", []))
     quedan = {}
     for k, x in pares.items():
-        motivos = revisar_par(
-            x,
-            resultado.get("pendiente", ""),
-            operadores,
-            tablas,
-            nombre=resultado.get("nombre", ""),
-            paginas=paginas,
-            hoy=resultado.get("dia_revision", ""),
-        )
+        motivos = revisar_par(x, resultado.get("pendiente", ""), operadores, tablas)
         if k in bajas or vetos.intersection(huellas(x)):
             motivos.append("descarte previo pendiente de nueva evidencia")
         if motivos:

@@ -40,13 +40,6 @@ class TestContraste(unittest.TestCase):
         ]:
             self.assertTrue(restricciones(en, es.replace(part, ""), q))
 
-    def test_uso(self):
-        self.assertFalse(restricciones("Founded in 1800", "Fundado en 1800", ""))
-        self.assertTrue(
-            restricciones("Has operated as a school since 1900", "Escuela", "")
-        )
-        self.assertTrue(restricciones("School", "Funciona como escuela desde 1900", ""))
-
     def test_registro(self):
         comprobar_registro(["S1"], ["S2"])
         with self.assertRaises(ValueError):
@@ -67,7 +60,7 @@ class TestContraste(unittest.TestCase):
             "en": "Closed 3 May",
         }
         self.assertFalse(comprobar_par(x, p, "2030-01-01"))
-        self.assertTrue(comprobar_par(x, p, "2030-01-02"))
+        self.assertTrue(comprobar_par(x, p, "2030-01-03"))
         self.assertTrue(comprobar_par(x | {"pruebas": ["a:2"]}, p, "2030-01-01"))
 
 
@@ -83,7 +76,12 @@ class TestSalida(unittest.TestCase):
             },
             "paginas": {},
         }
-        propuesta = {"quitar": {}, "agregar": [], "duda": "", "pendiente": ""}
+        propuesta = {
+            "quitar": {"S2": "sin confirmar"},
+            "agregar": [],
+            "duda": "",
+            "pendiente": "",
+        }
         r = aplicar(entrada, propuesta, "2030-01-01")
         self.assertEqual(list(r["incluidos"]), ["S1"])
         self.assertEqual(list(r["descartes"]), ["S2"])
@@ -122,7 +120,12 @@ class TestSalida(unittest.TestCase):
         respuestas = iter(
             [
                 {"quitar": {}, "agregar": [], "duda": "", "pendiente": ""},
-                {"S1": "sin prueba"},
+                {
+                    "S1": {
+                        "reparo": "sin prueba",
+                        "uso": {"estado": "no aplica", "apoyo": "", "cierre": ""},
+                    }
+                },
             ]
         )
 

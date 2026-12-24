@@ -2,7 +2,27 @@ import unittest
 from datetime import date
 
 from alcance import firma_auditoria
-from control import FRASE, IDENTIDAD, PRACTICO, motivos, revisar_aviso, valida_revision
+from control import (
+    FRASE,
+    PRACTICO,
+    motivos,
+    revisar_aviso,
+    sanear,
+    valida_revision,
+)
+
+NADA = {"estado": "no aplica", "apoyo": "", "cierre": ""}
+IDENTIDAD = {
+    "cita": "Blue tower is a tower in Bayside.",
+    "sujeto": "Blue tower",
+    "nombre": "Blue tower",
+    "clase": "tower",
+    "naturaleza": "objeto físico",
+    "existe": "sí",
+    "mismo": "sí",
+    "tipo": "sí",
+    "reparo": "",
+}
 
 
 class Control(unittest.TestCase):
@@ -23,7 +43,7 @@ class Control(unittest.TestCase):
                 }
             ],
         }
-        self.v = dict.fromkeys(PRACTICO, "")
+        self.v = dict.fromkeys(PRACTICO, "") | {"uso": NADA}
         self.v.update(
             aviso_en="2030 Museum 10-18. Closed Mondays. Last entry 17.",
             aviso_es="2030 Museo 10-18. Lunes cerrado. Última entrada 17.",
@@ -66,15 +86,14 @@ class Control(unittest.TestCase):
 
     def test_identidad_y_utilidad(self):
         v = {
-            "identidad": dict.fromkeys(IDENTIDAD, ""),
-            "S1": dict.fromkeys(FRASE, ""),
+            "identidad": IDENTIDAD,
+            "S1": dict.fromkeys(FRASE, "") | {"uso": NADA},
             "P1": self.v,
         }
         items = ["S1", "P1"]
         self.assertFalse(valida_revision(v, items))
         for k, key in [
-            ("identidad", "tipo"),
-            ("identidad", "objeto"),
+            ("identidad", "reparo"),
             ("S1", "es"),
             ("S1", "utilidad"),
             ("P1", "cierres"),
@@ -86,6 +105,33 @@ class Control(unittest.TestCase):
                     v | {k: {a: b for a, b in v[k].items() if a != key}}, items
                 )
             )
+
+    def test_control_invalido_por_separado(self):
+        frase = dict.fromkeys(FRASE, "") | {"uso": NADA}
+        bueno = {"identidad": IDENTIDAD, "S1": frase, "S2": frase}
+        for clave, malo in [
+            ("S2", None),
+            ("S2", frase | {"uso": NADA | {"estado": "quizá"}}),
+            ("S2", frase | {"uso": ""}),
+            ("identidad", IDENTIDAD | {"naturaleza": "castillo"}),
+            ("identidad", IDENTIDAD | {"existe": True}),
+        ]:
+            v = sanear(bueno | {clave: malo}, ["S1", "S2"])
+            self.assertEqual([k for k in v if "invalido" in v[k]], [clave])
+            self.assertTrue(motivos(v[clave]))
+        for v in (None, [], {"S9": frase}):
+            self.assertTrue(
+                all("invalido" in x for x in sanear(v, ["S1", "S2"]).values())
+            )
+
+    def test_cita_inventada(self):
+        v = {
+            "identidad": IDENTIDAD,
+            "S1": dict.fromkeys(FRASE, "") | {"uso": NADA | {"cierre": "Shut"}},
+        }
+        self.assertFalse(valida_revision(v, ["S1"]))
+        self.assertTrue(valida_revision(v, ["S1"], [IDENTIDAD["cita"]]))
+        self.assertFalse(valida_revision(v, ["S1"], [IDENTIDAD["cita"], "Shut."]))
 
     def test_sin_prueba_de_gratuidad(self):
         dato = self.d | {
@@ -146,7 +192,11 @@ class Control(unittest.TestCase):
                     "motivo": "",
                 },
             )
-            item = {"id": "a", "type": "attraction.historic_site", "name": "Blue"}
+            item = {
+                "id": "a",
+                "type": "attraction.historic_site",
+                "name": "Blue tower",
+            }
             escribir("lugares.jsonl", item)
             frase = {
                 "frase": "Blue tower is a tower in Bayside.",
@@ -184,7 +234,7 @@ class Control(unittest.TestCase):
                 ("", "", "con borrador"),
                 ("", "publicidad", "sin información"),
                 ("otro tipo", "", "dudoso"),
-                ("", "", "dudoso"),
+                ("", "", "con borrador"),
             ]:
                 escribir(
                     "auditoria/a.json",
@@ -193,18 +243,13 @@ class Control(unittest.TestCase):
                             json.loads((root / "lugares/a.json").read_text()), root
                         ),
                         "resultado": {
-                            "identidad": {
-                                "tipo": tipo,
-                                "objeto": "",
-                                "categoria": "attraction.historic_site",
-                                "alcance": "mismo objeto",
-                                "cita": "Blue tower is a tower in Bayside.",
-                            },
-                            "S1": dict.fromkeys(FRASE, "") | {"utilidad": utilidad},
+                            "identidad": IDENTIDAD | {"reparo": tipo},
+                            "S1": dict.fromkeys(FRASE, "")
+                            | {"utilidad": utilidad, "uso": NADA},
                         },
                     },
                 )
-                with patch.object(sys, "argv", ["depura.py", carpeta]):
+                with patch.object(sys, "argv", ["depura.py", carpeta, "2030-01-01"]):
                     runpy.run_path(str(Path(__file__).with_name("depura.py")))
                 salida = json.loads((root / "borradores.jsonl").read_text())
                 self.assertEqual(salida["estado"], esperado)

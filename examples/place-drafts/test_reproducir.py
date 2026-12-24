@@ -1,3 +1,4 @@
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,7 +18,14 @@ class Reproduccion(unittest.TestCase):
             "alcance": "",
             "estado": "con borrador",
             "descartes": {},
-            "incluidos": {"S1": {"es": "Dato", "en": "Fact", "citas": []}},
+            "incluidos": {
+                "S1": {
+                    "es": "Dato",
+                    "en": "Fact",
+                    "citas": [],
+                    "uso": {"estado": "no aplica", "apoyo": "", "cierre": ""},
+                }
+            },
         }
         b["vinculo"] = vinculo(b)
         q = "Elm Abbey is an abbey in Bayside."
@@ -27,7 +35,17 @@ class Reproduccion(unittest.TestCase):
             "lugar": {"id": "obj", "name": "Elm Abbey", "type": "culture.worship"},
             "identidad": {"wikidata": "q"},
             "textos": [q],
-            "dictamen": {"categoria": b["tipo"], "alcance": "mismo objeto", "cita": q},
+            "dictamen": {
+                "cita": q,
+                "sujeto": "Elm Abbey",
+                "nombre": "Elm Abbey",
+                "clase": "abbey",
+                "naturaleza": "objeto físico",
+                "existe": "sí",
+                "mismo": "sí",
+                "tipo": "sí",
+                "reparo": "",
+            },
             "paginas": {},
             "opciones": [],
         }
@@ -84,17 +102,39 @@ class Reproduccion(unittest.TestCase):
                     "paginas": {"a": page},
                 }
 
-                def pedir(prompt, data, nivel, nombre, carpeta, valida):
+                def pedir(
+                    prompt, data, nivel, nombre, carpeta, valida, en=en, cierre=cierre
+                ):
+                    uso = {"estado": "vigente", "apoyo": en, "cierre": ""}
+                    if cierre:
+                        uso["cierre"] = "Elm Abbey closed permanently."
                     v = (
                         {"quitar": {}, "agregar": [], "duda": "", "pendiente": ""}
                         if nombre == "contraste"
-                        else {"S1": ""}
+                        else {"S1": {"reparo": "", "uso": uso}}
                     )
                     return v, valida(v)
 
                 with TemporaryDirectory() as carpeta:
                     out = revisar(a, self.hoy, pedir, Path(carpeta))
                     self.assertEqual(bool(out["incluidos"]), not cierre, (en, out))
+
+    def test_renovar_solo_lo_que_cambia(self):
+        otra = json.loads(json.dumps(self.f))
+        for x in (otra["base"], otra["previo"], otra["lugar"]):
+            x["id"] = "otra"
+        otra["base"]["vinculo"] = otra["previo"]["vinculo"] = vinculo(otra["base"])
+        with TemporaryDirectory() as carpeta:
+            d = Path(carpeta)
+            ejecutar([self.f, otra], d, self.hoy)
+            antes = (d / "salida/1.json").stat().st_mtime_ns
+            otra["dictamen"]["mismo"] = "no"
+            with self.assertRaises(ValueError):
+                ejecutar([self.f, otra], d, self.hoy)
+            r = ejecutar([self.f, otra], d, self.hoy, renovar=True)
+            self.assertTrue(r[0]["incluidos"])
+            self.assertFalse(r[1]["incluidos"])
+            self.assertEqual((d / "salida/1.json").stat().st_mtime_ns, antes)
 
     def test_salida_no_es_estado(self):
         previo = self.f["base"] | {"incluidos": {"C": {"en": "Extra", "es": "Extra"}}}

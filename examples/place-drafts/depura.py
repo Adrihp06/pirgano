@@ -4,75 +4,74 @@ import collections
 import json
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import date
 from pathlib import Path
 
-from actividad import contexto_fuentes
 from afirmaciones import revisar_par
 from alcance import anteriores, comprobar_contexto, firma_auditoria, vinculo
-from alcance import prueba as prueba_identidad
 from contraste import comprobar_registro, restricciones
 from control import motivos, revisar_aviso
+from dictamen import actividad, contexto_fuentes
+from dictamen import prueba as prueba_identidad
 from entrada import leer_jsonl
-from texto import norma
+from texto import exacta, norma
 from verifica import dentro
 
 D = Path(sys.argv[1])
+dia = date.fromisoformat(sys.argv[2])
 C = collections.Counter()
-
-
-def exacta(q, t):
-    if not q:
-        return ""
-    if q in t:
-        return q
-
-    # Acotar por caracteres visibles, comprobar el tramo entero y copiarlo de la página.
-    def indice(s):
-        return [(c.lower(), i) for i, c in enumerate(s) if c.isalnum() or c in "$€£¥%"]
-
-    a, b = indice(q), indice(t)
-    if not a:
-        return ""
-    patron = "".join(c for c, i in a)
-    texto = "".join(c for c, i in b)
-    n = texto.find(patron)
-    while n >= 0:
-        ini, fin = b[n][1], b[n + len(a) - 1][1] + 1
-        for i in range(ini, max(-1, ini - 10), -1):
-            for j in range(fin, min(len(t) + 1, fin + 10)):
-                if norma(t[i:j]) == norma(q):
-                    return t[i:j]
-        n = texto.find(patron, n + 1)
-    return ""
 
 
 previos = anteriores(D / "borradores.jsonl")
 reg = {r["id"]: r for r in leer_jsonl(D / "registro.jsonl")}
+fallidos = (
+    json.loads((D / "fallos.json").read_text()) if (D / "fallos.json").exists() else {}
+)
 with open(D / "borradores.partial", "w") as out:
     for item in leer_jsonl(D / "lugares.jsonl"):
         f = D / "lugares" / (item["id"] + ".json")
+        if item["id"] in fallidos or not f.exists():
+            # Falta el borrador. El registro ya dice que hay que repetirlo.
+            a = reg[item["id"]]
+            a.update(
+                estado="error técnico pendiente de reintento",
+                motivo=fallidos.get(item["id"], "sin borrador"),
+                prueba_identidad={},
+            )
+            a["vinculo"] = vinculo(a)
+            C[a["estado"]] += 1
+            vacio = {b: "" for b in ("resumen", "por_que_ir")}
+            fila = a | {
+                "en": vacio,
+                "es": vacio,
+                "frases": [],
+                "hechos": {},
+                "practicos": [],
+                "exclusiones": {},
+            }
+            out.write(json.dumps(fila, ensure_ascii=False) + "\n")
+            continue
         r = json.loads(f.read_text())
         k = r["id"]
         l = r["lugar"]
         a = reg[k]
         F = r["en"]["frases"]
         P = r["practicos"]
-        auditoria = json.loads((D / "auditoria" / f.name).read_text()) if F or P else {}
-        V = auditoria.get("resultado", {})
+        ruta = D / "auditoria" / f.name
+        auditoria = json.loads(ruta.read_text()) if (F or P) and ruta.exists() else {}
+        falta = (F or P) and auditoria.get("contexto") != firma_auditoria(r, D)
+        V = {} if falta else auditoria.get("resultado", {})
         if r["id"] != item["id"]:
             raise ValueError("id distinto")
         anterior = comprobar_contexto(item, r, a, previos.get(k, {}))
-        if (F or P) and auditoria.get("contexto") != firma_auditoria(r, D):
-            raise ValueError("auditoría obsoleta")
         pags = [
             (p, (D / "paginas" / k / f"{p['n']}.md").read_text().split("\n---\n", 1)[1])
             for p in r["paginas"]
             if p["filtro"]["respuesta"] == "es del lugar"
         ]
 
-        dia = datetime.now(timezone.utc).date()
-        ctx = contexto_fuentes(l, pags, dia.isoformat())
+        hoy = dia.isoformat()
+        ctx = contexto_fuentes(l, pags, hoy, r.get("identidad"))
 
         def prueba(h, pags=pags):
             for p, t in pags:
@@ -110,18 +109,17 @@ with open(D / "borradores.partial", "w") as out:
         }
         dudas = dudas or ("es de otro sitio" in wiki and "es del lugar" in wiki)
         fallos = {}
-        conflicto = motivos(V["identidad"]) if V else []
-        if anterior:
-            conflicto.append(anterior)
+        conflicto = [anterior] if anterior else []
+        if falta:
+            conflicto.append("auditoría pendiente")
         soporte = {}
-        if (F or P) and (
+        if V and (
             razon := prueba_identidad(
-                item.get("type"),
-                item.get("name", ""),
-                V.get("identidad", {}),
+                item,
+                r.get("identidad"),
+                V["identidad"],
                 [t for _, t in pags],
-                lugar=item,
-                identidad=r.get("identidad"),
+                titulos=[p["titulo"] or "" for p, _ in pags],
                 registro=soporte,
             )
         ):
@@ -134,21 +132,25 @@ with open(D / "borradores.partial", "w") as out:
         avisos = set()
         for i, s in enumerate(F, 1):
             key = f"S{i}"
+            if not V:
+                fallos[key] = ["auditoría pendiente"]
+                continue
             motivo = motivos(V[key]) + s["reparos"]
+            if "invalido" not in V[key]:
+                s["uso"] = V[key]["uso"]
+                if razon := actividad(s["uso"], ctx, hoy):
+                    motivo.append(razon)
             motivo += restricciones(
                 s["frase"],
                 s["es"] or "",
                 " ".join(H[k]["cita"] for k in s["hechos"] if k in H),
-                citas=[H[k]["cita"] for k in s["hechos"] if k in H],
-                **ctx,
             )
             motivo += revisar_par(
                 {
                     "en": s["frase"],
                     "es": s["es"] or "",
                     "citas": [H[k]["cita"] for k in s["hechos"] if k in H],
-                },
-                **ctx,
+                }
             )
             if not s["es"] or not s["hechos"] or not set(s["hechos"]) <= H.keys():
                 motivo.append("sin traducción o prueba")
@@ -158,15 +160,14 @@ with open(D / "borradores.partial", "w") as out:
                 frases.append(s)
         for i, p in enumerate(P, 1):
             key = f"P{i}"
-            motivo = revisar_aviso(
-                p,
-                V[key],
-                dia,
-                contexto=ctx
-                | {
-                    "citas": [p["cita"]] + [q["cita"] for q in p.get("condiciones", [])]
-                },
-            )
+            if not V:
+                fallos[key] = ["auditoría pendiente"]
+                continue
+            motivo = revisar_aviso(p, V[key], dia)
+            if "invalido" not in V[key]:
+                p["uso"] = V[key]["uso"]
+                if razon := actividad(p["uso"], ctx, hoy):
+                    motivo.append(razon)
             if not motivo:
                 motivo += revisar_par(
                     {
@@ -174,8 +175,7 @@ with open(D / "borradores.partial", "w") as out:
                         "es": p["aviso_es"],
                         "citas": [p["cita"]]
                         + [q["cita"] for q in p.get("condiciones", [])],
-                    },
-                    **ctx,
+                    }
                 )
             if (
                 p["campo"] == "horario"
@@ -228,6 +228,8 @@ with open(D / "borradores.partial", "w") as out:
         )
         a["vinculo"] = vinculo(a)
         a["prueba_identidad"] = V.get("identidad", {})
+        if falta or any("invalido" in x for x in V.values()):
+            a["reintentar"] = True
         if soporte:
             pagina = pags[soporte.pop("indice")][0]
             a["soporte_identidad"] = soporte | {

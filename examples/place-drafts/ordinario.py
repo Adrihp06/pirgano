@@ -1,22 +1,28 @@
-"""Transforma la auditoría ordinaria al contrato compartido de identidad y salida."""
+"""Transforma la auditoría ordinaria al contrato compartido de identidad y salida.
+ordinario.py CARPETA DIA"""
 
 import json
 import os
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
-from actividad import contexto_fuentes
 from alcance import firma, vincular
+from dictamen import contexto_fuentes
 from entrada import leer_jsonl
-from reproducir import codificar, ejecutar, escribir
+from reproducir import Pendiente, codificar, ejecutar, escribir
 from revisar_pares import proponer
 
 
 def preparar(d, hoy):
+    lugares = {l["id"]: l for l in leer_jsonl(d / "lugares.jsonl")}
     for x in leer_jsonl(d / "borradores.jsonl"):
         ident = x["id"]
-        r = json.loads((d / "lugares" / (ident + ".json")).read_text())
+        ruta = d / "lugares" / (ident + ".json")
+        r = (
+            json.loads(ruta.read_text())
+            if ruta.exists() and x["frases"] + x["practicos"]
+            else {}
+        )
         pags = [
             (
                 p,
@@ -24,10 +30,10 @@ def preparar(d, hoy):
                 .read_text()
                 .split("\n---\n", 1)[1],
             )
-            for p in r["paginas"]
+            for p in r.get("paginas", [])
             if p["filtro"]["respuesta"] == "es del lugar"
         ]
-        paginas = contexto_fuentes(r["lugar"], pags, hoy)["paginas"]
+        identidad = r.get("identidad") or {}
         pares = {}
         for j, s in enumerate(x["frases"], 1):
             pares[f"S{j}"] = {
@@ -35,6 +41,7 @@ def preparar(d, hoy):
                 "en": s["frase"],
                 "bloque": s["bloque"],
                 "citas": [x["hechos"][k]["cita"] for k in s["hechos"]],
+                "uso": s["uso"],
             }
         for j, p in enumerate(x["practicos"], 1):
             pares[f"P{j}"] = {
@@ -44,30 +51,32 @@ def preparar(d, hoy):
                 "url": p["url"],
                 "fecha": p["consultado"],
                 "citas": [p["cita"]] + [q["cita"] for q in p.get("condiciones", [])],
+                "uso": p["uso"],
             }
         base = vincular(x) | {
             "incluidos": pares,
             "descartes": {},
             "buscado": x["buscado"],
             "fuentes_miradas": x["fuentes_miradas"],
+            "reintentar": bool(x.get("reintentar")),
         }
         yield {
             "base": base,
             "previo": base,
-            "lugar": r["lugar"],
-            "identidad": r.get("identidad") or {},
+            "lugar": lugares[ident],
+            "identidad": identidad,
             "textos": [t for _, t in pags],
+            "titulos": [p["titulo"] or "" for p, _ in pags],
             "dictamen": x["prueba_identidad"],
-            "paginas": paginas,
+            "paginas": contexto_fuentes(lugares[ident], pags, hoy, identidad),
             "opciones": [],
         }
 
 
-def main(d):
+def main(d, hoy):
     os.environ["FICHAS_REGISTRO"] = str(d / "complementos.jsonl")
-    from modelo import pide_json
+    from modelo import SinRespuesta, pide_json
 
-    hoy = datetime.now(timezone.utc).date().isoformat()
     cache = d / "respuestas"
     cache.mkdir(exist_ok=True)
 
@@ -80,19 +89,21 @@ def main(d):
             ruta = cache / (key + ".json")
             if ruta.exists():
                 v = json.loads(ruta.read_text())
-                if valida(v):
-                    raise ValueError("respuesta incompatible")
-                return v
-            v, error = pide_json(
-                prompt,
-                json.dumps(data, ensure_ascii=False),
-                nivel,
-                nombre,
-                y["id"],
-                valida,
-            )
+                if not valida(v):
+                    return v
+            try:
+                v, error = pide_json(
+                    prompt,
+                    json.dumps(data, ensure_ascii=False),
+                    nivel,
+                    nombre,
+                    y["id"],
+                    valida,
+                )
+            except SinRespuesta as e:
+                raise Pendiente(str(e)) from e
             if error:
-                raise ValueError(error)
+                raise Pendiente(f"{nombre}: {error}")
             escribir(ruta, codificar(v))
             return v
 
@@ -105,10 +116,14 @@ def main(d):
         )
 
     destino = d / "revision"
-    ejecutar(preparar(d, hoy), destino, hoy, generar=generar)
+    salida = ejecutar(preparar(d, hoy), destino, hoy, generar=generar, renovar=True)
     for fase in ("identidad.jsonl", "salida.jsonl"):
         escribir(d / fase, (destino / fase).read_text())
+    faltan = [x for x in salida if x.get("complemento_pendiente")]
+    for x in faltan:
+        print("PENDIENTE", x["id"] + ":", x["complemento_pendiente"])
+    return 75 if faltan else 0
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    sys.exit(main(Path(sys.argv[1]), sys.argv[2]))

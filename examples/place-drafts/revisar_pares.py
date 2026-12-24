@@ -13,8 +13,10 @@ from pathlib import Path
 from alcance import bloqueo, proteger
 from condiciones import afecta, detectar, pendientes
 from contraste import aplicar, cerrar
+from dictamen import ACTIVIDAD, actividad, defecto
 from entrada import leer_jsonl
 from reproducir import elegir
+from texto import del_lote
 
 
 def validar(v, entrada):
@@ -77,7 +79,13 @@ def revisar(a, hoy, pedir, carpeta):
             ""
             if isinstance(v, dict)
             and set(v) == set(items)
-            and all(isinstance(x, str) for x in v.values())
+            and all(
+                isinstance(x, dict)
+                and set(x) == {"reparo", "uso"}
+                and isinstance(x["reparo"], str)
+                and not defecto(x["uso"], ACTIVIDAD)
+                for x in v.values()
+            )
             else "control incompleto"
         )
 
@@ -89,10 +97,18 @@ def revisar(a, hoy, pedir, carpeta):
         "paginas": a["paginas"],
         "condiciones": detectar(a["paginas"]),
     }
+    control = llamar("contraste-final", datos, "low", verificar)
+    for k, x in items.items():
+        x["uso"] = control[k]["uso"]
     final = proteger(
         a,
         cerrar(
-            salida, llamar("contraste-final", datos, "low", verificar), a["paginas"]
+            salida,
+            {
+                k: x["reparo"] or actividad(x["uso"], a["paginas"], hoy)
+                for k, x in control.items()
+            },
+            a["paginas"],
         ),
     )
 
@@ -112,7 +128,7 @@ def proponer(a, final, items, hoy, llamar):
         if (
             clase not in {"movilidad", "justificante"}
             or not pg.get("actual")
-            or (pg.get("fecha") or "")[:10] != hoy
+            or not del_lote(pg.get("fecha"), hoy)
         ):
             continue
         par = None

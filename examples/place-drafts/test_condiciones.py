@@ -195,7 +195,13 @@ class Condiciones(unittest.TestCase):
         a["vinculo"] = vinculo(a)
         respuestas = {
             "contraste": {"quitar": {}, "agregar": [], "duda": "", "pendiente": ""},
-            "contraste-final": {"S1": "", "P1": ""},
+            "contraste-final": {
+                k: {
+                    "reparo": "",
+                    "uso": {"estado": "no aplica", "apoyo": "", "cierre": ""},
+                }
+                for k in ("S1", "P1")
+            },
             "completar": {
                 "es": "Gratis para menores de 6 con justificante.",
                 "en": "Free for children under 6 with proof.",

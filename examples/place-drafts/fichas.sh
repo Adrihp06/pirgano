@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# fichas.sh catálogo.jsonl salida número [configuración.toml]
+# fichas.sh [--reintentar] catálogo.jsonl salida número [configuración.toml]
+# Termina con 0 si está completo, con 75 si el resultado sirve pero falta alguna respuesta y conviene repetir.
 set -euo pipefail
 umask 077
 export TMPDIR="${XDG_CACHE_HOME:-$HOME/.cache}/place-drafts/tmp"
@@ -7,6 +8,8 @@ mkdir -p "$TMPDIR"
 export PYTHONDONTWRITEBYTECODE=1
 P=$(dirname "$(realpath "$0")")
 if [[ "$1" == "--reproducir" ]]; then exec python3 "$P/reproducir.py" "$2" "$3" "$4"; fi
+reintentar=()
+if [[ "$1" == "--reintentar" ]]; then reintentar=(--reintentar); shift; fi
 D=$(realpath -m "$2")
 cfg=$(realpath "${4:-$P/ejemplo.toml}")
 bin=$(command -v "${PIRGANO:-pirgano}")
@@ -31,11 +34,25 @@ PY
     fi
   done
 fi
-python3 "$P/identidad.py" "$D/todos.jsonl" "$D/fuentes.jsonl" "$D/dudosas.json"
-rc=0
-python3 "$P/piloto.py" "$D/lugares.jsonl" "$D" --fuentes "$D/fuentes.jsonl" --pirgano "$bin" --config "$cfg" || rc=$?
+# El día del lote es el de sus fuentes. Con las fuentes completas ya no cambia al reanudar.
+if [[ ! -f "$D/dia" || ! -f "$D/fuentes.listas" ]]; then
+  date -u -r "$D/fuentes.jsonl" +%F > "$D/dia.partial"
+  mv "$D/dia.partial" "$D/dia"
+fi
+dia=$(<"$D/dia")
+if [[ ! -f "$D/dudosas.json" || ! -f "$D/fuentes.listas" ]]; then
+  python3 "$P/identidad.py" "$D/todos.jsonl" "$D/fuentes.jsonl" "$D/dudosas.partial"
+  mv "$D/dudosas.partial" "$D/dudosas.json"
+fi
+faltan=0
+paso() { # Una respuesta pendiente no detiene los demás lugares.
+  local rc=0
+  "$@" || rc=$?
+  if ((rc == 75)); then faltan=75; elif ((rc)); then exit "$rc"; fi
+}
+paso python3 "$P/piloto.py" "$D/lugares.jsonl" "$D" --fuentes "$D/fuentes.jsonl" --pirgano "$bin" --config "$cfg"
 python3 "$P/registro.py" "$D"
-if ((rc)); then exit "$rc"; fi
-python3 "$P/auditoria.py" "$D"
-python3 "$P/depura.py" "$D"
-python3 "$P/ordinario.py" "$D"
+paso python3 "$P/auditoria.py" "$D" "$dia" "${reintentar[@]}"
+python3 "$P/depura.py" "$D" "$dia"
+paso python3 "$P/ordinario.py" "$D" "$dia"
+exit "$faltan"
