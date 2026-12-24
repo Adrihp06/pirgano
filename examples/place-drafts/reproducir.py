@@ -120,7 +120,7 @@ def enriquecer(y, f, hoy):
     return out
 
 
-def ejecutar(filas, dest, hoy, despues=None):
+def ejecutar(filas, dest, hoy, despues=None, generar=None):
     date.fromisoformat(hoy)
     filas = list(filas)
     if not filas or len({f["base"]["id"] for f in filas}) != len(filas):
@@ -151,6 +151,8 @@ def ejecutar(filas, dest, hoy, despues=None):
                 if firmado["firma"] != firma(sello, fase, n, v):
                     raise ValueError("estado dañado")
             else:
+                if fase == "salida" and generar and not bloqueo(estados[n - 1]):
+                    f = f | {"opciones": generar(estados[n - 1], f, hoy)}
                 v = (
                     evaluar(f)
                     if fase == "identidad"

@@ -454,3 +454,14 @@ class Sujeto(unittest.TestCase):
                 not prueba(l["type"], l["name"], v, [v["cita"]], lugar=l, identidad=i),
                 ok,
             )
+
+    def test_complemento_geografico(self):
+        for s, ok in [
+            (
+                "Stone Hall is a public library in the museum district of Bayside.",
+                False,
+            ),
+            ("Stone Hall is an archive adjacent to a museum in Bayside.", False),
+            ("Stone Hall is a regional museum in Bayside.", True),
+        ]:
+            self.assertEqual(self.acepta("Stone Hall", "attraction.museum", s), ok)

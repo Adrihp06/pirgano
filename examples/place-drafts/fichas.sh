@@ -14,15 +14,23 @@ bin=$(command -v "${PIRGANO:-pirgano}")
 command -v "${FICHAS_PI:-pi-vanilla}" >/dev/null
 mkdir -p "$D"
 python3 "$P/seleccion.py" "$1" "$D" "$3"
-for intento in 1 2 3; do
-  "$bin" -c "$cfg" places-batch --sources --output "$D/fuentes.jsonl" < "$D/todos.jsonl"
-  if python3 - "$D/fuentes.jsonl" <<'PY'
+if [[ -f "$D/fuentes.listas" ]]; then
+  (cd "$D" && sha256sum --quiet -c fuentes.listas)
+else
+  for intento in 1 2 3; do
+    "$bin" -c "$cfg" places-batch --sources --output "$D/fuentes.jsonl" < "$D/todos.jsonl"
+    if python3 - "$D/fuentes.jsonl" "$D/todos.jsonl" <<'PY'
 import json, sys
 rows = {r['id']: r for r in map(json.loads, open(sys.argv[1])) if r.get('id')}
-sys.exit(any(r.get('retry') for r in rows.values()))
+ids = {r['id'] for r in map(json.loads, open(sys.argv[2]))}
+sys.exit(ids != rows.keys() or any(r.get('retry') for r in rows.values()))
 PY
-  then break; fi
-done
+    then
+      (cd "$D" && sha256sum fuentes.jsonl todos.jsonl > fuentes.partial && mv fuentes.partial fuentes.listas)
+      break
+    fi
+  done
+fi
 python3 "$P/identidad.py" "$D/todos.jsonl" "$D/fuentes.jsonl" "$D/dudosas.json"
 rc=0
 python3 "$P/piloto.py" "$D/lugares.jsonl" "$D" --fuentes "$D/fuentes.jsonl" --pirgano "$bin" --config "$cfg" || rc=$?
@@ -30,3 +38,4 @@ python3 "$P/registro.py" "$D"
 if ((rc)); then exit "$rc"; fi
 python3 "$P/auditoria.py" "$D"
 python3 "$P/depura.py" "$D"
+python3 "$P/ordinario.py" "$D"

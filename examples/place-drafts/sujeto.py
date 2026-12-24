@@ -633,7 +633,7 @@ def clase_independiente(l, i, linea, dato, texto):
         return False
     atributo = t[m.end() :].strip()
     cabeza = re.split(
-        r"\b(?:which|whose|where|that houses|that contains|that includes|that serves|that features|in which|home of|site of a|site of the|sede de|sede del|lugar donde|containing|housing|including|featuring|surrounding|leading to|home to|known for|famous for|que|donde|cuyo|cuya|incluye|alberga|contiene|rodeando|conocid[oa] por|junto al|delante de|near|next to|beside|opposite|overlooking|by|with|junto a|cerca de|frente a|con|inside|within|part of|parte de|in the grounds of)\b",
+        r"\b(?:overlooks|overlooking|looking towards|facing|formerly housing|next door to|adjacent to|across from|opposite|around|behind|below|beneath|beside|enfrente de|al lado de|frente al|cerca del|detras de|junto a la|que contiene|which|whose|where|that houses|that contains|that includes|that serves|that features|in which|home of|site of a|site of the|sede de|sede del|lugar donde|containing|housing|including|featuring|surrounding|leading to|home to|known for|famous for|que|donde|cuyo|cuya|incluye|alberga|contiene|rodeando|conocid[oa] por|junto al|delante de|near|next to|beside|opposite|overlooking|by|with|junto a|cerca de|frente a|con|inside|within|part of|parte de|in the grounds of)\b",
         atributo,
         maxsplit=1,
     )[0]
@@ -713,8 +713,20 @@ def clase_independiente(l, i, linea, dato, texto):
         cabeza,
     ):
         return False
+    # El complemento geográfico o de pertenencia no clasifica al sujeto.
     if re.search(r"\b(?:" + CLASE[tipo] + r")\b", cabeza[:115]):
-        return True
+        predicado = re.split(
+            r"\b(?:in|en|at|para|for|from|inside|de un|de una|of a|of an|of the|del|de la)\b",
+            cabeza,
+            maxsplit=1,
+        )[0]
+        return bool(
+            re.search(r"\b(?:" + CLASE[tipo] + r")\b", predicado)
+            or re.match(
+                r"(?:one of |uno de |una de |the common name for |un lugar de culto)",
+                cabeza,
+            )
+        )
     # Una localización solo complementa una clase corroborada fuera del nombre.
     descripcion = normal(i.get("description") or "")
     return bool(

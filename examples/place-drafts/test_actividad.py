@@ -94,3 +94,30 @@ class Actividad(unittest.TestCase):
         ctx = {"hoy": p["fecha"], "paginas": {"a": p}}
         self.assertTrue(revisar_par(par, nombre="Oak Abbey", **ctx))
         self.assertFalse(revisar_par(par, nombre="Elm Abbey", **ctx))
+
+    def test_encabezado_y_fecha(self):
+        from actividad import actividad, contexto_fuentes
+
+        texto = "# Elm Abbey\n\nWe host concerts."
+        pagina = {
+            "n": 1,
+            "url": "https://example.org",
+            "leida": "2030-07-01",
+            "fuente": "official",
+        }
+        for s, pg, ok in [
+            (texto, pagina, True),
+            (texto.replace("Elm", "Oak"), pagina, False),
+            (texto, pagina | {"leida": None}, False),
+            (texto + "\nElm Abbey stopped holding concerts.", pagina, False),
+        ]:
+            ctx = contexto_fuentes({"name": "Elm Abbey"}, [(pg, s)], "2030-07-01")
+            self.assertEqual(
+                not actividad(
+                    "Elm Abbey hosts concerts.",
+                    "La abadía Elm acoge conciertos.",
+                    citas=["We host concerts."],
+                    **ctx,
+                ),
+                ok,
+            )

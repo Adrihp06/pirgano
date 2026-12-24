@@ -7,6 +7,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from actividad import contexto_fuentes
 from afirmaciones import revisar_par
 from alcance import anteriores, comprobar_contexto, firma_auditoria, vinculo
 from alcance import prueba as prueba_identidad
@@ -71,23 +72,7 @@ with open(D / "borradores.partial", "w") as out:
         ]
 
         dia = datetime.now(timezone.utc).date()
-        ctx = {
-            "nombre": l["name"],
-            "hoy": dia.isoformat(),
-            "paginas": {
-                str(p["n"]): {
-                    "nombre": l["name"],
-                    "fecha": p.get("leida") or "",
-                    "url": p["url"],
-                    "actual": p.get("fuente") in {"official", "site"}
-                    and p.get("nombra_el_lugar")
-                    and not p.get("varios_lugares")
-                    and not p.get("cortada"),
-                    "lineas": dict(enumerate(t.split("\n"))),
-                }
-                for p, t in pags
-            },
-        }
+        ctx = contexto_fuentes(l, pags, dia.isoformat())
 
         def prueba(h, pags=pags):
             for p, t in pags:

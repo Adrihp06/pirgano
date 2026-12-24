@@ -76,7 +76,11 @@ def actividad(en, es, *, nombre="", paginas=None, hoy="", citas=()):
     for p in paginas.values():
         if p.get("nombre") and normal(p["nombre"]) != nombre:
             continue
-        if not p.get("actual") or p.get("fecha", "")[:10] != hoy or not p.get("url"):
+        if (
+            not p.get("actual")
+            or (p.get("fecha") or "")[:10] != hoy
+            or not p.get("url")
+        ):
             continue
         lineas = list(p.get("lineas", {}).values())
         # La página marcada actual ya tiene identidad, autoridad y día verificados.
@@ -96,8 +100,15 @@ def actividad(en, es, *, nombre="", paginas=None, hoy="", citas=()):
             ):
                 confirmado = True
         sujeto = False
+        encabezado = False
         for s in lineas:
             t = normal(s)
+            if not t:
+                continue
+            if s.lstrip().startswith("#") or t == nombre:
+                encabezado = t == nombre
+                sujeto = encabezado
+                continue
             if (
                 sujeto
                 and re.match(
@@ -110,9 +121,23 @@ def actividad(en, es, *, nombre="", paginas=None, hoy="", citas=()):
             sujeto = any(
                 t.startswith(pre + nombre + " ") for pre in ("", "the ", "el ", "la ")
             )
+            if (
+                not sujeto
+                and encabezado
+                and re.match(
+                    r"^(?:we |our |it |this |the (?:abbey|church|museum|building|theatre) |mass |services |concerts |se celebran |la (?:iglesia|abadia) |el (?:museo|teatro) )",
+                    t,
+                )
+            ):
+                sujeto = True
             if not sujeto:
                 continue
-            if re.search(r"\b(?:" + NEGACION + r")\b", t):
+            if re.search(
+                r"\b(?:"
+                + NEGACION
+                + r"|is permanently closed|permanently closed|has closed|closed for worship|suspends|stopped holding|has stopped|no concerts|no mass|no worship|dejo de|ya no ofrece)\b",
+                t,
+            ):
                 return error
             if (
                 not any(
@@ -154,3 +179,39 @@ def actividad(en, es, *, nombre="", paginas=None, hoy="", citas=()):
                     continue
             confirmado = True
     return "" if confirmado else error
+
+
+def contexto_fuentes(l, pags, hoy):
+    paginas = {}
+    for p, t in pags:
+        etiqueta = normal(l["name"])
+        coincide = any(
+            normal(s) == etiqueta
+            or normal(s).startswith(
+                (
+                    etiqueta + " ",
+                    "the " + etiqueta + " ",
+                    "la " + etiqueta + " ",
+                    "el " + etiqueta + " ",
+                )
+            )
+            for s in t.split("\n")
+        )
+        clave = "a" + str(p["n"])
+        fecha = p.get("leida") or ""
+        paginas[clave] = {
+            "nombre": l["name"],
+            "fecha": fecha,
+            "url": p["url"],
+            "actual": bool(
+                p.get("fuente") in {"official", "site"}
+                and fecha[:10] == hoy
+                and p.get("url")
+                and p.get("nombra_el_lugar") is not False
+                and (coincide or p.get("nombra_el_lugar") is True)
+                and not p.get("varios_lugares")
+                and not p.get("cortada")
+            ),
+            "lineas": {f"{clave}:{j}": s for j, s in enumerate(t.split("\n"), 1)},
+        }
+    return {"nombre": l["name"], "hoy": hoy, "paginas": paginas}

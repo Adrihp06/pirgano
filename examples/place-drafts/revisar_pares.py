@@ -12,8 +12,9 @@ from pathlib import Path
 
 from alcance import bloqueo, proteger
 from condiciones import afecta, detectar, pendientes
-from contraste import aplicar, cerrar, completar_aviso
+from contraste import aplicar, cerrar
 from entrada import leer_jsonl
+from reproducir import elegir
 
 
 def validar(v, entrada):
@@ -97,13 +98,21 @@ def revisar(a, hoy, pedir, carpeta):
 
     if not final.get("incluidos") or bloqueo(final):
         return final
+    opciones = proponer(a, final, items, hoy, llamar)
+    for h in pendientes(a["paginas"], final["incluidos"]):
+        final = elegir(final, a["paginas"], hoy, h, opciones)
+    return final
+
+
+def proponer(a, final, items, hoy, llamar):
+    opciones = []
     for j, h in enumerate(pendientes(a["paginas"], final["incluidos"])):
         clase = h["clase"]
         pg = a["paginas"][h["pagina"]]
         if (
             clase not in {"movilidad", "justificante"}
             or not pg.get("actual")
-            or pg["fecha"][:10] != hoy
+            or (pg.get("fecha") or "")[:10] != hoy
         ):
             continue
         par = None
@@ -124,7 +133,7 @@ def revisar(a, hoy, pedir, carpeta):
             "par": par,
         }
 
-        def valida(x, pg=pg):
+        def valida_uno(x, pg=pg):
             if (
                 not isinstance(x, dict)
                 or set(x) != {"es", "en", "pruebas"}
@@ -137,23 +146,37 @@ def revisar(a, hoy, pedir, carpeta):
                 return "esquema"
             return ""
 
-        v = llamar("completar", msg, "low", valida, f"-{j}")
-        if not v["pruebas"]:
-            continue
-        msg["avisos"] = [
-            {"clase": clase, "es": v["es"], "en": v["en"], "lineas": v["pruebas"]}
-        ]
-        control = llamar(
-            "validar-condiciones",
-            msg,
-            "low",
-            lambda v, clase=clase: (
-                "" if isinstance(v, dict) and set(v) == {clase} else "clase"
-            ),
-            f"-{j}",
-        )
-        final = completar_aviso(final, a["paginas"], hoy, h, v, control, "C-" + clase)
-    return final
+        def valida(valor, uno=valida_uno):
+            candidatos = valor if isinstance(valor, list) else [valor]
+            return (
+                ""
+                if 1 <= len(candidatos) <= 3 and not any(uno(c) for c in candidatos)
+                else "esquema"
+            )
+
+        respuesta = llamar("completar", msg, "low", valida, f"-{j}")
+        for pos, v in enumerate(
+            respuesta if isinstance(respuesta, list) else [respuesta]
+        ):
+            if not v["pruebas"]:
+                continue
+            aviso = {
+                "clase": clase,
+                "es": v["es"],
+                "en": v["en"],
+                "lineas": v["pruebas"],
+            }
+            control = llamar(
+                "validar-condiciones",
+                msg | {"avisos": [aviso]},
+                "low",
+                lambda v, clase=clase: (
+                    "" if isinstance(v, dict) and set(v) == {clase} else "clase"
+                ),
+                f"-{j}-{pos}",
+            )
+            opciones.append({"propuesta": v, "control": control})
+    return opciones
 
 
 if __name__ == "__main__":

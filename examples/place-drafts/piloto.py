@@ -132,7 +132,7 @@ def lee_pagina(l, ident, p, n):
         "leida": p.get("retrieved_at"),
         "publicada": p.get("published_at"),
         "varios_lugares": p.get("several_places"),
-        "nombra_el_lugar": p.get("names_the_place", True),
+        "nombra_el_lugar": p.get("names_the_place"),
         "cortada": p.get("cut", False),
         "hechos": [],
         "practicos": [],
