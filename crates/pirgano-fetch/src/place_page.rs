@@ -29,6 +29,13 @@ pub struct PlaceNames {
     at: Option<GeoNear>,
     operators: Vec<String>,
     kinds: BTreeSet<&'static str>,
+    /// The kinds the caller asked for.
+    asked: BTreeSet<&'static str>,
+    /// Folded towns and postal codes at the point, by the map.
+    around: Vec<String>,
+    codes: Vec<String>,
+    /// No registry knows the place.
+    alone: bool,
 }
 
 fn add(list: &mut Vec<String>, name: String, shortest: usize) {
@@ -57,16 +64,60 @@ fn digits(text: &str) -> String {
 /// Points this close are the same place, give or take a coarse one.
 const SAME_SPOT_KM: f64 = 5.0;
 
-/// The first pair of coordinates of a text that falls by the place, whichever comes first.
-fn point_near(text: &str, at: &GeoNear) -> Option<String> {
+/// Every pair of coordinates of a text, in either order.
+fn points(text: &str) -> impl Iterator<Item = (f64, f64)> {
     static POINT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(-?\d{1,3}\.\d{3,})(?:%2C|!4d|!3d|[^\d-]{1,20})(-?\d{1,3}\.\d{3,})").unwrap()
     });
+    let pairs = POINT.captures_iter(text);
+    pairs.filter_map(|c| Some((c[1].parse().ok()?, c[2].parse().ok()?)))
+}
+
+/// The first pair of coordinates of a text that falls by the place, whichever comes first.
+fn point_near(text: &str, at: &GeoNear) -> Option<String> {
     let near = |a: f64, b: f64| a.abs() <= 90.0 && at.distance_km(a, b) <= at.radius_km;
-    POINT.captures_iter(text).find_map(|c| {
-        let (a, b) = (c[1].parse().ok()?, c[2].parse().ok()?);
-        (near(a, b) || near(b, a)).then(|| format!("{a}, {b}"))
-    })
+    points(text)
+        .find(|(a, b)| near(*a, *b) || near(*b, *a))
+        .map(|(a, b)| format!("{a}, {b}"))
+}
+
+/// Without a registry that knows the place, a page has to point to the very spot.
+const THIS_SPOT_KM: f64 = 1.0;
+/// Words of an address between its postal code and its town.
+const ADDRESS_WORDS: usize = 5;
+/// Postal codes of other areas in a page about one place: more are a list of places.
+const OTHER_CODES: usize = 5;
+
+/// The form of a postal code: its letters and digits, without telling them apart from others.
+fn shape(code: &str) -> String {
+    let form = |c: char| match c {
+        '0'..='9' => '0',
+        ' ' => ' ',
+        _ => 'a',
+    };
+    code.chars().map(form).collect()
+}
+
+/// The area of a postal code: its first part, or all of it if it has one. Two churches of one saint
+/// in the same city share the first digits.
+fn code_area(code: &str) -> &str {
+    code.split(' ').next().unwrap_or(code)
+}
+
+/// The words of a folded text. Japanese and Chinese write the town right after the code.
+fn address_words(text: &str) -> Vec<&str> {
+    let digit = |c: char| c.is_ascii_digit();
+    let split = |word: &'_ str| {
+        let end = word.find(|c: char| !digit(c)).filter(|at| *at > 0);
+        end.filter(|at| is_cjk(&word[*at..]))
+    };
+    let words = text.split(' ').filter(|w| !w.is_empty());
+    words
+        .flat_map(|word| match split(word) {
+            Some(at) => vec![&word[..at], &word[at..]],
+            None => vec![word],
+        })
+        .collect()
 }
 
 /// Folded text without web or mail addresses: the "com" of one is not the town of Com.
@@ -128,7 +179,136 @@ impl PlaceNames {
             }
         }
         out.kinds.extend(kind.map(kinds).unwrap_or_default());
+        out.asked = out.kinds.clone();
         out
+    }
+
+    /// The towns and postal codes at the point, by the map.
+    pub fn around<'a>(
+        mut self,
+        towns: impl IntoIterator<Item = &'a str>,
+        codes: impl IntoIterator<Item = &'a str>,
+    ) -> Self {
+        for town in towns {
+            add(&mut self.around, fold(town), 2);
+        }
+        for code in codes.into_iter().map(fold) {
+            if code.chars().any(|c| c.is_ascii_digit()) {
+                add(&mut self.codes, code, 3);
+            }
+        }
+        self
+    }
+
+    /// No registry knows the place: a site has to say its address or point to it.
+    pub fn alone(mut self, alone: bool) -> Self {
+        self.alone = alone;
+        self
+    }
+
+    /// An address at the place: a postal code found around it with one of its towns by it. The name of
+    /// a town alone may be any word, or a town far away. Nothing in a list of many places.
+    fn addressed(&self, folded: &str) -> Option<String> {
+        let words = address_words(folded);
+        let towns: Vec<String> = self.around.iter().chain(&self.towns).cloned().collect();
+        let shapes: BTreeSet<String> = self.codes.iter().map(|code| shape(code)).collect();
+        let areas: BTreeSet<&str> = self.codes.iter().map(|code| code_area(code)).collect();
+        let (mut proof, mut others) = (None, BTreeSet::new());
+        for form in &shapes {
+            let length = form.split(' ').count();
+            for (i, said) in words.windows(length).enumerate() {
+                let code = said.join(" ");
+                if shape(&code) != *form {
+                    continue;
+                }
+                if !areas.contains(code_area(&code)) {
+                    // A year is no code of another town.
+                    let year = code.len() == 4 && matches!(&code[..2], "19" | "20");
+                    others.extend((!year).then_some(code));
+                    continue;
+                }
+                let end = (i + length + ADDRESS_WORDS).min(words.len());
+                let by = words[i.saturating_sub(ADDRESS_WORDS)..end].join(" ");
+                if proof.is_none()
+                    && let Some(town) = find(&towns, &by)
+                {
+                    proof = Some(format!("address: {code} {town}"));
+                }
+            }
+        }
+        proof.filter(|_| others.len() <= OTHER_CODES)
+    }
+
+    /// The point of the place, in a page that shows no other.
+    fn only_point(&self, texts: &[&str]) -> Option<String> {
+        let here = |radius_km| {
+            Some(GeoNear {
+                radius_km,
+                ..self.at?
+            })
+        };
+        let (spot, area) = (here(THIS_SPOT_KM)?, here(SAME_SPOT_KM)?);
+        let real =
+            |(a, b): &(f64, f64)| a.abs().min(b.abs()) <= 90.0 && a.abs().max(b.abs()) <= 180.0;
+        let all = texts.iter().flat_map(|t| points(t));
+        let elsewhere = all.filter(real).any(|(a, b)| {
+            let near = |a: f64, b: f64| a.abs() <= 90.0 && area.distance_km(a, b) <= SAME_SPOT_KM;
+            !near(a, b) && !near(b, a)
+        });
+        let found = texts.iter().find_map(|t| point_near(t, &spot));
+        found.filter(|_| !elsewhere)
+    }
+
+    /// It sells rooms, meals or journeys near the place, by its title or its own markup.
+    fn is_business_nearby(&self, page: &FetchedPage) -> bool {
+        const SELLS: [(&str, &[&str]); 3] = [
+            (
+                "lodging",
+                &[
+                    "Hotel",
+                    "Hostel",
+                    "Motel",
+                    "Lodging",
+                    "BedAndBreakfast",
+                    "Campground",
+                ],
+            ),
+            (
+                "food",
+                &[
+                    "Restaurant",
+                    "FoodEstablishment",
+                    "CafeOrCoffeeShop",
+                    "BarOrPub",
+                    "Bakery",
+                ],
+            ),
+            (
+                "transport",
+                &[
+                    "BusStation",
+                    "BusStop",
+                    "TrainStation",
+                    "SubwayStation",
+                    "TaxiStand",
+                ],
+            ),
+        ];
+        let title = kinds(page.title.as_deref().unwrap_or(""));
+        let types = page.structured_data.iter().flat_map(|object| {
+            let types = &object["@type"];
+            let all = types
+                .as_array()
+                .map_or(vec![types], |all| all.iter().collect());
+            all.into_iter()
+                .filter_map(|t| t.as_str().map(str::to_owned))
+        });
+        let types: Vec<String> = types.collect();
+        SELLS.iter().any(|(kind, markup)| {
+            !self.asked.contains(kind)
+                && (title.contains(kind)
+                    || types.iter().any(|t| markup.iter().any(|m| t.contains(m))))
+        })
     }
 
     /// Where the place stands, to recognise the maps and the markup that point to it.
@@ -162,6 +342,11 @@ impl PlaceNames {
         let markup = serde_json::to_string(&page.structured_data).unwrap_or_default();
         let texts = [title, &page.content, &markup];
         let said = texts.map(prose);
+        let address = || said.iter().find_map(|t| self.addressed(t));
+        if self.alone {
+            let proof = address().or_else(|| Some(format!("point: {}", self.only_point(&texts)?)));
+            return proof.filter(|_| !self.is_business_nearby(page));
+        }
         let find = |names| said.iter().find_map(|t| find(names, t));
         let phone = || {
             let numbers = texts.map(digits);
@@ -173,6 +358,7 @@ impl PlaceNames {
             .map(|town| format!("town: {town}"))
             .or_else(|| Some(format!("postcode: {}", find(&self.postcodes)?)))
             .or_else(|| Some(format!("phone: {}", phone()?)))
+            .or_else(address)
             .or_else(|| Some(format!("point: {}", point()?)))
     }
 
@@ -238,7 +424,8 @@ impl PlaceNames {
     /// not just the town: `chateau-montaigne` is "Château de Montaigne", `rutas-gorbea` is not
     /// "Gorbea" and `brecon` is not "Brecon Cathedral".
     pub fn has_site(&self, url: &Url) -> bool {
-        let towns: BTreeSet<&str> = self.towns.iter().flat_map(|t| t.split(' ')).collect();
+        let towns = self.towns.iter().chain(&self.around);
+        let towns: BTreeSet<&str> = towns.flat_map(|t| t.split(' ')).collect();
         let joining: BTreeSet<&str> = kind_words(&BTreeSet::new()).collect();
         let kinds: BTreeSet<&str> = kind_words(&self.kinds).collect();
         let mut words: Vec<&str> = kinds.iter().copied().collect();
@@ -731,6 +918,75 @@ mod tests {
         page.structured_data =
             vec![json!({"geo": {"latitude": "43.3561", "longitude": "-0.0012"}})];
         assert!(place.located_by(&page).is_some());
+    }
+
+    #[test]
+    fn a_place_no_registry_knows_needs_its_address_or_its_point() {
+        let place = |codes: &[&'static str], kind| {
+            PlaceNames::new(["Rowan Cellar"], ["Over"], [], Some(kind))
+                .at(Some((52.62, 10.08)))
+                .around(["Stadt", "Celle", "京都市"], codes.iter().copied())
+                .alone(true)
+        };
+        let german = place(&["29221", "29223"], "museum");
+        let list = "10115 Berlin, 20095 Hamburg, 80331 Munich, 50667 Cologne, 60311 Frankfurt, \
+                    70173 Stuttgart, 29221 Celle";
+        for (title, content, located) in [
+            // The words of a town in a page of another one.
+            ("Rowan Cellar", "The old Stadt. Come over to Celle.", false),
+            (
+                "Rowan Cellar",
+                "Platz 8, 80331 Munich. Over 100 years in this Stadt.",
+                false,
+            ),
+            ("Rowan Cellar", "Markt 14, 29221 Celle", true),
+            ("Rowan Cellar", "Markt 14, D-29223 Celle", true),
+            // The one across the city.
+            ("Rowan Cellar", "Dorfplatz 2, 29229 Celle", false),
+            (
+                "Rowan Cellar",
+                "29221 visitors came last year from everywhere in the world to see it, and Celle too",
+                false,
+            ),
+            ("Rowan Cellar", list, false),
+            ("Hotel by Rowan Cellar", "Markt 14, 29221 Celle", false),
+            (
+                "Rowan Cellar",
+                "[Map](https://m.example/@52.6201,10.0801,15z)",
+                true,
+            ),
+            (
+                "Rowan Cellar",
+                "[Map](https://m.example/@52.6501,10.0801,15z)",
+                false,
+            ),
+            (
+                "Rowan Cellar",
+                "[A](https://m.example/@52.6201,10.0801) [B](https://m.example/@48.1301,11.5701)",
+                false,
+            ),
+        ] {
+            let got = german.located_by(&fetched(title, content));
+            assert_eq!(got.is_some(), located, "{title}: {content} {got:?}");
+        }
+        let hotel = place(&["29221"], "hotel");
+        let page = fetched("Hotel Rowan Cellar", "Markt 14, 29221 Celle");
+        assert!(hotel.located_by(&page).is_some());
+        let mut page = fetched("Rowan Cellar", "Markt 14, 29221 Celle");
+        page.structured_data = vec![json!({"@type": "Hotel"})];
+        assert!(german.located_by(&page).is_none());
+        for (code, content, located) in [
+            ("606-8501", "〒606-0862京都市左京区", true),
+            ("606-8501", "〒100-0001東京都千代田区", false),
+            ("CB24 5NA", "Over, CB24 5PG", true),
+            ("CB24 5NA", "It is over. SW1A 1AA", false),
+            ("2011", "Over, since 2010", false),
+            ("2011", "2011 Over", true),
+            ("2011", "2015 people came to Over", false),
+        ] {
+            let got = place(&[code], "museum").located_by(&fetched("", content));
+            assert_eq!(got.is_some(), located, "{content} {got:?}");
+        }
     }
 
     #[test]

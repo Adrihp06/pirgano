@@ -6,7 +6,8 @@ mod lane;
 use crate::cache::{CacheStore, CachedPageEntry};
 use crate::extract::{
     extract_html_full, extract_jsonld_by_schema, extract_links_from_html, extract_pdf_bytes,
-    extract_plain_or_json, is_pdf, pdf_start, rank_outgoing_links, rank_place_subpage_links,
+    extract_plain_or_json, is_pdf, page_versions, pdf_start, rank_outgoing_links,
+    rank_place_subpage_links,
 };
 use crate::html::{Job, Readers, Work};
 use crate::pdf;
@@ -21,7 +22,7 @@ use futures::stream::{self, StreamExt};
 use governor::{Quota, RateLimiter};
 use lane::Lane;
 pub use lane::site_key;
-use pirgano_core::tokens::{detect_language, estimate_tokens};
+use pirgano_core::tokens::{detect_language, estimate_tokens, page_language};
 use pirgano_core::url_norm::{domain_matches_filter, extract_domain, normalize_url};
 use pirgano_core::{
     FetchFormat, FetchRequest, FetchResponse, FetchStatus, FetchedPage, MapRequest, MapResponse,
@@ -140,6 +141,8 @@ pub struct FetchOptions {
     pub force_refresh: bool,
     pub ignore_robots: bool,
     pub extract_schema: Vec<String>,
+    /// The language that the page declares and its versions in others.
+    pub versions: bool,
 }
 
 impl Default for FetchOptions {
@@ -158,6 +161,7 @@ impl Default for FetchOptions {
             force_refresh: false,
             ignore_robots: false,
             extract_schema: Vec::new(),
+            versions: false,
         }
     }
 }
@@ -278,6 +282,7 @@ impl Fetcher {
             force_refresh: req.force_refresh,
             ignore_robots: req.ignore_robots,
             extract_schema: req.extract_schema.clone(),
+            versions: false,
         };
         let pages = stream::iter(req.urls.clone())
             .map(|url| {
@@ -381,6 +386,7 @@ impl Fetcher {
             force_refresh,
             ignore_robots: false,
             extract_schema: Vec::new(),
+            versions: false,
         };
         self.fetch_one_with_options(raw_url, &opts).await
     }
@@ -626,6 +632,7 @@ impl Fetcher {
                                     focus_matched: None,
                                     render_engine: Some("http".to_string()),
                                     structured_data: Vec::new(),
+                                    versions: Vec::new(),
                                     error: None,
                                     source_trust: SourceTrust::UntrustedWeb,
                                 };
@@ -759,6 +766,7 @@ impl Fetcher {
                         focus_matched: None,
                         render_engine: Some("http".to_string()),
                         structured_data: Vec::new(),
+                        versions: Vec::new(),
                         error: Some(format!("HTTP {status_code}")),
                         source_trust: SourceTrust::UntrustedWeb,
                     };
@@ -834,6 +842,7 @@ impl Fetcher {
                     focus_matched: None,
                     render_engine: Some(render_engine),
                     structured_data: read.structured_data,
+                    versions: read.versions,
                     error,
                     source_trust: SourceTrust::UntrustedWeb,
                 };
@@ -1119,6 +1128,7 @@ impl Fetcher {
             focus_matched: None,
             render_engine: Some("wikipedia_api".to_string()),
             structured_data: Vec::new(),
+            versions: Vec::new(),
             error: None,
             source_trust: SourceTrust::UntrustedWeb,
         })
@@ -1428,6 +1438,7 @@ impl Fetcher {
             focus_matched: None,
             render_engine: Some("bluesky_api".to_string()),
             structured_data: Vec::new(),
+            versions: Vec::new(),
             error: None,
             source_trust: SourceTrust::UntrustedWeb,
         })
@@ -1509,6 +1520,7 @@ impl Fetcher {
             force_refresh: opts.force_refresh,
             ignore_robots: false, // Only an explicit root URL can request an exemption.
             extract_schema: Vec::new(),
+            versions: false,
         };
 
         let sub_pages: Vec<FetchedPage> = stream::iter(sub_urls)
@@ -1611,6 +1623,7 @@ impl Fetcher {
             force_refresh: opts.force_refresh,
             ignore_robots: false,
             extract_schema: Vec::new(),
+            versions: false,
         };
 
         let hop_pages: Vec<FetchedPage> = stream::iter(target_urls)
@@ -2413,6 +2426,7 @@ pub(crate) struct PageJob {
     images: bool,
     selector: Option<String>,
     schema: Vec<String>,
+    versions: bool,
     place_links: bool,
     follow_links: bool,
 }
@@ -2421,6 +2435,7 @@ pub(crate) struct PageJob {
 pub(crate) struct PageRead {
     doc: crate::extract::ExtractedDocument,
     structured_data: Vec<serde_json::Value>,
+    versions: Vec<pirgano_core::PageVersion>,
     /// Pages of the same place to read next.
     place_links: Vec<String>,
     /// All the links, when the request follows them and did not ask for them in `doc`.
@@ -2432,6 +2447,7 @@ impl From<crate::extract::ExtractedDocument> for PageRead {
         Self {
             doc,
             structured_data: Vec::new(),
+            versions: Vec::new(),
             place_links: Vec::new(),
             links: Vec::new(),
         }
@@ -2448,6 +2464,7 @@ impl PageJob {
             images: opts.extract_images,
             selector: opts.selector.clone(),
             schema: opts.extract_schema.clone(),
+            versions: opts.versions,
             place_links: opts.follow_place_links,
             follow_links: opts.follow_links > 0,
         }
@@ -2471,6 +2488,13 @@ impl Work for PageJob {
         if !self.schema.is_empty() {
             let data = contained(url, || extract_jsonld_by_schema(&html, &self.schema));
             read.structured_data = data.unwrap_or_default();
+        }
+        if self.versions {
+            let (declared, versions) =
+                contained(url, || page_versions(&html, url)).unwrap_or_default();
+            let known = page_language(declared.as_deref(), &read.doc.content);
+            read.doc.language = known;
+            read.versions = versions;
         }
         if self.place_links {
             read.place_links = rank_place_subpage_links(&html, url, 3);
@@ -2670,6 +2694,7 @@ fn error_page(
         focus_matched: None,
         render_engine: None,
         structured_data: Vec::new(),
+        versions: Vec::new(),
         error: Some(msg.to_string()),
         source_trust: SourceTrust::UntrustedWeb,
     }
@@ -3214,6 +3239,7 @@ mod tests {
             focus_matched: None,
             render_engine: engine.map(String::from),
             structured_data: Vec::new(),
+            versions: Vec::new(),
             error: None,
             source_trust: SourceTrust::UntrustedWeb,
         };

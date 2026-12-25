@@ -60,6 +60,14 @@ fn registries(spots: Vec<Spot>, most: usize) -> TestServer {
             let mut elements = Vec::new();
             for (part, text) in parts.iter().enumerate() {
                 elements.push(json!({"type": "part", "id": part, "tags": {"n": part.to_string()}}));
+                if text.contains("is_in") && text.contains("admin_level") {
+                    elements.push(json!({"type": "relation", "id": 1, "tags": {
+                        "name": "Lakeside", "name:prefix": "Town", "admin_level": "8",
+                        "boundary": "administrative", "wikidata": "Q2"}}));
+                    elements.push(json!({"type": "node", "id": 2, "tags": {
+                        "addr:postcode": "10001", "addr:street": "Lake road"}}));
+                    continue;
+                }
                 for s in &spots {
                     if text.contains(&format!(",{},", s.lat)) {
                         let mut tags = json!({"name": s.name, "wikidata": s.qid,
@@ -79,21 +87,26 @@ fn registries(spots: Vec<Spot>, most: usize) -> TestServer {
                 json!({"i": {"value": format!("http://www.wikidata.org/entity/{id}")},
                        "n": {"value": name, "xml:lang": "en"}, "main": {"value": "1"}})
             };
-            let mut extra = Vec::new();
-            let known = [("Q2", "Lakeside"), ("Q29", "Spain"), ("Q29", "ES")];
-            // The codes of the languages of a country come as a third kind of name.
-            if query.contains("wd:Q29") && query.contains("P424") {
-                let mut spoken = row("Q29", "ca");
-                spoken["main"]["value"] = json!("2");
-                extra.push(spoken);
+            // Every place is where Catalan is spoken, in Spain.
+            if query.contains("P424") {
+                let items = query
+                    .split([' ', '{', '}'])
+                    .filter_map(|w| w.strip_prefix("wd:"));
+                let rows = items.flat_map(|id| {
+                    let mut region = row(id, "ca");
+                    region.as_object_mut().unwrap().remove("main");
+                    [row(id, "es"), region]
+                });
+                let rows: Vec<Value> = rows.collect();
+                return HttpResponse::new(200, json!({"results": {"bindings": rows}}).to_string());
             }
+            let known = [("Q2", "Lakeside"), ("Q29", "Spain"), ("Q29", "ES")];
             let asked = known.iter().filter(|(id, _)| {
                 query
                     .split([' ', '{', '}'])
                     .any(|w| w == format!("wd:{id}"))
             });
-            let rows = asked.map(|(id, name)| row(id, name)).chain(extra);
-            let rows: Vec<Value> = rows.collect();
+            let rows: Vec<Value> = asked.map(|(id, name)| row(id, name)).collect();
             return HttpResponse::new(200, json!({"results": {"bindings": rows}}).to_string());
         }
         let query = request.path.split_once('?').map_or("", |(_, q)| q);
@@ -205,6 +218,8 @@ fn namesakes_are_ambiguous_and_get_no_pages() {
     assert_eq!(rowan["status"], "ambiguous");
     assert_eq!(rowan["pages"], Value::Null);
     assert_eq!(rowan["alternatives"].as_array().unwrap().len(), 2);
+    assert_eq!(rowan["search"]["outcome"], "not_identifiable");
+    assert_eq!(rowan["search"]["site"], "not_asked");
     assert_eq!(rowan["candidates"][0]["url"], "https://rowan.example/");
     // The only candidate stands in another country.
     assert_eq!(row(&rows, "p2")["identity"], Value::Null);
@@ -433,6 +448,7 @@ fn a_429_stops_that_site_and_a_later_run_finishes_the_batch() {
     assert_eq!(log.lock().unwrap().len(), 1, "no request after the 429");
     for id in ["p1", "p2"] {
         assert_eq!(row(&rows, id)["failures"][0]["cause"], "rate_limited");
+        assert_eq!(row(&rows, id)["search"]["site"], "technical_failure");
         assert_eq!(row(&rows, id)["retry"], true);
     }
     assert_eq!(row(&rows, "p3")["status"], "official");
@@ -490,6 +506,9 @@ fn the_page_with_the_hours_is_always_among_the_few() {
     let articles = json!({"en": "https://en.wikipedia.org/wiki/Rowan_Castle",
                           "ca": "https://ca.wikipedia.org/wiki/Castell"});
     assert_eq!(row["identity"]["wikipedia"], articles);
+    let order = row["identity"]["articles"].as_array().unwrap().iter();
+    let order = order.map(|a| (a["language"].as_str().unwrap(), a["local"] == true));
+    assert_eq!(order.collect::<Vec<_>>(), [("ca", true), ("en", false)]);
 }
 
 #[test]
@@ -556,6 +575,174 @@ fn other_names_identify_a_place_only_when_they_are_its_own() {
     for id in ["p2", "abroad", "far"] {
         assert_eq!(row(&rows, id)["identity"], Value::Null, "{id}");
     }
+}
+
+#[test]
+fn a_place_no_registry_knows_needs_a_site_that_names_it_and_its_address() {
+    let site =
+        TestServer::start(|r| {
+            robots(&r).unwrap_or_else(|| match r.path.as_str() {
+            "/elsewhere" => page("Rowan Fair", "<p>Rowan Fair, in Hillside</p>"),
+            "/town" => page("What to do in Lakeside", "<p>Lakeside</p>"),
+            "/refused" => HttpResponse::new(403, "no"),
+            "/unwelcome" => HttpResponse::new(406, "no"),
+            "/slow" => HttpResponse::new(408, "late"),
+            "/empty" => HttpResponse::new(200, "<html><body><p>Loading</p></body></html>")
+                .header("Content-Type", "text/html"),
+            // The town may be any word, as "Town" is.
+            "/word" => page("Rowan Fair", "<p>By the Town hall of Lakeside</p>"),
+            "/chain" => page(
+                "Rowan Fair",
+                "<p>10001 Lakeside, 20001 Hill, 20002 Vale, 30001 Ford, 30002 Moor, 40001 Glen, \
+                 40002 Cove</p>",
+            ),
+            "/hotel" => page("Hotel by Rowan Fair", "<p>Lake road 1, 10001 Lakeside</p>"),
+            _ => page("Rowan Fair", "<p>Every autumn. Lake road 3, 10001 Lakeside</p>"),
+        })
+        });
+    let mut places = Vec::new();
+    let paths = [
+        "/",
+        "/elsewhere",
+        "/town",
+        "/refused",
+        "/unwelcome",
+        "/slow",
+        "/empty",
+        "/word",
+        "/chain",
+        "/hotel",
+    ];
+    for (n, path) in (1..).zip(paths) {
+        let mut place = place(n, "Rowan Fair");
+        place["website"] = json!(site.url(path));
+        places.push(place);
+    }
+    let rows = run(&registries(Vec::new(), 100), &places);
+    let good = row(&rows, "p1");
+    assert_eq!(good["status"], "site", "{good}");
+    assert_eq!(good["identity"], Value::Null);
+    assert_eq!(good["site"]["proposed_by"], "catalogue");
+    assert_eq!(good["search"]["outcome"], "found");
+    assert_eq!(good["languages"], json!(["ca", "es"]));
+    let asked = good["search"]["asked"].as_array().unwrap();
+    let sources = asked
+        .iter()
+        .map(|a| (&a["source"], &a["answered"], &a["result"]));
+    let (yes, none) = (json!(true), Value::Null);
+    let expected = [
+        (&json!("openstreetmap"), &yes, &none),
+        (&json!("wikidata"), &yes, &none),
+        (&none, &none, &json!("read")),
+    ];
+    assert_eq!(sources.collect::<Vec<_>>(), expected);
+    assert!(asked.iter().all(|a| a["at"].is_string()));
+    for (id, outcome) in [
+        ("p2", "not_found"),
+        ("p3", "not_found"),
+        ("p4", "blocked"),
+        ("p5", "blocked"),
+        ("p6", "technical_failure"),
+        ("p7", "technical_failure"),
+        ("p8", "not_found"),
+        ("p9", "not_found"),
+        ("p10", "not_found"),
+    ] {
+        let row = row(&rows, id);
+        assert_eq!(row["status"], "none", "{row}");
+        assert_eq!(row["pages"], Value::Null);
+        assert_eq!(row["candidates"].as_array().unwrap().len(), 1);
+        assert_eq!(row["search"]["outcome"], outcome, "{row}");
+        let retry = if id == "p6" { json!(true) } else { Value::Null };
+        assert_eq!(row["retry"], retry, "{row}");
+    }
+}
+
+#[test]
+fn the_version_in_the_language_of_the_place_goes_first() {
+    let site = TestServer::start(|r| {
+        let hours = "<p>Open every day of the year from 10:00 to 17:00, and the last visitors \
+                     come in half an hour before that. Children do not pay.</p>";
+        let catalan = "<p>El castell és a Lakeside i es pot visitar cada dia de l'any. Les visites \
+                       comencen a la porta de la torre i els nens no paguen entrada.</p>";
+        let versions = "<link rel='alternate' hreflang='ca' href='/ca/'>";
+        robots(&r).unwrap_or_else(|| match r.path.as_str() {
+            "/en" => {
+                let links = "<a href='/en/opening-hours'>Opening hours</a>";
+                let mut page = page("Rowan Castle", &format!("{links}{hours}"));
+                page.body = [page.body, versions.as_bytes().to_vec()].concat();
+                page
+            }
+            "/menu/en" | "/en/menu" => page(
+                "Birch Castle",
+                &format!("<a href='/ca/menu'>Català</a>{hours}"),
+            ),
+            "/ca" => page("Rowan Castle", catalan),
+            "/ca/menu" => page("Birch Castle", catalan),
+            // Spanish is spoken there too, and Catalan is of the region.
+            "/alder?idiom=ca" => page("Alder Castle", catalan),
+            "/alder?idiom=es" => page(
+                "Alder Castle",
+                "<a href='/alder?idiom=ca'>Català</a><p>El castillo se puede visitar todos los \
+                 días del año. Las visitas empiezan en la puerta de la torre y los niños no pagan \
+                 la entrada en ninguna época.</p>",
+            ),
+            // The other version is of something else.
+            "/ca/elm" => page("Benvinguts", catalan),
+            "/en/elm" => page(
+                "Elm Castle",
+                "<a href='/ca/elm'>Català</a><p>In Lakeside</p>",
+            ),
+            _ => page("Opening hours", hours),
+        })
+    });
+    let registry = registries(
+        vec![
+            spot(1, "Rowan Castle", Some(site.url("/en/"))),
+            spot(2, "Birch Castle", Some(site.url("/en/menu"))),
+            spot(3, "Elm Castle", Some(site.url("/en/elm"))),
+            spot(4, "Alder Castle", Some(site.url("/alder?idiom=es"))),
+        ],
+        100,
+    );
+    let rows = run(
+        &registry,
+        &[
+            place(1, "Rowan Castle"),
+            place(2, "Birch Castle"),
+            place(3, "Elm Castle"),
+            place(4, "Alder Castle"),
+        ],
+    );
+    let addresses = |id: &str| -> Vec<(String, Value)> {
+        let row = row(&rows, id);
+        let pages = row["pages"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{row}"))
+            .iter();
+        let page = |p: &Value| {
+            (
+                p["final_url"].as_str().unwrap().into(),
+                p["language"].clone(),
+            )
+        };
+        pages.map(page).collect()
+    };
+    let (ca, en) = (json!("ca"), json!("en"));
+    // The hours are only in English, and the first page in English comes last.
+    let rowan = [
+        (site.url("/ca"), ca.clone()),
+        (site.url("/en/opening-hours"), en.clone()),
+        (site.url("/en"), en.clone()),
+    ];
+    assert_eq!(addresses("p1"), rowan);
+    // It stays the official one in any language.
+    assert_eq!(row(&rows, "p1")["status"], "official");
+    let birch = [(site.url("/ca/menu"), ca), (site.url("/en/menu"), en)];
+    assert_eq!(addresses("p2"), birch);
+    assert_eq!(addresses("p3")[0].0, site.url("/en/elm"));
+    let first = &addresses("p4")[0];
+    assert_eq!(*first, (site.url("/alder?idiom=ca"), json!("ca")));
 }
 
 #[test]
