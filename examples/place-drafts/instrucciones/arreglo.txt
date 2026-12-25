@@ -8,6 +8,7 @@ Cómo corregir:
 - Falta una condición, una excepción, un último acceso, un documento, un cierre o un festivo que está en las páginas: añádelo y cítalo. No quites nada correcto de lo que ya había.
 - Un cierre o una temporada lleva sus fechas o meses y el año que ponga la página en ese apartado o en su encabezado. Si das un día de cierre, da todos los de esa misma lista. Si la página no da fechas, escribe «no dates published» y «sin fechas publicadas». Si da una temporada de un día a otro sin año, «year not stated» y «la página no indica el año», una sola vez. Un día fijo que se repite, como los lunes o el 25 de diciembre, y una temporada por meses no necesitan esa nota.
 - En un aviso (P), escribe el dato completo: concepto, valor, a quién se aplica, temporada y excepciones, con el cierre delante. Conserva la hora, la cifra y la moneda como en la página. Las fechas con el nombre del mes.
+- Si el dato de una frase trae una segunda lista, son partes de su cita que solo da Wikipedia y se han quitado a propósito. No las devuelvas al texto.
 - Una frase (S) sigue siendo una sola frase breve que se entiende sola.
 - Todo lo que escribas ha de estar en sus citas de partida o en las que añades. No uses lo que sepas del lugar ni saques conclusiones.
 

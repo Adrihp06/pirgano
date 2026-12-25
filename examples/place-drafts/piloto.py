@@ -37,6 +37,7 @@ os.makedirs(D + "/lugares", exist_ok=True)
 os.makedirs(D + "/paginas", exist_ok=True)
 os.environ["FICHAS_REGISTRO"] = D + "/llamadas.jsonl"
 import filtro
+import respaldo
 import verifica
 from modelo import SinRespuesta, SinSaldo, pide_json
 from texto import exacta, limpia, tramo
@@ -67,7 +68,7 @@ def leido(nombre):
     return json.loads(f.read_text()) if f.exists() else {}
 
 
-MAPA, ENTIDADES = map(leido, ("mapa.json", "entidades.json"))
+MAPA, NOTAS, ENTIDADES = map(leido, ("mapa.json", "referencias.json", "entidades.json"))
 DUDOSAS = (
     json.loads(Path(D + "/dudosas.json").read_text())
     if os.path.exists(D + "/dudosas.json")
@@ -271,6 +272,83 @@ def repesca(l, ident, P, pags):
 
     for s, datos in list(paginas.map(lee, tareas)):
         s["practicos"] += datos
+
+
+def respalda(l, pags, nombres):
+    """Medidas, calles, fechas y estados que solo da Wikipedia: sale lo que confirma otra fuente.
+    Devuelve lo que se ha quitado y los cierres que nadie confirma."""
+    if not respaldo.ACTIVO:
+        return [], []
+    wiki = [s for s in buenas(pags) if s["fuente"] == "wikipedia"]
+    hechos = {}
+    for s in wiki:
+        for h in s["hechos"]:
+            hechos[f"D{len(hechos) + 1}"] = (s, h)
+    if not hechos:
+        return [], []
+    vista = {
+        i: h | {"fuente": "wikipedia", "url_articulo": s.get("pedida") or s["url"]}
+        for i, (s, h) in hechos.items()
+    }
+    propias = [
+        (s["url"], s["titulo"] or "", texto_pagina(l, s))
+        for s in buenas(pags)
+        if s["fuente"] != "wikipedia"
+    ]
+    vistas = {s["url"].split("#")[0].rstrip("/") for s in pags}
+    fuera = respaldo.leer(
+        respaldo.candidatas(l, vista.values(), NOTAS, vistas),
+        A.pirgano,
+        A.config,
+        Path(D, "fuera", l["id"] + ".json"),
+    )
+    r = respaldo.contrastar(
+        l,
+        vista,
+        propias,
+        [(p["url"], p["titulo"], p["texto"]) for p in fuera],
+        MAPA.get(l["id"], {}),
+        (ENTIDADES.get(l["id"]) or {}).get("datos", []),
+        [texto_pagina(l, s) for s in wiki],
+        nombres,
+        N["contexto"],
+        pide_json,
+    )
+    quitado, cierres = [], []
+    for i, (s, h) in hechos.items():
+        x = r[i]
+        faltan = [z for z in x["riesgo"] if not z["apoyo"]]
+        if faltan or x.get("fallo"):
+            quitado.append(
+                {
+                    "dato": h["afirmacion"],
+                    "queda": x["resto"],
+                    "motivo": x.get("fallo")
+                    or "solo lo da Wikipedia: "
+                    + "; ".join(
+                        f"{z['texto']} ({z['clase']}, {z['reparo']})" for z in faltan
+                    ),
+                }
+            )
+            if any(z["clase"] == "cierre" for z in faltan):
+                cierres.append({"cita": h["cita"], "dato": h["afirmacion"]})
+            h["reducido"] = True
+            h["quitado"] = [z["texto"] for z in faltan]
+        h["respaldo"] = [z for z in x["riesgo"] if z["apoyo"]]
+        if not x["resto"].strip():
+            s["hechos"].remove(h)
+        elif faltan:
+            h["afirmacion"] = x["resto"].strip()
+            if h["tema"] == "estado" and any(z["clase"] == "cierre" for z in faltan):
+                h["tema"] = "contexto"
+    return quitado, cierres
+
+
+def cita_visible(h):
+    """La cita de un hecho recortado contiene lo que se quitó, así que no se enseña a quien redacta."""
+    if h.get("reducido"):
+        return " / ".join(z["apoyo"] for z in h.get("respaldo", [])) or "(omitted)"
+    return h["cita"]
 
 
 def texto_pagina(l, s):
@@ -488,7 +566,7 @@ def redacta(l, hechos, nombres):
         "EVIDENCE\n"
         + f"Place requested: {l['name']} ({l['type']}, {l['country']})\n"
         + "\n".join(
-            f"{i} [{'status' if h['tema'] == 'estado' else h['tema']}; {CLASES[h['clase']]}; {'own site' if h['fuente'] in ('official', 'site') else 'reference work'}] {h['afirmacion']}\n   Quote: {h['cita']}"
+            f"{i} [{'status' if h['tema'] == 'estado' else h['tema']}; {CLASES[h['clase']]}; {'own site' if h['fuente'] in ('official', 'site') else 'reference work'}] {h['afirmacion']}\n   Quote: {cita_visible(h)}"
             for i, h in hechos.items()
         )
     )
@@ -519,6 +597,12 @@ def redacta(l, hechos, nombres):
         ]
         for b, f in F:
             f["reparos"] = verifica.frase(f, hechos, nombres)
+            if respaldo.ACTIVO and (
+                solas := respaldo.respaldada(
+                    f["frase"], [hechos[i] for i in f["hechos"] if i in hechos], nombres
+                )
+            ):
+                f["reparos"].append("only Wikipedia gives " + ", ".join(solas))
             if b == "por_que_ir" and not any(
                 hechos.get(i, {}).get("clase") in ("motivo", "limite")
                 for i in f["hechos"]
@@ -528,7 +612,7 @@ def redacta(l, hechos, nombres):
             m = (
                 "FACTS\n"
                 + "\n".join(
-                    f"{i}. {h['afirmacion']}\n   Quote: {h['cita']}"
+                    f"{i}. {h['afirmacion']}\n   Quote: {cita_visible(h)}"
                     for i, h in hechos.items()
                 )
                 + f"\n\nDRAFT about {l['name']} (also called: {', '.join(n for n in nombres[1:] if n) or '-'})\n"
@@ -590,7 +674,7 @@ def traduce(l, b, hechos):
     """Frase a frase, con una segunda lectura. La frase que siga mal traducida se queda sin español."""
     F = b.get("frases") or []
     citas = lambda f: "".join(
-        f"\n    cita: {hechos[h]['cita']}" for h in f["hechos"] if h in hechos
+        f"\n    cita: {cita_visible(hechos[h])}" for h in f["hechos"] if h in hechos
     )
     if not F:
         return {"resumen": "", "por_que_ir": "", "avisos": []}
@@ -730,6 +814,7 @@ def ficha(l, a):
     else:
         repesca(l, ident, P, pags)
     choques = contrasta(l, pags, nombres)
+    quitado, cierres = respalda(l, pags, nombres)
     t2 = time.time()
     hechos, prac, vistas = {}, [], set()
     for s in pags:
@@ -796,6 +881,8 @@ def ficha(l, a):
         "hechos": hechos,
         "descartados": descartados,
         "cerrado": cerrado,
+        "sin_respaldo": quitado,
+        "sin_confirmar": cierres,
         "discrepancias": choques + mas,
         "paginas": pags,
         "historial": hist,

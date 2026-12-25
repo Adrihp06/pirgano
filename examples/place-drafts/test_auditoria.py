@@ -45,6 +45,15 @@ class Arreglo(unittest.TestCase):
         self.assertTrue(aplicar_arreglo("S1", z, s, x, ["Es redondo."]))
         self.assertEqual((s[0], x["reparo_en"]), ("The lake is round.", ""))
 
+    def test_lo_quitado_no_vuelve(self):
+        s = ["Its sand is fine.", "Su arena es fina.", ["Sand."], ["five kilometres"]]
+        z = {
+            "en": "It is five kilometres long.",
+            "es": "Mide cinco kilómetros.",
+            "citas": [],
+        }
+        self.assertFalse(aplicar_arreglo("S1", z, s, {}, []))
+
     def test_lo_que_no_se_corrige(self):
         for m in ("fuente: otra sede", "vigencia: 2019", "uso actual sin confirmar"):
             self.assertFalse(corregible([m], {}), m)

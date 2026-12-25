@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+import respaldo
 from auditoria import (
     ARREGLO,
     NIVEL,
@@ -25,7 +26,7 @@ from auditoria import (
     mensaje,
 )
 from control import contradichas
-from dictamen import aviso_tipo, contexto_fuentes, prueba
+from dictamen import aviso_tipo, conocidos, contexto_fuentes, prueba
 from entrada import leer_jsonl
 
 
@@ -66,6 +67,40 @@ def montar(c, dia):
     return lugar, ident, pags, items, crudas
 
 
+def contrastar(c, lugar, ident, pags, items, etapa):
+    """El mismo contraste que hace el proceso con lo que solo da Wikipedia. {clave: lo que queda}"""
+    from modelo import pide_json
+
+    wiki = [t for p, t in pags if p["fuente"] == "wikipedia"]
+    propias = [
+        (p["url"], p["titulo"], t) for p, t in pags if p["fuente"] != "wikipedia"
+    ]
+    hechos = {
+        k: {"afirmacion": x[0], "cita": x[2][0]}
+        for k, x in items.items()
+        if k.startswith("S") and not any(x[2][0] in t for _, _, t in propias)
+    }
+    if not hechos or not respaldo.ACTIVO:
+        return {}
+    fuera = [
+        (p["url"], p["titulo"], p["texto"])
+        for p in c["paginas"]
+        if p["fuente"] == "independiente"
+    ]
+    return respaldo.contrastar(
+        lugar | {"id": etapa},
+        hechos,
+        propias,
+        fuera,
+        c.get("mapa", {}),
+        c.get("datos", []),
+        wiki,
+        conocidos(lugar, ident),
+        "low",
+        pide_json,
+    )
+
+
 def juzgar(c, r):
     """Decisión del proceso sobre el lugar y cada texto: '' si se acepta."""
     dia = r["dia"]
@@ -84,7 +119,15 @@ def juzgar(c, r):
         )
     }
     for k, x in items.items():
-        out[k] = "; ".join(defectos(k, x, v[k], ctx, date.fromisoformat(dia)))
+        fuera = r["respaldo"].get(k)
+        if (
+            fuera
+            and any(not z["apoyo"] for z in fuera["riesgo"])
+            or (fuera and fuera.get("fallo"))
+        ):
+            out[k] = f"solo Wikipedia; queda: {fuera['resto']}"
+        else:
+            out[k] = "; ".join(defectos(k, x, v[k], ctx, date.fromisoformat(dia)))
     vivas = {k for k in items if not out[k]}
     out |= contradichas(v["borrador"], vivas)
     out["tipo"] = aviso_tipo(lugar, v["identidad"])
@@ -113,13 +156,16 @@ def main(casos, salida, veces=1):
         lugar, ident, pags, items, crudas = montar(c, dia)
         m = mensaje(lugar, ident, items, crudas, dia)
         clave = hashlib.sha256(
-            f"{SIS}{SEGUNDO}{ARREGLO}{m}{n}{NIVEL}".encode()
+            f"{SIS}{SEGUNDO}{ARREGLO}{respaldo.SIS}{respaldo.ACTIVO}{m}{n}{NIVEL}".encode()
         ).hexdigest()
         if clave in hechas:
             return c, hechas[clave]
         textos = [t for _, t in pags] + [p["titulo"] for p, _ in pags]
         try:
             etapa = f"{c['id']}#{n}"
+            apoyos = contrastar(c, lugar, ident, pags, items, etapa)
+            for k, x in apoyos.items():
+                items[k][2] += [z["apoyo"] for z in x["riesgo"] if z["apoyo"]]
             v = auditar(lugar, ident, items, crudas, dia, textos, "medir", etapa)
             v = completar(
                 v,
@@ -135,7 +181,7 @@ def main(casos, salida, veces=1):
         except SinRespuesta:
             return c, None
         r = {"clave": clave, "id": c["id"], "vez": n, "dia": dia, "v": v}
-        r |= {"items": items}
+        r |= {"items": items, "respaldo": apoyos}
         with cerrojo, salida.open("a") as f:  # Se puede cortar y repetir.
             print(json.dumps(r, ensure_ascii=False), file=f)
         return c, r

@@ -90,6 +90,7 @@ def vincular(r):
             "vetos",
             "aviso_tipo",
             "discrepancias",
+            "sin_respaldo",
             "cierres_por_confirmar",
         )
         if k in r
@@ -130,6 +131,7 @@ def proteger(entrada, salida):
             "nombre",
             "aviso_tipo",
             "discrepancias",
+            "sin_respaldo",
             "cierres_por_confirmar",
         )
         if k in entrada

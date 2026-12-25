@@ -7,6 +7,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
+import respaldo
 from afirmaciones import revisar_par
 from alcance import anteriores, comprobar_contexto, firma_auditoria, vinculo
 from contraste import comprobar_registro, restricciones
@@ -151,7 +152,12 @@ with open(D / "borradores.partial", "w") as out:
             s["frase"] = V[key].get("en") or s["frase"]
             s["es"] = V[key].get("es") or s["es"]
             # Lo añadido al corregir la frase trae sus propias citas.
-            suyas = [c for k in s["hechos"] if k in H for c in [H[k]["cita"]]]
+            suyas = [
+                c
+                for k in s["hechos"]
+                if k in H
+                for c in (H[k]["cita"], *(z["apoyo"] for z in H[k].get("respaldo", [])))
+            ]
             for n, c in enumerate(V[key].get("citas", []), 1):
                 if any(norma(c) == norma(x) for x in suyas):
                     continue
@@ -168,6 +174,12 @@ with open(D / "borradores.partial", "w") as out:
                     motivo.append(razon)
                 if razon := sin_fechas(key, s["frase"], s["uso"]["estado"]):
                     motivo.append(razon)
+            if respaldo.ACTIVO and (
+                solas_wiki := respaldo.respaldada(
+                    s["frase"], [H[k] for k in s["hechos"] if k in H], nombres
+                )
+            ):
+                motivo.append("solo lo da Wikipedia: " + ", ".join(solas_wiki))
             motivo += restricciones(
                 s["frase"],
                 s["es"] or "",
@@ -246,7 +258,7 @@ with open(D / "borradores.partial", "w") as out:
             frases = [s for s in frases if s is not vivas[key]]
             datos = [p for p in datos if p is not vivas[key]]
         # Cierres que nadie confirma, o que se han quedado sin un texto correcto.
-        sin_confirmar = []
+        sin_confirmar = [dict(x) for x in r.get("sin_confirmar", [])]
         for key, x in V.items():
             if (
                 key in fallos
@@ -263,6 +275,10 @@ with open(D / "borradores.partial", "w") as out:
                     fallos[f"O{n}"] = [o.get("reparo", "sin segunda lectura")]
                     continue
                 pag = pags[o["indice"]][0]
+                if respaldo.ACTIVO and pag["fuente"] == "wikipedia":
+                    fallos[f"O{n}"] = ["solo lo da Wikipedia"]
+                    sin_confirmar.append({"cita": o["cita"], "dato": o["en"]})
+                    continue
                 if any(
                     norma(o["cita"]) in norma(H[h]["cita"])
                     or norma(H[h]["cita"]) in norma(o["cita"])
@@ -354,6 +370,7 @@ with open(D / "borradores.partial", "w") as out:
             ]
             if x
         ]
+        a["sin_respaldo"] = r.get("sin_respaldo", [])
         a["cierres_por_confirmar"] = [x["dato"] for x in sin_confirmar]
         if falta or any("invalido" in x for x in V.values()):
             a["reintentar"] = True

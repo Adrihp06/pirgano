@@ -209,7 +209,15 @@ def frase(f, hechos, nombres):
             else "dato inexistente: " + ", ".join(map(str, malos))
         )
     apoyo = [
-        hechos[i]["afirmacion"] + " " + hechos[i]["cita"] for i in ids if i in hechos
+        hechos[i]["afirmacion"]
+        + " "
+        + (
+            " ".join(z["apoyo"] for z in hechos[i].get("respaldo", []))
+            if hechos[i].get("reducido")
+            else hechos[i]["cita"]
+        )
+        for i in ids
+        if i in hechos
     ]
     x = _faltan(t, *apoyo, *nombres)
     if x:

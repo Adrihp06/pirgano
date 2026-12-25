@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
+import respaldo
 from alcance import firma_auditoria
 from control import (
     CONTROLES,
@@ -26,7 +27,7 @@ from control import (
     valida_revision,
 )
 from dictamen import actividad, contexto_fuentes, prueba, situado
-from texto import con_meses, exacta
+from texto import con_meses, exacta, palabras
 from verifica import mismas_cifras, valores
 
 AQUI = Path(__file__).parent
@@ -158,7 +159,8 @@ def corregible(motivos_, x):
 
 
 def aplicar_arreglo(k, z, item, x, textos):
-    """Pone en el control el texto corregido si sus citas y sus cifras están en `textos`."""
+    """Pone en el control el texto corregido si sus citas y sus cifras están en `textos`.
+    Lo que se quitó de una frase por falta de otra fuente no puede volver."""
     en, es = z["en"].strip(), z["es"].strip()
     if not en or not es or not mismas_cifras(en, es):
         return False
@@ -168,6 +170,12 @@ def aplicar_arreglo(k, z, item, x, textos):
         if not q:
             return False
         nuevas.append(q)
+    quitado = item[3] if k.startswith("S") and len(item) > 3 else []
+    if any(
+        set(palabras(q)) | valores(q) <= set(palabras(en)) | valores(en)
+        for q in quitado
+    ):
+        return False
     if k.startswith("P"):
         previas = [item["cita"], item.get("temporada") or ""]
         previas += [c["cita"] for c in item.get("condiciones", [])]
@@ -247,7 +255,7 @@ def completar(v, lugar, identidad, items, crudas, pags, dia, etapa, ident):
 
         pedido = {
             k: {
-                "dato": items[k] if k.startswith("P") else items[k][2],
+                "dato": items[k] if k.startswith("P") else items[k][2:],
                 "en": v[k]["aviso_en"] if k.startswith("P") else items[k][0],
                 "es": v[k]["aviso_es"] if k.startswith("P") else items[k][1],
                 "motivo": malos[k],
@@ -264,7 +272,17 @@ def completar(v, lugar, identidad, items, crudas, pags, dia, etapa, ident):
         )
         if error:
             return set()
-        return {k for k in malos if aplicar_arreglo(k, r[k], items[k], v[k], textos)}
+        # Una frase no recupera de Wikipedia lo que otra fuente no ha confirmado.
+        propios = [
+            t for p, t in pags if p["fuente"] != "wikipedia" or not respaldo.ACTIVO
+        ]
+        return {
+            k
+            for k in malos
+            if aplicar_arreglo(
+                k, r[k], items[k], v[k], textos if k.startswith("P") else propios
+            )
+        }
 
     def leer(claves):
         avisos = {k: texto(k) for k in claves}
@@ -395,7 +413,15 @@ def main(D, dia, reintentar=False):
             f"S{i}": [
                 s["frase"],
                 s["es"],
-                [r["hechos"][h]["cita"] for h in s["hechos"]],
+                [
+                    c
+                    for h in s["hechos"]
+                    for c in (
+                        r["hechos"][h]["cita"],
+                        *(z["apoyo"] for z in r["hechos"][h].get("respaldo", [])),
+                    )
+                ],
+                [q for h in s["hechos"] for q in r["hechos"][h].get("quitado", [])],
             ]
             for i, s in enumerate(r["en"]["frases"], 1)
         }
