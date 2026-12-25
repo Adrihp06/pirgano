@@ -6,10 +6,13 @@ from control import (
     FRASE,
     PRACTICO,
     contradichas,
+    monedas,
     motivos,
     omision,
+    poner_fechas,
     revisar_aviso,
     sanear,
+    sin_fechas,
     valida_revision,
 )
 
@@ -24,7 +27,10 @@ IDENTIDAD = {
     "mismo": "sí",
     "tipo": "sí",
     "reparo": "",
-    "discrepancias": "",
+    "donde": "",
+    "localidad": "no consta",
+    "equivale": "sí",
+    "discrepancias": [],
 }
 LIMPIO = {"contradicciones": [], "omisiones": []}
 
@@ -52,6 +58,52 @@ class Control(unittest.TestCase):
             aviso_en="2030 Museum 10-18. Closed Mondays. Last entry 17.",
             aviso_es="2030 Museo 10-18. Lunes cerrado. Última entrada 17.",
         )
+
+    def test_monedas(self):
+        for t, m in (
+            ("Fr. 9.50", {"CHF"}),
+            ("SFr. 12", {"CHF"}),
+            ("12 Fr.", {"CHF"}),
+            ("120 Kč", {"CZK"}),
+            ("80 kr", {"kr"}),
+            ("Friday 10", set()),
+            ("5 € / £4", {"EUR", "GBP"}),
+        ):
+            self.assertEqual(monedas(t), m, t)
+
+    def test_fechas_de_un_cierre(self):
+        for k, en, estado, mal in (
+            ("P1", "The museum is closed.", "", True),
+            ("P1", "Closed on Mondays.", "", False),
+            ("P1", "Closed from October to March.", "", False),
+            ("P1", "Open from 5 April to 30 June: 10-17.", "", True),
+            ("P1", "Open from 5 April to 30 June 2030: 10-17.", "", False),
+            ("P1", "Entry from 9.30 to 17.45 every day.", "", False),
+            (
+                "P1",
+                "5 April to 30 June: 10-17. The page does not state the year.",
+                "",
+                False,
+            ),
+            ("S1", "The bridge was closed off by a wall.", "no aplica", False),
+            ("S1", "The bridge is closed.", "cierre anunciado", True),
+        ):
+            self.assertEqual(bool(sin_fechas(k, en, estado)), mal, en)
+            nuevo, es = poner_fechas(k, en, "x.", estado)
+            self.assertFalse(sin_fechas(k, nuevo, estado))
+            self.assertEqual(es != "x.", mal)
+
+    def test_condicion_integrada(self):
+        """La condición añadida se dice con otras palabras, pero sus cifras siguen contando."""
+        c = [{"cita": "Last entry 17.", "en": "", "integrada": True}]
+        d = self.d | {"condiciones": c}
+        v = self.v | {
+            "aviso_en": "2030: 10-18, entry until 17.",
+            "aviso_es": "2030: 10-18, entrada hasta las 17.",
+        }
+        self.assertFalse(revisar_aviso(d, v, self.hoy))
+        v["aviso_en"] = v["aviso_en"].replace("17", "16")
+        self.assertTrue(revisar_aviso(d, v, self.hoy))
 
     def test_cierre_y_acceso(self):
         self.assertFalse(revisar_aviso(self.d, self.v, self.hoy))

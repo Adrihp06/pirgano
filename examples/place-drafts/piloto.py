@@ -13,8 +13,10 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from alcance import huella, incompatible, retencion
+from dictamen import situado
 from entrada import leer_jsonl
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
@@ -58,6 +60,14 @@ I = {
     for n in os.listdir(AQUI + "/instrucciones")
     if "-" in n and n.endswith(".txt")
 }
+
+
+def leido(nombre):
+    f = Path(D, nombre)
+    return json.loads(f.read_text()) if f.exists() else {}
+
+
+MAPA, ENTIDADES = map(leido, ("mapa.json", "entidades.json"))
 DUDOSAS = (
     json.loads(Path(D + "/dudosas.json").read_text())
     if os.path.exists(D + "/dudosas.json")
@@ -136,6 +146,7 @@ def lee_pagina(l, ident, p, n):
     s = {
         "n": n,
         "url": p.get("final_url") or p["url"],
+        "pedida": p["url"],
         "titulo": p.get("title"),
         "fuente": p["fuente"],
         "leida": p.get("retrieved_at"),
@@ -149,8 +160,21 @@ def lee_pagina(l, ident, p, n):
         "rechazados": [],
     }
     s["filtro"] = filtro.decide(l, ident, p, N["filtro"], k)
+    if s["filtro"]["respuesta"] == "es del lugar" and p["fuente"] == "unproven":
+        # Puede ser de un homónimo: tiene que decir además en qué población está.
+        pueblo = MAPA.get(l["id"], {}).get("municipio", []) + [l.get("locality")]
+        if not situado(pueblo, f"{p.get('title')}\n{t}", l["name"]):
+            s["filtro"] |= {"respuesta": "no se sabe", "reparo": "no dice dónde está"}
     if s["filtro"]["respuesta"] != "es del lugar":
         return s
+
+    extrae(l, ident, p, s, t)
+    return s
+
+
+def extrae(l, ident, p, s, t, pista="", nivel=None):
+    """Datos de una página, con sus comprobaciones. `pista` pide solo lo que faltó la primera vez."""
+    k = f"{l['id']}/{s['n']}"
 
     def forma(d):
         return (
@@ -161,8 +185,8 @@ def lee_pagina(l, ident, p, n):
 
     d, reparo = pide_json(
         I["extraccion"],
-        filtro.ficha(l, ident) + filtro.pagina(p),
-        N["extraccion"],
+        filtro.ficha(l, ident) + filtro.pagina(p) + pista,
+        nivel or N["extraccion"],
         "extraccion",
         k,
         forma,
@@ -201,7 +225,52 @@ def lee_pagina(l, ident, p, n):
                         )
                     }
                 )
-    return s
+
+
+HORAS = re.compile(r"\b\d{1,2}\s?(?:[:.h]\s?\d{2}\b|h\b|Uhr|am\b|pm\b)", re.IGNORECASE)
+IMPORTE = re.compile(
+    r"(?:€|£|\bCHF|\bFr\.)\s?\d|\d\s?(?:€|£|Kč|zł|CHF\b|EUR\b|euros?\b)"
+)
+PISTA = (
+    "\n\nEn la primera lectura no se encontró {} y la página parece darlo. Búscalo solo a él: el general del"
+    ' lugar, con sus días, excepciones y temporada. Devuelve "hechos" vacío, y "practicos" vacío si es de otra cosa.'
+)
+
+
+def repesca(l, ident, P, pags):
+    """El horario o el precio que una página propia parece dar y no salió la primera vez."""
+    propias = [s for s in buenas(pags) if s["fuente"] != "wikipedia"]
+    tareas = []
+    for campo, patron, nombre in (
+        ("horario", HORAS, "el horario de visita"),
+        ("precio", IMPORTE, "el precio de la entrada"),
+    ):
+        if any(x["campo"] == campo for s in propias for x in s["practicos"]):
+            continue
+        veces = [(len(patron.findall(texto_pagina(l, s))), -s["n"], s) for s in propias]
+        n, _, s = max(veces, key=lambda z: z[:2], default=(0, 0, None))
+        if n > 1:
+            tareas.append((campo, nombre, s))
+
+    def lee(tarea):
+        campo, nombre, s = tarea
+        aparte = {"n": s["n"], "hechos": [], "practicos": [], "rechazados": []}
+        try:
+            extrae(
+                l,
+                ident,
+                P[s["n"] - 1],
+                aparte,
+                texto_pagina(l, s).rstrip("\n"),
+                PISTA.format(nombre),
+                "low",
+            )
+        except ValueError:
+            return s, []
+        return s, [x for x in aparte["practicos"] if x["campo"] == campo]
+
+    for s, datos in list(paginas.map(lee, tareas)):
+        s["practicos"] += datos
 
 
 def texto_pagina(l, s):
@@ -658,6 +727,8 @@ def ficha(l, a):
     if dud:
         for s in pags:
             s["hechos"], s["practicos"] = [], []
+    else:
+        repesca(l, ident, P, pags)
     choques = contrasta(l, pags, nombres)
     t2 = time.time()
     hechos, prac, vistas = {}, [], set()
@@ -789,11 +860,23 @@ def uno(l, a):
 
 t0 = time.time()
 sources = {a["id"]: a for a in leer_jsonl(S) if a.get("id")}
+for k, a in sources.items():
+    if a["status"] == "site" and not a.get("identity") and a.get("pages"):
+        # Ningún registro conoce el lugar. Hasta que la auditoría lo pruebe, solo hay una web.
+        a["identity"] = {
+            "label": "",
+            "osm": "web:" + urlsplit(a["pages"][0]["url"]).netloc,
+            "sin_registro": True,
+            "municipio": MAPA.get(k, {}).get("municipio", []),
+        }
+    elif a.get("identity"):
+        a["identity"]["municipio"] = MAPA.get(k, {}).get("municipio", [])
 if os.path.exists(D + "/articulos.json"):
     for k, v in json.loads(Path(D + "/articulos.json").read_text()).items():
         a = sources[k]
         a["articulos"] = v
         # El título local es otro nombre conocido del lugar.
+        a["identity"]["nombres"] = (ENTIDADES.get(k) or {}).get("nombres", [])
         a["identity"]["wikipedia"] = (a["identity"].get("wikipedia") or {}) | {
             x["idioma"]: x["url"] for x in v
         }

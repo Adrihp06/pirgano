@@ -45,7 +45,8 @@ if [[ ! -f "$D/dudosas.json" || ! -f "$D/fuentes.listas" ]]; then
   mv "$D/dudosas.partial" "$D/dudosas.json"
 fi
 if [[ ! -f "$D/articulos.json" || ! -f "$D/fuentes.listas" ]]; then
-  python3 "$P/idiomas.py" "$D/fuentes.jsonl" "$D/articulos.partial"
+  python3 "$P/idiomas.py" "$D/fuentes.jsonl" "$D/articulos.partial" "$D/entidades.json"
+  python3 "$P/mapa.py" "$D/lugares.jsonl" "$D/fuentes.jsonl" "$cfg" "$D/mapa.json"
   mv "$D/articulos.partial" "$D/articulos.json"
 fi
 faltan=0

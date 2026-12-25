@@ -10,8 +10,15 @@ from pathlib import Path
 from afirmaciones import revisar_par
 from alcance import anteriores, comprobar_contexto, firma_auditoria, vinculo
 from contraste import comprobar_registro, restricciones
-from control import contradichas, motivos, revisar_aviso
-from dictamen import actividad, aviso_tipo, contexto_fuentes
+from control import (
+    CERRADO,
+    PRUDENTE,
+    contradichas,
+    motivos,
+    revisar_aviso,
+    sin_fechas,
+)
+from dictamen import actividad, aviso_tipo, conocidos, contexto_fuentes
 from dictamen import prueba as prueba_identidad
 from entrada import leer_jsonl
 from texto import exacta, norma
@@ -130,6 +137,7 @@ with open(D / "borradores.partial", "w") as out:
             fallos["identidad"] = conflicto
         frases = []
         datos = []
+        nombres = conocidos(item, r.get("identidad"))
         # La tabla de una página que solo trata de este lugar es de este lugar.
         solas = {p["url"] for p, _ in pags if p.get("varios_lugares") is False}
         tablas = [(p["url"], p["cita"]) for p in P if p["url"] in solas]
@@ -140,10 +148,25 @@ with open(D / "borradores.partial", "w") as out:
                 fallos[key] = ["auditoría pendiente"]
                 continue
             motivo = motivos(V[key]) + s["reparos"]
-            s["es"] = V[key].get("arreglo_es") or s["es"]
+            s["frase"] = V[key].get("en") or s["frase"]
+            s["es"] = V[key].get("es") or s["es"]
+            # Lo añadido al corregir la frase trae sus propias citas.
+            suyas = [c for k in s["hechos"] if k in H for c in [H[k]["cita"]]]
+            for n, c in enumerate(V[key].get("citas", []), 1):
+                if any(norma(c) == norma(x) for x in suyas):
+                    continue
+                h = {"cita": c}
+                if prueba(h):
+                    h["fuente"] = next(
+                        p["fuente"] for p, _ in pags if p["n"] == h["pagina"]
+                    )
+                    H[f"{key}c{n}"] = h
+                    s["hechos"] = [*s["hechos"], f"{key}c{n}"]
             if "invalido" not in V[key]:
                 s["uso"] = V[key]["uso"]
                 if razon := actividad(s["uso"], ctx, hoy):
+                    motivo.append(razon)
+                if razon := sin_fechas(key, s["frase"], s["uso"]["estado"]):
                     motivo.append(razon)
             motivo += restricciones(
                 s["frase"],
@@ -168,7 +191,12 @@ with open(D / "borradores.partial", "w") as out:
             if not V:
                 fallos[key] = ["auditoría pendiente"]
                 continue
+            p["condiciones"] = V[key].get("condiciones", p.get("condiciones", []))
             motivo = revisar_aviso(p, V[key], dia)
+            if "invalido" not in V[key] and (
+                razon := sin_fechas(key, V[key]["aviso_en"])
+            ):
+                motivo.append(razon)
             if "invalido" not in V[key]:
                 p["uso"] = V[key]["uso"]
                 if razon := actividad(p["uso"], ctx, hoy):
@@ -217,6 +245,18 @@ with open(D / "borradores.partial", "w") as out:
             fallos[key] = [motivo]
             frases = [s for s in frases if s is not vivas[key]]
             datos = [p for p in datos if p is not vivas[key]]
+        # Cierres que nadie confirma, o que se han quedado sin un texto correcto.
+        sin_confirmar = []
+        for key, x in V.items():
+            if (
+                key in fallos
+                and "invalido" not in x
+                and x.get("uso", {}).get("estado") == "cierre anunciado"
+                and not any(m.startswith(("fuente:", "servicio:")) for m in fallos[key])
+            ):
+                sin_confirmar.append(
+                    {"cita": x["uso"]["apoyo"], "dato": x["uso"]["hoy"]}
+                )
         if frases:
             for n, o in enumerate(cuerpo.get("omisiones", []), 1):
                 if o.get("reparo", "sin segunda lectura"):
@@ -253,6 +293,29 @@ with open(D / "borradores.partial", "w") as out:
                     }
                 )
                 C["omisiones"] += 1
+        dicho = [s["frase"] for s in frases] + [p["aviso_en"] for p in datos]
+        if frases and not any(CERRADO.search(t) for t in dicho):
+            for x in sin_confirmar:
+                h = {"cita": x["cita"], "fuente": "aviso"}
+                if prueba(h):
+                    H["X1"] = h
+                    frases.append(
+                        {
+                            "bloque": "por_que_ir",
+                            "frase": PRUDENTE[0],
+                            "es": PRUDENTE[1],
+                            "hechos": ["X1"],
+                            "reparos": [],
+                            "uso": {
+                                "hoy": "",
+                                "estado": "no aplica",
+                                "apoyo": "",
+                                "cierre": "",
+                            },
+                        }
+                    )
+                    C["cierres por confirmar"] += 1
+                    break
         if dudas and (
             F
             or P
@@ -283,11 +346,15 @@ with open(D / "borradores.partial", "w") as out:
         a["discrepancias"] = [
             x
             for x in [
-                a["prueba_identidad"].get("discrepancias", ""),
+                *(
+                    x["detalle"]
+                    for x in a["prueba_identidad"].get("discrepancias") or []
+                ),
                 *r.get("discrepancias", []),
             ]
             if x
         ]
+        a["cierres_por_confirmar"] = [x["dato"] for x in sin_confirmar]
         if falta or any("invalido" in x for x in V.values()):
             a["reintentar"] = True
         if soporte:

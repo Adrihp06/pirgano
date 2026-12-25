@@ -282,6 +282,10 @@ _ORD = dict(
 )
 
 
+def valores(t):
+    return cifras(t) | romanos(t)
+
+
 def mismas_cifras(en, es):
     """La traducción conserva las cifras. Los siglos pueden pasar a romanos, y «World War II» a «Segunda Guerra Mundial»."""
     q = lambda t: re.sub(r"\b(World War|Guerra Mundial) I{1,2}\b|\bWWI{1,2}\b", "", t)

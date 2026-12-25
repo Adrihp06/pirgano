@@ -58,6 +58,7 @@ def evaluar(f):
     return reanudar(
         *(f[k] for k in ("base", "previo", "lugar", "identidad", "textos", "dictamen")),
         titulos=f.get("titulos", ()),
+        urls=f.get("urls", ()),
     )
 
 

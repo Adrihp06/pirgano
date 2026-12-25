@@ -1,6 +1,6 @@
 import unittest
 
-from idiomas import elegir, enlaces, lenguas
+from idiomas import de_pirgano, elegir, enlaces, lenguas
 
 
 def dato(*v, **mas):
@@ -29,6 +29,29 @@ class Idiomas(unittest.TestCase):
         self.assertEqual(lenguas("Q1", self.E, self.codigo), (["ca", "es"], ["es"]))
         self.assertEqual(lenguas("Q4", self.E, self.codigo), (["es"], ["es"]))
         self.assertEqual(lenguas("Q7", self.E, self.codigo), ([], []))
+
+    def test_articulos_de_pirgano(self):
+        def van(*A):
+            i = {
+                "articles": [
+                    dict(zip(("language", "local", "url"), (*x, "u"))) for x in A
+                ]
+            }
+            return [x["idioma"] for x in de_pirgano(i)]
+
+        self.assertIsNone(de_pirgano({"wikipedia": {}}))
+        self.assertEqual(van(), [])
+        self.assertEqual(
+            van(("gl", True), ("es", True), ("en", False), ("fr", False)),
+            ["gl", "es", "en"],
+        )
+        self.assertEqual(van(("it", True), ("en", False), ("es", False)), ["it", "en"])
+        self.assertEqual(van(("de", False), ("fr", False)), ["de"])
+        # Las ediciones escritas por programas vienen aparte y no se leen.
+        self.assertEqual(
+            de_pirgano({"articles": [], "automatic_articles": [{"language": "ceb"}]}),
+            [],
+        )
 
     def test_orden(self):
         def van(idiomas, zona, nacionales):

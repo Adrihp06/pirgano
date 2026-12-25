@@ -7,7 +7,7 @@ from dictamen import ACTIVIDAD, IDENTIDAD, citas_ausentes, defecto
 from texto import cifras, con_meses, del_lote, exacta, literal
 from verifica import mismas_cifras
 
-FRASE = {"reparo_en", "reparo_es", "reparo_utilidad", "arreglo_es", "uso"}
+FRASE = {"reparo_en", "reparo_es", "reparo_utilidad", "uso"}
 PRACTICO = {
     "fuente",
     "vigencia",
@@ -21,6 +21,83 @@ PRACTICO = {
     "aviso_es",
     "uso",
 }
+
+
+MONEDAS = {
+    r"€|\bEUR\b|\beuros?\b": "EUR",
+    r"£|\bGBP\b": "GBP",
+    r"¥|円|\bJPY\b|\byen(?:es)?\b": "JPY",
+    r"(?<!\w)S?Fr\.?(?=\s*\d|\W|$)|\bCHF\b|\bfrancos? suizos?\b|\bSwiss francs?\b": "CHF",
+    r"\bUSD\b|\bUS\$": "USD",
+    r"\bCAD\b|\bCA\$": "CAD",
+    r"\bAUD\b|\bAU?\$": "AUD",
+    r"\bMXN\b": "MXN",
+    r"\bS\$|\bSGD\b": "SGD",
+    r"\bDKK\b": "DKK",
+    r"\bSEK\b": "SEK",
+    r"\bNOK\b": "NOK",
+    r"\bISK\b": "ISK",
+    r"(?<![\w])kr\b\.?": "kr",
+    r"\bPLN\b|zł|\bzloty": "PLN",
+    r"\bCZK\b|Kč": "CZK",
+    r"\bHUF\b|\bFt\b": "HUF",
+    r"\bRON\b|\blei\b": "RON",
+    r"\bTRY\b|₺|\bTL\b": "TRY",
+    r"\bBGN\b|\bлв": "BGN",
+    r"\bRUB\b|₽|\bруб": "RUB",
+    r"\bUAH\b|₴|\bгрн": "UAH",
+    r"\bKRW\b|₩|원": "KRW",
+    r"\bCNY\b|\bRMB\b|元": "CNY",
+    r"\bINR\b|₹": "INR",
+    r"\bBRL\b|R\$": "BRL",
+    r"\bPEN\b|S/\.?\s*(?=\d)": "PEN",
+}
+
+
+def monedas(t):
+    return {m for patron, m in MONEDAS.items() if re.search(patron, t)}
+
+
+FECHA = re.compile(
+    r"\d|\b(?:mon|tues|wednes|thurs|fri|satur|sun)days?\b|weekend|holiday|easter|christmas|new year"
+    r"|\b(?:january|february|march|april|may|june|july|august|september|october|november|december)\b"
+    r"|winter|summer|spring|autumn|until further notice|permanently|\bdates?\b",
+    re.IGNORECASE,
+)
+SIN_FECHAS = (" (no dates published)", " (sin fechas publicadas)")
+SIN_ANO = (" (year not stated)", " (la página no indica el año)")
+_MES = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+_DIA = rf"(?:\d{{1,2}}(?:st|nd|rd|th)?(?: of)? {_MES}|{_MES} \d{{1,2}}(?:st|nd|rd|th)?\b|\b\d{{1,2}}/\d{{1,2}}\b)"
+TRAMO = re.compile(
+    rf"{_DIA}\W{{0,3}}(?:to|until|till|and|through|-|–|—)\W{{0,3}}{_DIA}", re.IGNORECASE
+)
+CERRADO = re.compile(r"\bclos(?:ed|es|ure|ing days?)\b|\bshut\b", re.IGNORECASE)
+
+
+def sin_fechas(k, en, estado=""):
+    """Un cierre sin decir cuándo, o un tramo de fechas sin su año."""
+    if (
+        CERRADO.search(en)
+        and (k.startswith("P") or estado == "cierre anunciado")
+        and not FECHA.search(en)
+    ):
+        return "cierre sin sus fechas"
+    if TRAMO.search(en) and not re.search(
+        r"\b20\d\d\b|\byear not|\bnot \w+ (?:the|a|any) year\b|\bno year\b|\bwithout (?:the|a) year\b",
+        en,
+    ):
+        return "fechas sin su año"
+    return ""
+
+
+def poner_fechas(k, en, es, estado=""):
+    """Si nadie ha dado con las fechas o el año, el texto lo dice."""
+    nota = {"cierre sin sus fechas": SIN_FECHAS, "fechas sin su año": SIN_ANO}.get(
+        sin_fechas(k, en, estado)
+    )
+    if not nota:
+        return en, es
+    return tuple(t.rstrip().removesuffix(".") + n + "." for t, n in zip((en, es), nota))
 
 
 GRATIS = re.compile(
@@ -91,6 +168,8 @@ def valida_revision(v, items, textos=None, piden=None):
         ):
             return f"{', '.join(malas)} de {k} no es copia literal de una página"
         if textos is not None and k == "identidad":
+            if x["donde"].strip() and not literal(x["donde"], *textos):
+                return "donde no es copia literal de una página"
             for campo in ("sujeto", "clase"):
                 if x[campo].strip() and not literal(x[campo], x["cita"]):
                     return f"{campo} de {k} no es copia literal de su cita"
@@ -121,8 +200,18 @@ def motivos(v):
     return [
         f"{k}: {s.strip()}"
         for k, s in v.items()
-        if isinstance(s, str) and not k.startswith(("aviso_", "arreglo_")) and s.strip()
+        if isinstance(s, str)
+        and not k.startswith("aviso_")
+        and k not in {"en", "es"}
+        and s.strip()
     ]
+
+
+# Cuando un cierre no se ha podido confirmar o explicar, el visitante se entera al menos de que lo mire.
+PRUDENTE = (
+    "It may be closed or restricted at times: check before you go.",
+    "Puede estar cerrado o tener el acceso limitado: compruébalo antes de ir.",
+)
 
 
 def contradichas(v, vivas):
@@ -175,6 +264,8 @@ def revisar_aviso(d, v, hoy):
     ):
         errores.append("cifras sin respaldo o valor omitido")
     for condicion in d.get("condiciones", []):
+        if condicion.get("integrada"):
+            continue
         if (
             not condicion.get("en")
             or condicion["en"].strip().casefold() not in en.casefold()
@@ -187,14 +278,8 @@ def revisar_aviso(d, v, hoy):
     if d["campo"] == "precio" and not (gratis and d.get("que")):
         if not cifras(d["valor"]):
             errores.append("gratuidad sin alcance comprobado")
-        moneda = r"€|£|¥|\b(?:EUR|GBP|USD|CAD|CHF|AUD|JPY|MXN|DKK|SEK|NOK|PLN)\b"
-        monedas = [set(re.findall(moneda, t)) for t in (en, es, evidencia)]
-        if (
-            not d.get("que")
-            or len(monedas[0]) != 1
-            or monedas[0] != monedas[1]
-            or not monedas[0] <= monedas[2]
-        ):
+        M = [monedas(t) for t in (en, es, evidencia)]
+        if not d.get("que") or len(M[0]) != 1 or M[0] != M[1] or not M[0] <= M[2]:
             errores.append("falta concepto o moneda inequívoca")
     if d["campo"] == "horario" and re.search(
         r"\b(mass|worship|restaurant|shop|cafe|office|library)\b",

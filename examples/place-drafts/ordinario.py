@@ -67,6 +67,7 @@ def preparar(d, hoy):
             "identidad": identidad,
             "textos": [t for _, t in pags],
             "titulos": [p["titulo"] or "" for p, _ in pags],
+            "urls": [p["url"] for p, _ in pags],
             "dictamen": x["prueba_identidad"],
             "paginas": contexto_fuentes(lugares[ident], pags, hoy, identidad),
             "opciones": [],

@@ -90,6 +90,7 @@ def vincular(r):
             "vetos",
             "aviso_tipo",
             "discrepancias",
+            "cierres_por_confirmar",
         )
         if k in r
     }
@@ -129,6 +130,7 @@ def proteger(entrada, salida):
             "nombre",
             "aviso_tipo",
             "discrepancias",
+            "cierres_por_confirmar",
         )
         if k in entrada
     }
@@ -194,7 +196,7 @@ def abstencion(base):
     return out | {"vinculo": vinculo(out)}
 
 
-def reanudar(base, previo, lugar, identidad, textos, dictamen, titulos=()):
+def reanudar(base, previo, lugar, identidad, textos, dictamen, titulos=(), urls=()):
     """Requiere el original congelado, coincidencia íntegra y nueva prueba literal."""
     if bloqueo(base) or not base.get("incluidos"):
         return base
@@ -216,7 +218,15 @@ def reanudar(base, previo, lugar, identidad, textos, dictamen, titulos=()):
         lugar.get("type") != base["tipo"]
         or lugar.get("name") != base["nombre"]
         or incompatible(base["tipo"], identidad)
-        or prueba(lugar, identidad, dictamen, textos, titulos=titulos, registro=soporte)
+        or prueba(
+            lugar,
+            identidad,
+            dictamen,
+            textos,
+            titulos=titulos,
+            urls=urls,
+            registro=soporte,
+        )
     ):
         return abstencion(base)
     return base | {

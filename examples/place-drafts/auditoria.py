@@ -10,6 +10,7 @@ import os
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from pathlib import Path
 
 from alcance import firma_auditoria
@@ -18,16 +19,31 @@ from control import (
     contradichas,
     motivos,
     omision,
+    poner_fechas,
+    revisar_aviso,
     sanear,
+    sin_fechas,
     valida_revision,
 )
-from dictamen import actividad, contexto_fuentes, prueba
+from dictamen import actividad, contexto_fuentes, prueba, situado
+from texto import con_meses, exacta
+from verifica import mismas_cifras, valores
 
 AQUI = Path(__file__).parent
 SIS = (AQUI / "instrucciones/auditoria.txt").read_text()
 NIVEL = os.environ.get("FICHAS_AUDITORIA", "low")
 JUNTOS = 5  # avisos por llamada
 SEGUNDO = (AQUI / "instrucciones/avisos.txt").read_text()
+ARREGLO = (AQUI / "instrucciones/arreglo.txt").read_text()
+VUELTAS = 2  # veces que se corrige un texto rechazado
+# Con uno de estos reparos el dato no vale y no hay nada que corregir.
+SIN_ARREGLO = (
+    "fuente:",
+    "vigencia:",
+    "servicio:",
+    "reparo_utilidad:",
+    "sin comprobación",
+)
 
 
 def partes(texto):
@@ -40,6 +56,13 @@ SECCIONES = partes(SIS)
 
 
 def mensaje(lugar, identidad, items, paginas, dia, aparte=None):
+    # La lista de nombres del registro la usa el código. Al modelo solo le estorba.
+    fuera = (
+        {"nombres"}
+        if "description" not in (identidad or {})
+        else {"nombres", "municipio"}
+    )
+    identidad = {k: x for k, x in (identidad or {}).items() if k not in fuera}
     return (
         json.dumps([lugar, identidad, items], ensure_ascii=False)
         + (
@@ -97,7 +120,204 @@ def auditar(lugar, identidad, items, paginas, dia, textos, etapa, ident):
         v = {}
         for x in pool.map(lambda g: pide(*g), grupos):
             v |= x
+    # La descripción del registro puede estar mal. Si la página dice el municipio que hay en el punto, manda el punto.
+    i = v.get("identidad") or {}
+    identidad = identidad or {}
+    pueblos = identidad.get("municipio") or []
+    if (
+        not identidad.get("sin_registro")
+        and i.get("localidad") == "no"
+        and situado(pueblos, i.get("donde") or "", lugar["name"])
+    ):
+        identidad = {k: x for k, x in identidad.items() if k != "description"}
+        v |= pide([], CONTROLES[:1])
     return sanear(v, items)
+
+
+def defectos(k, item, x, ctx, dia):
+    """Motivos por los que un texto no puede salir como está."""
+    if "invalido" in x:
+        return [x["invalido"]]
+    if uso := actividad(x["uso"], ctx, dia.isoformat()):
+        return [uso]
+    if k.startswith("P"):
+        return revisar_aviso(dict(item), x, dia) + (
+            [m] if (m := sin_fechas(k, x["aviso_en"])) else []
+        )
+    return motivos(x) + (
+        [m] if (m := sin_fechas(k, item[0], x["uso"]["estado"])) else []
+    )
+
+
+def corregible(motivos_, x):
+    return (
+        bool(motivos_)
+        and "invalido" not in x
+        and not any(m.startswith(SIN_ARREGLO) or "uso" in m[:12] for m in motivos_)
+    )
+
+
+def aplicar_arreglo(k, z, item, x, textos):
+    """Pone en el control el texto corregido si sus citas y sus cifras están en `textos`."""
+    en, es = z["en"].strip(), z["es"].strip()
+    if not en or not es or not mismas_cifras(en, es):
+        return False
+    nuevas = []
+    for c in z["citas"]:
+        q = next((q for t in textos if (q := exacta(c, t))), "")
+        if not q:
+            return False
+        nuevas.append(q)
+    if k.startswith("P"):
+        previas = [item["cita"], item.get("temporada") or ""]
+        previas += [c["cita"] for c in item.get("condiciones", [])]
+    else:
+        previas = list(item[2])
+    if not valores(en) <= valores(con_meses(" ".join([*previas, *nuevas]))):
+        return False
+    for c in x:
+        if c.startswith("reparo_") or c in {
+            "temporada",
+            "cierres",
+            "requisitos",
+            "alcance",
+            "traduccion",
+        }:
+            x[c] = ""
+    if k.startswith("P"):
+        x |= {"aviso_en": en, "aviso_es": es}
+        puestas = [c["cita"] for c in item.get("condiciones", [])]
+        item["condiciones"] = [
+            c | {"integrada": True} for c in item.get("condiciones", [])
+        ] + [
+            {"cita": q, "en": "", "integrada": True} for q in nuevas if q not in puestas
+        ]
+    else:
+        item[:3] = [en, es, [*previas, *(q for q in nuevas if q not in previas)]]
+    return True
+
+
+def completar(v, lugar, identidad, items, crudas, pags, dia, etapa, ident):
+    """Corrige lo rechazado que tiene arreglo y pasa todos los avisos por otra lectura.
+    Cambia `items`: los textos y las citas de lo que se corrige."""
+    from modelo import pide_json
+
+    textos = [t for _, t in pags]
+    ctx = contexto_fuentes(lugar, pags, dia.isoformat(), identidad)
+    m = mensaje(lugar, identidad, items, crudas, dia.isoformat())
+    # Lo que falta se escribe aquí por primera vez y pasa por la misma segunda lectura.
+    faltan = [
+        z for o in v["borrador"].get("omisiones", [])[:2] if (z := omision(o, textos))
+    ]
+    if "invalido" not in v["borrador"]:
+        v["borrador"]["omisiones"] = faltan
+    if motivos(v["identidad"]):
+        return v
+    for o in faltan:
+        o["reparo"] = "sin segunda lectura"
+    cambiados = set()
+
+    def texto(k):
+        if k.startswith("O"):
+            o = faltan[int(k[1:]) - 1]
+            return [o["en"], o["es"], o["cita"]]
+        if k.startswith("S"):
+            return items[k]
+        par = [v[k]["aviso_en"], v[k]["aviso_es"]]
+        if k in cambiados:
+            d = items[k]
+            par.append([d["cita"], *(c["cita"] for c in d.get("condiciones", []))])
+        return par
+
+    def arreglar(malos):
+        def formato(x):
+            if not isinstance(x, dict) or set(x) != set(malos):
+                return "faltan textos"
+            for z in x.values():
+                if (
+                    not isinstance(z, dict)
+                    or set(z) != {"en", "es", "citas"}
+                    or not isinstance(z["en"], str)
+                    or not isinstance(z["es"], str)
+                    or not isinstance(z["citas"], list)
+                    or not all(isinstance(c, str) for c in z["citas"])
+                ):
+                    return "campos incorrectos"
+            return ""
+
+        pedido = {
+            k: {
+                "dato": items[k] if k.startswith("P") else items[k][2],
+                "en": v[k]["aviso_en"] if k.startswith("P") else items[k][0],
+                "es": v[k]["aviso_es"] if k.startswith("P") else items[k][1],
+                "motivo": malos[k],
+            }
+            for k in malos
+        }
+        r, error = pide_json(
+            ARREGLO,
+            json.dumps(pedido, ensure_ascii=False) + "\n" + m,
+            "low",
+            etapa + "-arreglo",
+            ident,
+            formato,
+        )
+        if error:
+            return set()
+        return {k for k in malos if aplicar_arreglo(k, r[k], items[k], v[k], textos)}
+
+    def leer(claves):
+        avisos = {k: texto(k) for k in claves}
+        r, error = pide_json(
+            SEGUNDO,
+            json.dumps(avisos, ensure_ascii=False) + "\n" + m,
+            "low",
+            "revision-avisos",
+            ident,
+            lambda x: (
+                ""
+                if isinstance(x, dict)
+                and set(x) == set(avisos)
+                and all(isinstance(z, str) for z in x.values())
+                else "faltan avisos"
+            ),
+        )
+        return {
+            k: "segunda revisión inválida: " + error if error else r[k].strip()
+            for k in claves
+        }
+
+    mal = {k: d for k in items if (d := defectos(k, items[k], v[k], ctx, dia))}
+    leidos = [k for k in items if k.startswith("P") and k not in mal]
+    leidos += [f"O{n}" for n in range(1, len(faltan) + 1)]
+    for vuelta in range(VUELTAS):
+        malos = {k: d for k, d in mal.items() if corregible(d, v[k])}
+        if malos:
+            hechos = arreglar(malos)
+            cambiados |= hechos
+            for k in hechos:
+                en, es = texto(k)[:2]
+                estado = v[k]["uso"]["estado"]
+                en, es = poner_fechas(k, en, es, estado)
+                if k.startswith("P"):
+                    v[k] |= {"aviso_en": en, "aviso_es": es}
+                else:
+                    items[k][:2] = [en, es]
+            leidos += sorted(hechos)
+        if not leidos:
+            break
+        mal = {}
+        for k, reparo in leer(leidos).items():
+            if k.startswith("O"):
+                faltan[int(k[1:]) - 1]["reparo"] = reparo
+            elif reparo:
+                campo = "traduccion" if k.startswith("P") else "reparo_es"
+                v[k][campo] = reparo
+                mal[k] = [reparo]
+            elif d := defectos(k, items[k], v[k], ctx, dia):
+                mal[k] = d
+        leidos = []
+    return v
 
 
 def dudas(v, lugar, identidad, pags, dia):
@@ -138,77 +358,35 @@ def juntar(a, b, duda_a):
 
 def main(D, dia, reintentar=False):
     os.environ["FICHAS_REGISTRO"] = str(D / "audit-llamadas.jsonl")
-    from modelo import SinRespuesta, pide_json
+    from modelo import SinRespuesta
 
     A = D / "auditoria"
     A.mkdir(exist_ok=True)
     fallos = []
 
-    def pregunta(r, items, m, crudas, textos):
+    def pregunta(r, items, crudas, pags, textos):
+        items = json.loads(json.dumps(items))
         v = auditar(
+            r["lugar"], r["identidad"], items, crudas, dia, textos, "auditoria", r["id"]
+        )
+        v = completar(
+            v,
             r["lugar"],
             r["identidad"],
             items,
             crudas,
-            dia,
-            textos,
+            pags,
+            date.fromisoformat(dia),
             "auditoria",
             r["id"],
         )
-        avisos = {
-            k: [v[k]["aviso_en"], v[k]["aviso_es"]]
-            for k in items
-            if k.startswith("P") and not motivos(v[k])
-        }
-        # Lo que falta se escribe aquí por primera vez y pasa por la misma segunda lectura.
-        faltan = [
-            z
-            for o in v["borrador"].get("omisiones", [])[:2]
-            if (z := omision(o, textos))
-        ]
-        if "invalido" not in v["borrador"]:
-            v["borrador"]["omisiones"] = faltan
-        avisos |= {
-            f"O{n}": [o["en"], o["es"], o["cita"]] for n, o in enumerate(faltan, 1)
-        }
-        # Una frase buena con la traducción mal se corrige y pasa también por ella.
-        for k in items:
-            x = v[k]
-            if not k.startswith("S") or "invalido" in x:
+        for k, x in items.items():
+            if "invalido" in v[k]:
                 continue
-            fijo, x["arreglo_es"] = x["arreglo_es"].strip(), ""
-            if fijo and motivos(x) and not (x["reparo_en"] or x["reparo_utilidad"]):
-                avisos[k] = [items[k][0], fijo, items[k][2]]
-        if not avisos or motivos(v["identidad"]):
-            return v
-
-        def formato(x):
-            if (
-                not isinstance(x, dict)
-                or set(x) != set(avisos)
-                or not all(isinstance(z, str) for z in x.values())
-            ):
-                return "faltan avisos"
-            return ""
-
-        revision, error = pide_json(
-            SEGUNDO,
-            json.dumps(avisos, ensure_ascii=False) + "\n" + m,
-            "low",
-            "revision-avisos",
-            r["id"],
-            formato,
-        )
-        for k in avisos:
-            if k.startswith("O"):
-                faltan[int(k[1:]) - 1]["reparo"] = error or revision[k]
-            elif k.startswith("S"):
-                if not error and not revision[k].strip():
-                    v[k] |= {"reparo_es": "", "arreglo_es": avisos[k][1]}
-            elif error:
-                v[k] = {"invalido": "segunda revisión inválida: " + error}
+            if k.startswith("P"):
+                v[k]["condiciones"] = x.get("condiciones", [])
             else:
-                v[k]["traduccion"] = revision[k]
+                v[k] |= {"en": x[0], "es": x[1], "citas": x[2]}
         return v
 
     def audita(f):
@@ -233,7 +411,9 @@ def main(D, dia, reintentar=False):
         textos = [t for _, t in pags] + [p.get("titulo") or "" for p, _ in pags]
         m = mensaje(r["lugar"], r["identidad"], items, [t for _, t in crudas], dia)
         contexto = firma_auditoria(r, D)
-        h = hashlib.sha256((SIS + SEGUNDO + m + contexto).encode()).hexdigest()
+        h = hashlib.sha256(
+            (SIS + SEGUNDO + ARREGLO + m + contexto).encode()
+        ).hexdigest()
         out = A / f.name
         previo = json.loads(out.read_text()) if out.exists() else {}
         previo = previo if previo.get("hash") == h else {}
@@ -247,9 +427,9 @@ def main(D, dia, reintentar=False):
                     return
                 veces = 2
         crudas = [t for _, t in crudas]
-        v = pregunta(r, items, m, crudas, textos)
+        v = pregunta(r, items, crudas, pags, textos)
         if veces == 2:
-            w = pregunta(r, items, m, crudas, textos)
+            w = pregunta(r, items, crudas, pags, textos)
             v = juntar(v, w, dudas(v, r["lugar"], r["identidad"], pags, dia))
         tmp = out.with_suffix(".partial")
         tmp.write_text(

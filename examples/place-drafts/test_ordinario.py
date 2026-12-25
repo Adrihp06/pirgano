@@ -27,7 +27,8 @@ for l in map(json.loads, sys.stdin):
         pg.pop('retrieved_at')
     filas.append(dict(id=l['id'], status='official', pages=[pg],
                       identity=dict(label=n, wikidata='Q-' + l['id'], distance_km=0,
-                                    description=os.getenv('DESCRIPCION', ''))))
+                                    description=os.getenv('DESCRIPCION', ''),
+                                    wikipedia={'en': pg['url']} if os.getenv('ARTICULO') else {})))
 out.write_text(''.join(json.dumps(f) + '\\n' for f in filas))
 if os.getenv('LEIDA'):
     t = datetime.datetime.fromisoformat(dia).timestamp()
@@ -37,7 +38,8 @@ with (out.parent / 'busquedas').open('a') as f:
 """
 
 MODELO = """
-import sys, types, json, os
+import sys, types, json, os, io, urllib.request
+urllib.request.urlopen = lambda *a, **k: io.BytesIO(b'{}')  # Sin red.
 from pathlib import Path
 m = types.ModuleType('modelo')
 class SinSaldo(Exception): pass
@@ -70,6 +72,8 @@ def pedir(s, msg, n, e, id, valida, rescate=True):
             extra = v | {'es': 'El recorrido no es apto para personas con movilidad limitada.',
                          'en': 'The path is unsuitable for people with limited mobility.'}
         v = [v, extra] if os.getenv('INVERTIR') else [extra, v]
+    elif e == 'auditoria-arreglo':
+        v = {k: dict(en=x['en'], es='La abadía se halla en Bayside.', citas=[]) for k, x in json.loads(msg.partition('\\n')[0]).items()}
     elif e == 'revision-avisos':
         v = dict.fromkeys(json.loads(msg.partition('\\n')[0]), os.getenv('REPARO', ''))
     elif e == 'validar-condiciones':
@@ -79,7 +83,7 @@ def pedir(s, msg, n, e, id, valida, rescate=True):
     elif e == 'auditoria':
         lugar, entidad, items = json.loads(msg.partition('\\n')[0])
         v = {'identidad': dict(cita=q, sujeto=nombre, nombre=nombre, clase='abbey', naturaleza='objeto físico',
-                               existe='sí', mismo='sí', tipo='sí', reparo='', discrepancias='')}
+                               existe='sí', mismo='sí', tipo='sí', reparo='', donde='', localidad='no consta', equivale='sí', discrepancias=[])}
         v['identidad'].update(json.loads(os.getenv('IDENTIDAD', '{}')))
         if os.getenv('DUDA_HASTA') and veces <= int(os.getenv('DUDA_HASTA')):
             v['identidad']['mismo'] = 'no consta'
@@ -89,9 +93,9 @@ def pedir(s, msg, n, e, id, valida, rescate=True):
             uso = dict(hoy='', estado='no aplica', apoyo='', cierre='')
         nada = dict(hoy='', estado='no aplica', apoyo='', cierre='')
         v['borrador'] = json.loads(os.getenv('BORRADOR', '{"contradicciones": [], "omisiones": []}'))
-        v.update({k: dict(reparo_en='', reparo_es='', reparo_utilidad='', arreglo_es='', uso=uso if k == 'S2' else nada) for k in items})
+        v.update({k: dict(reparo_en='', reparo_es='', reparo_utilidad='', uso=uso if k == 'S2' else nada) for k in items})
         if os.getenv('MAL_ES'):
-            v['S1'] |= dict(reparo_es='calco', arreglo_es='La abadía se halla en Bayside.', reparo_en=os.getenv('MAL_EN', ''))
+            v['S1'] |= dict(reparo_es='calco', reparo_utilidad=os.getenv('INUTIL', ''))
     else:
         v = {'filtro': {'respuesta': 'es del lugar', 'cita': q},
              'extraccion': {'hechos': [dict(tema='identidad', afirmacion=q, cita=q), dict(tema='uso', afirmacion=c, cita=c)], 'practicos': []},
@@ -243,7 +247,7 @@ class Ordinario(Base):
         for d, env, ok in (
             ("a", {}, True),
             ("b", {"REPARO": "no es fiel"}, False),
-            ("c", {"MAL_EN": "añade un dato"}, False),
+            ("c", {"INUTIL": "publicidad"}, False),
         ):
             self.lanzar(d, MAL_ES="1", **env)
             textos = {x["es"] for x in self.salida(d)["oak"]["incluidos"].values()}
@@ -295,6 +299,20 @@ class IdentidadFalsa(Base):
             self.assertEqual(y["estado"], "con borrador" if ok else "dudoso", env)
             self.assertEqual(bool(y["incluidos"]), ok)
             self.assertEqual(bool(y["aviso_tipo"]), "tipo" in env.get("IDENTIDAD", ""))
+
+
+class ArticuloPropio(Base):
+    def test_llega_al_borrador(self):
+        """El artículo de la entidad la llama de otra forma y el lugar no se pierde en ningún paso."""
+        otro = "Priory of the Vale"
+        env = {
+            "PRIMERA": otro + " is an abbey in Bayside.",
+            "IDENTIDAD": json.dumps({"nombre": otro, "sujeto": otro, "equivale": "no"}),
+        }
+        self.lanzar("con", ARTICULO="1", **env)
+        self.assertIn("S1", self.salida("con")["oak"]["incluidos"])
+        self.lanzar("sin", **env)
+        self.assertEqual(self.salida("sin")["oak"]["estado"], "dudoso")
 
 
 class Pendientes(Base):

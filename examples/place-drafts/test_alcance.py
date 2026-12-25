@@ -123,7 +123,10 @@ class Alcance(unittest.TestCase):
             "mismo": "sí",
             "tipo": "sí",
             "reparo": "",
-            "discrepancias": "",
+            "donde": "",
+            "localidad": "no consta",
+            "equivale": "sí",
+            "discrepancias": [],
         }
         previo = abstencion(base)
 

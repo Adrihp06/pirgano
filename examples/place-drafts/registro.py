@@ -81,6 +81,10 @@ def estado(l):
             r,
             red,
         )
+    # Un sitio que no se pudo leer no dice nada sobre si hay información.
+    sin_leer = {"blocked": "bloqueada", "technical_failure": "fallo técnico"}
+    if web := sin_leer.get((a.get("search") or {}).get("site")):
+        return "web sin leer", web, r, red
     if l["id"] not in E:
         return "sin redactar", "fuera de los elegidos para este lote", r, red
     if a["status"] == "none":
@@ -135,6 +139,7 @@ with open(D + "/registro.jsonl", "w") as o:
                     "motivo": m,
                     "reintentar": bool(red),
                     "buscado": fecha[:10],
+                    "busqueda": a.get("search") or {},
                     "identidad": (a.get("identity") or {}).get("wikidata")
                     or (a.get("identity") or {}).get("osm"),
                     "fuentes_miradas": [

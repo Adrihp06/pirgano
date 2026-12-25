@@ -6,6 +6,7 @@ Lo ya respondido no se vuelve a pedir si no cambian las instrucciones ni el caso
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 from collections import Counter
@@ -13,26 +14,29 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from auditoria import NIVEL, SIS, auditar, mensaje
-from control import (
-    contradichas,
-    motivos,
-    omision,
-    revisar_aviso,
-    sanear,
+from auditoria import (
+    ARREGLO,
+    NIVEL,
+    SEGUNDO,
+    SIS,
+    auditar,
+    completar,
+    defectos,
+    mensaje,
 )
-from dictamen import actividad, aviso_tipo, contexto_fuentes, prueba
+from control import contradichas
+from dictamen import aviso_tipo, contexto_fuentes, prueba
 from entrada import leer_jsonl
 
 
 def montar(c, dia):
     # El identificador del caso revela la solución y no debe llegar al modelo.
-    lugar = c["lugar"] | {"id": "caso", "aliases": {}}
+    lugar = {"aliases": {}} | c["lugar"] | {"id": "caso"}
     pags = [
         (
             {
                 "n": n,
-                "url": f"https://example.org/{n}",
+                "url": p.get("url") or f"https://example.org/{n}",
                 "titulo": p["titulo"],
                 "fuente": p["fuente"],
                 "leida": dia,
@@ -40,13 +44,16 @@ def montar(c, dia):
             p["texto"],
         )
         for n, p in enumerate(c["paginas"], 1)
+        if p["fuente"] != "independiente"
     ]
     items = {
         f"S{n}": [f["en"], f["es"], [f["cita"]]] for n, f in enumerate(c["frases"], 1)
     }
     for n, a in enumerate(c.get("avisos", []), 1):
         pag = next(p for p, t in pags if a["cita"] in t)
-        items[f"P{n}"] = {k: x for k, x in a.items() if k != "vale"} | {
+        items[f"P{n}"] = {
+            k: x for k, x in a.items() if k not in ("vale", "debe", "no_debe")
+        } | {
             "url": pag["url"],
             "fuente": pag["fuente"],
             "consultado": dia,
@@ -59,10 +66,12 @@ def montar(c, dia):
     return lugar, ident, pags, items, crudas
 
 
-def juzgar(c, v, dia):
-    """Decisión del proceso sobre el lugar y cada frase: '' si se acepta."""
+def juzgar(c, r):
+    """Decisión del proceso sobre el lugar y cada texto: '' si se acepta."""
+    dia = r["dia"]
     lugar, ident, pags, items, _ = montar(c, dia)
-    v = sanear(v, items)
+    items |= r["items"]
+    v = r["v"]
     ctx = contexto_fuentes(lugar, pags, dia, ident)
     out = {
         "identidad": prueba(
@@ -71,22 +80,21 @@ def juzgar(c, v, dia):
             v["identidad"],
             [t for _, t in pags],
             titulos=[p["titulo"] for p, _ in pags],
+            urls=[p["url"] for p, _ in pags],
         )
     }
     for k, x in items.items():
-        out[k] = "; ".join(
-            revisar_aviso(dict(x), v[k], date.fromisoformat(dia))
-            if k.startswith("P")
-            else motivos(v[k])
-        ) or actividad(v[k].get("uso"), ctx, dia)
+        out[k] = "; ".join(defectos(k, x, v[k], ctx, date.fromisoformat(dia)))
     vivas = {k for k in items if not out[k]}
     out |= contradichas(v["borrador"], vivas)
     out["tipo"] = aviso_tipo(lugar, v["identidad"])
     out["omisiones"] = [
-        z
-        for o in v["borrador"].get("omisiones", [])
-        if (z := omision(o, [t for _, t in pags]))
+        o for o in v["borrador"].get("omisiones", []) if not o.get("reparo")
     ]
+    out["textos"] = {
+        k: v[k].get("aviso_en", "") if k.startswith("P") else x[0]
+        for k, x in items.items()
+    }
     return out
 
 
@@ -104,17 +112,30 @@ def main(casos, salida, veces=1):
         c, n = par
         lugar, ident, pags, items, crudas = montar(c, dia)
         m = mensaje(lugar, ident, items, crudas, dia)
-        clave = hashlib.sha256(f"{SIS}{m}{n}{NIVEL}".encode()).hexdigest()
+        clave = hashlib.sha256(
+            f"{SIS}{SEGUNDO}{ARREGLO}{m}{n}{NIVEL}".encode()
+        ).hexdigest()
         if clave in hechas:
             return c, hechas[clave]
         textos = [t for _, t in pags] + [p["titulo"] for p, _ in pags]
         try:
-            v = auditar(
-                lugar, ident, items, crudas, dia, textos, "medir", f"{c['id']}#{n}"
+            etapa = f"{c['id']}#{n}"
+            v = auditar(lugar, ident, items, crudas, dia, textos, "medir", etapa)
+            v = completar(
+                v,
+                lugar,
+                ident,
+                items,
+                crudas,
+                pags,
+                date.fromisoformat(dia),
+                "medir",
+                etapa,
             )
         except SinRespuesta:
             return c, None
         r = {"clave": clave, "id": c["id"], "vez": n, "dia": dia, "v": v}
+        r |= {"items": items}
         with cerrojo, salida.open("a") as f:  # Se puede cortar y repetir.
             print(json.dumps(r, ensure_ascii=False), file=f)
         return c, r
@@ -126,7 +147,7 @@ def main(casos, salida, veces=1):
         if not r:
             cuenta["sin respuesta"] += 1
             continue
-        j = juzgar(c, r["v"], r["dia"])
+        j = juzgar(c, r)
         esperado = {f"S{n}": f["vale"] for n, f in enumerate(c["frases"], 1)}
         esperado |= {f"P{n}": a["vale"] for n, a in enumerate(c.get("avisos", []), 1)}
         if c["grupo"] != "actividad":
@@ -142,6 +163,20 @@ def main(casos, salida, veces=1):
             cuenta["omisión", bool(c["omision"]), "acierto" if bien else "FALLO"] += 1
             if not bien:
                 print("OMISIÓN", c["id"], repr(c["omision"]), citas)
+        textos = {f"S{n}": f for n, f in enumerate(c["frases"], 1)}
+        textos |= {f"P{n}": a for n, a in enumerate(c.get("avisos", []), 1)}
+        for k, f in textos.items():
+            t = j["textos"][k]
+            if (
+                f["vale"]
+                and not j[k]
+                and (
+                    (f.get("debe") and not re.search(f["debe"], t, re.DOTALL))
+                    or (f.get("no_debe") and re.search(f["no_debe"], t))
+                )
+            ):
+                cuenta["sale incompleta"] += 1
+                print("INCOMPLETA", c["id"], k, t[:200])
         for k, vale in esperado.items():
             grupo = {"i": "identidad", "S": "frase", "P": "aviso"}[k[0]]
             bien = vale == (not j[k])
