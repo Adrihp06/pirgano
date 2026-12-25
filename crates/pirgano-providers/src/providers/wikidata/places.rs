@@ -18,7 +18,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Around the given point, for names without a word of their own.
@@ -106,6 +106,10 @@ pub struct PlaceInput {
     /// An unverified address from a catalogue: one more candidate.
     #[serde(deserialize_with = "filled")]
     pub website: Option<String>,
+    /// Its names without additions and the words of each, worked out once: every name of every
+    /// candidate is compared with them.
+    #[serde(skip)]
+    short: OnceLock<Vec<(Shorter, BTreeSet<String>)>>,
 }
 
 fn filled<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
@@ -154,8 +158,19 @@ impl PlaceInput {
         std::iter::once(&self.name).chain(&self.aliases)
     }
 
-    fn shorter(&self) -> impl Iterator<Item = Shorter> {
-        self.names().filter_map(|name| without_additions(name))
+    fn short_names(&self) -> &[(Shorter, BTreeSet<String>)] {
+        self.short.get_or_init(|| {
+            let short = self.names().filter_map(|name| without_additions(name));
+            let with_words = short.map(|short| {
+                let words = distinctive(&short.name);
+                (short, words)
+            });
+            with_words.collect()
+        })
+    }
+
+    fn shorter(&self) -> impl Iterator<Item = &Shorter> {
+        self.short_names().iter().map(|(short, _)| short)
     }
 
     /// Whether a name found somewhere is a given one without what the catalogue adds to it, and
@@ -172,11 +187,14 @@ impl PlaceInput {
     /// without them, and whether it has no more. "Rowan Castle (old)" is as good a "Rowan Castle"
     /// as any, "Rowan Castle Hill" may be, and "North Lodge, Rowan Castle" is not.
     fn shares_short_name(&self, found: &str) -> Option<bool> {
+        if self.short_names().is_empty() {
+            return None;
+        }
         let cut = found.split([',', '(', '[']).next().unwrap_or(found);
         let words = distinctive(cut);
-        let shorts = self.shorter().map(|short| distinctive(&short.name));
+        let shorts = self.short_names().iter().map(|(_, short)| short);
         let shared = shorts.filter(|short| short.is_subset(&words));
-        shared.map(|short| short == words).max()
+        shared.map(|short| *short == words).max()
     }
 
     /// How well a name found somewhere agrees with any of the given ones.
@@ -1659,7 +1677,7 @@ fn forgiving(c: char) -> char {
 fn name_pattern(place: &PlaceInput) -> Option<String> {
     let mut words: Vec<String> = Vec::new();
     // The longest word may be of the town in brackets, which no registry has in the name.
-    let short = place.shorter().map(|short| short.name);
+    let short = place.shorter().map(|short| short.name.clone());
     let names: Vec<String> = place.names().cloned().chain(short).collect();
     for name in &names {
         let own = distinctive(name);

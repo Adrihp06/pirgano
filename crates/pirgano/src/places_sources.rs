@@ -332,8 +332,10 @@ fn is_gone(cause: &str) -> bool {
 
 /// The site does not let programs in: insisting is of no use.
 fn refuses(cause: &str) -> bool {
-    matches!(cause, "blocked" | "robots_disallowed")
-        || cause.starts_with("http_4") && !temporary(cause) && !is_gone(cause)
+    let status = cause.strip_prefix("http_").and_then(|s| s.parse().ok());
+    // Numbers past the standard ones, such as 999, are made up by guards.
+    let no = status.is_some_and(|s: u16| (400..500).contains(&s) || s >= 600);
+    matches!(cause, "blocked" | "robots_disallowed") || no && !temporary(cause) && !is_gone(cause)
 }
 
 /// The page is there and this reader could not make it out: it may hold the answer.
@@ -1095,6 +1097,9 @@ mod tests {
             (&["http_503"], false, "technical_failure"),
             (&["http_406"], false, "blocked"),
             (&["http_418"], false, "blocked"),
+            (&["http_999"], false, "blocked"),
+            (&["http_503", "http_999"], false, "technical_failure"),
+            (&["http_410"], false, "not_found"),
             (&["http_403", "http_404"], false, "blocked"),
         ] {
             let failures: Vec<Value> = causes.iter().map(|c| json!({"cause": c})).collect();

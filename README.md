@@ -875,6 +875,11 @@ If the registries answer and none knows the place, the given `website` is read. 
 only if it names the place and says where it is: an address with a postal code found within 1 km next to
 the municipality of the point or a town within 3 km (both from OpenStreetMap), or coordinates within
 1 km and no others far away. The name of the town alone is not enough, for it may be a common word.
+Spaces and country letters in a postal code make no difference (`779 00`, `77900`, `CZ-779 00`). One
+of four digits or fewer has to stand right beside the town. If it may be a year or a telephone prefix (1000 to
+2099, fewer than four digits, or a zero in front), it also has to follow a house number, a state or
+a country (`Rue du Lac 14, 1950 Sion`, `Sydney NSW 2000`, `CH-1950 Sion`), or be the `postalCode` of
+the page's markup: "in 1950 Sion" is no address.
 Lists of many addresses are refused, and so are hotels, restaurants and stations unless `type` asks
 for one. Then `status` is `site` and **`identity` is null**: whoever reads `status` alone will not
 notice that no registry knows the place.
@@ -908,7 +913,7 @@ They put sources in order and prove nothing about identity.
 | --- | --- |
 | `found` | There are pages or articles. |
 | `technical_failure` | A registry or a site was down, slow or refused for being asked too much: try again, even if `retry` is gone after three times. Or the page is there and this command cannot read it (`javascript`, `js_or_empty`, `too_large`, `unsupported_content`): use another reader. |
-| `blocked` | The site refuses programs (401, 403, 406 and the like, robots.txt, a guard). Use other sources. |
+| `blocked` | The site refuses programs (401, 403, 406 and the like, made-up codes such as 999, robots.txt, a guard). Use other sources. |
 | `not_found` | Everything answered and nothing passed. |
 | `not_identifiable` | Several places fit, or the given data contradict each other. Only better data will help. |
 | `not_asked` | Only in `search.site`: the given `website` was not read, because the place is ambiguous or a registry was down. |

@@ -145,6 +145,7 @@ pub fn is_cjk(text: &str) -> bool {
 }
 
 /// A name without what a catalogue adds to it.
+#[derive(Debug, Clone)]
 pub struct Shorter {
     pub name: String,
     /// What was cut after a comma or in brackets. Each has to be a town or a region of the place:

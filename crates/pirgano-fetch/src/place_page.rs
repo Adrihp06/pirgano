@@ -7,6 +7,7 @@ use crate::place_text::{distinctive, fold, is_cjk, kind_words, kinds};
 use pirgano_core::{FetchedPage, GeoNear};
 use regex::Regex;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::ops::Range;
@@ -33,7 +34,7 @@ pub struct PlaceNames {
     asked: BTreeSet<&'static str>,
     /// Folded towns and postal codes at the point, by the map.
     around: Vec<String>,
-    codes: Vec<String>,
+    codes: Vec<PostalCode>,
     /// No registry knows the place.
     alone: bool,
 }
@@ -88,44 +89,193 @@ const ADDRESS_WORDS: usize = 5;
 /// Postal codes of other areas in a page about one place: more are a list of places.
 const OTHER_CODES: usize = 5;
 
+/// A word of a page, folded, and what is written before it.
+struct Word<'a> {
+    text: String,
+    raw: &'a str,
+    gap: &'a str,
+}
+
+/// The words of a text. Japanese and Chinese write the town right after the code.
+fn address_words(text: &str) -> Vec<Word<'_>> {
+    let inside = |c: char| c.is_alphanumeric() || matches!(c, 'ー' | '\u{300}'..='\u{36f}');
+    let mut out = Vec::new();
+    let (mut end, mut from) = (0, None);
+    for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {
+        match from {
+            None if inside(c) => from = Some(at),
+            Some(start) if !inside(c) => {
+                let raw = &text[start..at];
+                let digits = raw.len() - raw.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+                let cjk = digits > 0 && is_cjk(&raw[digits..]);
+                let (first, rest) = raw.split_at(if cjk { digits } else { raw.len() });
+                let gap = &text[end..start];
+                for (gap, raw) in [(gap, first), ("", rest)] {
+                    let text = if raw.is_empty() {
+                        String::new()
+                    } else {
+                        fold(raw)
+                    };
+                    if !text.is_empty() {
+                        out.push(Word { text, raw, gap });
+                    }
+                }
+                (end, from) = (at, None);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// The form of a postal code: its letters and digits, without telling them apart from others.
 fn shape(code: &str) -> String {
-    let form = |c: char| match c {
-        '0'..='9' => '0',
-        ' ' => ' ',
-        _ => 'a',
-    };
+    let form = |c: char| if c.is_ascii_digit() { '0' } else { 'a' };
     code.chars().map(form).collect()
 }
 
-/// The area of a postal code: its first part, or all of it if it has one. Two churches of one saint
-/// in the same city share the first digits.
-fn code_area(code: &str) -> &str {
-    code.split(' ').next().unwrap_or(code)
+/// A postal code by the map, however it writes it: `779 00`, `77900` and `CZ-779 00` are one.
+#[derive(Debug, Clone, PartialEq)]
+struct PostalCode {
+    /// Folded and without spaces.
+    whole: String,
+    /// Where the map parts it in two. The first part is its area: two churches of one saint in
+    /// the same city share the first digits.
+    parted: Option<usize>,
 }
 
-/// The words of a folded text. Japanese and Chinese write the town right after the code.
-fn address_words(text: &str) -> Vec<&str> {
-    let digit = |c: char| c.is_ascii_digit();
-    let split = |word: &'_ str| {
-        let end = word.find(|c: char| !digit(c)).filter(|at| *at > 0);
-        end.filter(|at| is_cjk(&word[*at..]))
-    };
-    let words = text.split(' ').filter(|w| !w.is_empty());
-    words
-        .flat_map(|word| match split(word) {
-            Some(at) => vec![&word[..at], &word[at..]],
-            None => vec![word],
+impl PostalCode {
+    fn new(code: &str) -> Option<Self> {
+        let code = fold(code);
+        let mut parts: Vec<&str> = code.split(' ').collect();
+        let country = |p: &str| p.len() <= 2 && p.bytes().all(|b| b.is_ascii_alphabetic());
+        let number = |p: &str| p.bytes().all(|b| b.is_ascii_digit());
+        if parts.len() > 1 && country(parts[0]) && number(&parts[1..].concat()) {
+            parts.remove(0);
+        }
+        let whole = parts.concat();
+        let has_digits = whole.chars().any(|c| c.is_ascii_digit());
+        (has_digits && whole.is_ascii() && whole.len() >= 3).then(|| Self {
+            parted: (parts.len() == 2).then_some(parts[0].len()),
+            whole,
         })
-        .collect()
+    }
+
+    /// Whether another one, parted in the page at that letter, is this one or of its area.
+    fn covers(&self, code: &str, parted: Option<usize>) -> bool {
+        let area = self.parted.filter(|_| parted == self.parted);
+        code == self.whole || area.is_some_and(|at| code[..at] == self.whole[..at])
+    }
+
+    /// Whether a page may write it in two parts at that letter. Only a hyphen tells `87-100` from
+    /// 87,100 and `606-8501` from a telephone.
+    fn may_part(&self, at: usize, hyphen: bool) -> bool {
+        self.parted == Some(at)
+            || match shape(&self.whole).as_str() {
+                "00000" => at == 3 || at == 2 && hyphen,
+                "0000000" => matches!(at, 3 | 4) && hyphen,
+                "00000000" => at == 5 && hyphen,
+                "0000aa" => at == 4,
+                form => form.contains('a') && form.len() >= 5 && at + 3 == form.len(),
+            }
+    }
 }
 
-/// Folded text without web or mail addresses: the "com" of one is not the town of Com.
-fn prose(text: &str) -> String {
+/// What a page says that looks like a postal code.
+struct SaidCode {
+    code: String,
+    parted: Option<usize>,
+    /// The words it takes.
+    words: Range<usize>,
+}
+
+impl SaidCode {
+    fn written(&self) -> String {
+        let (first, rest) = self.code.split_at(self.parted.unwrap_or(0));
+        format!("{first} {rest}").trim().to_owned()
+    }
+}
+
+/// Short numbers are also years, telephone prefixes and amounts.
+fn is_short(code: &str) -> bool {
+    code.len() <= 4 && code.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Those that are more often a year or a telephone prefix.
+fn is_doubtful(code: &str) -> bool {
+    is_short(code) && (code.len() < 4 || code.starts_with('0') || code < "2100")
+}
+
+/// `NSW` or `CH`: a state or a country beside a code.
+fn is_abbreviation(word: &Word<'_>) -> bool {
+    (1..=3).contains(&word.raw.len()) && word.raw.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+/// Whether what is before the code is the end of an address: the number of a house in its street,
+/// or the letters of a country as in `CH-1950`. "July 14, 1950" and "14.7.1950" are dates.
+fn follows_a_street(words: &[Word<'_>], at: usize) -> bool {
+    const MONTHS: &str = "january february march april may june july august september october \
+         november december jan feb mar apr jun jul aug sep sept oct nov dec";
+    let Some(before) = at.checked_sub(1).map(|i| &words[i]) else {
+        return false;
+    };
+    let tight = |gap: &str| !gap.contains([' ', '\n', '\u{a0}']) && !gap.is_empty();
+    let gap = words[at].gap;
+    if is_abbreviation(before) && before.raw.len() < 3 && matches!(gap, "-" | "–") {
+        return true;
+    }
+    let digits = before
+        .text
+        .trim_end_matches(|c: char| c.is_ascii_lowercase());
+    let house = (1..=3).contains(&digits.len())
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && before.text.len() <= digits.len() + 1;
+    if !house || tight(gap) && !gap.contains(',') || gap.contains(['.', ':', '(', ')', '+']) {
+        return false;
+    }
+    // "12-14" is one house too.
+    let mut first = at - 1;
+    if first > 0
+        && is_number(&words[first - 1].text)
+        && matches!(words[first].gap, "-" | "–" | "/" | " - ")
+    {
+        first -= 1;
+    }
+    let street = first.checked_sub(1).map(|i| &words[i]);
+    street.is_some_and(|street| {
+        street.text.chars().count() > 1
+            && !is_number(&street.text)
+            && !words[first].gap.contains(['\n', '|', ',', '(', ')'])
+            && !MONTHS.split(' ').any(|month| month == street.text)
+    })
+}
+
+fn is_number(word: &str) -> bool {
+    word.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Portugal adds three digits to a code of four: `7000-123`.
+fn goes_on_after_a_hyphen(words: &[Word<'_>], said: &SaidCode) -> bool {
+    let next = words.get(said.words.end);
+    said.code.len() == 4 && next.is_some_and(|w| w.gap == "-" && shape(&w.text) == "000")
+}
+
+/// Digits right after a number, as in a telephone.
+fn goes_on(words: &[Word<'_>], end: usize) -> bool {
+    let next = words.get(end);
+    next.is_some_and(|w| is_number(&w.text) && !w.gap.contains(['\n', ',', '|', ';']))
+}
+
+/// Text without web or mail addresses: the "com" of one is not the town of Com.
+fn without_links(text: &str) -> Cow<'_, str> {
     static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\]\([^)]*\)|\S*(?:://|@)\S*|[a-z0-9-]+(?:\.[a-z0-9-]+)+").unwrap()
     });
-    fold(&ADDRESS.replace_all(text, " "))
+    ADDRESS.replace_all(text, " ")
+}
+
+fn prose(text: &str) -> String {
+    fold(&without_links(text))
 }
 
 /// `muenchen` and `München` in the same letters.
@@ -192,9 +342,9 @@ impl PlaceNames {
         for town in towns {
             add(&mut self.around, fold(town), 2);
         }
-        for code in codes.into_iter().map(fold) {
-            if code.chars().any(|c| c.is_ascii_digit()) {
-                add(&mut self.codes, code, 3);
+        for code in codes.into_iter().filter_map(PostalCode::new) {
+            if !self.codes.contains(&code) {
+                self.codes.push(code);
             }
         }
         self
@@ -206,34 +356,180 @@ impl PlaceNames {
         self
     }
 
+    /// The code that starts at a word, in the forms of those around the place.
+    fn codes_at(&self, words: &[Word<'_>], at: usize) -> Vec<SaidCode> {
+        let mut out: Vec<SaidCode> = Vec::new();
+        let one = &words[at].text;
+        let mut say = |code: String, parted: Option<usize>, length: usize| {
+            if !code.is_ascii() {
+                return;
+            }
+            let form = shape(&code);
+            let hyphen = length == 2 && words[at + 1].gap.contains(['-', '‐', '‑', '–']);
+            let known = self.codes.iter().any(|known| {
+                shape(&known.whole) == form && parted.is_none_or(|at| known.may_part(at, hyphen))
+            });
+            if known {
+                let words = at..at + length;
+                out.push(SaidCode {
+                    code,
+                    parted,
+                    words,
+                });
+            }
+        };
+        if let Some(next) = words.get(at + 1)
+            && next.gap.chars().count() <= 1
+            && !next
+                .gap
+                .contains([',', '.', ';', ':', '\n', '(', ')', '/', '|'])
+            && one.len() + next.text.len() <= 8
+        {
+            say(format!("{one}{}", next.text), Some(one.len()), 2);
+        }
+        if one.len() <= 8 {
+            say(one.clone(), None, 1);
+        }
+        out
+    }
+
+    /// The town that makes an address of a code. A long code needs it near. A short one, or the
+    /// Dutch one, whose letters may be a word, needs it right beside; and one that may be a year or
+    /// a telephone prefix, also what an address has before it.
+    fn town_by<'a>(
+        &self,
+        words: &[Word<'_>],
+        said: &SaidCode,
+        towns: &'a [String],
+    ) -> Option<&'a str> {
+        let (start, mut end) = (said.words.start, said.words.end);
+        let letters = said.parted == Some(4) && shape(&said.code) == "0000aa";
+        if letters && !is_abbreviation(&words[end - 1]) {
+            return None;
+        }
+        if !is_short(&said.code) && !letters {
+            // `585 22 33 44` is a telephone.
+            if said.parted.is_some() && shape(&said.code) == "00000" && goes_on(words, end) {
+                return None;
+            }
+            let near =
+                &words[start.saturating_sub(ADDRESS_WORDS)..words.len().min(end + ADDRESS_WORDS)];
+            let near: Vec<&str> = near.iter().map(|w| w.text.as_str()).collect();
+            return find(towns, &near.join(" "));
+        }
+        let more = goes_on_after_a_hyphen(words, said);
+        end += usize::from(more);
+        let bracket = |w: Option<&Word<'_>>, mark| w.is_some_and(|w| w.gap.contains(mark));
+        if goes_on(words, end)
+            || words[start].gap.contains('+')
+            || bracket(words.get(start), '(') && bracket(words.get(end), ')')
+        {
+            return None;
+        }
+        let together = |range: Range<usize>| {
+            let words = words.get(range).filter(|all| !all.is_empty())?;
+            let line = words[1..].iter().all(|w| !w.gap.contains('\n'));
+            line.then(|| words.iter().map(|w| &*w.text).collect::<Vec<_>>().join(" "))
+        };
+        let after = towns.iter().find(|town| {
+            let length = town.split(' ').count();
+            words.get(end).is_some_and(|w| {
+                !w.gap.contains('\n')
+                    && (together(end..end + length).as_ref() == Some(*town)
+                        || is_cjk(town) && w.text.starts_with(town.as_str()))
+            })
+        });
+        let doubtful = is_doubtful(&said.code) && !more;
+        if let Some(town) = after
+            && (!doubtful || is_cjk(town) || follows_a_street(words, start))
+        {
+            return Some(town);
+        }
+        // "Sydney NSW 2000".
+        let state =
+            start > 0 && is_abbreviation(&words[start - 1]) && words[start - 1].raw.len() > 1;
+        let last = start - usize::from(state);
+        if letters || words[last..=start].iter().any(|w| w.gap.contains('\n')) || doubtful && !state
+        {
+            return None;
+        }
+        let before = towns.iter().find(|town| {
+            let from = last.checked_sub(town.split(' ').count());
+            from.is_some_and(|from| together(from..last).as_ref() == Some(*town))
+        });
+        before.map(String::as_str)
+    }
+
     /// An address at the place: a postal code found around it with one of its towns by it. The name of
     /// a town alone may be any word, or a town far away. Nothing in a list of many places.
-    fn addressed(&self, folded: &str) -> Option<String> {
-        let words = address_words(folded);
+    fn addressed(&self, text: &str) -> Option<String> {
+        if self.codes.is_empty() {
+            return None;
+        }
+        let words = address_words(text);
         let towns: Vec<String> = self.around.iter().chain(&self.towns).cloned().collect();
-        let shapes: BTreeSet<String> = self.codes.iter().map(|code| shape(code)).collect();
-        let areas: BTreeSet<&str> = self.codes.iter().map(|code| code_area(code)).collect();
         let (mut proof, mut others) = (None, BTreeSet::new());
-        for form in &shapes {
-            let length = form.split(' ').count();
-            for (i, said) in words.windows(length).enumerate() {
-                let code = said.join(" ");
-                if shape(&code) != *form {
-                    continue;
+        for at in 0..words.len() {
+            for said in self.codes_at(&words, at) {
+                let known = |known: &PostalCode| known.covers(&said.code, said.parted);
+                if self.codes.iter().any(known) {
+                    if proof.is_none()
+                        && let Some(town) = self.town_by(&words, &said, &towns)
+                    {
+                        proof = Some(format!("address: {} {town}", said.written()));
+                    }
+                    // Its two halves are no other code.
+                    break;
                 }
-                if !areas.contains(code_area(&code)) {
-                    // A year is no code of another town.
-                    let year = code.len() == 4 && matches!(&code[..2], "19" | "20");
-                    others.extend((!year).then_some(code));
-                    continue;
+                // Neither a year nor a telephone is the code of another town.
+                let telephone = said.parted.is_some()
+                    && shape(&said.code) == "00000"
+                    && (goes_on(&words, said.words.end)
+                        || at > 0 && is_number(&words[at - 1].text) && goes_on(&words, at));
+                let address = !is_doubtful(&said.code)
+                    || follows_a_street(&words, at)
+                    || goes_on_after_a_hyphen(&words, &said);
+                if !telephone && address {
+                    others.insert(said.code);
                 }
-                let end = (i + length + ADDRESS_WORDS).min(words.len());
-                let by = words[i.saturating_sub(ADDRESS_WORDS)..end].join(" ");
-                if proof.is_none()
-                    && let Some(town) = find(&towns, &by)
-                {
-                    proof = Some(format!("address: {code} {town}"));
+            }
+        }
+        proof.filter(|_| others.len() <= OTHER_CODES)
+    }
+
+    /// The same in the markup, where the fields say which number is a postal code.
+    fn addressed_in_markup(&self, page: &FetchedPage) -> Option<String> {
+        fn collect<'a>(value: &'a Value, out: &mut Vec<(String, &'a str)>) {
+            match value {
+                Value::Array(all) => all.iter().for_each(|v| collect(v, out)),
+                Value::Object(all) => {
+                    let code = match &all.get("postalCode") {
+                        Some(Value::String(code)) => code.clone(),
+                        Some(Value::Number(code)) => code.to_string(),
+                        _ => String::new(),
+                    };
+                    let town = all.get("addressLocality").and_then(Value::as_str);
+                    out.extend((!code.is_empty()).then(|| (code, town.unwrap_or(""))));
+                    all.values().for_each(|v| collect(v, out));
                 }
+                _ => {}
+            }
+        }
+        let mut said = Vec::new();
+        page.structured_data
+            .iter()
+            .for_each(|object| collect(object, &mut said));
+        let towns: Vec<String> = self.around.iter().chain(&self.towns).cloned().collect();
+        let (mut proof, mut others) = (None, BTreeSet::new());
+        for (code, town) in said {
+            let Some(code) = PostalCode::new(&code) else {
+                continue;
+            };
+            let mut known = self.codes.iter();
+            if !known.any(|known| known.covers(&code.whole, code.parted)) {
+                others.insert(code.whole);
+            } else if let Some(town) = find(&towns, &fold(town)) {
+                proof.get_or_insert_with(|| format!("address: {} {town}", code.whole));
             }
         }
         proof.filter(|_| others.len() <= OTHER_CODES)
@@ -341,8 +637,12 @@ impl PlaceNames {
         let title = page.title.as_deref().unwrap_or("");
         let markup = serde_json::to_string(&page.structured_data).unwrap_or_default();
         let texts = [title, &page.content, &markup];
-        let said = texts.map(prose);
-        let address = || said.iter().find_map(|t| self.addressed(t));
+        let plain = texts.map(without_links);
+        let said = plain.each_ref().map(|t| fold(t));
+        let address = || {
+            let written = plain.iter().find_map(|t| self.addressed(t));
+            written.or_else(|| self.addressed_in_markup(page))
+        };
         if self.alone {
             let proof = address().or_else(|| Some(format!("point: {}", self.only_point(&texts)?)));
             return proof.filter(|_| !self.is_business_nearby(page));
@@ -981,12 +1281,144 @@ mod tests {
             ("CB24 5NA", "Over, CB24 5PG", true),
             ("CB24 5NA", "It is over. SW1A 1AA", false),
             ("2011", "Over, since 2010", false),
-            ("2011", "2011 Over", true),
+            // A year, unless an address says otherwise.
+            ("2011", "2011 Over", false),
+            ("2011", "Lake road 3, 2011 Over", true),
             ("2011", "2015 people came to Over", false),
         ] {
             let got = place(&[code], "museum").located_by(&fetched("", content));
             assert_eq!(got.is_some(), located, "{content} {got:?}");
         }
+    }
+
+    /// Whether a page with this text is taken for one in the town, whose code is this by the map.
+    fn is_there(code: &str, town: &str, content: &str) -> bool {
+        PlaceNames::new(["Rowan Cellar"], [], [], Some("museum"))
+            .around([town], [code])
+            .alone(true)
+            .located_by(&fetched("Rowan Cellar", content))
+            .is_some()
+    }
+
+    #[test]
+    fn a_year_or_a_telephone_prefix_is_no_postal_code() {
+        for (code, town, content, there) in [
+            (
+                "1950",
+                "Sion",
+                "En 1950 la ville de Sion achète la maison",
+                false,
+            ),
+            ("1950", "Sion", "En 1950 Sion achète la maison", false),
+            ("1950", "Sion", "Exposition à Sion, 1950", false),
+            (
+                "1950",
+                "Sion",
+                "Exhibitions: Bern, 1948. 1950 Sion. 1952 Basel",
+                false,
+            ),
+            ("1950", "Sion", "On July 14, 1950 Sion was", false),
+            ("1950", "Sion", "Le 14.7.1950 Sion fête", false),
+            ("1950", "Sion", "On July 12-14, 1950 Sion was", false),
+            ("1950", "Sion", "Part II - 1950 Sion", false),
+            ("1950", "Sion", "Le 14 7 1950 Sion fête", false),
+            ("1950", "Sion", "Rue du Lac 14, 1950 Sion", true),
+            ("1950", "Sion", "Rue du Lac 14a\n1950 Sion", true),
+            ("1950", "Sion", "Rue du Lac 12-14 · 1950 Sion", true),
+            ("1950", "Sion", "Rue du Lac, CH-1950 Sion", true),
+            ("CH-1950", "Sion", "Rue du Lac 14, 1950 Sion", true),
+            ("2000", "Sydney", "The Sydney 2000 games", false),
+            ("2000", "Sydney", "In 2000 the city of Sydney", false),
+            ("2000", "Sydney", "1 Lake St, Sydney NSW 2000", true),
+            ("1621", "Hoorn", "In 1621 de stad Hoorn", false),
+            ("1621 DE", "Hoorn", "In 1621 de stad Hoorn", false),
+            ("1621 DE", "Hoorn", "Lake 3, 1621 DE Hoorn", true),
+            ("1621 DE", "Hoorn", "Lake 3, 1621 AB Hoorn", true),
+            ("084", "Cusco", "Telf. 084 Cusco", false),
+            ("084", "Cusco", "Cusco (084) 22 33 44", false),
+            ("084", "Cusco", "Cusco, tel. 084-223344", false),
+            ("0351", "Lakeside", "Lakeside 0351 223344", false),
+            ("6011", "Wellington", "5 Lake St, Wellington 6011", true),
+            ("8000", "Aarhus", "8000 people came to Aarhus", false),
+            ("8000", "Aarhus", "Søvej 3, 8000 Aarhus C", true),
+            ("8000", "Aarhus", "(8000 Aarhus)", true),
+            ("7000", "Évora", "Largo do Lago, 7000-123 Évora", true),
+            ("101", "Reykjavík", "Vatnsgata 3, 101 Reykjavík", true),
+            ("101", "Reykjavík", "101 Reykjavík facts", false),
+        ] {
+            assert_eq!(is_there(code, town, content), there, "{code}: {content}");
+        }
+    }
+
+    #[test]
+    fn a_postal_code_is_the_same_with_a_space_or_without() {
+        for (code, content, there) in [
+            ("77900", "Jezerní 3, 779 00 Olomouc", true),
+            ("779 00", "Jezerní 3, 77900 Olomouc", true),
+            ("77900", "Jezerní 3, CZ-779\u{a0}00 Olomouc", true),
+            ("77900", "Jezerní 3\n779 00 Olomouc", true),
+            ("779 00", "Jezerní 3, 779 11 Olomouc", true),
+            ("77900", "Jezerní 3, 779 11 Olomouc", false),
+            ("77900", "Tel. 779 00 33 44, Olomouc", false),
+            ("77900", "77 900 people came to Olomouc", false),
+            ("77900", "779, 00 Olomouc", false),
+            ("87100", "Olomouc, 87-100", true),
+            ("87100", "87 100 people came to Olomouc", false),
+            ("CB245NA", "Lake road, Olomouc CB24 5NA", true),
+            ("CB24 5NA", "Lake road, Olomouc CB245NA", true),
+            ("6068501", "606-8501 Olomouc", true),
+            ("6068501", "Tel. 606 8501 Olomouc", false),
+        ] {
+            assert_eq!(
+                is_there(code, "Olomouc", content),
+                there,
+                "{code}: {content}"
+            );
+        }
+    }
+
+    #[test]
+    fn old_years_are_no_list_of_places_and_addresses_are() {
+        let address = "Rua do Lago 3, 7000-123 Évora.";
+        let years = "Founded in 1364, burnt in 1481, rebuilt in 1502, 1755 and 1814, a museum in \
+                     1836 and in 1915.";
+        assert!(is_there("7000", "Évora", &format!("{years} {address}")));
+        let list = "Rua Alta 1, 1100 Lisboa. Rua Baixa 2, 1249-068 Lisboa. Rua Clara 3, 1300 Lisboa. \
+                    Rua Doce 4, 1400 Lisboa. Rua Estreita 5, 1500 Lisboa. Rua Funda 6, 1600 Lisboa.";
+        assert!(!is_there("7000", "Évora", &format!("{list} {address}")));
+        // The telephones of a page are no other towns either.
+        let phones = "Tel. 585 22 33 44, 604 11 22 33, 733 55 66 77, 585 99 88 77, 222 33 44 55, \
+                      777 12 13 14.";
+        let own = "Jezerní 3, 779 00 Olomouc";
+        assert!(is_there("77900", "Olomouc", &format!("{phones} {own}")));
+        let list = "602 00 Brno, 301 00 Plzeň, 110 00 Praha, 460 01 Liberec, 500 02 Hradec, 370 01 \
+                    Budějovice.";
+        assert!(!is_there("77900", "Olomouc", &format!("{list} {own}")));
+    }
+
+    #[test]
+    fn the_markup_says_which_number_is_a_postal_code() {
+        let place = || {
+            PlaceNames::new(["Rowan Cellar"], [], [], Some("museum"))
+                .around(["Sion"], ["1950"])
+                .alone(true)
+        };
+        let page = |address: Value| {
+            let mut page = fetched("Rowan Cellar", "");
+            page.structured_data = vec![json!({"@type": "Museum", "address": address})];
+            page
+        };
+        let sion = json!({"postalCode": "1950", "addressLocality": "Sion"});
+        assert!(place().located_by(&page(sion.clone())).is_some());
+        let number = json!({"postalCode": 1950, "addressLocality": "Sion"});
+        assert!(place().located_by(&page(number)).is_some());
+        let bern = json!({"postalCode": "3000", "addressLocality": "Bern"});
+        assert!(place().located_by(&page(bern)).is_none());
+        let mut all: Vec<Value> = (3000..3006)
+            .map(|code| json!({"postalCode": code.to_string(), "addressLocality": "Bern"}))
+            .collect();
+        all.push(sion);
+        assert!(place().located_by(&page(json!(all))).is_none());
     }
 
     #[test]

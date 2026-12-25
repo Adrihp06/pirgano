@@ -586,6 +586,7 @@ fn a_place_no_registry_knows_needs_a_site_that_names_it_and_its_address() {
             "/town" => page("What to do in Lakeside", "<p>Lakeside</p>"),
             "/refused" => HttpResponse::new(403, "no"),
             "/unwelcome" => HttpResponse::new(406, "no"),
+            "/guarded" => HttpResponse::new(999, "no"),
             "/slow" => HttpResponse::new(408, "late"),
             "/empty" => HttpResponse::new(200, "<html><body><p>Loading</p></body></html>")
                 .header("Content-Type", "text/html"),
@@ -612,6 +613,7 @@ fn a_place_no_registry_knows_needs_a_site_that_names_it_and_its_address() {
         "/word",
         "/chain",
         "/hotel",
+        "/guarded",
     ];
     for (n, path) in (1..).zip(paths) {
         let mut place = place(n, "Rowan Fair");
@@ -647,6 +649,7 @@ fn a_place_no_registry_knows_needs_a_site_that_names_it_and_its_address() {
         ("p8", "not_found"),
         ("p9", "not_found"),
         ("p10", "not_found"),
+        ("p11", "blocked"),
     ] {
         let row = row(&rows, id);
         assert_eq!(row["status"], "none", "{row}");
