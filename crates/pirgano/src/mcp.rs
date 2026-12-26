@@ -120,14 +120,15 @@ impl PirganoMcp {
         }
         req.validate()
             .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
+        let acquire_only = req.acquire_only;
         let engine = self.engine().await?;
         let run = engine
-            .research_guided(&req)
+            .research_guided(req)
             .await
             .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         Ok(Json(InvestigationResponse {
-            report: if req.acquire_only { None } else { run.report },
-            evidence: if req.acquire_only {
+            report: if acquire_only { None } else { run.report },
+            evidence: if acquire_only {
                 Some(run.evidence)
             } else {
                 None

@@ -9,7 +9,7 @@ use crate::extract::{
     extract_plain_or_json, is_pdf, page_versions, pdf_start, rank_outgoing_links,
     rank_place_subpage_links,
 };
-use crate::html::{Job, Readers, Work};
+use crate::html::{self, Job, Readers, Work};
 use crate::pdf;
 use crate::robots::{RobotsCache, RobotsRules};
 use crate::ssrf::SsrfGuard;
@@ -201,7 +201,7 @@ impl Fetcher {
             pacer: Pacer::new(Duration::from_secs(1) / rps.get()),
             renderer: Arc::default(),
             semaphore,
-            readers: Arc::default(),
+            readers: html::global(),
             scope: None,
             lane: None,
         })

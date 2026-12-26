@@ -719,6 +719,103 @@ fn abstention_without_verified_facts() {
 }
 
 #[test]
+fn cached_reuse_with_empty_contradictions_makes_no_redundant_call() {
+    let f = Fixture::new();
+    let schema =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/research/producto.json");
+    std::fs::copy(&schema, f.root.path().join("producto.json")).unwrap();
+    let evidence = f.root.path().join("sony.evidence.json");
+    let out = f.run(
+        &f.config,
+        &[
+            "research",
+            "Sony WH-1000XM6",
+            "--schema",
+            "producto.json",
+            "--language",
+            "es",
+            "--format",
+            "json",
+            "--save-evidence",
+            evidence.to_str().unwrap(),
+        ],
+    );
+    assert_ok(&out);
+    let report = json_stdout(&out);
+    assert_eq!(report["abstained"], false);
+    assert_eq!(report["contradictions"], json!([]));
+    assert!(f.count_model() >= 2);
+
+    // Same options with the simulated server alive: an old code path would
+    // re-run the contradiction model call because the saved list is empty.
+    f.clear_log();
+    let out = f.run(
+        &f.config,
+        &[
+            "research",
+            "Sony WH-1000XM6",
+            "--schema",
+            "producto.json",
+            "--language",
+            "es",
+            "--format",
+            "json",
+            "--evidence",
+            evidence.to_str().unwrap(),
+        ],
+    );
+    assert_ok(&out);
+    assert_eq!(f.count_search(), 0, "reuse searched again");
+    assert_eq!(f.count_page_reads(), 0, "reuse read pages again");
+    assert_eq!(f.count_model(), 0, "reuse called the model again");
+
+    // Dead endpoints prove cached reuse needs no network at all.
+    f.clear_log();
+    let off = f
+        .command(&f.dead_model_config)
+        .args([
+            "research",
+            "Sony WH-1000XM6",
+            "--schema",
+            "producto.json",
+            "--language",
+            "es",
+            "--format",
+            "json",
+            "--evidence",
+            evidence.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_ok(&off);
+    assert_eq!(f.count_search(), 0);
+    assert_eq!(f.count_page_reads(), 0);
+    assert_eq!(f.count_model(), 0);
+}
+
+#[test]
+fn acquire_only_runs_without_model_configuration() {
+    let f = Fixture::new();
+    let out = f.run(
+        &f.no_model_config,
+        &[
+            "research",
+            "tema sin apoyo",
+            "--language",
+            "es",
+            "--acquire-only",
+            "--format",
+            "json",
+        ],
+    );
+    assert_ok(&out);
+    let bundle = json_stdout(&out);
+    assert_eq!(bundle["schema"], "pirgano.evidence/v1");
+    assert_eq!(bundle["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(f.count_model(), 0);
+}
+
+#[test]
 fn errors_are_clear_and_do_not_hide_bad_inputs() {
     let f = Fixture::new();
     // Missing schema file.

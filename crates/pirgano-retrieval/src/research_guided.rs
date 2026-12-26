@@ -15,7 +15,7 @@
 use crate::research::ResearchEngine;
 use async_trait::async_trait;
 use chrono::Utc;
-use futures::stream::{self, StreamExt};
+use futures::stream::{self, FuturesUnordered, StreamExt};
 use pirgano_core::config::ResearchConfig;
 use pirgano_core::research::{
     CachedSynthesis, Citation, Contradiction, EvidenceBundle, EvidenceKind, EvidenceSource,
@@ -31,12 +31,17 @@ use pirgano_core::{
     SearchCategory, SearchHit, SearchRequest, SkippedUrl, SourceTrust,
 };
 use pirgano_fetch::FetchOptions;
-use regex::Regex;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
+
+const MAX_PI_OUTPUT: usize = 8 << 20;
+const MAX_PI_STDERR: usize = 64 << 10;
+const MAX_CAUCE_OUTPUT: usize = 4 << 20;
 
 const UNTRUSTED_START: &str = "<<<PIRGANO_UNTRUSTED_SOURCE_START>>>";
 const UNTRUSTED_END: &str = "<<<PIRGANO_UNTRUSTED_SOURCE_END>>>";
@@ -267,19 +272,41 @@ impl Settings {
     }
 }
 
+fn can_reuse_extraction(settings: &Settings, bundle: &EvidenceBundle, fingerprint: &str) -> bool {
+    bundle.extraction.as_ref().is_some_and(|stamp| {
+        stamp.fingerprint == fingerprint
+            && stamp.template == settings.template
+            && stamp.language == settings.language
+            && !bundle.facts.is_empty()
+    })
+}
+
 pub(crate) async fn run(
-    engine: &ResearchEngine,
-    req: &InvestigationRequest,
+    engine: Option<&ResearchEngine>,
+    cfg: Arc<pirgano_core::PirganoConfig>,
+    mut req: InvestigationRequest,
 ) -> Result<ResearchRun> {
     req.validate()?;
-    let cfg = engine.config();
-    let settings = Settings::resolve(&cfg, req)?;
-    let model = resolve_model(&settings.cfg, req)?;
+    let settings = Settings::resolve(&cfg, &req)?;
     let start = Instant::now();
+    let had_evidence = req.evidence.is_some();
+    // Fail before touching the network for a fresh full run without a model,
+    // but do not read model configuration for acquisition-only or cached reuse.
+    let mut choice = if !had_evidence && !req.acquire_only {
+        let chosen = model_choice(&settings.cfg, &req)?;
+        if chosen.is_none() {
+            return Err(PirganoError::Config(
+                "guided research needs a model for synthesis; configure [research] (Pi model or local Cauce endpoint), pass --engine/--model, or use --acquire-only to save reusable evidence".into(),
+            ));
+        }
+        Some(chosen)
+    } else {
+        None
+    };
 
-    let mut bundle = if let Some(loaded) = &req.evidence {
+    let mut bundle = if let Some(loaded) = req.evidence.take() {
         loaded.validate()?;
-        let mut bundle = loaded.clone();
+        let mut bundle = loaded;
         // The saved sources and facts stay reusable; the caller's current
         // request decides what is extracted/synthesized from them.
         bundle.query = settings.query.clone();
@@ -288,12 +315,12 @@ pub(crate) async fn run(
         bundle.depth = settings.depth;
         bundle
     } else {
-        if !req.acquire_only && model.is_none() {
-            return Err(PirganoError::Config(
-                "guided research needs a model for synthesis; configure [research] (Pi model or local Cauce endpoint), pass --engine/--model, or use --acquire-only to save reusable evidence".into(),
-            ));
-        }
-        acquire(engine, &settings, req).await?
+        let engine = engine.ok_or_else(|| {
+            PirganoError::Config(
+                "guided research needs a search engine to acquire fresh evidence; reuse --evidence for offline runs".into(),
+            )
+        })?;
+        acquire(engine, &settings, &req).await?
     };
     for warning in &settings.warnings {
         push_unique(&mut bundle.warnings, warning.clone());
@@ -308,19 +335,57 @@ pub(crate) async fn run(
         });
     }
 
+    let fingerprint = evidence_fingerprint(
+        &settings.query,
+        settings.template,
+        &settings.language,
+        &settings.source_language,
+        &bundle.sources,
+    );
+    let reusable =
+        bundle.sources.is_empty() || can_reuse_extraction(&settings, &bundle, &fingerprint);
+    let mut model: Option<Box<dyn ResearchModel>> = None;
+    let facts_reused = if reusable {
+        true
+    } else {
+        let chosen = match choice.take() {
+            Some(chosen) => chosen,
+            None => model_choice(&settings.cfg, &req)?,
+        };
+        if chosen.is_none() {
+            return Err(PirganoError::Config(
+                "verified facts are missing from this evidence and no research model is configured; configure [research] or reacquire evidence".into(),
+            ));
+        }
+        choice = Some(chosen.clone());
+        model = Some(instantiate_model(chosen, settings.cfg.timeout_secs)?);
+        extract_facts(&settings, &mut bundle, model.as_deref(), fingerprint).await?;
+        false
+    };
+
     let analysis_start = Instant::now();
-    let facts_reused = extract_facts(&settings, &mut bundle, model.as_deref()).await?;
-    let extraction_ms = analysis_start.elapsed().as_millis() as u64;
+    let extraction_ms = if facts_reused {
+        // Reused evidence keeps its timing; only newly computed work is timed.
+        0
+    } else {
+        analysis_start.elapsed().as_millis() as u64
+    };
     let contradiction_start = Instant::now();
-    if !facts_reused || (bundle.contradictions.is_empty() && model.is_some()) {
+    if !facts_reused {
         check_contradictions(&settings, &mut bundle, model.as_deref()).await;
     }
-    let contradiction_ms = contradiction_start.elapsed().as_millis() as u64;
+    let contradiction_ms = if facts_reused {
+        0
+    } else {
+        contradiction_start.elapsed().as_millis() as u64
+    };
 
     let report = synthesize(
         &settings,
         &mut bundle,
-        model.as_deref(),
+        &mut model,
+        &mut choice,
+        &req,
         start,
         extraction_ms + contradiction_ms,
     )
@@ -357,10 +422,32 @@ struct CauceModel {
     api_key_env: Option<String>,
 }
 
-fn resolve_model(
-    cfg: &ResearchConfig,
-    req: &InvestigationRequest,
-) -> Result<Option<Box<dyn ResearchModel>>> {
+#[derive(Clone)]
+enum ModelChoice {
+    None,
+    Pi {
+        command: String,
+        model: Option<String>,
+        fallback_model: Option<String>,
+        thinking: String,
+    },
+    Cauce {
+        base_url: String,
+        model: String,
+        api_key_env: String,
+    },
+}
+
+impl ModelChoice {
+    fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+
+/// Read configuration and environment into a cheap model choice without
+/// building an HTTP client or starting any process. `None` means no model is
+/// configured; guided acquisition and cached reuse never need one.
+fn model_choice(cfg: &ResearchConfig, req: &InvestigationRequest) -> Result<ModelChoice> {
     let engine = req
         .engine
         .clone()
@@ -409,42 +496,29 @@ fn resolve_model(
         .unwrap_or_else(|| cfg.pi_command.clone());
     let pi_model = model_override
         .or_else(|| (!cfg.model.trim().is_empty()).then(|| cfg.model.trim().to_string()));
-    let timeout = Duration::from_secs(cfg.timeout_secs.clamp(5, 900));
-    let build_pi = |model: Option<String>| -> Box<dyn ResearchModel> {
-        Box::new(PiModel {
-            command: pi_command.clone(),
-            model,
-            fallback_model: (!cfg.fallback_model.trim().is_empty())
-                .then(|| cfg.fallback_model.trim().to_string()),
-            thinking: cfg.thinking.trim().to_ascii_lowercase(),
-            timeout,
-        })
+    let pi = || ModelChoice::Pi {
+        command: pi_command.clone(),
+        model: pi_model.clone(),
+        fallback_model: (!cfg.fallback_model.trim().is_empty())
+            .then(|| cfg.fallback_model.trim().to_string()),
+        thinking: cfg.thinking.trim().to_ascii_lowercase(),
     };
-    let build_cauce = |model: String, base: String| -> Result<Box<dyn ResearchModel>> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(timeout)
-            .build()
-            .map_err(|e| PirganoError::Config(format!("cauce http client: {e}")))?;
-        Ok(Box::new(CauceModel {
-            client,
-            base_url: base.trim_end_matches('/').to_string(),
-            model,
-            api_key_env: Some(if cfg.cauce_api_key_env.trim().is_empty() {
-                "CAUCE_API_KEY".to_string()
-            } else {
-                cfg.cauce_api_key_env.trim().to_string()
-            }),
-        }))
+    let cauce = |model: String, base: String| ModelChoice::Cauce {
+        base_url: base.trim_end_matches('/').to_string(),
+        model,
+        api_key_env: if cfg.cauce_api_key_env.trim().is_empty() {
+            "CAUCE_API_KEY".to_string()
+        } else {
+            cfg.cauce_api_key_env.trim().to_string()
+        },
     };
     match engine.as_str() {
-        "none" | "off" | "disabled" => Ok(None),
+        "none" | "off" | "disabled" => Ok(ModelChoice::None),
         "pi" => {
             if pi_command.trim().is_empty() {
                 return Err(PirganoError::Config("research.pi_command is empty".into()));
             }
-            Ok(Some(build_pi(pi_model)))
+            Ok(pi())
         }
         "cauce" | "local" | "openai" | "openai-compatible" => {
             if cauce_base.trim().is_empty() || cauce_model.trim().is_empty() {
@@ -452,20 +526,59 @@ fn resolve_model(
                     "cauce engine needs research.cauce_base_url and a model (research.cauce_model or --model)".into(),
                 ));
             }
-            Ok(Some(build_cauce(cauce_model, cauce_base)?))
+            Ok(cauce(cauce_model, cauce_base))
         }
         "auto" => {
             if !cauce_base.trim().is_empty() && !cauce_model.trim().is_empty() {
-                Ok(Some(build_cauce(cauce_model, cauce_base)?))
+                Ok(cauce(cauce_model, cauce_base))
             } else if pi_model.is_some() {
-                Ok(Some(build_pi(pi_model)))
+                Ok(pi())
             } else {
-                Ok(None)
+                Ok(ModelChoice::None)
             }
         }
         other => Err(PirganoError::Config(format!(
             "unknown research engine `{other}`; use auto, pi, cauce or none"
         ))),
+    }
+}
+
+fn instantiate_model(choice: ModelChoice, timeout_secs: u64) -> Result<Box<dyn ResearchModel>> {
+    let timeout = Duration::from_secs(timeout_secs.clamp(5, 900));
+    match choice {
+        ModelChoice::None => Err(PirganoError::Config(
+            "guided synthesis needs a model; configure [research] (Pi model or local Cauce endpoint), pass --engine/--model, or use --acquire-only".into(),
+        )),
+        ModelChoice::Pi {
+            command,
+            model,
+            fallback_model,
+            thinking,
+        } => Ok(Box::new(PiModel {
+            command,
+            model,
+            fallback_model,
+            thinking,
+            timeout,
+        })),
+        ModelChoice::Cauce {
+            base_url,
+            model,
+            api_key_env,
+        } => {
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .timeout(timeout)
+                .build()
+                .map_err(|e| PirganoError::Config(format!("cauce http client: {e}")))?;
+            Ok(Box::new(CauceModel {
+                client,
+                base_url,
+                model,
+                api_key_env: Some(api_key_env),
+            }))
+        }
     }
 }
 
@@ -482,6 +595,7 @@ impl PiModel {
             "--no-themes",
             "--no-approve",
             "--no-session",
+            "--offline",
         ] {
             args.push(flag.into());
         }
@@ -507,31 +621,58 @@ impl PiModel {
             .map_err(|e| {
                 PirganoError::Retrieval(format!("starting Pi model `{}`: {e}", self.command))
             })?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(user.as_bytes())
-                .await
-                .map_err(|e| PirganoError::Retrieval(format!("writing Pi prompt: {e}")))?;
-        }
-        let output = tokio::time::timeout(self.timeout, child.wait_with_output())
-            .await
-            .map_err(|_| {
-                PirganoError::Timeout(format!(
+        let stdin = child.stdin.take();
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill().await;
+            return Err(PirganoError::Retrieval(
+                "Pi model stdout was not captured".into(),
+            ));
+        };
+        let Some(stderr) = child.stderr.take() else {
+            let _ = child.kill().await;
+            return Err(PirganoError::Retrieval(
+                "Pi model stderr was not captured".into(),
+            ));
+        };
+        let exchange = async {
+            if let Some(mut stdin) = stdin {
+                stdin
+                    .write_all(user.as_bytes())
+                    .await
+                    .map_err(|e| PirganoError::Retrieval(format!("writing Pi prompt: {e}")))?;
+            }
+            let (out, err, status) = tokio::join!(
+                read_capped(stdout, MAX_PI_OUTPUT),
+                read_capped(stderr, MAX_PI_STDERR),
+                child.wait(),
+            );
+            let out = out?;
+            let err = err?;
+            let status = status
+                .map_err(|e| PirganoError::Retrieval(format!("waiting for Pi model: {e}")))?;
+            Ok::<_, PirganoError>((out, err, status))
+        };
+        let (stdout, stderr, status) = match tokio::time::timeout(self.timeout, exchange).await {
+            Ok(result) => result?,
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(PirganoError::Timeout(format!(
                     "Pi model timed out after {}s",
                     self.timeout.as_secs()
-                ))
-            })?
-            .map_err(|e| PirganoError::Retrieval(format!("waiting for Pi model: {e}")))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+                )));
+            }
+        };
+        let stdout = String::from_utf8_lossy(&stdout);
+        let stderr = String::from_utf8_lossy(&stderr);
         let text = parse_pi_output(&stdout);
-        if !output.status.success() || text.is_none() {
+        if !status.success() || text.is_none() {
             let detail: String = if !stderr.trim().is_empty() {
                 stderr.trim().chars().take(400).collect()
             } else if !stdout.trim().is_empty() {
                 stdout.trim().chars().take(400).collect()
             } else {
-                format!("exit status {}", output.status)
+                format!("exit status {status}")
             };
             return Err(PirganoError::Retrieval(format!(
                 "Pi model `{}` failed: {detail}",
@@ -540,6 +681,28 @@ impl PiModel {
         }
         Ok(text.unwrap_or_default())
     }
+}
+
+async fn read_capped<R: AsyncRead + Unpin>(mut reader: R, limit: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let read = reader
+            .read(&mut buf)
+            .await
+            .map_err(|e| PirganoError::Retrieval(format!("reading model output: {e}")))?;
+        if read == 0 {
+            break;
+        }
+        if out.len().saturating_add(read) > limit {
+            return Err(PirganoError::Retrieval(format!(
+                "model output exceeded {} bytes",
+                limit
+            )));
+        }
+        out.extend_from_slice(&buf[..read]);
+    }
+    Ok(out)
 }
 
 #[async_trait]
@@ -669,15 +832,16 @@ impl ResearchModel for CauceModel {
             .map_err(|e| PirganoError::Retrieval(format!("cauce request failed: {e}")))?;
         let status = response.status();
         if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            let detail: String = body.chars().take(200).collect();
+            let body = read_limited_response(response, 64 << 10)
+                .await
+                .unwrap_or_default();
+            let detail: String = String::from_utf8_lossy(&body).chars().take(200).collect();
             return Err(PirganoError::Retrieval(format!(
                 "cauce HTTP {status}: {detail}"
             )));
         }
-        let parsed: Value = response
-            .json()
-            .await
+        let bytes = read_limited_response(response, MAX_CAUCE_OUTPUT).await?;
+        let parsed: Value = serde_json::from_slice(&bytes)
             .map_err(|e| PirganoError::Retrieval(format!("cauce response decode: {e}")))?;
         let content = parsed
             .pointer("/choices/0/message/content")
@@ -690,6 +854,23 @@ impl ResearchModel for CauceModel {
         }
         Ok(content.to_string())
     }
+}
+
+async fn read_limited_response(response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk =
+            chunk.map_err(|e| PirganoError::Retrieval(format!("reading cauce response: {e}")))?;
+        if body.len().saturating_add(chunk.len()) > limit {
+            return Err(PirganoError::Retrieval(format!(
+                "cauce response exceeded {} bytes",
+                limit
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 // ---------------------------------------------------------------------------
@@ -744,6 +925,12 @@ async fn acquire(
     };
     let search_response = engine.search_engine().search(&search_req).await;
     let search_ms = search_start.elapsed().as_millis() as u64;
+    let pirgano_core::SearchResponse {
+        results,
+        provider_stats,
+        agent_hints,
+        ..
+    } = search_response;
 
     let mut bundle = EvidenceBundle::empty(
         &settings.query,
@@ -753,12 +940,11 @@ async fn acquire(
         settings.depth,
     );
     bundle.search_queries = search_queries;
-    bundle.provider_stats = search_response.provider_stats.clone();
     bundle.warnings.extend(settings.warnings.iter().cloned());
-    for hint in &search_response.agent_hints {
-        push_unique(&mut bundle.notes, hint.clone());
+    for hint in agent_hints {
+        push_unique(&mut bundle.notes, hint);
     }
-    for stat in &search_response.provider_stats {
+    for stat in &provider_stats {
         if !matches!(
             stat.status.as_str(),
             "ok" | "cached" | "empty" | "cached_empty"
@@ -770,13 +956,14 @@ async fn acquire(
             );
         }
     }
+    bundle.provider_stats = provider_stats;
 
     let fetcher = engine
         .fetcher()
         .with_domain_filter(&req.allow_domains, &req.deny_domains);
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut seen_urls: HashSet<String> = HashSet::new();
-    for (rank, hit) in search_response.results.iter().enumerate() {
+    for (rank, hit) in results.into_iter().enumerate() {
         if !eligible_search_page(&hit.canonical_url) {
             continue;
         }
@@ -801,14 +988,6 @@ async fn acquire(
             &settings.query,
         );
         let relevance = (hit.score.max(0.0) * 0.5) + 1.0 / (rank as f64 + 1.0);
-        candidates.push(Candidate {
-            hit: hit.clone(),
-            official,
-            official_reason,
-            official_score,
-            relevance,
-            index: rank,
-        });
         // Places metadata can name the venue's verified official website. Add
         // it as a candidate with official priority, bounded by the same page
         // budget and domain filters as any other source.
@@ -843,6 +1022,14 @@ async fn acquire(
                 }
             }
         }
+        candidates.push(Candidate {
+            hit,
+            official,
+            official_reason,
+            official_score,
+            relevance,
+            index: rank,
+        });
     }
     candidates.sort_by(|a, b| {
         let sa = a.official_score * 2.0 + a.relevance;
@@ -891,7 +1078,8 @@ async fn acquire(
 
     let mut next_id = 1usize;
     let mut page_urls: HashSet<String> = HashSet::new();
-    for (position, candidate, page) in results {
+    let mut content_hashes: HashSet<String> = HashSet::new();
+    for (position, candidate, mut page) in results {
         let readable = matches!(
             page.status,
             FetchStatus::Ok | FetchStatus::Cached | FetchStatus::NotModified
@@ -899,11 +1087,20 @@ async fn acquire(
         if readable {
             let final_url =
                 normalize_url(&page.final_url).unwrap_or_else(|| page.final_url.clone());
+            if !page_urls.insert(final_url.clone()) {
+                bundle.skipped_urls.push(SkippedUrl {
+                    url: candidate.hit.url.clone(),
+                    status: FetchStatus::Skipped,
+                    reason: Some("redirect target already read".into()),
+                });
+                continue;
+            }
             let title = page
                 .title
-                .clone()
-                .map(|t| t.trim().to_string())
+                .as_deref()
+                .map(str::trim)
                 .filter(|t| !t.is_empty())
+                .map(str::to_string)
                 .unwrap_or_else(|| {
                     if candidate.hit.title.trim().is_empty() {
                         candidate.hit.domain.clone()
@@ -911,13 +1108,14 @@ async fn acquire(
                         candidate.hit.title.trim().to_string()
                     }
                 });
-            let body = page.content.trim().to_string();
-            let composed = if title.is_empty() {
-                body
-            } else {
-                format!("# {title}\n\n{body}")
-            };
-            let (content, truncated) = truncate_chars(&composed, settings.max_source_chars);
+            let page_lang = page.language.clone();
+            let mut content = std::mem::take(&mut page.content);
+            trim_in_place(&mut content);
+            if !title.is_empty() {
+                let prefix = format!("# {title}\n\n");
+                content.insert_str(0, &prefix);
+            }
+            let truncated = truncate_chars_in_place(&mut content, settings.max_source_chars);
             if content.trim().is_empty() {
                 bundle.skipped_urls.push(SkippedUrl {
                     url: candidate.hit.canonical_url.clone(),
@@ -927,8 +1125,14 @@ async fn acquire(
                 continue;
             }
             let content_sha256 = hash_hex(content.as_bytes());
-            let url = final_url.clone();
-            page_urls.insert(url.clone());
+            if !content_hashes.insert(content_sha256.clone()) {
+                bundle.skipped_urls.push(SkippedUrl {
+                    url: candidate.hit.url.clone(),
+                    status: FetchStatus::Skipped,
+                    reason: Some("duplicate page content".into()),
+                });
+                continue;
+            }
             if truncated {
                 push_unique(
                     &mut bundle.warnings,
@@ -939,13 +1143,14 @@ async fn acquire(
                 );
             }
             let language = page_language(
-                page.language.as_deref(),
+                page_lang.as_deref(),
                 content.get(..content.len().min(4_000)).unwrap_or(&content),
             );
+            let char_count = content.chars().count();
             let source = EvidenceSource {
                 id: format!("S{next_id}"),
                 kind: EvidenceKind::Page,
-                url,
+                url: final_url.clone(),
                 requested_url: Some(candidate.hit.url.clone()),
                 title,
                 domain: extract_domain(&final_url),
@@ -958,14 +1163,11 @@ async fn acquire(
                 rank: position,
                 content,
                 content_sha256,
-                char_count: 0,
+                char_count,
                 truncated,
                 cached: page.cached,
                 latency_ms: page.latency_ms,
             };
-            let char_count = source.content.chars().count();
-            let mut source = source;
-            source.char_count = char_count;
             bundle.sources.push(source);
             next_id += 1;
         } else {
@@ -1058,8 +1260,12 @@ fn add_snippet_source(
     } else {
         candidate.hit.title.trim().to_string()
     };
-    let composed = format!("# {title}\n\n{}", candidate.hit.snippet.trim());
-    let (content, truncated) = truncate_chars(&composed, settings.max_source_chars.min(4_000));
+    let mut content = String::with_capacity(title.len() + candidate.hit.snippet.trim().len() + 4);
+    content.push_str("# ");
+    content.push_str(&title);
+    content.push_str("\n\n");
+    content.push_str(candidate.hit.snippet.trim());
+    let truncated = truncate_chars_in_place(&mut content, settings.max_source_chars.min(4_000));
     if content.trim().is_empty() {
         return;
     }
@@ -1125,51 +1331,16 @@ fn select_candidates(candidates: &[Candidate], max_pages: usize) -> Vec<Candidat
 
 fn planned_queries(settings: &Settings) -> Vec<String> {
     let mut queries = vec![settings.query.clone()];
-    let official_term = match settings.template {
-        ResearchTemplate::Products => Some(match settings.source_language.as_str() {
-            "es" => "especificaciones oficiales",
-            "fr" => "spécifications officielles",
-            "de" => "offizielle Spezifikationen",
-            "it" => "specifiche ufficiali",
-            "pt" => "especificações oficiais",
-            _ => "official specifications",
-        }),
-        ResearchTemplate::Companies => Some(match settings.source_language.as_str() {
-            "es" => "web oficial empresa",
-            "fr" => "site officiel entreprise",
-            "de" => "offizielle Unternehmenswebsite",
-            "it" => "sito ufficiale azienda",
-            "pt" => "site oficial empresa",
-            _ => "official company website",
-        }),
-        ResearchTemplate::Places => Some(match settings.source_language.as_str() {
-            "es" => "información oficial visitante",
-            "fr" => "informations officielles visiteur",
-            "de" => "offizielle Besucherinformationen",
-            "it" => "informazioni ufficiali visitatori",
-            "pt" => "informações oficiais visitante",
-            _ => "official visitor information",
-        }),
-        ResearchTemplate::Generic => None,
-    };
-    if let Some(term) = official_term {
-        queries.push(format!("{} {}", settings.query, term));
-    }
+    // Official preference is applied first in candidate scoring. A separate
+    // targeted provider query is only worth its request when the caller named
+    // an official domain; never duplicate every search for a template suffix.
     if let Some(domain) = settings.official_domains.first() {
-        queries.push(format!("{} host:{}", settings.query, domain));
-        if let Some(second) = settings.official_domains.get(1) {
-            let alternate = format!("{} host:{}", settings.query, second);
-            if queries.len() < 3 {
-                queries.push(alternate);
-            }
+        let targeted = format!("{} host:{}", settings.query, domain);
+        if !queries.iter().any(|q| q.eq_ignore_ascii_case(&targeted)) {
+            queries.push(targeted);
         }
     }
-    let mut seen = HashSet::new();
     queries
-        .into_iter()
-        .filter(|q| seen.insert(q.to_ascii_lowercase()))
-        .take(3)
-        .collect()
 }
 
 fn official_assessment(
@@ -1277,23 +1448,45 @@ fn eligible_search_page(canonical: &str) -> bool {
     true
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
+fn trim_in_place(text: &mut String) {
+    let start = text
+        .find(|c: char| !c.is_whitespace())
+        .unwrap_or(text.len());
+    let end = text
+        .rfind(|c: char| !c.is_whitespace())
+        .map(|i| i + text[i..].chars().next().map_or(0, char::len_utf8))
+        .unwrap_or(start);
+    if start >= end {
+        text.clear();
+        return;
+    }
+    text.truncate(end);
+    text.drain(..start);
+}
+
+fn truncate_chars_in_place(text: &mut String, max_chars: usize) -> bool {
     if text.chars().count() <= max_chars {
-        return (text.to_string(), false);
+        return false;
     }
     let cut = text
         .char_indices()
         .nth(max_chars)
         .map(|(i, _)| i)
         .unwrap_or(text.len());
-    let prefix = &text[..cut];
-    let boundary = prefix
+    let boundary = text[..cut]
         .rfind("\n\n")
         .filter(|i| *i > cut / 2)
-        .or_else(|| prefix.rfind('\n').filter(|i| *i > cut / 2))
-        .or_else(|| prefix.rfind(char::is_whitespace).filter(|i| *i > cut / 2))
+        .or_else(|| text[..cut].rfind('\n').filter(|i| *i > cut / 2))
+        .or_else(|| {
+            text[..cut]
+                .rfind(char::is_whitespace)
+                .filter(|i| *i > cut / 2)
+        })
         .unwrap_or(cut);
-    (text[..boundary].trim_end().to_string(), true)
+    text.truncate(boundary);
+    let end = text.trim_end().len();
+    text.truncate(end);
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -1316,27 +1509,32 @@ struct ExtractedSource {
     rejected: Vec<RejectedFact>,
 }
 
+async fn extract_source_task(
+    idx: usize,
+    settings: &Settings,
+    source: &EvidenceSource,
+    model: &dyn ResearchModel,
+    system: &str,
+) -> (usize, std::result::Result<ExtractedSource, String>) {
+    let user = extraction_user_prompt(settings, source);
+    let result = call_json(
+        model,
+        system,
+        &user,
+        &format!("fact extraction for {}", source.id),
+        |value| validate_extraction_response(value, source, settings),
+    )
+    .await
+    .map_err(|e| e.to_string());
+    (idx, result)
+}
+
 async fn extract_facts(
     settings: &Settings,
     bundle: &mut EvidenceBundle,
     model: Option<&dyn ResearchModel>,
-) -> Result<bool> {
-    let fingerprint = evidence_fingerprint(
-        &settings.query,
-        settings.template,
-        &settings.language,
-        &settings.source_language,
-        &bundle.sources,
-    );
-    if let Some(stamp) = &bundle.extraction {
-        if stamp.fingerprint == fingerprint
-            && stamp.template == settings.template
-            && stamp.language == settings.language
-            && !bundle.facts.is_empty()
-        {
-            return Ok(true);
-        }
-    }
+    fingerprint: String,
+) -> Result<()> {
     bundle.facts.clear();
     bundle.contradictions.clear();
     bundle.rejected_facts.clear();
@@ -1351,7 +1549,7 @@ async fn extract_facts(
             facts: 0,
             created_at: Utc::now(),
         });
-        return Ok(false);
+        return Ok(());
     }
     let Some(model) = model else {
         return Err(PirganoError::Config(
@@ -1360,30 +1558,39 @@ async fn extract_facts(
     };
 
     let system = extraction_system_prompt(settings);
-    let sources = bundle.sources.clone();
     let concurrency = settings.cfg.max_concurrent_models.clamp(1, 8);
-    let outcomes: Vec<(usize, std::result::Result<ExtractedSource, String>)> =
-        stream::iter(sources.into_iter().enumerate())
-            .map(|(idx, source)| {
-                let system = system.clone();
-                let settings_ref = settings;
-                async move {
-                    let user = extraction_user_prompt(settings_ref, &source);
-                    let result = call_json(
-                        model,
-                        &system,
-                        &user,
-                        &format!("fact extraction for {}", source.id),
-                        |value| validate_extraction_response(value, &source, settings_ref),
-                    )
-                    .await
-                    .map_err(|e| e.to_string());
-                    (idx, result)
-                }
-            })
-            .buffered(concurrency)
-            .collect()
-            .await;
+    let mut outcomes: Vec<(usize, std::result::Result<ExtractedSource, String>)> = {
+        let sources = &bundle.sources;
+        let mut pending = 0..sources.len();
+        let mut in_flight = FuturesUnordered::new();
+        let mut outcomes = Vec::with_capacity(sources.len());
+        for _ in 0..concurrency {
+            if let Some(idx) = pending.next() {
+                in_flight.push(extract_source_task(
+                    idx,
+                    settings,
+                    &sources[idx],
+                    model,
+                    &system,
+                ));
+            }
+        }
+        while let Some(outcome) = in_flight.next().await {
+            outcomes.push(outcome);
+            if let Some(idx) = pending.next() {
+                in_flight.push(extract_source_task(
+                    idx,
+                    settings,
+                    &sources[idx],
+                    model,
+                    &system,
+                ));
+            }
+        }
+        outcomes
+    };
+    // Concurrent calls may finish in any order; assign fact IDs in source order.
+    outcomes.sort_by_key(|(idx, _)| *idx);
 
     let mut errors = Vec::new();
     let mut accepted = 0usize;
@@ -1437,7 +1644,7 @@ async fn extract_facts(
         facts: bundle.facts.len(),
         created_at: Utc::now(),
     });
-    Ok(false)
+    Ok(())
 }
 
 fn extraction_system_prompt(settings: &Settings) -> String {
@@ -1463,7 +1670,12 @@ Template focus: {focus}",
 }
 
 fn extraction_user_prompt(settings: &Settings, source: &EvidenceSource) -> String {
-    let safe_content = sanitize_source_markers(&source.content);
+    let safe_content: Cow<'_, str> =
+        if source.content.contains(UNTRUSTED_START) || source.content.contains(UNTRUSTED_END) {
+            Cow::Owned(sanitize_source_markers(&source.content))
+        } else {
+            Cow::Borrowed(source.content.as_str())
+        };
     let source_language = source
         .language
         .clone()
@@ -1868,7 +2080,9 @@ fn strip_numbers(text: &str) -> String {
 async fn synthesize(
     settings: &Settings,
     bundle: &mut EvidenceBundle,
-    model: Option<&dyn ResearchModel>,
+    model: &mut Option<Box<dyn ResearchModel>>,
+    choice: &mut Option<ModelChoice>,
+    req: &InvestigationRequest,
     start: Instant,
     analysis_ms: u64,
 ) -> Result<ResearchReport> {
@@ -1880,16 +2094,20 @@ async fn synthesize(
         &settings.schema_sha,
         &facts_fp,
     );
-    let cached = bundle.syntheses.get(&cache_key).cloned().filter(|cached| {
-        // A cached result is only reused when its schema, citations and figures
-        // still pass the same verification as a fresh synthesis.
-        let data_ok = match (&cached.data, cached.abstained) {
-            (_, true) => cached.data.is_some() || settings.schema.is_some(),
-            (Some(data), false) => validate_synthesis_value(data, settings, bundle).is_ok(),
-            (None, false) => false,
-        };
-        data_ok && !cached.markdown.trim().is_empty()
-    });
+    let cached = bundle
+        .syntheses
+        .get(&cache_key)
+        .filter(|cached| {
+            // A cached result is only reused when its schema, citations and figures
+            // still pass the same verification as a fresh synthesis.
+            let data_ok = match (&cached.data, cached.abstained) {
+                (_, true) => cached.data.is_some() || settings.schema.is_some(),
+                (Some(data), false) => validate_synthesis_value(data, settings, bundle).is_ok(),
+                (None, false) => false,
+            };
+            data_ok && !cached.markdown.trim().is_empty()
+        })
+        .cloned();
 
     let (data, abstained, abstention_reason, markdown, model_info, validation, cache_ms) =
         if let Some(cached) = cached {
@@ -1925,7 +2143,7 @@ async fn synthesize(
             };
             let markdown = render_markdown(settings, data.as_ref(), bundle, true, Some(&reason));
             let validation = validation_from_data(settings, &bundle.facts, data.as_ref(), true);
-            let model_info = model.map(|m| m.info()).unwrap_or(ModelInfo {
+            let model_info = model.as_deref().map(|m| m.info()).unwrap_or(ModelInfo {
                 engine: "none".into(),
                 model: None,
             });
@@ -1954,20 +2172,32 @@ async fn synthesize(
                 0,
             )
         } else {
-            let Some(model) = model else {
-                return Err(PirganoError::Config(
-                    "verified facts are present but no research model is configured for synthesis; configure [research] or reuse a cached synthesis".into(),
-                ));
-            };
+            if model.is_none() {
+                let chosen = match choice.take() {
+                    Some(chosen) => chosen,
+                    None => model_choice(&settings.cfg, req)?,
+                };
+                if chosen.is_none() {
+                    return Err(PirganoError::Config(
+                        "verified facts are present but no research model is configured for synthesis; configure [research] or reuse a cached synthesis".into(),
+                    ));
+                }
+                *model = Some(instantiate_model(
+                    chosen.clone(),
+                    settings.cfg.timeout_secs,
+                )?);
+                *choice = Some(chosen);
+            }
+            let active_model = model.as_deref().expect("model was just instantiated");
             let system = synthesis_system_prompt(settings);
             let user = synthesis_user_prompt(settings, bundle);
             let call_started = Instant::now();
-            let data = call_json(model, &system, &user, "synthesis", |value| {
+            let data = call_json(active_model, &system, &user, "synthesis", |value| {
                 validate_synthesis_value(value, settings, bundle)
             })
             .await?;
             let cache_ms = call_started.elapsed().as_millis() as u64;
-            let model_info = model.info();
+            let model_info = active_model.info();
             let validation = validation_from_data(settings, &bundle.facts, Some(&data), false);
             let markdown = render_markdown(settings, Some(&data), bundle, false, None);
             let entry = CachedSynthesis {
@@ -2038,6 +2268,72 @@ async fn synthesize(
     Ok(report)
 }
 
+fn citation_id_token(token: &str) -> bool {
+    let mut chars = token.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && chars.clone().next().is_some()
+        && chars.all(|c| c.is_ascii_digit())
+}
+
+fn citation_marker_inner(inner: &str) -> Vec<&str> {
+    let mut ids = Vec::new();
+    for token in inner.split([',', ';']) {
+        let token = token.trim();
+        if !citation_id_token(token) {
+            return Vec::new();
+        }
+        ids.push(token);
+    }
+    ids
+}
+
+fn citation_ids(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            if let Some(rel_end) = text[i + 1..].find(']') {
+                let end = i + 1 + rel_end;
+                let inner = &text[i + 1..end];
+                let ids = citation_marker_inner(inner);
+                if !ids.is_empty() {
+                    out.extend(ids.into_iter().map(str::to_string));
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn strip_citation_markers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            if let Some(rel_end) = text[i + 1..].find(']') {
+                let end = i + 1 + rel_end;
+                if !citation_marker_inner(&text[i + 1..end]).is_empty() {
+                    out.push(' ');
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = text[i..].chars().next().expect("valid char boundary");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn validate_synthesis_value(
     value: &Value,
     settings: &Settings,
@@ -2075,20 +2371,14 @@ fn validate_synthesis_value(
     let mut strings = Vec::new();
     collect_strings(value, &mut strings);
     let joined = strings.join("\n");
-    let citation_re =
-        Regex::new(r"\[([A-Za-z]\d+(?:\s*[,;]\s*[A-Za-z]\d+)*)\]").expect("static citation regex");
     let known: HashSet<&str> = bundle.facts.iter().map(|f| f.id.as_str()).collect();
     let mut citation_count = 0usize;
-    for cap in citation_re.captures_iter(&joined) {
-        let ids = cap.get(1).map(|m| m.as_str()).unwrap_or("");
-        for id in ids.split([',', ';']) {
-            let id = id.trim();
-            if id.starts_with('F') {
-                if !known.contains(id) {
-                    errors.push(format!("cites nonexistent fact [{id}]"));
-                } else {
-                    citation_count += 1;
-                }
+    for id in citation_ids(&joined) {
+        if id.starts_with('F') {
+            if !known.contains(id.as_str()) {
+                errors.push(format!("cites nonexistent fact [{id}]"));
+            } else {
+                citation_count += 1;
             }
         }
     }
@@ -2098,9 +2388,7 @@ fn validate_synthesis_value(
     let allowed = allowed_numbers(settings, bundle);
     // Citation markers contain digits (F1, S2); they are identifiers, not
     // factual figures. Remove them before checking unsupported numbers.
-    let without_markers = Regex::new(r"\[(?:[A-Za-z]\d+(?:\s*[,;]\s*[A-Za-z]\d+)*)\]")
-        .expect("static marker regex")
-        .replace_all(&joined, " ");
+    let without_markers = strip_citation_markers(&joined);
     let generated = numbers(&without_markers);
     let unknown: Vec<String> = generated.difference(&allowed).cloned().collect();
     if !unknown.is_empty() {
@@ -2850,10 +3138,11 @@ mod tests {
     fn planned_queries_keep_source_language_and_add_official_hint() {
         let s = settings();
         let q = planned_queries(&s);
-        assert_eq!(q[0], "Sony WH-1000XM6");
-        assert!(q.iter().any(|v| v.contains("official specifications")));
-        assert!(q.iter().any(|v| v.contains("host:sony.com")));
-        assert_eq!(q.len(), 3);
+        assert_eq!(q, ["Sony WH-1000XM6", "Sony WH-1000XM6 host:sony.com"]);
+        let mut generic = settings();
+        generic.template = ResearchTemplate::Products;
+        generic.official_domains.clear();
+        assert_eq!(planned_queries(&generic), ["Sony WH-1000XM6"]);
     }
 
     #[test]
@@ -2939,6 +3228,23 @@ mod tests {
         let unknown = json!({"title":"Sony","summary":"La batería dura 30 horas [F9].","paragraphs":["Texto desarrollado con cita [F9]."]});
         let err = validate_synthesis_value(&unknown, &s, &bundle).unwrap_err();
         assert!(err.contains("nonexistent fact"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn model_output_is_capped() {
+        let big = vec![b'x'; 64];
+        assert!(read_capped(&big[..], 16).await.is_err());
+        assert_eq!(read_capped(&b"ok"[..], 16).await.unwrap(), b"ok");
+    }
+
+    #[test]
+    fn citation_markers_parse_and_strip_lists() {
+        let text = "Uno [F1] y dos [F1, F2] mas [nota] [S3].";
+        let ids = citation_ids(text);
+        assert_eq!(ids, ["F1", "F1", "F2", "S3"]);
+        let stripped = strip_citation_markers(text);
+        assert!(!stripped.contains("F1"));
+        assert!(stripped.contains("[nota]"));
     }
 
     #[test]

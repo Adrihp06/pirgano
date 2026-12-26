@@ -243,9 +243,9 @@ impl ResearchEngine {
     /// facts, contradiction reporting and synthesis in the requested language.
     pub async fn research_guided(
         &self,
-        req: &pirgano_core::InvestigationRequest,
+        req: pirgano_core::InvestigationRequest,
     ) -> pirgano_core::Result<pirgano_core::ResearchRun> {
-        crate::research_guided::run(self, req).await
+        crate::research_guided::run(Some(self), self.config(), req).await
     }
 
     /// Full AI-first research pipeline with:

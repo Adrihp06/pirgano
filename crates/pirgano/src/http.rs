@@ -146,15 +146,16 @@ async fn api_investigate(
             Json(serde_json::json!({"error": err.to_string()})),
         )
     })?;
-    let run = st.engine.research_guided(&req).await.map_err(|err| {
+    let acquire_only = req.acquire_only;
+    let run = st.engine.research_guided(req).await.map_err(|err| {
         (
             axum::http::StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": err.to_string()})),
         )
     })?;
     Ok(Json(InvestigationResponse {
-        report: if req.acquire_only { None } else { run.report },
-        evidence: if req.acquire_only {
+        report: if acquire_only { None } else { run.report },
+        evidence: if acquire_only {
             Some(run.evidence)
         } else {
             None

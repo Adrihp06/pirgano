@@ -15,11 +15,11 @@ use std::fmt;
 use std::io::{Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::{Stdio, exit};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout};
-use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub(crate) const CHILD_ARG: &str = "__read-html";
 /// Time to read one page. The slowest real ones of 5 MB need about 4 s.
@@ -28,6 +28,9 @@ const READ_TIME: Duration = Duration::from_secs(20);
 const CHILD_MEMORY: u64 = 1 << 30;
 /// Answer of a child.
 const MAX_ANSWER: usize = 64 << 20;
+/// HTML reader children alive in the whole process. Four children at the
+/// 1 GiB address-space limit each bound the process to 4 GiB for HTML parsing.
+const MAX_READERS: usize = 4;
 /// Pages that a child reads before another takes its place, as its memory only grows.
 const MAX_PAGES: usize = 50;
 /// How long a child waits for its next page.
@@ -76,9 +79,19 @@ impl fmt::Display for Failure {
     }
 }
 
-/// The children of a [`crate::Fetcher`] that wait for a page.
+/// The HTML reader children alive in this process, shared by every fetcher.
 #[derive(Default)]
 pub(crate) struct Readers(Mutex<Vec<Reader>>);
+
+/// Limits active HTML reads across the whole process, not per fetcher.
+static READER_SLOTS: Semaphore = Semaphore::const_new(MAX_READERS);
+
+/// The process-wide reader pool. Every fetcher reuses the same children, so
+/// idle readers cannot accumulate per profile, handler or request.
+pub(crate) fn global() -> Arc<Readers> {
+    static GLOBAL: OnceLock<Arc<Readers>> = OnceLock::new();
+    GLOBAL.get_or_init(|| Arc::new(Readers::default())).clone()
+}
 
 struct Reader {
     /// Killed when this is dropped.
@@ -97,11 +110,19 @@ impl Readers {
         body: Vec<u8>,
         permit: OwnedSemaphorePermit,
     ) -> (Result<W::Answer, Failure>, OwnedSemaphorePermit) {
+        let deadline = Instant::now() + READ_TIME;
+        let slot = match tokio::time::timeout_at(deadline.into(), READER_SLOTS.acquire()).await {
+            Ok(Ok(slot)) => slot,
+            Ok(Err(_)) | Err(_) => return (Err(Failure::OutOfTime), permit),
+        };
         let reader = match self.take() {
             Some(reader) => Some(reader),
             None => Reader::start(),
         };
         let Some(reader) = reader else {
+            // No child process could be started; release the child slot before
+            // the in-process fallback so other fetchers are not starved.
+            drop(slot);
             let done = tokio::task::spawn_blocking(move || {
                 let answer = catch_unwind(AssertUnwindSafe(|| work.run(&body)));
                 (answer.map_err(|_| Failure::Broken), permit)
@@ -109,7 +130,8 @@ impl Readers {
             return done.await.expect("panics are caught");
         };
         let size = body.len();
-        let answer = self.ask(reader, &work.into(), &body).await;
+        let answer = self.ask(reader, &work.into(), &body, deadline).await;
+        drop(slot);
         let answer = answer.and_then(|answer| {
             // Large answers take a while, but in proportion to their size.
             rmp_serde::from_slice(&answer).map_err(|_| Failure::Broken)
@@ -125,9 +147,10 @@ impl Readers {
         mut reader: Reader,
         job: &Job,
         body: &[u8],
+        deadline: Instant,
     ) -> Result<Vec<u8>, Failure> {
         let job = serde_json::to_vec(job).map_err(|_| Failure::Broken)?;
-        let answer = tokio::time::timeout(READ_TIME, reader.ask(&job, body)).await;
+        let answer = tokio::time::timeout_at(deadline.into(), reader.ask(&job, body)).await;
         let answer = answer.map_err(|_| Failure::OutOfTime)??;
         reader.pages += 1;
         reader.last_used = Instant::now();
@@ -251,6 +274,14 @@ pub(crate) fn child() -> ! {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
+
+    #[test]
+    fn all_fetchers_share_one_process_wide_reader_pool() {
+        use std::sync::Arc;
+        let first = crate::html::global();
+        let second = crate::html::global();
+        assert!(Arc::ptr_eq(&first, &second));
+    }
 
     #[test]
     fn answers_come_back_as_they_were() {

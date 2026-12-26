@@ -88,21 +88,26 @@ Markdown tables are not aligned with spaces, so their size follows that of the p
 
 ### Memory and time across concurrent reads
 
-The executables reuse HTML child processes for up to 50 pages or 30 seconds
-of idle time. Each HTML exchange has a 20 second timeout and a 64 MiB limit
-on the encoded reply. Waiting for a fetch slot, downloading and decoding the
-reply in the parent fall outside that timer. Set a deadline for the whole
-request if several pages or retries must share one time budget.
+The executables share one process-wide pool of at most **four HTML child
+processes**, reused for up to 50 pages or 30 seconds of idle time. Each HTML
+exchange has a 20 second timeout covering both waiting for one of those four
+global slots and the exchange itself, and a 64 MiB limit on the encoded reply.
+Waiting for a fetch slot, downloading and decoding the reply in the parent fall
+outside that timer. Set a deadline for the whole request if several pages or
+retries must share one time budget.
 
 Each fetcher shares `fetch.max_concurrency` slots (8 by default) across HTML
-reads and other work. PDFs have a separate pool of two readers per process.
-On Linux, when the system accepts the address space limits, eight HTML children
-at 1 GiB each and two PDF children at 512 MiB each add up to **9 GiB**.
-This sum describes child address spaces for one fetcher, not peak resident
-memory or a service limit. Allow extra room for the parent, queued downloads,
-decoded results and other fetchers or processes. Idle HTML children can retain
-memory. Lower concurrency and set a memory limit for the entire service when
-reading untrusted inputs. Do not rely on child memory limits on macOS or Windows.
+reads and other work. The HTML reader pool is shared by every fetcher in the
+process; its four global slots are not multiplied by the number of fetchers,
+requests or profiles served by that process. PDFs have a separate pool of two
+readers per process. On Linux, when the system accepts the address space limits,
+four HTML children at 1 GiB each and two PDF children at 512 MiB each bound
+child address spaces to **5 GiB** for the whole process instead of 9 GiB per
+fetcher. This sum describes child address spaces, not peak resident memory:
+allow extra room for the parent, queued downloads, decoded results and other
+processes. Idle HTML children can retain memory. Lower `fetch.max_concurrency`
+and set a memory limit for the entire service when reading untrusted inputs.
+Do not rely on child memory limits on macOS or Windows.
 
 If a child cannot start, HTML parsing falls back to a thread in the parent.
 The child memory, reply and time limits then disappear and cancelling a request
