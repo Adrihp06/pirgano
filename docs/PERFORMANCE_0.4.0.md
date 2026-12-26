@@ -166,3 +166,7 @@ later synthesis/provider failure keeps the acquired evidence).
 - No Places evaluation, model GPU/NaN quota, pilot or service was used or changed.
   macOS and Windows reader memory limits still rely on the process/service limit,
   as documented in `docs/DOCUMENTS.md`.
+- Follow-up (polarity and per-field backing checks): lexical string work over the
+  cited facts only, no model call, request or dependency. The unit suite validating
+  these cases runs in about 20 ms in a debug build; the release benchmarks above were
+  not repeated, and the check does not touch startup, search, extract or memory paths.

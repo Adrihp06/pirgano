@@ -22,8 +22,8 @@ use pirgano_core::research::{
     ExtractionStamp, InvestigationRequest, ModelInfo, RejectedFact, ResearchDepth, ResearchFact,
     ResearchFormat, ResearchReport, ResearchRun, ResearchTemplate, ValidationInfo,
     evidence_fingerprint, facts_fingerprint, find_literal_quote, hash_hex, numbers,
-    schema_fingerprint, schema_official_domains, synthesis_cache_key, validate_schema,
-    verify_claim_support,
+    polarity_clauses, polarity_conflict, polarity_token_match, schema_fingerprint,
+    schema_official_domains, synthesis_cache_key, validate_schema, verify_claim_support,
 };
 use pirgano_core::tokens::{detect_language, page_language};
 use pirgano_core::url_norm::{extract_domain, normalize_url};
@@ -2792,6 +2792,141 @@ fn infer_number_support(
 }
 
 fn infer_boolean_support(path: &str, facts: &[ResearchFact]) -> Vec<String> {
+    let tokens = boolean_field_tokens(path);
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    facts
+        .iter()
+        .filter(|fact| {
+            let text = fact_search_text(fact);
+            tokens.iter().all(|token| text.contains(token.as_str()))
+        })
+        .map(|fact| fact.id.clone())
+        .collect()
+}
+
+/// Split prose into sentences at terminal punctuation followed by whitespace
+/// (so decimals such as `1.5` stay intact).
+fn split_sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    for (i, (pos, ch)) in chars.iter().enumerate() {
+        let boundary = match ch {
+            '\n' | ';' => true,
+            '.' | '!' | '?' => chars
+                .get(i + 1)
+                .is_none_or(|(_, next)| next.is_whitespace()),
+            _ => false,
+        };
+        if boundary {
+            let end = pos + ch.len_utf8();
+            if !text[start..end].trim().is_empty() {
+                out.push(&text[start..end]);
+            }
+            start = end;
+        }
+    }
+    if !text[start..].trim().is_empty() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+fn fact_polarity_texts<'a>(
+    ids: &[String],
+    by_id: &HashMap<&str, &'a ResearchFact>,
+) -> Vec<&'a str> {
+    let mut texts = Vec::new();
+    for id in ids {
+        if let Some(fact) = by_id.get(id.as_str()) {
+            texts.push(fact.claim.as_str());
+            texts.push(fact.quote.as_str());
+        }
+    }
+    texts
+}
+
+/// Reject sentences that clearly invert the polarity of the facts they cite.
+/// `fallback_ids` apply to sentences without their own inline citation.
+fn polarity_errors(
+    path: &str,
+    text: &str,
+    fallback_ids: &[String],
+    by_id: &HashMap<&str, &ResearchFact>,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    for sentence in split_sentences(text) {
+        let mut ids = citation_ids(sentence);
+        ids.retain(|id| by_id.contains_key(id.as_str()));
+        if ids.is_empty() {
+            ids = fallback_ids.to_vec();
+        }
+        if ids.is_empty() {
+            continue;
+        }
+        let plain = strip_citation_markers(sentence);
+        if let Some(reason) = polarity_conflict(&plain, &fact_polarity_texts(&ids, by_id)) {
+            errors.push(format!(
+                "`{}` {reason} [{}]",
+                if path.is_empty() { "$" } else { path },
+                ids.join(", ")
+            ));
+        }
+    }
+    errors
+}
+
+fn fold_words(text: &str) -> Vec<String> {
+    fold_for_match(text)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3 && !w.chars().all(|c| c.is_ascii_digit()))
+        .map(str::to_string)
+        .collect()
+}
+
+/// A text leaf needs its words in the facts that back it (one or two words: all of
+/// them; longer text: most of them). Numbers are checked separately.
+fn text_backing_errors(
+    path: &str,
+    text: &str,
+    ids: &[String],
+    by_id: &HashMap<&str, &ResearchFact>,
+) -> Vec<String> {
+    let words = fold_words(&strip_citation_markers(text));
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let backing: Vec<String> = ids
+        .iter()
+        .filter_map(|id| by_id.get(id.as_str()))
+        .flat_map(|fact| fold_words(&format!("{} {}", fact.claim, fact.quote)))
+        .collect();
+    let missing: Vec<&String> = words
+        .iter()
+        .filter(|word| !backing.iter().any(|b| polarity_token_match(word, b)))
+        .collect();
+    let allowed = if words.len() <= 4 {
+        0
+    } else {
+        words.len() * 2 / 5
+    };
+    if missing.len() > allowed {
+        return vec![format!(
+            "field `{path}` has text not found in its supporting facts ({}); omit it or use null",
+            missing
+                .iter()
+                .take(4)
+                .map(|w| w.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )];
+    }
+    Vec::new()
+}
+
+fn boolean_field_tokens(path: &str) -> Vec<String> {
     let field = path.rsplit('/').next().unwrap_or(path);
     let mut tokens: Vec<String> = Vec::new();
     let mut token = String::new();
@@ -2838,17 +2973,80 @@ fn infer_boolean_support(path: &str, facts: &[ResearchFact]) -> Vec<String> {
         }
     }
     flush(&mut token, &mut tokens);
+    tokens
+}
+
+/// A boolean leaf is backed only by supporting facts that mention the field and
+/// state the same polarity: `true` needs an affirmative statement and no negated
+/// one; `false` needs a negated statement and no affirmative one.
+fn boolean_backing_errors(
+    path: &str,
+    value: bool,
+    ids: &[String],
+    by_id: &HashMap<&str, &ResearchFact>,
+) -> Vec<String> {
+    let tokens = boolean_field_tokens(path);
     if tokens.is_empty() {
+        return vec![format!(
+            "field `{path}` is a boolean whose name cannot be matched to a fact; use null or omit it"
+        )];
+    }
+    let (mut affirmative, mut negated) = (false, false);
+    for id in ids {
+        let Some(fact) = by_id.get(id.as_str()) else {
+            continue;
+        };
+        for text in [fact.claim.as_str(), fact.quote.as_str()] {
+            let folded = fold_for_match(text);
+            if !tokens.iter().all(|t| folded.contains(t.as_str())) {
+                continue;
+            }
+            let clauses: Vec<_> = polarity_clauses(text)
+                .into_iter()
+                .filter(|clause| {
+                    tokens.iter().all(|t| {
+                        clause
+                            .tokens
+                            .iter()
+                            .any(|c| c.contains(t.as_str()) || polarity_token_match(t, c))
+                    })
+                })
+                .collect();
+            if clauses.is_empty() {
+                // Field words are spread across clauses: use the whole text.
+                if polarity_clauses(text).iter().any(|c| c.negated) {
+                    negated = true;
+                } else {
+                    affirmative = true;
+                }
+            }
+            for clause in clauses {
+                if clause.negated {
+                    negated = true;
+                } else {
+                    affirmative = true;
+                }
+            }
+        }
+    }
+    let ok = if value {
+        affirmative && !negated
+    } else {
+        negated && !affirmative
+    };
+    if ok {
         return Vec::new();
     }
-    facts
-        .iter()
-        .filter(|fact| {
-            let text = fact_search_text(fact);
-            tokens.iter().all(|token| text.contains(token.as_str()))
-        })
-        .map(|fact| fact.id.clone())
-        .collect()
+    let reason = if !affirmative && !negated {
+        "no supporting fact mentions this field".to_string()
+    } else if value {
+        "its supporting facts negate or do not affirm it".to_string()
+    } else {
+        "its supporting facts affirm it or do not negate it".to_string()
+    };
+    vec![format!(
+        "field `{path}` has an unsupported boolean {value}: {reason}; use null or omit it"
+    )]
 }
 
 fn supporting_numbers(
@@ -2948,8 +3146,12 @@ fn validate_leaf_support(
                 ));
             }
         }
-        Value::Bool(_) => {}
+        Value::Bool(flag) => errors.extend(boolean_backing_errors(path, *flag, &ids, known)),
         _ => {}
+    }
+    if let Value::String(text) = value {
+        errors.extend(text_backing_errors(path, text, &ids, known));
+        errors.extend(polarity_errors(path, text, &ids, known));
     }
     if errors.is_empty() {
         field_support.insert(path.to_string(), ids);
@@ -3127,6 +3329,7 @@ fn validate_synthesis_value_with_support(
         for (path, text) in strings_by_path {
             let ids = citation_ids(text);
             if !ids.is_empty() {
+                errors.extend(polarity_errors(&path, text, &[], &by_id));
                 field_support.insert(path.to_string(), ids);
             }
         }
@@ -4286,6 +4489,279 @@ mod tests {
         assert!(
             error.contains("satelite") || error.contains("boolean"),
             "{error}"
+        );
+    }
+
+    fn polarity_bundle(facts: &[&str]) -> EvidenceBundle {
+        let s = settings();
+        EvidenceBundle {
+            facts: facts
+                .iter()
+                .enumerate()
+                .map(|(i, text)| ResearchFact {
+                    id: format!("F{}", i + 1),
+                    source_id: "S1".into(),
+                    url: "https://sony.com/p".into(),
+                    source_title: "Sony".into(),
+                    source_sha256: "a".into(),
+                    quote: (*text).into(),
+                    quote_start: 0,
+                    quote_end: text.len(),
+                    claim: (*text).into(),
+                    topic: None,
+                    confidence: Some("high".into()),
+                    official: true,
+                    source_kind: EvidenceKind::Page,
+                })
+                .collect(),
+            ..EvidenceBundle::empty(
+                &s.query,
+                &s.language,
+                &s.source_language,
+                s.template,
+                s.depth,
+            )
+        }
+    }
+
+    fn prose_ok(summary: &str, facts: &[&str]) -> bool {
+        let value = json!({"title":"Sony","summary":summary,"paragraphs":["Texto desarrollado con cita [F1]. Otra frase [F1]."]});
+        validate_synthesis_value(&value, &settings(), &polarity_bundle(facts)).is_ok()
+    }
+
+    #[test]
+    fn synthesis_rejects_inverted_negations_and_keeps_valid_prose() {
+        let neg = ["The headphones do not support wireless charging."];
+        assert!(!prose_ok(
+            "The headphones support wireless charging [F1].",
+            &neg
+        ));
+        assert!(prose_ok(
+            "The headphones do not support wireless charging [F1].",
+            &neg
+        ));
+        let neg_es = ["Los auriculares no admiten carga inalámbrica."];
+        assert!(!prose_ok(
+            "Los auriculares admiten carga inalámbrica [F1].",
+            &neg_es
+        ));
+        assert!(!prose_ok("Tienen carga inalámbrica [F1].", &neg_es));
+        assert!(prose_ok("No admiten carga inalámbrica [F1].", &neg_es));
+        let pos_es = ["Los auriculares admiten carga inalámbrica."];
+        assert!(!prose_ok(
+            "Los auriculares no admiten carga inalámbrica [F1].",
+            &pos_es
+        ));
+        assert!(prose_ok(
+            "Los auriculares admiten carga inalámbrica [F1].",
+            &pos_es
+        ));
+        // available / unavailable pairs, in both directions and languages.
+        let unavailable = ["Wireless charging is unavailable on this model."];
+        assert!(!prose_ok(
+            "Wireless charging is available on this model [F1].",
+            &unavailable
+        ));
+        assert!(prose_ok(
+            "Wireless charging is unavailable on this model [F1].",
+            &unavailable
+        ));
+        let not_available = ["El modelo negro no está disponible."];
+        assert!(!prose_ok(
+            "El modelo negro está disponible [F1].",
+            &not_available
+        ));
+        let available = ["El modelo negro está disponible."];
+        assert!(!prose_ok(
+            "El modelo negro no está disponible [F1].",
+            &available
+        ));
+        assert!(prose_ok(
+            "El modelo negro está disponible [F1].",
+            &available
+        ));
+        // A negation about another topic in the same fact does not block an affirmative claim.
+        let mixed = ["El auricular no incluye cargador y cuesta 449 EUR."];
+        assert!(prose_ok("Cuesta 449 EUR [F1].", &mixed));
+        assert!(prose_ok("No incluye cargador [F1].", &mixed));
+        // One cited fact that agrees keeps the sentence valid.
+        let two = [
+            "Los auriculares no admiten carga inalámbrica.",
+            "Los auriculares admiten carga inalámbrica en la caja.",
+        ];
+        let value = json!({"title":"Sony","summary":"Los auriculares admiten carga inalámbrica en la caja [F2].","paragraphs":["Texto desarrollado con cita [F2]. Otra [F2]."]});
+        assert!(validate_synthesis_value(&value, &settings(), &polarity_bundle(&two)).is_ok());
+    }
+
+    fn leaf_result(
+        schema: Value,
+        data: Value,
+        support: Option<Value>,
+        facts: &[&str],
+    ) -> std::result::Result<ValidatedSynthesis, String> {
+        let mut s = settings();
+        s.schema = Some(schema);
+        let value = match support {
+            Some(support) => json!({"data": data, "support": support}),
+            None => data,
+        };
+        validate_synthesis_value(&value, &s, &polarity_bundle(facts))
+    }
+
+    #[test]
+    fn schema_booleans_and_text_need_backing_for_field_and_value() {
+        let schema = json!({"type":"object","additionalProperties":false,"properties":{
+            "wireless_charging":{"type":"boolean"},"carga_inalambrica":{"type":"boolean"},
+            "wifi":{"type":"boolean"},"color":{"type":"string"},
+            "specs":{"type":"object","additionalProperties":false,"properties":{"anc":{"type":"boolean"}}}}});
+        let facts = [
+            "The headphones do not support wireless charging.",
+            "El precio de venta es 449 EUR.",
+            "Los auriculares tienen carga inalámbrica y cancelación de ruido anc.",
+        ];
+        // Invented values backed only by an unrelated fact (explicit support).
+        for (data, support) in [
+            (json!({"wifi": true}), json!({"/wifi": ["F2"]})),
+            (json!({"wifi": false}), json!({"/wifi": ["F2"]})),
+            (json!({"color": "rojo"}), json!({"/color": ["F2"]})),
+            // true against a negated fact, explicit and inferred.
+            (
+                json!({"wireless_charging": true}),
+                json!({"/wireless_charging": ["F1"]}),
+            ),
+        ] {
+            let result = leaf_result(schema.clone(), data.clone(), Some(support), &facts);
+            assert!(result.is_err(), "must reject {data}");
+        }
+        assert!(
+            leaf_result(
+                schema.clone(),
+                json!({"wireless_charging": true}),
+                None,
+                &facts
+            )
+            .is_err()
+        );
+        assert!(leaf_result(schema.clone(), json!({"wifi": true}), None, &facts).is_err());
+        // false against an affirmative fact.
+        assert!(
+            leaf_result(
+                schema.clone(),
+                json!({"carga_inalambrica": false}),
+                Some(json!({"/carga_inalambrica": ["F3"]})),
+                &facts
+            )
+            .is_err()
+        );
+        // Legitimate positive, negative, nested and translated values.
+        assert!(
+            leaf_result(
+                schema.clone(),
+                json!({"wireless_charging": false}),
+                Some(json!({"/wireless_charging": ["F1"]})),
+                &facts
+            )
+            .is_ok()
+        );
+        assert!(
+            leaf_result(
+                schema.clone(),
+                json!({"wireless_charging": false}),
+                None,
+                &facts
+            )
+            .is_ok()
+        );
+        assert!(
+            leaf_result(
+                schema.clone(),
+                json!({"carga_inalambrica": true}),
+                Some(json!({"/carga_inalambrica": ["F3"]})),
+                &facts
+            )
+            .is_ok()
+        );
+        assert!(
+            leaf_result(
+                schema.clone(),
+                json!({"carga_inalambrica": true}),
+                None,
+                &facts
+            )
+            .is_ok()
+        );
+        assert!(
+            leaf_result(
+                schema.clone(),
+                json!({"specs": {"anc": true}}),
+                Some(json!({"/specs/anc": ["F3"]})),
+                &facts
+            )
+            .is_ok()
+        );
+        assert!(leaf_result(schema.clone(), json!({}), None, &facts).is_ok());
+        let colors = ["El auricular está disponible en color negro y blanco."];
+        assert!(
+            leaf_result(
+                schema.clone(),
+                json!({"color": "negro"}),
+                Some(json!({"/color": ["F1"]})),
+                &colors
+            )
+            .is_ok()
+        );
+        assert!(
+            leaf_result(
+                schema.clone(),
+                json!({"color": "rojo"}),
+                Some(json!({"/color": ["F1"]})),
+                &colors
+            )
+            .is_err()
+        );
+        // Text that contradicts the cited fact.
+        let text_schema = json!({"type":"object","additionalProperties":false,"properties":{"carga":{"type":"string"}}});
+        let neg_es = ["Los auriculares no admiten carga inalámbrica."];
+        assert!(
+            leaf_result(
+                text_schema.clone(),
+                json!({"carga": "Los auriculares admiten carga inalámbrica"}),
+                Some(json!({"/carga": ["F1"]})),
+                &neg_es
+            )
+            .is_err()
+        );
+        assert!(
+            leaf_result(
+                text_schema.clone(),
+                json!({"carga": "Los auriculares admiten carga inalámbrica [F1]"}),
+                None,
+                &neg_es
+            )
+            .is_err()
+        );
+        assert!(
+            leaf_result(
+                text_schema.clone(),
+                json!({"carga": "No admiten carga inalámbrica"}),
+                Some(json!({"/carga": ["F1"]})),
+                &neg_es
+            )
+            .is_ok()
+        );
+        // A cached synthesis is revalidated with the same checks.
+        let mut s = settings();
+        s.schema = Some(schema.clone());
+        let bad = json!({"wireless_charging": true});
+        let cached = BTreeMap::from([("/wireless_charging".to_string(), vec!["F1".to_string()])]);
+        assert!(
+            validate_synthesis_value_with_support(
+                &bad,
+                &s,
+                &polarity_bundle(&facts),
+                Some(&cached)
+            )
+            .is_err()
         );
     }
 }

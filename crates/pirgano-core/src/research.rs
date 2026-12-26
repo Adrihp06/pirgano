@@ -1416,41 +1416,262 @@ fn date_errors(claim: &str, quote: &str) -> Vec<String> {
     errors
 }
 
-fn negation_present(text: &str) -> bool {
+const NEGATION_PHRASES_TO_IGNORE: &[&str] = &[
+    "not only",
+    "not just",
+    "no solo",
+    "no unico",
+    "no unica",
+    "non seulement",
+    "nicht nur",
+    "non solo",
+    "nao so",
+    "no nomes",
+    "no solament",
+    "niet alleen",
+];
+
+const NEGATIONS: &[&str] = &[
+    "not",
+    "no",
+    "never",
+    "none",
+    "neither",
+    "nor",
+    "without",
+    "cannot",
+    "cant",
+    "nunca",
+    "jamas",
+    "sin",
+    "ningun",
+    "ninguna",
+    "ninguno",
+    "ningunos",
+    "ningunas",
+    "ni",
+    "tampoco",
+    "nadie",
+    "nada",
+    "nao",
+    "jamais",
+    "sem",
+    "nenhum",
+    "nenhuma",
+    "nem",
+    "ninguem",
+    "pas",
+    "sans",
+    "aucun",
+    "aucune",
+    "rien",
+    "personne",
+    "non",
+    "mai",
+    "senza",
+    "nessun",
+    "nessuna",
+    "neanche",
+    "nemmeno",
+    "niente",
+    "nulla",
+    "nicht",
+    "kein",
+    "keine",
+    "keinen",
+    "keinem",
+    "keiner",
+    "keines",
+    "nie",
+    "niemals",
+    "ohne",
+    "weder",
+    "nichts",
+    "niemand",
+    "niet",
+    "geen",
+    "nooit",
+    "zonder",
+    "niets",
+    "sense",
+    "cap",
+    "gens",
+    "res",
+    "lack",
+    "lacks",
+    "lacking",
+    "nobody",
+    "nothing",
+    "nowhere",
+    "unavailable",
+    "unsupported",
+    "incompatible",
+    "indisponible",
+    "indisponivel",
+    "unable",
+];
+
+/// Negative single words that stand for the negation of a positive word. The
+/// positive form is added to the clause tokens so "unavailable" and "available"
+/// can be compared as the same topic with opposite polarity.
+const ANTONYMS: &[(&str, &str)] = &[
+    ("unavailable", "available"),
+    ("unsupported", "supported"),
+    ("incompatible", "compatible"),
+    ("indisponible", "disponible"),
+    ("indisponivel", "disponivel"),
+    ("unable", "able"),
+];
+
+const POLARITY_STOPWORDS: &[&str] = &[
+    "the", "and", "for", "with", "that", "this", "are", "was", "were", "has", "have", "its", "you",
+    "your", "from", "can", "will", "also", "una", "uno", "unos", "unas", "los", "las", "del",
+    "con", "por", "para", "que", "como", "mas", "muy", "este", "esta", "estos", "estas", "son",
+    "tiene", "les", "des", "est", "sont", "pour", "dans", "avec", "der", "die", "das", "und",
+    "mit", "ist", "sind", "von", "eine", "einen", "una", "per", "sono", "dei", "delle", "uma",
+    "com", "para", "dos", "das", "nos", "nas", "its",
+];
+
+const CLAUSE_BREAK_WORDS: &[&str] = &[
+    "and", "y", "e", "but", "pero", "mais", "aber", "und", "while", "whereas", "mientras", "sino",
+    "though", "although", "aunque", "however", "ma", "mas", "maar", "en", "et", "ou", "or", "o",
+    "u",
+];
+
+fn negation_normalized(text: &str) -> String {
     let mut normalized = folded_text(text);
-    for phrase in [
-        "not only",
-        "not just",
-        "no solo",
-        "no solo",
-        "no unico",
-        "no unica",
-        "non seulement",
-        "nicht nur",
-        "non solo",
-        "nao so",
-        "no nomes",
-        "no solament",
-        "niet alleen",
-    ] {
+    for phrase in NEGATION_PHRASES_TO_IGNORE {
         normalized = normalized.replace(phrase, " ");
     }
-    normalized = normalized.replace("n't", " not");
-    let tokens: Vec<&str> = normalized
+    normalized.replace("n't", " not")
+}
+
+fn negation_present(text: &str) -> bool {
+    negation_normalized(text)
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
+        .any(|token| !token.is_empty() && NEGATIONS.contains(&token))
+}
+
+/// One clause of a text with its polarity and content tokens.
+#[derive(Debug, Clone)]
+pub struct PolarityClause {
+    pub negated: bool,
+    pub tokens: Vec<String>,
+}
+
+/// Two tokens match when equal or when they share a long common prefix
+/// (plural and verb endings: `auricular`/`auriculares`, `peso`/`pesa`).
+pub fn polarity_token_match(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let common = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+    let shortest = a.chars().count().min(b.chars().count());
+    shortest >= 4 && common >= shortest.saturating_sub(1).min(5)
+}
+
+/// Split text into clauses (punctuation and conjunctions) with polarity and content
+/// tokens. Conservative lexical structure, not semantic understanding.
+pub fn polarity_clauses(text: &str) -> Vec<PolarityClause> {
+    let normalized = negation_normalized(text);
+    let mut out = Vec::new();
+    for piece in normalized.split(|c: char| {
+        matches!(
+            c,
+            '.' | ';' | ':' | '!' | '?' | ',' | '(' | ')' | '\n' | '\u{2014}' | '\u{2013}'
+        )
+    }) {
+        let mut negated = false;
+        let mut tokens: Vec<String> = Vec::new();
+        let mut flush = |negated: &mut bool, tokens: &mut Vec<String>| {
+            if *negated || !tokens.is_empty() {
+                out.push(PolarityClause {
+                    negated: *negated,
+                    tokens: std::mem::take(tokens),
+                });
+            }
+            *negated = false;
+        };
+        for word in piece
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+        {
+            if CLAUSE_BREAK_WORDS.contains(&word) {
+                flush(&mut negated, &mut tokens);
+                continue;
+            }
+            if NEGATIONS.contains(&word) {
+                negated = true;
+                if let Some((_, positive)) = ANTONYMS.iter().find(|(neg, _)| *neg == word) {
+                    tokens.push((*positive).to_string());
+                }
+                continue;
+            }
+            if word.chars().count() < 3
+                || word.chars().all(|c| c.is_ascii_digit())
+                || POLARITY_STOPWORDS.contains(&word)
+            {
+                continue;
+            }
+            if !tokens.iter().any(|t| t == word) {
+                tokens.push(word.to_string());
+            }
+        }
+        flush(&mut negated, &mut tokens);
+    }
+    out
+}
+
+fn clause_overlap(a: &PolarityClause, b: &PolarityClause) -> bool {
+    let matched = a
+        .tokens
+        .iter()
+        .filter(|left| {
+            b.tokens
+                .iter()
+                .any(|right| polarity_token_match(left, right))
+        })
+        .count();
+    matched >= 2 || (matched >= 1 && a.tokens.len().min(b.tokens.len()) <= 2)
+}
+
+/// Detect a clear polarity inversion of `sentence` against the `facts` it cites:
+/// some clause of the sentence shares its topic with a fact clause of opposite
+/// polarity and no cited fact states the same polarity for that topic.
+/// This is lexical and conservative; it does not prove semantic entailment.
+pub fn polarity_conflict(sentence: &str, facts: &[&str]) -> Option<String> {
+    let fact_clauses: Vec<PolarityClause> = facts
+        .iter()
+        .flat_map(|fact| polarity_clauses(fact))
         .collect();
-    const NEGATIONS: &[&str] = &[
-        "not", "no", "never", "none", "neither", "nor", "without", "cannot", "cant", "nunca",
-        "jamas", "sin", "ningun", "ninguna", "ninguno", "ningunos", "ningunas", "ni", "tampoco",
-        "nadie", "nada", "nao", "jamais", "sem", "nenhum", "nenhuma", "nem", "ninguem", "pas",
-        "sans", "aucun", "aucune", "rien", "personne", "non", "ni", "mai", "senza", "nessun",
-        "nessuna", "neanche", "nemmeno", "niente", "nulla", "nicht", "kein", "keine", "keinen",
-        "keinem", "keiner", "keines", "nie", "niemals", "ohne", "weder", "nichts", "niemand",
-        "niet", "geen", "nooit", "zonder", "niets", "sense", "cap", "gens", "res", "lack", "lacks",
-        "lacking", "nobody", "nothing", "nowhere",
-    ];
-    tokens.iter().any(|token| NEGATIONS.contains(token))
+    for clause in polarity_clauses(sentence) {
+        if clause.tokens.is_empty() {
+            continue;
+        }
+        let (mut opposite, mut same) = (false, false);
+        for fact in &fact_clauses {
+            if fact.tokens.is_empty() || !clause_overlap(&clause, fact) {
+                continue;
+            }
+            if fact.negated == clause.negated {
+                same = true;
+            } else {
+                opposite = true;
+            }
+        }
+        if opposite && !same {
+            let shown: Vec<&str> = clause.tokens.iter().take(4).map(String::as_str).collect();
+            return Some(if clause.negated {
+                format!(
+                    "states a negation the cited facts affirm ({})",
+                    shown.join(" ")
+                )
+            } else {
+                format!("affirms what the cited facts negate ({})", shown.join(" "))
+            });
+        }
+    }
+    None
 }
 
 fn negation_errors(claim: &str, quote: &str) -> Vec<String> {

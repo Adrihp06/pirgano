@@ -103,6 +103,27 @@ is inferable from a fact (literal text or number) or carries inline citations; n
 leaves need no support. Identical options can reuse a cached synthesis; old cached
 entries without `field_support` remain readable.
 
+Boolean and text leaves are checked for real backing, not just for an existing fact ID,
+and the same checks apply to explicit `support`, inline `[F#]` citations and inferred
+support (including cached syntheses, which are revalidated on every reuse):
+
+- A boolean needs a supporting fact that mentions the field name (words from the last
+  pointer segment, in the facts' language or the quote's) with the same polarity: `true`
+  needs an affirmative statement and no negated one, `false` a negated statement and
+  no affirmative one. Name the field after the fact's wording (`carga_inalambrica`,
+  `wireless_charging`); a field that cannot be matched, or a fact about something else,
+  is rejected, so the model should use `null` or omit it, or the run abstains.
+- A text value must find its words in its supporting facts (one to four words: all of
+  them; longer text: most of them), and must not invert their polarity.
+- In prose, a sentence cannot affirm what the fact it cites negates, or negate what it
+  affirms (`do not support` / `no admiten` / `unavailable` / `no disponible` against
+  their positive forms), unless another cited fact states the same polarity.
+
+These are lexical, clause-level checks with no extra model call and negligible cost.
+They do not understand synonyms or paraphrases that share no words with the fact, nor
+negation scope in long or ambiguous sentences. They reduce, not remove, the need to
+review generated reports.
+
 The JSON report envelope:
 
 ```json

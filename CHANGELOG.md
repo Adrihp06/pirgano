@@ -25,6 +25,10 @@
 - Selectable model engines: Pi models (including configured DeepSeek/Qwen entries) run
   isolated without tools, context, MCP or sessions; local OpenAI-compatible Cauce endpoints
   are supported. No secrets are stored or required for search/acquisition.
+- Synthesis and schema leaves reject clear polarity inversions against the cited fact
+  (`do not support` vs `support`, `unavailable` vs `available`, also from the cache),
+  and boolean/text leaves need field- and value-level backing in their supporting facts
+  (lexical, no extra model call).
 - Hardened review findings: complete numbers with decimal/grouping variants, unit and
   context checks, date incompatibilities and multilingual negation cues; custom schemas
   expose `{data, support}` and reject untraceable/invented nested values including
