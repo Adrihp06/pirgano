@@ -28,6 +28,22 @@
 - Search, fetch, scrape and the original passage-ranking `research` mode remain model-free
   and compatible; their MCP tool schemas and workflow digests are unchanged.
 
+### Performance and isolation (0.4.0 tuning)
+
+- Shared one process-wide pool of at most four HTML reader children across fetchers
+  (4 GiB address-space cap for HTML plus 1 GiB for PDFs), with the 20 s exchange
+  timer covering the wait for a reader slot. Eight-page extraction measured 43 %
+  less peak RSS and four fewer children for about 6 % median latency in the local
+  benchmark; see [docs/PERFORMANCE_0.4.0.md](docs/PERFORMANCE_0.4.0.md).
+- Guided research resolves its model lazily, needs no search engine/cache/model
+  for saved evidence, skips redundant contradiction calls on saved facts, and
+  validates cached syntheses. Cached evidence reuse dropped from about 60 ms with
+  one model call to 6.5 ms with zero requests in the local benchmark.
+- Removed the extra direct `hex`/`regex` dependency edges (no new third-party
+  crates), bounded Pi/Cauce outputs and isolation, deduplicated redirect/content
+  reads and avoided full-page and loaded-evidence copies. The Windows-only parser
+  stack thread no longer costs Unix startup latency.
+
 ### Documentation and examples
 
 - Added [docs/RESEARCH.md](docs/RESEARCH.md), [examples/research](examples/research/README.md),

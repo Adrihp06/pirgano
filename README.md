@@ -211,8 +211,9 @@ pirgano research "Sony WH-1000XM6" --evidence sony.evidence.json --schema produc
 Reusing evidence skips every search and page read; a repeated synthesis for the same
 language/template is served from the bundle without the model or network. Agents get
 the same pipeline from the full MCP `web_investigate` tool and `POST /v1/investigate`.
-See [the guided research guide](docs/RESEARCH.md) and
-[the examples](examples/research/README.md).
+See [the guided research guide](docs/RESEARCH.md),
+[the examples](examples/research/README.md) and the
+[0.4.0 performance and memory report](docs/PERFORMANCE_0.4.0.md).
 
 ## Connect it to your agent
 

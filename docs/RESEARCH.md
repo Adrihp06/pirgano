@@ -21,6 +21,15 @@ option it runs the guided flow generalized from the Places pilot:
 All retrieved text is untrusted data: prompts mark it as data, instructions inside
 pages are never executed, and every fact keeps the source URL, quote and content hash.
 
+The guided model is resolved lazily: `search`, `fetch`, `scrape` and `mcp` never
+initialize it, `--acquire-only` never builds a model client, and `--evidence`
+runs without building search providers, a fetcher or a cache (or a model when a
+synthesis is cached). Redirect and duplicate-content reads and redundant
+contradiction calls on saved facts are avoided. Model outputs are bounded:
+Pi stdout is capped at 8 MiB, Cauce responses at 4 MiB, and the configured
+`timeout_secs` applies to each model call. Loopback measurements and the
+reproducible benchmark script are in [PERFORMANCE_0.4.0.md](PERFORMANCE_0.4.0.md).
+
 ## CLI
 
 ```sh
