@@ -7,6 +7,7 @@ use pirgano_core::{
 use rmcp::ErrorData;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::{Json, Parameters};
+use rmcp::model::ErrorCode;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 
@@ -118,14 +119,31 @@ impl PirganoMcp {
                 None,
             ));
         }
-        req.validate()
-            .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
+        req.reject_server_overrides().map_err(|e| {
+            ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({"kind": "invalid_request"})),
+            )
+        })?;
+        req.validate().map_err(|e| {
+            ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({"kind": "invalid_request"})),
+            )
+        })?;
         let acquire_only = req.acquire_only;
         let engine = self.engine().await?;
-        let run = engine
-            .research_guided(req)
-            .await
-            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        let run = engine.research_guided(req).await.map_err(|e| match e {
+            pirgano_core::PirganoError::Busy(message) => ErrorData::new(
+                ErrorCode(-32001),
+                format!("saturated: {message}"),
+                Some(serde_json::json!({"kind": "saturated", "retryable": true})),
+            ),
+            other => ErrorData::internal_error(
+                other.to_string(),
+                Some(serde_json::json!({"kind": "internal"})),
+            ),
+        })?;
         Ok(Json(InvestigationResponse {
             report: if acquire_only { None } else { run.report },
             evidence: if acquire_only {

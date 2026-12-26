@@ -302,8 +302,17 @@ cauce_model = ""
 # Optional: name of an environment variable holding a Cauce bearer token.
 cauce_api_key_env = ""
 timeout_secs = 120
+# Per-run page read workers (the process-wide HTML/PDF reader pools also cap children).
 max_concurrent_reads = 4
+# Per-run extraction workers and process-wide shared cap on concurrent model
+# calls across CLI/HTTP/MCP runs (1..=8).
 max_concurrent_models = 2
+# Process-wide concurrent guided research runs shared by CLI/HTTP/MCP. Extra
+# requests fail with HTTP 429 / MCP saturated instead of starting unbounded work.
+max_concurrent_runs = 2
+# Process-wide concurrent child processes spawned for research models (Pi),
+# including fallback attempts (1..=16).
+max_concurrent_processes = 2
 # Zero uses the depth-specific source cap (quick 6000, standard 10000, thorough 16000).
 max_source_chars = 0
 official_domains = []

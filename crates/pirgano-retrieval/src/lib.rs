@@ -20,5 +20,14 @@ pub async fn research_guided_offline(
     cfg: std::sync::Arc<pirgano_core::PirganoConfig>,
     req: pirgano_core::InvestigationRequest,
 ) -> pirgano_core::Result<pirgano_core::ResearchRun> {
-    research_guided::run(None, cfg, req).await
+    research_guided::run(None, cfg, req, None).await
+}
+
+/// Offline guided research with atomic early evidence persistence.
+pub async fn research_guided_offline_saving(
+    cfg: std::sync::Arc<pirgano_core::PirganoConfig>,
+    req: pirgano_core::InvestigationRequest,
+    save_path: Option<&std::path::Path>,
+) -> pirgano_core::Result<pirgano_core::ResearchRun> {
+    research_guided::run(None, cfg, req, save_path).await
 }

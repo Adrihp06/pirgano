@@ -182,6 +182,27 @@ impl InvestigationRequest {
         }
         Ok(())
     }
+
+    /// Server surfaces (HTTP/MCP) must use only the approved model/engine from
+    /// server configuration or environment; request-level overrides are for
+    /// the local operator CLI and are rejected on network surfaces.
+    pub fn reject_server_overrides(&self) -> crate::Result<()> {
+        if self
+            .engine
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+            || self
+                .model
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+        {
+            return Err(crate::PirganoError::Config(
+                "engine/model overrides are not accepted on HTTP or MCP; configure [research] on the server"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub fn valid_language_code(raw: &str) -> bool {
@@ -319,6 +340,10 @@ pub struct CachedSynthesis {
     pub data: Option<serde_json::Value>,
     pub markdown: String,
     pub facts_fingerprint: String,
+    /// Per-leaf JSON Pointer field support (for custom schema results and
+    /// scalar/boolean traceability). Empty for old cached entries.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub field_support: BTreeMap<String, Vec<String>>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -476,9 +501,9 @@ impl EvidenceBundle {
                     fact.id, fact.source_id
                 )));
             }
-            if !numbers(&fact.claim).is_subset(&numbers(&fact.quote)) {
+            if let Err(reason) = verify_claim_support(&fact.claim, &fact.quote) {
                 return Err(crate::PirganoError::Config(format!(
-                    "fact `{}` has figures that do not appear in its quote",
+                    "fact `{}` is not supported by its quote: {reason}",
                     fact.id
                 )));
             }
@@ -527,6 +552,9 @@ pub struct ValidationInfo {
     pub errors: Vec<String>,
     pub checked_facts: usize,
     pub quoted_facts: usize,
+    /// JSON Pointer -> verified fact IDs supporting that leaf field.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub field_support: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -601,19 +629,18 @@ pub fn facts_fingerprint(facts: &[ResearchFact]) -> String {
     hash_hex(parts.join("\n").as_bytes())
 }
 
+/// Fingerprint of the query and stored source texts. Output language, template
+/// and search language are accepted for API compatibility but deliberately
+/// excluded so changing only those does not repeat extraction or contradiction
+/// calls on saved evidence.
 pub fn evidence_fingerprint(
     query: &str,
-    template: ResearchTemplate,
-    language: &str,
-    source_language: &str,
+    _template: ResearchTemplate,
+    _language: &str,
+    _source_language: &str,
     sources: &[EvidenceSource],
 ) -> String {
-    let mut parts = vec![
-        format!("query:{query}"),
-        format!("template:{}", template.as_str()),
-        format!("language:{language}"),
-        format!("source_language:{source_language}"),
-    ];
+    let mut parts = vec![format!("query:{query}")];
     for source in sources {
         parts.push(format!(
             "{}|{}|{}|{}",
@@ -643,40 +670,856 @@ pub fn synthesis_cache_key(
     hash_hex(format!("{query}|{language}|{template}|{schema_sha256}|{facts_fp}").as_bytes())
 }
 
-/// Numbers in a text normalised so 1,200 / 1.200 / 1 200 compare equal.
-/// Decimal punctuation is preserved so 1.5 and 15 never collapse together.
+/// Numbers in a text normalised so 1,200 / 1.200 / 1 200 and decimal
+/// variants such as 1.5 / 1,5 compare equal as complete numeric tokens.
 pub fn numbers(text: &str) -> std::collections::BTreeSet<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut cleaned = String::with_capacity(text.len());
-    for (i, ch) in chars.iter().copied().enumerate() {
-        let is_group_separator = matches!(ch, ',' | '.' | '\u{202f}' | '\u{00a0}' | ' ');
-        if is_group_separator && i > 0 && chars[i - 1].is_ascii_digit() {
-            let next: Vec<char> = chars.iter().skip(i + 1).take(4).copied().collect();
-            if next.len() >= 3
-                && next[..3].iter().all(|c| c.is_ascii_digit())
-                && next.get(3).is_none_or(|c| !c.is_ascii_digit())
+    number_tokens(text)
+        .into_iter()
+        .map(|token| token.canonical)
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+struct NumericToken {
+    start: usize,
+    end: usize,
+    canonical: String,
+    raw: String,
+}
+
+fn canonical_number(groups: &[String], seps: &[char], sign: &str) -> Option<String> {
+    if groups.is_empty() || groups[0].is_empty() {
+        return None;
+    }
+    let fraction_at = if seps.is_empty() {
+        None
+    } else {
+        let last_sep = *seps.last()?;
+        let last_group = groups.last()?;
+        let mixed = seps.iter().any(|sep| *sep != last_sep);
+        if mixed {
+            Some(groups.len() - 1)
+        } else if seps.len() == 1 {
+            let leading_zero = groups[0].chars().all(|c| c == '0');
+            if last_group.len() == 3 && !leading_zero {
+                None
+            } else {
+                Some(1)
+            }
+        } else if groups[1..].iter().all(|group| group.len() == 3) {
+            None
+        } else {
+            Some(groups.len() - 1)
+        }
+    };
+    let (integer_digits, fraction) = match fraction_at {
+        Some(index) => (groups[..index].concat(), groups[index..].concat()),
+        None => (groups.concat(), String::new()),
+    };
+    let integer = integer_digits.trim_start_matches('0');
+    let integer = if integer.is_empty() { "0" } else { integer };
+    let fraction = fraction.trim_end_matches('0');
+    let mut value = if fraction.is_empty() {
+        integer.to_string()
+    } else {
+        format!("{integer}.{fraction}")
+    };
+    if sign.starts_with('-') && value != "0" {
+        value.insert(0, '-');
+    }
+    Some(value)
+}
+
+fn number_tokens(text: &str) -> Vec<NumericToken> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let n = chars.len();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < n {
+        let (start_byte, ch) = chars[i];
+        let mut sign = "";
+        if matches!(ch, '-' | '\u{2212}' | '+')
+            && i + 1 < n
+            && chars[i + 1].1.is_ascii_digit()
+            && (i == 0 || !chars[i - 1].1.is_alphanumeric())
+        {
+            if ch != '+' {
+                sign = "-";
+            }
+            i += 1;
+        }
+        if i >= n || !chars[i].1.is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let mut groups: Vec<String> = Vec::new();
+        let mut seps: Vec<char> = Vec::new();
+        let mut current = String::new();
+        while i < n && chars[i].1.is_ascii_digit() {
+            current.push(chars[i].1);
+            i += 1;
+        }
+        groups.push(current);
+        loop {
+            if i >= n {
+                break;
+            }
+            let sep = chars[i].1;
+            let is_sep = matches!(sep, '.' | ',' | '\'' | '\u{202f}' | '\u{00a0}' | ' ');
+            if !is_sep || i + 1 >= n || !chars[i + 1].1.is_ascii_digit() {
+                break;
+            }
+            if matches!(sep, ' ' | '\u{202f}' | '\u{00a0}' | '\'') {
+                let mut j = i + 1;
+                let mut count = 0usize;
+                while j < n && chars[j].1.is_ascii_digit() {
+                    count += 1;
+                    j += 1;
+                }
+                if count != 3 {
+                    break;
+                }
+            }
+            seps.push(sep);
+            i += 1;
+            let mut group = String::new();
+            while i < n && chars[i].1.is_ascii_digit() {
+                group.push(chars[i].1);
+                i += 1;
+            }
+            groups.push(group);
+        }
+        let end_byte = chars[i - 1].0 + chars[i - 1].1.len_utf8();
+        let Some(canonical) = canonical_number(&groups, &seps, sign) else {
+            continue;
+        };
+        out.push(NumericToken {
+            start: start_byte,
+            end: end_byte,
+            canonical,
+            raw: text[start_byte..end_byte].to_string(),
+        });
+    }
+    out
+}
+
+#[derive(Debug, Clone)]
+struct WordToken {
+    start: usize,
+    end: usize,
+    raw: String,
+    folded: String,
+}
+
+fn folded_text(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| c.to_lowercase())
+        .map(crate::tokens::fold_letter)
+        .collect()
+}
+
+fn word_tokens(text: &str) -> Vec<WordToken> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut raw = String::new();
+    for (index, ch) in text.char_indices() {
+        if ch.is_alphanumeric() {
+            if start.is_none() {
+                start = Some(index);
+            }
+            raw.push(ch);
+        } else if let Some(begin) = start.take() {
+            let folded = folded_text(&raw);
+            out.push(WordToken {
+                start: begin,
+                end: index,
+                raw: std::mem::take(&mut raw),
+                folded,
+            });
+        }
+    }
+    if let Some(begin) = start {
+        let folded = folded_text(&raw);
+        out.push(WordToken {
+            start: begin,
+            end: text.len(),
+            raw,
+            folded,
+        });
+    }
+    out
+}
+
+fn prefixed_symbol_unit(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim_start().to_lowercase();
+    if lower.starts_with("°c") || lower.starts_with("ºc") || lower.starts_with("℃") {
+        Some("temperature:c")
+    } else if lower.starts_with("°f") || lower.starts_with("ºf") || lower.starts_with("℉") {
+        Some("temperature:f")
+    } else {
+        None
+    }
+}
+
+fn multiword_unit_before(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim_end().to_lowercase();
+    if lower.ends_with("por ciento")
+        || lower.ends_with("pour cent")
+        || lower.ends_with("per cent")
+        || lower.ends_with("prozent")
+    {
+        Some("ratio:percent")
+    } else {
+        None
+    }
+}
+
+fn multiword_unit_after(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim_start().to_lowercase();
+    if lower.starts_with("por ciento")
+        || lower.starts_with("pour cent")
+        || lower.starts_with("per cent")
+        || lower.starts_with("prozent")
+    {
+        Some("ratio:percent")
+    } else {
+        None
+    }
+}
+
+fn adjacent_unit_word(
+    text: &str,
+    words: &[WordToken],
+    token: &NumericToken,
+) -> Option<&'static str> {
+    // Symbols can sit directly before or after the number.
+    let before = text[..token.start].trim_end();
+    let after = text[token.end..].trim_start();
+    if let Some(unit) = prefixed_symbol_unit(after).or_else(|| prefixed_symbol_unit(before)) {
+        return Some(unit);
+    }
+    if let Some(unit) = multiword_unit_after(after).or_else(|| multiword_unit_before(before)) {
+        return Some(unit);
+    }
+    if let Some(ch) = before.chars().last() {
+        if let Some(unit) = symbol_unit(ch) {
+            return Some(unit);
+        }
+    }
+    if let Some(ch) = after.chars().next() {
+        if let Some(unit) = symbol_unit(ch) {
+            return Some(unit);
+        }
+    }
+    // Immediate word on either side, skipping punctuation only (not other words).
+    for word in words {
+        if word.end <= token.start {
+            let gap = &text[word.end..token.start];
+            if gap
+                .chars()
+                .all(|c| c.is_whitespace() || matches!(c, '-' | '(' | ')' | ':' | ',' | '.'))
+                && unit_from_word(&word.folded).is_some()
             {
+                return unit_from_word(&word.folded);
+            }
+        }
+        if word.start >= token.end {
+            let gap = &text[token.end..word.start];
+            if gap
+                .chars()
+                .all(|c| c.is_whitespace() || matches!(c, '-' | '(' | ')' | ':' | ',' | '.'))
+                && unit_from_word(&word.folded).is_some()
+            {
+                return unit_from_word(&word.folded);
+            }
+            break;
+        }
+    }
+    None
+}
+
+fn symbol_unit(ch: char) -> Option<&'static str> {
+    match ch {
+        '€' => Some("currency:eur"),
+        '$' => Some("currency:usd"),
+        '£' => Some("currency:gbp"),
+        '¥' => Some("currency:jpy"),
+        '%' => Some("ratio:percent"),
+        _ => None,
+    }
+}
+
+fn unit_from_word(word: &str) -> Option<&'static str> {
+    let unit = match word {
+        "eur" | "euro" | "euros" => "currency:eur",
+        "usd" | "dollar" | "dollars" | "dolar" | "dolares" | "dolár" | "dólares" => {
+            "currency:usd"
+        }
+        "gbp" | "pound" | "pounds" | "libra" | "libras" => "currency:gbp",
+        "jpy" | "yen" | "yenes" => "currency:jpy",
+        "kg" | "kgs" | "kilo" | "kilos" | "kilogram" | "kilograms" | "kilogramo" | "kilogramos"
+        | "kilogramme" | "kilogrammes" => "mass:kg",
+        "g" | "gram" | "grams" | "gramo" | "gramos" | "gramme" | "grammes" => "mass:g",
+        "mg" | "milligram" | "milligrams" | "miligramo" | "miligramos" => "mass:mg",
+        "lb" | "lbs" => "mass:lb",
+        "oz" | "ounce" | "ounces" | "onza" | "onzas" => "mass:oz",
+        "km" | "kilometer" | "kilometers" | "kilometre" | "kilometres" | "kilometro"
+        | "kilometros" | "kilómetro" | "kilómetros" => "length:km",
+        "cm" | "centimeter" | "centimeters" | "centimetro" | "centimetros" => "length:cm",
+        "mm" | "millimeter" | "millimeters" | "milimetro" | "milimetros" => "length:mm",
+        "m" | "meter" | "meters" | "metre" | "metres" | "metro" | "metros" => "length:m",
+        "mi" | "mile" | "miles" | "milla" | "millas" => "length:mi",
+        "ft" | "foot" | "feet" | "pie" | "pies" => "length:ft",
+        "inch" | "inches" | "pulgada" | "pulgadas" => "length:in",
+        "h" | "hr" | "hrs" | "hour" | "hours" | "hora" | "horas" | "heure" | "heures"
+        | "stunde" | "stunden" | "ora" | "ore" => "time:hour",
+        "min" | "mins" | "minute" | "minutes" | "minuto" | "minutos" => "time:minute",
+        "s" | "sec" | "secs" | "second" | "seconds" | "segundo" | "segundos" => "time:second",
+        "ms" | "millisecond" | "milliseconds" | "milisegundo" | "milisegundos" => "time:ms",
+        "l" | "liter" | "liters" | "litre" | "litres" | "litro" | "litros" => "volume:l",
+        "ml" | "milliliter" | "milliliters" | "mililitro" | "mililitros" => "volume:ml",
+        "gal" | "gallon" | "gallons" => "volume:gallon",
+        "w" | "watt" | "watts" | "vatio" | "vatios" => "power:w",
+        "kw" | "kilowatt" | "kilowatts" => "power:kw",
+        "kwh" => "energy:kwh",
+        "mah" => "energy:mah",
+        "wh" => "energy:wh",
+        "v" | "volt" | "volts" | "voltio" | "voltios" => "voltage:v",
+        "hz" => "frequency:hz",
+        "khz" => "frequency:khz",
+        "mhz" => "frequency:mhz",
+        "ghz" => "frequency:ghz",
+        "kb" => "data:kb",
+        "mb" => "data:mb",
+        "gb" => "data:gb",
+        "tb" => "data:tb",
+        "°c" | "celsius" | "centigrados" | "centígrados" => "temperature:c",
+        "°f" | "fahrenheit" => "temperature:f",
+        "percent" | "por ciento" | "pour cent" => "ratio:percent",
+        _ => return None,
+    };
+    Some(unit)
+}
+
+fn unit_context(unit: &str) -> Option<&'static str> {
+    let prefix = unit.split(':').next()?;
+    match prefix {
+        "currency" => Some("price"),
+        "mass" => Some("weight"),
+        "length" => Some("length"),
+        "time" => Some("time"),
+        "volume" => Some("capacity"),
+        "power" | "energy" | "voltage" | "frequency" => Some("power"),
+        "data" => Some("data"),
+        "temperature" => Some("temperature"),
+        "ratio" => Some("ratio"),
+        _ => None,
+    }
+}
+
+fn context_from_word(word: &str) -> Option<&'static str> {
+    let context = match word {
+        "weigh" | "weighs" | "weighed" | "weighing" | "weight" | "weights" | "pesa" | "pesan"
+        | "pesar" | "pesaba" | "peso" | "pesos" | "wiegt" | "gewicht" | "pese" | "peser"
+        | "poids" | "pesano" | "weegt" => "weight",
+        "price" | "prices" | "priced" | "cost" | "costs" | "costing" | "precio" | "precios"
+        | "cuesta" | "cuestan" | "costar" | "costo" | "coste" | "preis" | "preise" | "kostet"
+        | "kosten" | "prix" | "coute" | "coûte" | "couter" | "coûter" | "prezzo" | "prezzi"
+        | "costa" | "costano" | "preco" | "preço" | "custa" | "custam" | "valor" | "vale" => {
+            "price"
+        }
+        "last" | "lasts" | "lasted" | "battery" | "batteries" | "bateria" | "batería"
+        | "baterias" | "baterías" | "dura" | "duran" | "duracion" | "duración" | "autonomy"
+        | "autonomia" | "autonomía" | "runtime" | "duree" | "durée" | "dauert" | "durata"
+        | "duur" => "time",
+        "long" | "length" | "lengths" | "wide" | "width" | "high" | "height" | "deep" | "depth"
+        | "tall" | "longitud" | "largura" | "ancho" | "anchura" | "alto" | "altura" | "largo"
+        | "longueur" | "largeur" | "hauteur" | "lang" | "breit" | "breite" | "hoch" | "höhe"
+        | "tiefe" | "lunghezza" | "altezza" | "comprimento" | "lengte" | "hoogte" => "length",
+        "capacity" | "capacidad" | "capacite" | "capacité" | "kapazitat" | "kapazität"
+        | "capacita" | "capacità" | "capacidade" | "volume" | "volumen" => "capacity",
+        "power" | "potencia" | "leistung" | "puissance" | "potenza" | "potência" | "speed"
+        | "velocidad" | "geschwindigkeit" | "vitesse" | "velocita" | "velocità" | "velocidade"
+        | "voltage" | "tension" | "tensión" | "spannung" | "frequence" | "fréquence"
+        | "frequenza" | "frequencia" | "frequência" | "frequenz" => "power",
+        "memory" | "ram" | "storage" | "almacenamiento" | "speicher" | "memoire" | "mémoire"
+        | "memoria" | "memória" | "memorie" | "geheugen" => "data",
+        "temperature" | "temperatura" | "temperatur" | "tiefsttemperatur" => "temperature",
+        "resolution" | "resolucion" | "resolución" | "auflosung" | "auflösung" | "definition"
+        | "définition" | "risoluzione" | "resolucao" | "resolução" | "resolutie" => "resolution",
+        "discount" | "discounts" | "descuento" | "descuentos" | "rabatt" | "remise" | "sconto"
+        | "desconto" | "korting" => "ratio",
+        _ => return None,
+    };
+    Some(context)
+}
+
+fn token_context(text: &str, words: &[WordToken], token: &NumericToken) -> Option<&'static str> {
+    let mut nearest: Vec<(usize, &'static str)> = Vec::new();
+    for word in words {
+        if word.end <= token.start {
+            let gap = &text[word.end..token.start];
+            let words_between = words
+                .iter()
+                .filter(|other| other.start >= word.end && other.end <= token.start)
+                .count();
+            if words_between > 4 || gap.contains(['.', '!', '?', ';', ':']) {
+                continue;
+            }
+            if let Some(context) = context_from_word(&word.folded) {
+                nearest.push((token.start.saturating_sub(word.end), context));
+            }
+        } else if word.start >= token.end {
+            let gap = &text[token.end..word.start];
+            let words_between = words
+                .iter()
+                .filter(|other| other.start >= token.end && other.end <= word.start)
+                .count();
+            if words_between > 4 || gap.contains(['.', '!', '?', ';', ':']) {
+                continue;
+            }
+            if let Some(context) = context_from_word(&word.folded) {
+                nearest.push((word.start.saturating_sub(token.end), context));
+            }
+        }
+    }
+    nearest.sort_by_key(|(distance, _)| *distance);
+    nearest.first().map(|(_, context)| *context)
+}
+
+fn quantity_errors(claim: &str, quote: &str) -> Vec<String> {
+    let claim_tokens = number_tokens(claim);
+    if claim_tokens.is_empty() {
+        return Vec::new();
+    }
+    let quote_tokens = number_tokens(quote);
+    let claim_words = word_tokens(claim);
+    let quote_words = word_tokens(quote);
+    let mut errors = Vec::new();
+    for token in &claim_tokens {
+        let claim_unit = adjacent_unit_word(claim, &claim_words, token);
+        let claim_context = token_context(claim, &claim_words, token);
+        if let (Some(unit), Some(context)) = (claim_unit, claim_context) {
+            if unit_context(unit).is_some_and(|expected| expected != context) {
+                errors.push(format!(
+                    "quantity `{}` uses {unit} in a {context} context",
+                    token.raw
+                ));
                 continue;
             }
         }
-        cleaned.push(ch);
-    }
-    let mut out = std::collections::BTreeSet::new();
-    let mut digits = String::new();
-    for ch in cleaned.chars().chain(std::iter::once(' ')) {
-        if ch.is_ascii_digit() {
-            digits.push(ch);
-        } else if !digits.is_empty() {
-            let trimmed = digits.trim_start_matches('0');
-            out.insert(if trimmed.is_empty() {
-                "0".to_string()
-            } else {
-                trimmed.to_string()
+        let same_value: Vec<&NumericToken> = quote_tokens
+            .iter()
+            .filter(|other| other.canonical == token.canonical)
+            .collect();
+        if same_value.is_empty() {
+            continue;
+        }
+        if let Some(unit) = claim_unit {
+            let has_unit = same_value.iter().any(|other| {
+                adjacent_unit_word(quote, &quote_words, other) == Some(unit)
+                    && context_compatible(claim_context, token_context(quote, &quote_words, other))
             });
-            digits.clear();
+            if !has_unit {
+                errors.push(format!(
+                    "quantity `{}` ({unit}) is not stated with the same unit and context in the quote",
+                    token.raw
+                ));
+            }
+        } else if claim_context.is_some()
+            && !same_value.iter().any(|other| {
+                context_compatible(claim_context, token_context(quote, &quote_words, other))
+            })
+        {
+            errors.push(format!(
+                "quantity `{}` is not stated in the same context in the quote",
+                token.raw
+            ));
+        }
+    }
+    errors
+}
+
+fn context_compatible(claim: Option<&'static str>, quote: Option<&'static str>) -> bool {
+    match (claim, quote) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DateSpec {
+    year: Option<u16>,
+    month: Option<u8>,
+    day: Option<u8>,
+}
+
+fn month_number(word: &str) -> Option<u8> {
+    let month = match word {
+        "january" | "jan" | "enero" | "ene" | "janvier" | "janv" | "januar" | "gennaio" | "gen"
+        | "janeiro" | "gener" | "januari" => 1,
+        "february" | "feb" | "febrero" | "fevrier" | "févr" | "februar" | "febbraio" | "fev"
+        | "fevereiro" | "febrer" | "februari" => 2,
+        "march" | "mar" | "marzo" | "mars" | "marz" | "märz" | "marco" | "març" | "maart" => 3,
+        "april" | "apr" | "abril" | "abr" | "avril" | "avr" => 4,
+        "may" | "mayo" | "mai" | "maggio" | "mag" | "maio" | "mei" | "maig" => 5,
+        "june" | "jun" | "junio" | "juin" | "juni" | "giugno" | "giu" | "junho" | "juny" => 6,
+        "july" | "jul" | "julio" | "juillet" | "juil" | "juli" | "luglio" | "lug" | "julho"
+        | "juliol" => 7,
+        "august" | "aug" | "agosto" | "ago" | "aout" | "août" | "augustus" | "agost" => 8,
+        "september" | "sep" | "sept" | "septiembre" | "setiembre" | "septembre" | "septembro"
+        | "setembro" | "set" | "settembre" | "setembre" => 9,
+        "october" | "oct" | "octubre" | "octobre" | "oktober" | "okt" | "ottobre" | "ott"
+        | "outubro" | "out" => 10,
+        "november" | "nov" | "noviembre" | "novembre" | "novembro" => 11,
+        "december" | "dec" | "diciembre" | "decembre" | "décembre" | "dezember" | "dez"
+        | "dicembre" | "dic" | "dezembro" | "desembre" => 12,
+        _ => return None,
+    };
+    Some(month)
+}
+
+fn is_month_token(word: &WordToken, index: usize, words: &[WordToken], text: &str) -> bool {
+    let Some(_) = month_number(&word.folded) else {
+        return false;
+    };
+    let capitalized = word.raw.chars().next().is_some_and(|c| c.is_uppercase());
+    if capitalized {
+        return true;
+    }
+    // Unambiguous month names (mayo, junio, gennaio, ...) are dates even in
+    // lowercase. English "may"/"march"/"mar" and similar words need a cue.
+    if !matches!(word.folded.as_str(), "may" | "march" | "mar" | "marco") {
+        return true;
+    }
+    // A bare lowercase ambiguous month needs a date cue nearby (a four-digit
+    // year, an adjacent day number, an article or a preposition) so ordinary
+    // words like English "may be" or "may last 30 hours" are not dates.
+    let near_year = words
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| i.abs_diff(index) <= 3)
+        .any(|(_, w)| {
+            w.folded.chars().all(|c| c.is_ascii_digit())
+                && w.folded.len() == 4
+                && w.folded
+                    .parse::<u16>()
+                    .is_ok_and(|year| (1400..=2200).contains(&year))
+        });
+    if near_year {
+        return true;
+    }
+    let near_day = words
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| i.abs_diff(index) <= 1)
+        .any(|(_, w)| {
+            w.folded.chars().all(|c| c.is_ascii_digit())
+                && (1..=2).contains(&w.folded.len())
+                && w.folded
+                    .parse::<u8>()
+                    .is_ok_and(|day| (1..=31).contains(&day))
+        });
+    if near_day {
+        return true;
+    }
+    let date_cues = [
+        "in", "on", "during", "by", "from", "until", "before", "after", "since", "of", "en", "el",
+        "de", "del", "durante", "hasta", "desde", "antes", "despues", "au", "du", "le", "im", "am",
+        "vom", "bis", "nel", "dal", "em", "do", "da", "para", "no", "només", "nomes", "el",
+    ];
+    let previous = index
+        .checked_sub(1)
+        .and_then(|i| words.get(i))
+        .map(|w| w.folded.as_str());
+    if previous.is_some_and(|w| date_cues.contains(&w)) {
+        return true;
+    }
+    let next = words.get(index + 1).map(|w| w.folded.as_str());
+    next.is_some_and(|w| matches!(w, "de" | "del" | "of" | "du"))
+        || text[word.start..word.end].chars().any(|c| c == '.')
+}
+
+fn date_mentions(text: &str) -> Vec<Vec<DateSpec>> {
+    static YMD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b").unwrap()
+    });
+    static DMY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(\d{1,2})[-/](\d{1,2})[-/](\d{4})\b").unwrap()
+    });
+    static MY: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\b(\d{1,2})[-/](\d{4})\b").unwrap());
+    static YM: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\b(\d{4})[-/](\d{1,2})\b").unwrap());
+    static YEAR: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\b((?:1[5-9]|20|21)\d{2})\b").unwrap());
+    let mut out = Vec::new();
+    let valid_year = |value: u16| (1400..=2200).contains(&value);
+    let valid_month = |value: u8| (1..=12).contains(&value);
+    let valid_day = |value: u8| (1..=31).contains(&value);
+    for cap in YMD.captures_iter(text) {
+        let year = cap[1].parse::<u16>().ok();
+        let month = cap[2].parse::<u8>().ok();
+        let day = cap[3].parse::<u8>().ok();
+        if year.is_some_and(valid_year)
+            && month.is_some_and(valid_month)
+            && day.is_some_and(valid_day)
+        {
+            out.push(vec![DateSpec { year, month, day }]);
+        }
+    }
+    for cap in DMY.captures_iter(text) {
+        let a = cap[1].parse::<u8>().ok();
+        let b = cap[2].parse::<u8>().ok();
+        let year = cap[3].parse::<u16>().ok().filter(|y| valid_year(*y));
+        let (Some(a), Some(b), Some(year)) = (a, b, year) else {
+            continue;
+        };
+        let mut variants = Vec::new();
+        if valid_month(a) && valid_day(b) {
+            variants.push(DateSpec {
+                year: Some(year),
+                month: Some(a),
+                day: Some(b),
+            });
+        }
+        if valid_month(b) && valid_day(a) {
+            variants.push(DateSpec {
+                year: Some(year),
+                month: Some(b),
+                day: Some(a),
+            });
+        }
+        if !variants.is_empty() {
+            out.push(variants);
+        }
+    }
+    for cap in MY.captures_iter(text) {
+        let month = cap[1].parse::<u8>().ok().filter(|m| valid_month(*m));
+        let year = cap[2].parse::<u16>().ok().filter(|y| valid_year(*y));
+        if let (Some(month), Some(year)) = (month, year) {
+            out.push(vec![DateSpec {
+                year: Some(year),
+                month: Some(month),
+                day: None,
+            }]);
+        }
+    }
+    for cap in YM.captures_iter(text) {
+        let year = cap[1].parse::<u16>().ok().filter(|y| valid_year(*y));
+        let month = cap[2].parse::<u8>().ok().filter(|m| valid_month(*m));
+        if let (Some(month), Some(year)) = (month, year) {
+            out.push(vec![DateSpec {
+                year: Some(year),
+                month: Some(month),
+                day: None,
+            }]);
+        }
+    }
+    let words = word_tokens(text);
+    for (index, word) in words.iter().enumerate() {
+        let Some(month) = month_number(&word.folded) else {
+            continue;
+        };
+        if !is_month_token(word, index, &words, text) {
+            continue;
+        }
+        let mut year = None;
+        let mut day = None;
+        for (other_index, other) in words.iter().enumerate() {
+            if other_index == index || other.folded.is_empty() {
+                continue;
+            }
+            if !other.folded.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            if other_index.abs_diff(index) > 3 {
+                continue;
+            }
+            if other.folded.len() == 4 {
+                if let Ok(value) = other.folded.parse::<u16>() {
+                    if valid_year(value) {
+                        year = Some(value);
+                    }
+                }
+            } else if other_index.abs_diff(index) <= 3 {
+                let between = if other_index < index {
+                    &words[other_index + 1..index]
+                } else {
+                    &words[index + 1..other_index]
+                };
+                let connectors_only = between.iter().all(|word| {
+                    matches!(
+                        word.folded.as_str(),
+                        "de" | "del" | "of" | "du" | "d" | "den" | "di" | "le" | "el" | "the"
+                    )
+                });
+                if (other_index.abs_diff(index) == 1 || connectors_only) && other.folded.len() <= 2
+                {
+                    if let Ok(value) = other.folded.parse::<u8>() {
+                        if valid_day(value) {
+                            day = Some(value);
+                        }
+                    }
+                }
+            }
+        }
+        out.push(vec![DateSpec {
+            year,
+            month: Some(month),
+            day,
+        }]);
+    }
+    for cap in YEAR.captures_iter(text) {
+        if let Ok(year) = cap[1].parse::<u16>() {
+            if valid_year(year) {
+                out.push(vec![DateSpec {
+                    year: Some(year),
+                    month: None,
+                    day: None,
+                }]);
+            }
         }
     }
     out
+}
+
+fn date_specs_compatible(claim: &DateSpec, quote: &DateSpec) -> bool {
+    (claim.year.is_none() || quote.year == claim.year)
+        && (claim.month.is_none() || quote.month == claim.month)
+        && (claim.day.is_none() || quote.day == claim.day)
+}
+
+fn date_errors(claim: &str, quote: &str) -> Vec<String> {
+    let claim_dates = date_mentions(claim);
+    if claim_dates.is_empty() {
+        return Vec::new();
+    }
+    let quote_dates = date_mentions(quote);
+    let mut errors = Vec::new();
+    for claim_variants in &claim_dates {
+        let matched = claim_variants.iter().any(|claim_spec| {
+            quote_dates.iter().any(|quote_variants| {
+                quote_variants
+                    .iter()
+                    .any(|quote_spec| date_specs_compatible(claim_spec, quote_spec))
+            })
+        });
+        if !matched {
+            let show = claim_variants
+                .first()
+                .map(|s| format!("{:?}-{:?}-{:?}", s.year, s.month, s.day))
+                .unwrap_or_default();
+            errors.push(format!("date {show} is not supported by the quote"));
+        }
+    }
+    errors
+}
+
+fn negation_present(text: &str) -> bool {
+    let mut normalized = folded_text(text);
+    for phrase in [
+        "not only",
+        "not just",
+        "no solo",
+        "no solo",
+        "no unico",
+        "no unica",
+        "non seulement",
+        "nicht nur",
+        "non solo",
+        "nao so",
+        "no nomes",
+        "no solament",
+        "niet alleen",
+    ] {
+        normalized = normalized.replace(phrase, " ");
+    }
+    normalized = normalized.replace("n't", " not");
+    let tokens: Vec<&str> = normalized
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    const NEGATIONS: &[&str] = &[
+        "not", "no", "never", "none", "neither", "nor", "without", "cannot", "cant", "nunca",
+        "jamas", "sin", "ningun", "ninguna", "ninguno", "ningunos", "ningunas", "ni", "tampoco",
+        "nadie", "nada", "nao", "jamais", "sem", "nenhum", "nenhuma", "nem", "ninguem", "pas",
+        "sans", "aucun", "aucune", "rien", "personne", "non", "ni", "mai", "senza", "nessun",
+        "nessuna", "neanche", "nemmeno", "niente", "nulla", "nicht", "kein", "keine", "keinen",
+        "keinem", "keiner", "keines", "nie", "niemals", "ohne", "weder", "nichts", "niemand",
+        "niet", "geen", "nooit", "zonder", "niets", "sense", "cap", "gens", "res", "lack", "lacks",
+        "lacking", "nobody", "nothing", "nowhere",
+    ];
+    tokens.iter().any(|token| NEGATIONS.contains(token))
+}
+
+fn negation_errors(claim: &str, quote: &str) -> Vec<String> {
+    let claim_negative = negation_present(claim);
+    let quote_negative = negation_present(quote);
+    match (claim_negative, quote_negative) {
+        (false, true) => vec!["claim is affirmative while the quote is negated".into()],
+        (true, false) => vec!["claim is negated while the quote is not".into()],
+        _ => Vec::new(),
+    }
+}
+
+fn date_number_values(claim: &str) -> std::collections::BTreeSet<String> {
+    let mut values = std::collections::BTreeSet::new();
+    for variants in date_mentions(claim) {
+        for spec in variants {
+            if let Some(year) = spec.year {
+                values.insert(year.to_string());
+            }
+            if let Some(month) = spec.month {
+                values.insert(month.to_string());
+            }
+            if let Some(day) = spec.day {
+                values.insert(day.to_string());
+            }
+        }
+    }
+    values
+}
+
+fn number_errors(claim: &str, quote: &str) -> Vec<String> {
+    let claim_numbers = numbers(claim);
+    let quote_numbers = numbers(quote);
+    let mut missing: Vec<String> = claim_numbers.difference(&quote_numbers).cloned().collect();
+    if !missing.is_empty() && date_errors(claim, quote).is_empty() {
+        // Numeric dates (12/2024) and month-name dates (diciembre de 2024) are
+        // equivalent; components supplied by compatible date parsing are not
+        // missing figures merely because the quote writes the month as a word.
+        let date_values = date_number_values(claim);
+        missing.retain(|value| !date_values.contains(value));
+    }
+    if missing.is_empty() {
+        Vec::new()
+    } else {
+        vec![format!(
+            "figures in claim not present in quote: {}",
+            missing.join(", ")
+        )]
+    }
+}
+
+/// Return all deterministic support warnings for a claim and its quoted source.
+/// These checks are conservative structural checks (complete numbers, units,
+/// dates and negation), not a guarantee of semantic entailment.
+pub fn claim_support_errors(claim: &str, quote: &str) -> Vec<String> {
+    let mut errors = number_errors(claim, quote);
+    errors.extend(quantity_errors(claim, quote));
+    errors.extend(date_errors(claim, quote));
+    errors.extend(negation_errors(claim, quote));
+    errors
+}
+
+pub fn verify_claim_support(claim: &str, quote: &str) -> std::result::Result<(), String> {
+    let errors = claim_support_errors(claim, quote);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
 }
 
 fn fold_char(c: char) -> char {
@@ -1203,6 +2046,7 @@ pub fn schema_official_domains(schema: &serde_json::Value) -> Vec<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::collections::BTreeSet;
 
     #[test]
     fn quote_search_recovers_exact_source_text() {
@@ -1263,6 +2107,89 @@ mod tests {
             "properties": {"codigo": {"type": "string", "pattern": "("}}
         });
         assert!(validate_template_schema(&invalid_pattern).is_err());
+    }
+
+    #[test]
+    fn complete_numbers_units_and_context_are_checked() {
+        assert_eq!(numbers("1.5"), BTreeSet::from(["1.5".to_string()]));
+        assert_eq!(numbers("1,5"), numbers("1.50"));
+        assert_eq!(numbers("1.200,50 €"), numbers("1200,50"));
+        assert!(!numbers("1.5").is_subset(&numbers("15 units")));
+        // Review case: a price of 5 euros cannot come from "weighs 1.5 kg and costs 299 euros".
+        let quote = "weighs 1.5 kg and costs 299 euros";
+        assert!(verify_claim_support("cuesta 299 euros", quote).is_ok());
+        assert!(verify_claim_support("cuesta 299", quote).is_ok());
+        assert!(verify_claim_support("price is 5 euros", quote).is_err());
+        assert!(verify_claim_support("pesa 299 euros", quote).is_err());
+        assert!(verify_claim_support("pesa 1,5 kg", quote).is_ok());
+        assert!(verify_claim_support("pesa 1.5 kilogramos", quote).is_ok());
+        assert!(verify_claim_support("pesa 15 kg", quote).is_err());
+        let battery = "Battery life is up to 30 hours.";
+        assert!(verify_claim_support("La batería dura hasta 30 horas.", battery).is_ok());
+        assert!(verify_claim_support("La batería dura 30 minutos.", battery).is_err());
+        assert!(verify_claim_support("La duración es 30,5 horas.", battery).is_err());
+        // Capacity/storage context must agree with data units.
+        assert!(
+            verify_claim_support(
+                "Tiene 256 GB de almacenamiento.",
+                "Tiene 256 GB de almacenamiento y memoria interna."
+            )
+            .is_ok()
+        );
+        assert!(verify_claim_support("Capacidad de 500 ml.", "Capacidad de 500 ml.").is_ok());
+        // Temperature, percent and multiword unit variants.
+        assert!(verify_claim_support("Temperatura de 30 °C.", "Temperatura de 30°C.").is_ok());
+        assert!(verify_claim_support("Descuento del 15 por ciento.", "Descuento del 15%").is_ok());
+        // French/English/Spanish grouping and decimal comma variants.
+        assert_eq!(numbers("1 234,5"), numbers("1234.5"));
+        assert_eq!(numbers("1.234,5"), numbers("1,234.5"));
+        assert_eq!(numbers("1'234.5"), numbers("1234,5"));
+    }
+
+    #[test]
+    fn negation_and_dates_are_checked_prudently() {
+        let quote = "The device does not support wireless charging.";
+        assert!(verify_claim_support("No admite carga inalámbrica.", quote).is_ok());
+        assert!(verify_claim_support("It does not support wireless charging.", quote).is_ok());
+        assert!(verify_claim_support("The device supports wireless charging.", quote).is_err());
+        assert!(verify_claim_support("El dispositivo admite carga inalámbrica.", quote).is_err());
+        let positive = "The device supports wireless charging.";
+        assert!(verify_claim_support("El dispositivo admite carga inalámbrica.", positive).is_ok());
+        assert!(verify_claim_support("It does not support wireless charging.", positive).is_err());
+
+        assert!(verify_claim_support("May", "12/2024").is_err());
+        assert!(verify_claim_support("May 2024", "12/2024").is_err());
+        assert!(verify_claim_support("May 2024", "mayo de 2024").is_ok());
+        assert!(verify_claim_support("mayo de 2024", "May 2024").is_ok());
+        assert!(verify_claim_support("diciembre de 2024", "12/2024").is_ok());
+        assert!(verify_claim_support("May 2024", "June 2024").is_err());
+        assert!(verify_claim_support("2024", "May 2024").is_ok());
+        assert!(verify_claim_support("May 2024", "2024").is_err());
+        assert!(verify_claim_support("5 May 2024", "2024-05-05").is_ok());
+        assert!(verify_claim_support("12/2024", "diciembre de 2024").is_ok());
+        assert!(verify_claim_support("12/2024", "diciembre de 2025").is_err());
+        assert!(verify_claim_support("5/12/2024", "5 de diciembre de 2024").is_ok());
+        // Lowercase unambiguous months and ambiguous ordinary words.
+        assert!(verify_claim_support("mayo de 2024", "junio de 2024").is_err());
+        assert!(
+            verify_claim_support(
+                "The device may weigh 30 grams.",
+                "The device weighs 30 grams."
+            )
+            .is_ok()
+        );
+        assert!(
+            verify_claim_support(
+                "It does not include a case.",
+                "Il ne comprend pas de boîte."
+            )
+            .is_ok()
+        );
+        assert!(
+            verify_claim_support("It includes a case.", "Il ne comprend pas de boîte.").is_err()
+        );
+        assert!(verify_claim_support("Es ist nicht verfügbar.", "It is not available.").is_ok());
+        assert!(verify_claim_support("É gratuito.", "It is not free.").is_err());
     }
 
     #[test]

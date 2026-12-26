@@ -201,7 +201,12 @@ response, and `search`/`fetch`/`scrape` still need no model.
 
 Built-in templates are `generic` (default), `places`, `products` and `companies`;
 `--schema FILE` validates a custom JSON Schema subset and returns validated data in
-the report envelope. Evidence is serializable and reusable:
+the report envelope. Custom-schema output uses `{data, support}` with JSON-Pointer
+field support to existing facts (including nested numbers and booleans), and
+`validation.field_support` records the provenance; unsupported or invented values such
+as a price or weight absent from the facts are rejected. Numeric/unit/date/negation
+checks are conservative structural checks, not a guarantee of semantic entailment.
+Evidence is serializable and reusable:
 
 ```bash
 pirgano research "Sony WH-1000XM6" --acquire-only --save-evidence sony.evidence.json
@@ -209,8 +214,14 @@ pirgano research "Sony WH-1000XM6" --evidence sony.evidence.json --schema produc
 ```
 
 Reusing evidence skips every search and page read; a repeated synthesis for the same
-language/template is served from the bundle without the model or network. Agents get
-the same pipeline from the full MCP `web_investigate` tool and `POST /v1/investigate`.
+language/template is served from the bundle without the model or network, while
+changing only the output language or compatible template skips extraction and
+contradiction model calls. `--save-evidence` writes atomically as evidence is acquired,
+so acquired evidence survives later synthesis/provider failures. HTTP and full MCP
+reject client-supplied `engine`/`model` overrides and use server `[research]` settings;
+shared process-wide run/model/process limits return HTTP 429 or MCP saturation errors
+instead of overloading, with invalid requests and internal failures distinguished.
+Agents get the same pipeline from `web_investigate` and `POST /v1/investigate`.
 See [the guided research guide](docs/RESEARCH.md),
 [the examples](examples/research/README.md) and the
 [0.4.0 performance and memory report](docs/PERFORMANCE_0.4.0.md).

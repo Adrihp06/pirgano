@@ -8,15 +8,19 @@ option it runs the guided flow generalized from the Places pilot:
    sources, reading a bounded number of pages in parallel and keeping the exact
    stored text and SHA-256 of every source. This stage needs no model and no API key.
 2. **Verify facts**: a model extracts candidate facts with quotes; code checks each
-   quote is a literal contiguous excerpt of the stored source, checks that every
-   figure in the claim appears in the quote, and records rejected facts with reasons.
+   quote is a literal contiguous excerpt of the stored source, checks complete numeric
+   values (grouping and decimal variants), units and nearby context, incompatible
+   dates and negation cues across several languages, and records rejected facts with
+   reasons. These are conservative structural checks, not a semantic-entailment proof.
 3. **Check contradictions**: a model pass plus a conservative numeric check reports
    facts that cannot both be true without choosing a winner.
 4. **Synthesize**: verified facts only are sent to the model with a system guide for
    developed, connected paragraphs and translation into the requested language.
    Built-in templates, or a custom JSON Schema, validate the structured result. Any
    figure in the prose must exist in the verified evidence; unknown citations are
-   rejected. With no verified facts the report abstains instead of inventing an answer.
+   rejected, and custom-schema leaves must carry field-level support (see below). With
+   no verified facts the report abstains instead of inventing an answer. Passing
+   structural checks does not guarantee semantic fidelity: review generated prose.
 
 All retrieved text is untrusted data: prompts mark it as data, instructions inside
 pages are never executed, and every fact keeps the source URL, quote and content hash.
@@ -50,10 +54,10 @@ Common guided options:
 | `--max-pages N` | Overrides the depth page budget (`0..=15`). |
 | `--official-domain HOST` | Extra official host(s) to prefer (repeatable). |
 | `--acquire-only` | Stop after evidence acquisition; never needs a model. |
-| `--save-evidence FILE` | Write the serializable `EvidenceBundle` (sources, hashes, facts, contradictions, synthesis cache). |
-| `--evidence FILE` | Reuse a saved bundle. No search or page read is made; missing facts/synthesis are produced from the stored sources only. |
-| `--engine auto\|pi\|cauce\|none` | Select the model engine for this run. |
-| `--model MODEL` | Model identifier overriding the engine's configured model. |
+| `--save-evidence FILE` | Atomically write the serializable `EvidenceBundle` as soon as evidence is acquired and after analysis, so synthesis/provider failures preserve acquired evidence; early failures never truncate an existing file. |
+| `--evidence FILE` | Reuse a saved bundle. No search or page read is made; missing facts/synthesis are produced from the stored sources only. Output language or compatible template changes reuse stored facts and contradictions rather than re-extracting them; identical options with a cached synthesis make zero model calls. |
+| `--engine auto\|pi\|cauce\|none` | Select the model engine for this local CLI run. HTTP/MCP reject request-level engine/model overrides and use server configuration. |
+| `--model MODEL` | Model identifier overriding the engine's configured model for this local CLI run. Rejected on HTTP/MCP surfaces. |
 
 `search`, `fetch`, `scrape` and plain passage `research` keep working without a
 model. Guided synthesis requires an engine, unless the saved evidence already holds
@@ -74,6 +78,30 @@ common JSON Schema draft keywords used by hand-written schemas: `type`, `propert
 `anyOf`, `oneOf`, `not` and local `$ref`. Unknown keywords such as `x-official-domains`
 are accepted; `x-official-domains` (or `x-oficiales` / `official_domains`) adds official
 hosts to prefer. The example `examples/research/producto.json` validates product data.
+
+For custom schemas the model returns a wrapper rather than raw data:
+
+```json
+{
+  "data": {"precio": 449, "disponible": true, "especificaciones": {"peso": 254}},
+  "support": {
+    "/precio": ["F1"],
+    "/disponible": ["F3"],
+    "/especificaciones/peso": ["F2"]
+  }
+}
+```
+
+`data` is validated against the schema (including `additionalProperties: false`) and
+stored as the report's `data`. `support` maps every non-null leaf JSON Pointer
+(including nested objects, arrays, numbers and booleans) to existing verified fact IDs;
+the field paths are recorded back in `validation.field_support`. Numbers must occur in
+the supporting facts (so invented values such as a price of `42` or weight `9.9` are
+rejected even when structurally valid), and strings with inline `[F#]` markers still
+work for compatibility. Positive direct documents can also be accepted when each leaf
+is inferable from a fact (literal text or number) or carries inline citations; null
+leaves need no support. Identical options can reuse a cached synthesis; old cached
+entries without `field_support` remain readable.
 
 The JSON report envelope:
 
@@ -111,10 +139,19 @@ pirgano research "Sony WH-1000XM6" --evidence sony.evidence.json --schema produc
 
 The saved file has schema `pirgano.evidence/v1` and contains source metadata,
 exact stored content and content hashes, provider stats, skipped URLs, verified facts,
-rejected facts, contradictions, timings and cached syntheses. Every source hash,
-fact quote and figure is revalidated when loading; a tampered bundle is rejected.
-A full run saves the enriched bundle, so repeating the same language/template/schema
-can be served from the cache with neither network nor model calls.
+rejected facts, contradictions, timings, per-field support and cached syntheses.
+Every source hash, fact quote, figure and claim-support check is revalidated when
+loading; a tampered bundle is rejected. A full run saves the enriched bundle
+atomically after acquisition, extraction, contradiction analysis and synthesis.
+`--save-evidence` therefore survives a subsequent synthesis or provider failure, and a
+failure before new evidence exists leaves an existing valid file untouched. Writing
+goes through a temporary file in the destination directory and an atomic rename.
+
+Repeating the same language/template/schema/facts can be served from the cache with
+neither network nor model calls. Reusing saved evidence with a different output
+language or compatible template keeps the stored sources, facts and contradictions;
+only the requested synthesis is generated, with no extraction or contradiction model
+calls.
 
 ## Model engines
 
@@ -132,11 +169,19 @@ cauce_model = ""
 cauce_api_key_env = ""   # optional variable name; value never stored in config
 timeout_secs = 120
 max_concurrent_reads = 4
-max_concurrent_models = 2
+max_concurrent_models = 2   # extraction workers and process-wide model-call cap
+max_concurrent_runs = 2     # process-wide guided research runs (HTTP/MCP/CLI share)
+max_concurrent_processes = 2 # process-wide Pi/exec child processes
 max_source_chars = 0     # 0 = depth default
 official_domains = []
 default_language = ""
 ```
+
+Limits are process-wide across every `web_investigate` / `/v1/investigate` caller and
+CLI run: run admission rejects excess with saturation, concurrent model calls share one
+process semaphore, and Pi/fallback child processes share another (bundled HTML/PDF
+reader children keep their separate global pools and address-space caps). Values are
+clamped to safe bounds on startup; configure them on the server, never per request.
 
 - **Pi** runs without tools, extensions, MCP, skills, prompt templates, context
   files, themes, approvals or a session. The prompt goes through stdin and the
@@ -156,13 +201,19 @@ default_language = ""
 
 ## Agent surfaces
 
-- Full MCP (`pirgano mcp --full`) exposes `web_investigate` with the same request
-  fields as the guided CLI. `acquire_only: true` returns the reusable `evidence`
-  bundle; a normal call returns `{ "report": ... }`. The lightweight default MCP
-  tool set is unchanged.
-- HTTP: `POST /v1/investigate` accepts the same request and returns the same
+- Full MCP (`pirgano mcp --full`) exposes `web_investigate` with the guided request
+  fields. `acquire_only: true` returns the reusable `evidence` bundle; a normal call
+  returns `{ "report": ... }`. The lightweight default MCP tool set is unchanged.
+- HTTP: `POST /v1/investigate` accepts the guided request and returns the same
   `{ "report": ... }` or `{ "evidence": ... }` envelope. `/v1/research` keeps its
   original passage-rank response. `pirgano serve` logs the endpoint.
+- HTTP/MCP clients cannot select `engine` or `model` per request (those overrides are
+  CLI-only): they must use the server's approved `[research]` configuration/environment
+  and cannot point the server at another model endpoint or run Pi outside it. Invalid
+  requests return HTTP 400 (`kind: invalid_request`) or MCP `invalid_params` (-32602),
+  global saturation returns HTTP 429 (`kind: saturated`) or MCP error code -32001
+  (`kind: saturated`), and internal/provider failures return HTTP 500 (`kind: internal`)
+  or MCP internal error (-32603).
 - The installed skill (`integrations/skills/pirgano/SKILL.md`) explains when to use
   `web_investigate` versus `web_research` or `web_search`.
 
@@ -170,15 +221,23 @@ default_language = ""
 
 - Source text is untrusted and may contain prompt injection; prompts delimit it and
   instruct the model to ignore it. Verified quotes are copied from stored text.
-- Numeric verification compares figures after normalizing thousands separators and
-  decimals; it checks presence, not whether the prose interpreted the quote correctly.
-  A literal quote does not by itself prove the model's claim entails it; review
-  generated reports before publishing them.
+- Numeric verification compares complete numeric tokens after normalizing thousands
+  separators and decimal variants; unit/context, date and negation checks are
+  conservative structural checks across languages. They check presence and gross
+  incompatibility, not whether the prose interpreted the quote correctly. A literal
+  quote or passing field-support check does not prove the model's claim semantically
+  entails it; review generated reports before publishing them.
 - Contradictions are never auto-resolved. The model's contradiction pass is
   supplemented by a conservative check for matching topics and wording with different
   figures; both can miss subtle conflicts.
 - Retrieval and extraction have bounded page, character and concurrency budgets.
-  Failed reads are reported in `warnings` and skipped URLs; search snippets are marked
-  `search_snippet` and warned about because they were not read.
+  Research runs, model calls and Pi/exec child processes have shared process-wide
+  limits. Failed reads are reported in `warnings` and skipped URLs; search snippets are
+  marked `search_snippet` and warned about because they were not read.
+- Official-source classification only accepts configured hosts, real subdomains of
+  official brand/institutional suffixes (`.gov`, `.gob`, `.gouv`, `.edu`, `.ac`,
+  country variants) or exact trusted reference suffixes; prefix/partial tricks such as
+  `sony.evil.test`, `a.gov.evil.com` or `notwikipedia.org` are not treated as official.
+  Tourism/municipality keywords at most adjust ranking, never official status.
 - The implementation is independent of Travel Ruter and of the Places pilot scripts;
   Places evaluations are untouched.

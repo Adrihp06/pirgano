@@ -25,6 +25,15 @@
 - Selectable model engines: Pi models (including configured DeepSeek/Qwen entries) run
   isolated without tools, context, MCP or sessions; local OpenAI-compatible Cauce endpoints
   are supported. No secrets are stored or required for search/acquisition.
+- Hardened review findings: complete numbers with decimal/grouping variants, unit and
+  context checks, date incompatibilities and multilingual negation cues; custom schemas
+  expose `{data, support}` and reject untraceable/invented nested values including
+  numbers and booleans (`validation.field_support`); official-domain classification
+  uses exact hosts/subdomains only; output-language/template changes reuse extraction
+  and contradictions; `--save-evidence` writes atomically as stages complete; shared
+  process-wide run, model-call and Pi/exec process limits return saturation (HTTP 429 /
+  MCP -32001), and HTTP/MCP reject client engine/model overrides with distinct
+  invalid/request, saturation and internal errors.
 - Search, fetch, scrape and the original passage-ranking `research` mode remain model-free
   and compatible; their MCP tool schemas and workflow digests are unchanged.
 

@@ -1117,3 +1117,418 @@ fn old_passage_research_json_stays_compatible() {
     assert!(value.get("queries").is_some(), "{value}");
     assert!(value.get("report").is_none(), "{value}");
 }
+
+#[test]
+fn language_and_template_changes_reuse_extraction_and_contradictions() {
+    let f = Fixture::new();
+    let evidence = f.root.path().join("reuse.evidence.json");
+    let out = f.run(
+        &f.config,
+        &[
+            "research",
+            "Historia del Imperio Romano",
+            "--language",
+            "es",
+            "--format",
+            "json",
+            "--save-evidence",
+            evidence.to_str().unwrap(),
+        ],
+    );
+    assert_ok(&out);
+    let first = json_stdout(&out);
+    assert_eq!(first["facts"].as_array().unwrap().len(), 4);
+    assert_eq!(first["contradictions"].as_array().unwrap().len(), 1);
+    assert!(f.count_model() >= 3);
+
+    // A different output language reuses saved facts and contradictions;
+    // only the synthesis model call is needed.
+    f.clear_log();
+    let out = f.run(
+        &f.config,
+        &[
+            "research",
+            "Historia del Imperio Romano",
+            "--language",
+            "en",
+            "--format",
+            "json",
+            "--evidence",
+            evidence.to_str().unwrap(),
+        ],
+    );
+    assert_ok(&out);
+    let report = json_stdout(&out);
+    assert_eq!(report["facts"].as_array().unwrap().len(), 4);
+    assert_eq!(report["contradictions"].as_array().unwrap().len(), 1);
+    assert_eq!(f.count_search(), 0);
+    assert_eq!(f.count_page_reads(), 0);
+    assert_eq!(
+        f.count_model(),
+        1,
+        "changing only output language must make exactly one synthesis call"
+    );
+    let log = f.log();
+    let Seen::Model { system, .. } = &log[0] else {
+        panic!("expected synthesis model call");
+    };
+    assert!(system.contains("careful research analyst"), "{system}");
+    assert!(
+        !system.contains("You extract verifiable research facts"),
+        "{system}"
+    );
+    assert!(
+        !system.contains("You check verified research facts"),
+        "{system}"
+    );
+
+    // A compatible template change also skips extraction and contradiction.
+    f.clear_log();
+    let out = f.run(
+        &f.config,
+        &[
+            "research",
+            "Historia del Imperio Romano",
+            "--language",
+            "en",
+            "--template",
+            "companies",
+            "--format",
+            "json",
+            "--evidence",
+            evidence.to_str().unwrap(),
+        ],
+    );
+    assert_ok(&out);
+    let report = json_stdout(&out);
+    assert_eq!(report["template"], "companies");
+    assert_eq!(report["facts"].as_array().unwrap().len(), 4);
+    assert_eq!(report["contradictions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        f.count_model(),
+        1,
+        "template change must only synthesize once"
+    );
+}
+
+#[test]
+fn failed_synthesis_preserves_atomically_saved_evidence() {
+    let f = Fixture::new();
+    let evidence = f.root.path().join("failed.evidence.json");
+    std::fs::write(&evidence, r#"{"schema":"old","sentinel":true}"#).unwrap();
+    let out = f.run(
+        &f.dead_model_config,
+        &[
+            "research",
+            "Historia del Imperio Romano",
+            "--language",
+            "es",
+            "--format",
+            "json",
+            "--save-evidence",
+            evidence.to_str().unwrap(),
+        ],
+    );
+    assert!(!out.status.success(), "dead model should fail synthesis");
+    let saved: Value = serde_json::from_str(
+        &std::fs::read_to_string(&evidence)
+            .expect("evidence file must exist after provider failure"),
+    )
+    .expect("saved evidence must be valid JSON, not a partial write");
+    assert_eq!(saved["schema"], "pirgano.evidence/v1");
+    assert!(
+        !saved["sources"].as_array().unwrap().is_empty(),
+        "acquired sources must be persisted before synthesis failure"
+    );
+
+    // A failure before any evidence is acquired must not truncate or replace
+    // an existing valid file at the destination.
+    let preserved = f.root.path().join("preserved.evidence.json");
+    let original = serde_json::to_string_pretty(&saved).unwrap();
+    std::fs::write(&preserved, &original).unwrap();
+    let out = f.run(
+        &f.config,
+        &[
+            "research",
+            "Historia del Imperio Romano",
+            "--language",
+            "es",
+            "--schema",
+            "no-existe.json",
+            "--format",
+            "json",
+            "--save-evidence",
+            preserved.to_str().unwrap(),
+        ],
+    );
+    assert!(!out.status.success());
+    assert_eq!(
+        std::fs::read_to_string(&preserved).unwrap(),
+        original,
+        "existing valid evidence was destroyed before acquisition"
+    );
+}
+
+#[test]
+fn http_and_mcp_reject_model_overrides_and_distinguish_errors() {
+    let f = Fixture::new();
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut serve = f.command(&f.config);
+    serve
+        .args(["serve", "--bind", &addr])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let child = serve.spawn().unwrap();
+    let _guard = ChildGuard::new(child);
+    let mut ready = false;
+    for _ in 0..100 {
+        if http_request(&addr, "GET", "/health", &[], &[]).ok() == Some(200) {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert!(ready, "HTTP server did not start");
+
+    // Client-selected model/engine overrides are rejected on HTTP.
+    for body in [
+        json!({"query": "Historia del Imperio Romano", "engine": "pi"}),
+        json!({"query": "Historia del Imperio Romano", "model": "attacker-model"}),
+    ] {
+        let (status, response) = http_response(
+            &addr,
+            "POST",
+            "/v1/investigate",
+            &[("Content-Type", "application/json")],
+            body.to_string().as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(status, 400, "{response}");
+        let parsed: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(parsed["kind"], "invalid_request", "{parsed}");
+        assert!(
+            parsed["error"].as_str().unwrap().contains("override"),
+            "{parsed}"
+        );
+    }
+    // Invalid request input is a 400, not saturation or internal.
+    let (status, response) = http_response(
+        &addr,
+        "POST",
+        "/v1/investigate",
+        &[("Content-Type", "application/json")],
+        br#"{"query":""}"#,
+    )
+    .unwrap();
+    assert_eq!(status, 400, "{response}");
+    let parsed: Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(parsed["kind"], "invalid_request", "{parsed}");
+    // Malformed request JSON is classified as invalid_request (400), not 422/500.
+    let (status, response) = http_response(
+        &addr,
+        "POST",
+        "/v1/investigate",
+        &[("Content-Type", "application/json")],
+        br#"{"query":123}"#,
+    )
+    .unwrap();
+    assert_eq!(status, 400, "{response}");
+    let parsed: Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(parsed["kind"], "invalid_request", "{parsed}");
+
+    // MCP rejects the same overrides as invalid_params (-32602).
+    let mut cmd = f.command(&f.config);
+    cmd.args(["mcp", "--full"]);
+    let mut mcp = McpClient::start(&mut cmd, Duration::from_secs(20)).unwrap();
+    let error = mcp
+        .call_tool(
+            "web_investigate",
+            json!({"query": "Historia del Imperio Romano", "engine": "pi"}),
+        )
+        .unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("-32602"), "{message}");
+    assert!(message.contains("override"), "{message}");
+
+    // Server-side missing model configuration is an internal error, not a
+    // client bad request or saturation.
+    let internal_addr = format!("127.0.0.1:{}", free_port());
+    let mut internal = f.command(&f.no_model_config);
+    internal
+        .args(["serve", "--bind", &internal_addr])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let internal_child = internal.spawn().unwrap();
+    let _internal_guard = ChildGuard::new(internal_child);
+    let mut ready = false;
+    for _ in 0..100 {
+        if http_request(&internal_addr, "GET", "/health", &[], &[]).ok() == Some(200) {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert!(ready, "internal-config HTTP server did not start");
+    let (status, response) = http_response(
+        &internal_addr,
+        "POST",
+        "/v1/investigate",
+        &[("Content-Type", "application/json")],
+        json!({"query": "Historia del Imperio Romano", "language": "es", "format": "json"})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(status, 500, "{response}");
+    let parsed: Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(parsed["kind"], "internal", "{parsed}");
+}
+
+#[test]
+fn global_run_limit_returns_saturation_and_recovers() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+    let active_models = Arc::new(AtomicUsize::new(0));
+    let max_active_models = Arc::new(AtomicUsize::new(0));
+    let counter = active_models.clone();
+    let max_counter = max_active_models.clone();
+    let server = TestServer::start(move |request| {
+        let body_text = request.body.clone();
+        if request.path == "/v1/chat/completions" {
+            let current = counter.fetch_add(1, Ordering::SeqCst) + 1;
+            max_counter.fetch_max(current, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(900));
+            counter.fetch_sub(1, Ordering::SeqCst);
+            let body: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
+            let messages = body["messages"].as_array().cloned().unwrap_or_default();
+            let system = messages
+                .iter()
+                .find(|m| m["role"] == "system")
+                .and_then(|m| m["content"].as_str())
+                .unwrap_or("");
+            let content = if system.contains("You extract verifiable research facts") {
+                json!({"facts": [{
+                    "topic": "inicio",
+                    "claim": "El Imperio Romano se extendió entre el año 27 a. C. y el 476 d. C.",
+                    "quote": "El Imperio Romano se extendió desde el año 27 a. C. hasta el 476 d. C. en occidente.",
+                    "confidence": "high"
+                }]})
+                .to_string()
+            } else if system.contains("You check verified research facts") {
+                json!({"contradictions": []}).to_string()
+            } else {
+                json!({
+                    "title": "Historia del Imperio Romano",
+                    "summary": "El Imperio Romano se extendió entre el año 27 a. C. y el 476 d. C. [F1].",
+                    "paragraphs": ["El Imperio Romano se extendió entre el año 27 a. C. y el 476 d. C. [F1]. Texto suficiente para el informe."]
+                })
+                .to_string()
+            };
+            return HttpResponse::new(
+                200,
+                json!({"choices":[{"message":{"role":"assistant","content":content}}]}).to_string(),
+            )
+            .header("Content-Type", "application/json");
+        }
+        match request.path.as_str() {
+            "/search" => {
+                let host = request.header("host").unwrap_or("127.0.0.1");
+                HttpResponse::new(
+                    200,
+                    json!({"hits": [{
+                        "url": format!("http://{host}/page"),
+                        "title": "Historia del Imperio Romano",
+                        "snippet": "El Imperio Romano se extendió desde el año 27 a. C."
+                    }]})
+                    .to_string(),
+                )
+                .header("Content-Type", "application/json")
+            }
+            "/robots.txt" => HttpResponse::new(200, "User-agent: *\nAllow: /\n"),
+            "/page" => HttpResponse::new(
+                200,
+                "<html><body><h1>Historia del Imperio Romano</h1><p>El Imperio Romano se extendió desde el año 27 a. C. hasta el 476 d. C. en occidente.</p></body></html>",
+            )
+            .header("Content-Type", "text/html"),
+            _ => HttpResponse::new(404, "missing"),
+        }
+    });
+    let root = TempDir::new("global-limits");
+    let port = server.port();
+    let plugin_url = format!("http://127.0.0.1:{port}/search");
+    let base_url = format!("http://127.0.0.1:{port}/v1");
+    let mut config = format!(
+        "[fetch]\nallow_private_ips=true\nper_domain_rps=100\nmax_concurrency=4\n[search]\nprovider_timeout_ms=3000\n[[providers.http_plugins]]\nname='marginalia'\nurl='{plugin_url}'\n[research]\nengine='cauce'\ncauce_base_url='{base_url}'\ncauce_model='simulated-cauce'\ntimeout_secs=15\nmax_concurrent_reads=2\nmax_concurrent_models=2\nmax_concurrent_runs=1\nmax_concurrent_processes=1\n"
+    );
+    for provider in DISABLED_PROVIDERS {
+        config.push_str(&format!("\n[providers.{provider}]\nenabled=false\n"));
+    }
+    config.push_str("\n[providers.web_engines.mwmbl]\nenabled=false\n");
+    let config_path = root.path().join("limits.toml");
+    std::fs::write(&config_path, config).unwrap();
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut cmd = Command::new(BIN);
+    isolated_env(&mut cmd, root.path());
+    cmd.current_dir(root.path())
+        .env("PIRGANO_KEYLESS", "1")
+        .arg("-c")
+        .arg(&config_path)
+        .args(["serve", "--bind", &addr])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let child = cmd.spawn().unwrap();
+    let _guard = ChildGuard::new(child);
+    let mut ready = false;
+    for _ in 0..100 {
+        if http_request(&addr, "GET", "/health", &[], &[]).ok() == Some(200) {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert!(ready, "limits HTTP server did not start");
+    let body = json!({"query": "Historia del Imperio Romano", "language": "es", "format": "json"})
+        .to_string();
+    let first_addr = addr.clone();
+    let first_body = body.clone();
+    let first = std::thread::spawn(move || {
+        http_response(
+            &first_addr,
+            "POST",
+            "/v1/investigate",
+            &[("Content-Type", "application/json")],
+            first_body.as_bytes(),
+        )
+        .unwrap()
+    });
+    std::thread::sleep(Duration::from_millis(180));
+    let started = Instant::now();
+    let (second_status, second_body) = http_response(
+        &addr,
+        "POST",
+        "/v1/investigate",
+        &[("Content-Type", "application/json")],
+        body.as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(second_status, 429, "{second_body}");
+    assert!(
+        started.elapsed() < Duration::from_millis(700),
+        "saturation should reject immediately"
+    );
+    let parsed: Value = serde_json::from_str(&second_body).unwrap();
+    assert_eq!(parsed["kind"], "saturated", "{parsed}");
+    let (first_status, first_body) = first.join().unwrap();
+    assert_eq!(first_status, 200, "{first_body}");
+    // A later call is admitted after the in-flight run finishes.
+    let (third_status, third_body) = http_response(
+        &addr,
+        "POST",
+        "/v1/investigate",
+        &[("Content-Type", "application/json")],
+        body.as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(third_status, 200, "{third_body}");
+    assert!(max_active_models.load(Ordering::SeqCst) <= 2);
+}

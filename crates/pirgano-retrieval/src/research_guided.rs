@@ -23,6 +23,7 @@ use pirgano_core::research::{
     ResearchFormat, ResearchReport, ResearchRun, ResearchTemplate, ValidationInfo,
     evidence_fingerprint, facts_fingerprint, find_literal_quote, hash_hex, numbers,
     schema_fingerprint, schema_official_domains, synthesis_cache_key, validate_schema,
+    verify_claim_support,
 };
 use pirgano_core::tokens::{detect_language, page_language};
 use pirgano_core::url_norm::{extract_domain, normalize_url};
@@ -33,11 +34,14 @@ use pirgano_core::{
 use pirgano_fetch::FetchOptions;
 use serde_json::{Value, json};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 const MAX_PI_OUTPUT: usize = 8 << 20;
 const MAX_PI_STDERR: usize = 64 << 10;
@@ -273,21 +277,29 @@ impl Settings {
 }
 
 fn can_reuse_extraction(settings: &Settings, bundle: &EvidenceBundle, fingerprint: &str) -> bool {
-    bundle.extraction.as_ref().is_some_and(|stamp| {
-        stamp.fingerprint == fingerprint
-            && stamp.template == settings.template
-            && stamp.language == settings.language
-            && !bundle.facts.is_empty()
-    })
+    // Output language and template do not change the acquired evidence or the
+    // extraction result; only the query/source fingerprint matters.
+    let _ = settings;
+    bundle
+        .extraction
+        .as_ref()
+        .is_some_and(|stamp| stamp.fingerprint == fingerprint && !bundle.facts.is_empty())
 }
 
 pub(crate) async fn run(
     engine: Option<&ResearchEngine>,
     cfg: Arc<pirgano_core::PirganoConfig>,
     mut req: InvestigationRequest,
+    save_path: Option<&Path>,
 ) -> Result<ResearchRun> {
     req.validate()?;
     let settings = Settings::resolve(&cfg, &req)?;
+    let gates = GlobalGates::for_config(&settings.cfg);
+    let _run_permit = gates.runs.clone().try_acquire_owned().map_err(|_| {
+        PirganoError::Busy(
+            "research run concurrency limit reached; retry after an in-flight run finishes".into(),
+        )
+    })?;
     let start = Instant::now();
     let had_evidence = req.evidence.is_some();
     // Fail before touching the network for a fresh full run without a model,
@@ -325,6 +337,9 @@ pub(crate) async fn run(
     for warning in &settings.warnings {
         push_unique(&mut bundle.warnings, warning.clone());
     }
+    if let Some(path) = save_path {
+        save_evidence_atomic(path, &bundle)?;
+    }
 
     if req.acquire_only {
         bundle.timings_ms.synthesize_ms = 0;
@@ -358,8 +373,15 @@ pub(crate) async fn run(
             ));
         }
         choice = Some(chosen.clone());
-        model = Some(instantiate_model(chosen, settings.cfg.timeout_secs)?);
+        model = Some(instantiate_model(
+            chosen,
+            settings.cfg.timeout_secs,
+            gates.clone(),
+        )?);
         extract_facts(&settings, &mut bundle, model.as_deref(), fingerprint).await?;
+        if let Some(path) = save_path {
+            save_evidence_atomic(path, &bundle)?;
+        }
         false
     };
 
@@ -372,7 +394,10 @@ pub(crate) async fn run(
     };
     let contradiction_start = Instant::now();
     if !facts_reused {
-        check_contradictions(&settings, &mut bundle, model.as_deref()).await;
+        check_contradictions(&settings, &mut bundle, model.as_deref()).await?;
+        if let Some(path) = save_path {
+            save_evidence_atomic(path, &bundle)?;
+        }
     }
     let contradiction_ms = if facts_reused {
         0
@@ -388,12 +413,88 @@ pub(crate) async fn run(
         &req,
         start,
         extraction_ms + contradiction_ms,
+        gates,
     )
     .await?;
+    if let Some(path) = save_path {
+        save_evidence_atomic(path, &bundle)?;
+    }
     Ok(ResearchRun {
         report: Some(report),
         evidence: bundle,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Process-wide limits (shared by CLI, HTTP and MCP in this process)
+// ---------------------------------------------------------------------------
+
+struct GlobalGates {
+    runs: Arc<Semaphore>,
+    models: Arc<Semaphore>,
+    processes: Arc<Semaphore>,
+}
+
+impl GlobalGates {
+    fn for_config(cfg: &ResearchConfig) -> Arc<Self> {
+        static GATES: OnceLock<Arc<GlobalGates>> = OnceLock::new();
+        GATES
+            .get_or_init(|| {
+                Arc::new(Self {
+                    runs: Arc::new(Semaphore::new(cfg.max_concurrent_runs.clamp(1, 64))),
+                    models: Arc::new(Semaphore::new(cfg.max_concurrent_models.clamp(1, 8))),
+                    processes: Arc::new(Semaphore::new(cfg.max_concurrent_processes.clamp(1, 16))),
+                })
+            })
+            .clone()
+    }
+}
+
+fn acquire_gate(semaphore: Arc<Semaphore>, label: &str) -> Result<OwnedSemaphorePermit> {
+    semaphore
+        .try_acquire_owned()
+        .map_err(|_| PirganoError::Busy(format!("{label} concurrency limit reached; retry later")))
+}
+
+fn save_evidence_atomic(path: &Path, bundle: &EvidenceBundle) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|error| {
+        PirganoError::Io(std::io::Error::new(
+            error.kind(),
+            format!("creating evidence directory {}: {error}", parent.display()),
+        ))
+    })?;
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("evidence.json");
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let temporary = parent.join(format!(".{filename}.tmp-{}-{nanos}", std::process::id()));
+    let body = serde_json::to_string_pretty(bundle)
+        .map_err(|error| PirganoError::Retrieval(format!("serializing evidence: {error}")))?;
+    let write_result = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        let mut file = options.open(&temporary)?;
+        file.write_all(body.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, path)
+    })();
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(PirganoError::Io(error));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -413,6 +514,7 @@ struct PiModel {
     fallback_model: Option<String>,
     thinking: String,
     timeout: Duration,
+    gates: Arc<GlobalGates>,
 }
 
 struct CauceModel {
@@ -420,6 +522,7 @@ struct CauceModel {
     base_url: String,
     model: String,
     api_key_env: Option<String>,
+    gates: Arc<GlobalGates>,
 }
 
 #[derive(Clone)]
@@ -543,7 +646,11 @@ fn model_choice(cfg: &ResearchConfig, req: &InvestigationRequest) -> Result<Mode
     }
 }
 
-fn instantiate_model(choice: ModelChoice, timeout_secs: u64) -> Result<Box<dyn ResearchModel>> {
+fn instantiate_model(
+    choice: ModelChoice,
+    timeout_secs: u64,
+    gates: Arc<GlobalGates>,
+) -> Result<Box<dyn ResearchModel>> {
     let timeout = Duration::from_secs(timeout_secs.clamp(5, 900));
     match choice {
         ModelChoice::None => Err(PirganoError::Config(
@@ -560,6 +667,7 @@ fn instantiate_model(choice: ModelChoice, timeout_secs: u64) -> Result<Box<dyn R
             fallback_model,
             thinking,
             timeout,
+            gates,
         })),
         ModelChoice::Cauce {
             base_url,
@@ -577,6 +685,7 @@ fn instantiate_model(choice: ModelChoice, timeout_secs: u64) -> Result<Box<dyn R
                 base_url,
                 model,
                 api_key_env: Some(api_key_env),
+                gates,
             }))
         }
     }
@@ -584,6 +693,7 @@ fn instantiate_model(choice: ModelChoice, timeout_secs: u64) -> Result<Box<dyn R
 
 impl PiModel {
     async fn call_model(&self, model: &Option<String>, system: &str, user: &str) -> Result<String> {
+        let _process_permit = acquire_gate(self.gates.processes.clone(), "model process")?;
         let mut args: Vec<String> = vec!["-p".into(), "--mode".into(), "json".into()];
         for flag in [
             "--no-tools",
@@ -715,6 +825,7 @@ impl ResearchModel for PiModel {
     }
 
     async fn complete(&self, system: &str, user: &str) -> Result<String> {
+        let _model_permit = acquire_gate(self.gates.models.clone(), "model call")?;
         match self.call_model(&self.model, system, user).await {
             Ok(text) => Ok(text),
             Err(first) => {
@@ -810,6 +921,7 @@ impl ResearchModel for CauceModel {
     }
 
     async fn complete(&self, system: &str, user: &str) -> Result<String> {
+        let _model_permit = acquire_gate(self.gates.models.clone(), "model call")?;
         let body = json!({
             "model": self.model,
             "temperature": 0.1,
@@ -1343,6 +1455,163 @@ fn planned_queries(settings: &Settings) -> Vec<String> {
     queries
 }
 
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    host == domain || host.ends_with(&format!(".{domain}"))
+}
+
+fn brand_domain_matches(host: &str, brand: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').filter(|label| !label.is_empty()).collect();
+    const TRUSTED_SUFFIXES: &[&str] = &[
+        "com", "org", "net", "io", "co", "ai", "es", "de", "fr", "it", "pt", "nl", "be", "ch",
+        "at", "se", "no", "fi", "dk", "pl", "uk", "jp", "cn", "kr", "in", "br", "mx", "ar", "cl",
+        "pe", "ca", "au", "nz", "us", "eu", "info", "biz", "app", "dev", "tech", "store", "online",
+        "site", "tv", "me", "co.uk", "com.au", "co.jp", "com.mx", "com.br", "com.ar", "com.co",
+        "com.pe", "com.cn", "com.tr", "co.in", "co.nz", "co.za", "com.sg", "com.hk", "com.tw",
+        "co.kr", "com.my", "co.id", "com.ph", "com.vn", "com.ua", "com.pl", "co.il", "com.eg",
+        "com.sa", "com.ng", "com.pk",
+    ];
+    labels.iter().enumerate().any(|(index, label)| {
+        *label == brand
+            && index + 1 < labels.len()
+            && TRUSTED_SUFFIXES.contains(&labels[index + 1..].join(".").as_str())
+    })
+}
+
+fn institutional_domain(host: &str) -> bool {
+    const SUFFIXES: &[&str] = &[
+        "gov",
+        "gov.uk",
+        "gov.au",
+        "gov.ca",
+        "gov.es",
+        "gov.mx",
+        "gov.ar",
+        "gov.cl",
+        "gov.co",
+        "gov.pe",
+        "gov.br",
+        "gov.pt",
+        "gov.it",
+        "gov.fr",
+        "gov.de",
+        "gov.ie",
+        "gov.nz",
+        "gov.sg",
+        "gov.hk",
+        "gov.tw",
+        "gov.jp",
+        "go.jp",
+        "gob.es",
+        "gob.mx",
+        "gob.ar",
+        "gob.pe",
+        "gob.cl",
+        "gob.co",
+        "gob.do",
+        "gob.pa",
+        "gob.ec",
+        "gob.gt",
+        "gob.cr",
+        "gob.hn",
+        "gob.ni",
+        "gob.sv",
+        "gob.uy",
+        "gob.py",
+        "gob.bo",
+        "gob.ve",
+        "gouv.fr",
+        "gouv.ca",
+        "gouv.ci",
+        "gouv.sn",
+        "gouv.bj",
+        "gouv.tg",
+        "gouv.ne",
+        "gouv.ml",
+        "gouv.bf",
+        "gouv.gn",
+        "gouv.mg",
+        "gouv.cm",
+        "gouv.cd",
+        "gouv.cg",
+        "gouv.ga",
+        "gouv.td",
+        "gouv.km",
+        "gouv.dj",
+        "gouv.mr",
+        "edu",
+        "edu.au",
+        "edu.cn",
+        "edu.hk",
+        "edu.mo",
+        "edu.sg",
+        "edu.my",
+        "edu.pk",
+        "edu.sa",
+        "edu.eg",
+        "edu.ng",
+        "edu.mx",
+        "edu.ar",
+        "edu.br",
+        "edu.co",
+        "edu.pe",
+        "edu.uy",
+        "edu.ec",
+        "edu.ve",
+        "edu.in",
+        "ac.uk",
+        "ac.jp",
+        "ac.kr",
+        "ac.cn",
+        "ac.nz",
+        "ac.za",
+        "ac.in",
+        "ac.id",
+        "ac.ir",
+        "ac.th",
+        "ac.il",
+        "ac.at",
+        "ac.be",
+        "ac.cy",
+        "ac.gr",
+        "ac.ie",
+        "ac.ma",
+        "ac.rs",
+        "europa.eu",
+        "who.int",
+        "un.int",
+        "wto.int",
+        "itu.int",
+        "wipo.int",
+        "iom.int",
+        "un.org",
+        "unesco.org",
+        "worldbank.org",
+        "imf.org",
+        "oecd.org",
+        "nato.int",
+        "coe.int",
+        "icrc.org",
+    ];
+    if SUFFIXES
+        .iter()
+        .any(|suffix| host_matches_domain(host, suffix))
+    {
+        return true;
+    }
+    let labels: Vec<&str> = host.split('.').filter(|label| !label.is_empty()).collect();
+    if labels.len() >= 2 {
+        let tld = labels[labels.len() - 1];
+        let second = labels[labels.len() - 2];
+        if tld.len() == 2
+            && tld.chars().all(|c| c.is_ascii_alphabetic())
+            && matches!(second, "gov" | "gob" | "gouv" | "edu" | "ac")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn official_assessment(
     domain: &str,
     title: &str,
@@ -1351,30 +1620,39 @@ fn official_assessment(
     query: &str,
 ) -> (bool, f64, Option<String>) {
     let host = normalize_domain(domain);
-    if host.is_empty() {
+    if host.is_empty() || !host.contains('.') || host.parse::<std::net::IpAddr>().is_ok() {
         return (false, 0.0, None);
     }
     for configured_domain in configured {
-        if host == *configured_domain || host.ends_with(&format!(".{configured_domain}")) {
+        let configured_domain = normalize_domain(configured_domain);
+        if !configured_domain.is_empty() && host_matches_domain(&host, &configured_domain) {
             return (true, 1.0, Some("configured official domain".into()));
         }
     }
-    let is_institution = host.ends_with(".gov")
-        || host.contains(".gov.")
-        || host.contains(".gob.")
-        || host.contains(".gouv.")
-        || host.ends_with(".edu")
-        || host.contains(".edu.")
-        || host.ends_with(".ac.uk")
-        || host.ends_with(".int")
-        || host.contains(".int.")
-        || host == "europa.eu"
-        || host.ends_with(".europa.eu")
-        || host.ends_with(".who.int")
-        || host.ends_with(".un.org")
-        || host.ends_with(".unesco.org");
-    if is_institution {
+    if institutional_domain(&host) {
         return (true, 0.9, Some("institutional domain".into()));
+    }
+    if matches!(
+        template,
+        ResearchTemplate::Products | ResearchTemplate::Companies
+    ) {
+        let brand = query
+            .split(|c: char| !c.is_alphanumeric())
+            .find(|w| w.chars().count() >= 3)
+            .map(str::to_ascii_lowercase);
+        if let Some(brand) = brand {
+            if brand_domain_matches(&host, &brand) {
+                return (true, 0.8, Some("brand domain match".into()));
+            }
+        }
+        let lower_title = title.to_ascii_lowercase();
+        if lower_title.contains("official site")
+            || lower_title.contains("sitio oficial")
+            || lower_title.contains("site officiel")
+            || lower_title.contains("offizielle website")
+        {
+            return (false, 0.6, Some("title labels an official site".into()));
+        }
     }
     if matches!(template, ResearchTemplate::Places) {
         let tourism_markers = [
@@ -1390,41 +1668,17 @@ fn official_assessment(
             "cultura",
             "culture",
         ];
-        if tourism_markers.iter().any(|m| host.contains(m)) {
-            return (
-                true,
-                0.8,
-                Some("official tourism or municipality host".into()),
-            );
+        let first_label = host.split('.').next().unwrap_or("");
+        if tourism_markers.contains(&first_label) {
+            // A keyword alone does not make a domain official; it is only a
+            // ranking hint until a trusted suffix or configured host matches.
+            return (false, 0.55, Some("tourism or municipality keyword".into()));
         }
     }
-    if matches!(
-        template,
-        ResearchTemplate::Products | ResearchTemplate::Companies
-    ) {
-        let brand = query
-            .split(|c: char| !c.is_alphanumeric())
-            .find(|w| w.chars().count() >= 3)
-            .map(str::to_ascii_lowercase);
-        if let Some(brand) = brand {
-            let first_label = host.split('.').next().unwrap_or("");
-            if first_label == brand {
-                return (true, 0.8, Some("brand domain match".into()));
-            }
-        }
-        let lower_title = title.to_ascii_lowercase();
-        if lower_title.contains("official site")
-            || lower_title.contains("sitio oficial")
-            || lower_title.contains("site officiel")
-            || lower_title.contains("offizielle website")
-        {
-            return (false, 0.6, Some("title labels an official site".into()));
-        }
-    }
-    if host.ends_with("wikipedia.org")
-        || host.ends_with("wikidata.org")
-        || host.ends_with("wikivoyage.org")
-        || host.ends_with("britannica.com")
+    if host_matches_domain(&host, "wikipedia.org")
+        || host_matches_domain(&host, "wikidata.org")
+        || host_matches_domain(&host, "wikivoyage.org")
+        || host_matches_domain(&host, "britannica.com")
     {
         return (false, 0.45, Some("reference encyclopedia".into()));
     }
@@ -1515,7 +1769,7 @@ async fn extract_source_task(
     source: &EvidenceSource,
     model: &dyn ResearchModel,
     system: &str,
-) -> (usize, std::result::Result<ExtractedSource, String>) {
+) -> (usize, Result<ExtractedSource>) {
     let user = extraction_user_prompt(settings, source);
     let result = call_json(
         model,
@@ -1524,8 +1778,7 @@ async fn extract_source_task(
         &format!("fact extraction for {}", source.id),
         |value| validate_extraction_response(value, source, settings),
     )
-    .await
-    .map_err(|e| e.to_string());
+    .await;
     (idx, result)
 }
 
@@ -1558,8 +1811,16 @@ async fn extract_facts(
     };
 
     let system = extraction_system_prompt(settings);
-    let concurrency = settings.cfg.max_concurrent_models.clamp(1, 8);
-    let mut outcomes: Vec<(usize, std::result::Result<ExtractedSource, String>)> = {
+    let model_cap = if model.info().engine == "pi" {
+        settings
+            .cfg
+            .max_concurrent_models
+            .min(settings.cfg.max_concurrent_processes)
+    } else {
+        settings.cfg.max_concurrent_models
+    };
+    let concurrency = model_cap.clamp(1, 8);
+    let mut outcomes: Vec<(usize, Result<ExtractedSource>)> = {
         let sources = &bundle.sources;
         let mut pending = 0..sources.len();
         let mut in_flight = FuturesUnordered::new();
@@ -1621,6 +1882,12 @@ async fn extract_facts(
                 }
             }
             Err(error) => {
+                if let PirganoError::Busy(message) = error {
+                    return Err(PirganoError::Busy(format!(
+                        "fact extraction for {}: {message}",
+                        source.id
+                    )));
+                }
                 push_unique(
                     &mut bundle.warnings,
                     format!("fact extraction failed for {}: {}", source.id, error),
@@ -1809,18 +2076,12 @@ fn validate_extraction_response(
             });
             continue;
         }
-        let claim_numbers = numbers(&claim);
-        let quote_numbers = numbers(&quote);
-        if !claim_numbers.is_subset(&quote_numbers) {
-            let extra: Vec<String> = claim_numbers.difference(&quote_numbers).cloned().collect();
+        if let Err(reason) = verify_claim_support(&claim, &quote) {
             rejected.push(RejectedFact {
                 source_id: source.id.clone(),
                 quote: quote.chars().take(200).collect(),
                 claim,
-                reason: format!(
-                    "figures in claim not present in quote: {}",
-                    extra.join(", ")
-                ),
+                reason,
             });
             continue;
         }
@@ -1877,10 +2138,10 @@ async fn check_contradictions(
     settings: &Settings,
     bundle: &mut EvidenceBundle,
     model: Option<&dyn ResearchModel>,
-) {
+) -> Result<()> {
     bundle.contradictions.clear();
     if bundle.facts.len() < 2 {
-        return;
+        return Ok(());
     }
     let mut contradictions = Vec::new();
     let mut existing_pairs: HashSet<Vec<String>> = HashSet::new();
@@ -1901,6 +2162,11 @@ async fn check_contradictions(
                         contradictions.push(item);
                     }
                 }
+            }
+            Err(PirganoError::Busy(message)) => {
+                return Err(PirganoError::Busy(format!(
+                    "contradiction check: {message}"
+                )));
             }
             Err(error) => push_unique(
                 &mut bundle.warnings,
@@ -1963,6 +2229,7 @@ async fn check_contradictions(
         }
     }
     bundle.contradictions = contradictions;
+    Ok(())
 }
 
 fn contradiction_system_prompt(settings: &Settings) -> String {
@@ -2062,10 +2329,22 @@ fn validate_contradiction_response(
 fn strip_numbers(text: &str) -> String {
     let mut out = String::new();
     for ch in text.chars() {
-        if ch.is_ascii_digit() {
-            continue;
-        }
-        if matches!(ch, ',' | '.' | '\u{202f}' | '\u{00a0}') && out.ends_with(' ') {
+        if ch.is_ascii_digit()
+            || matches!(
+                ch,
+                ',' | '.'
+                    | '\''
+                    | '\u{202f}'
+                    | '\u{00a0}'
+                    | '+'
+                    | '-'
+                    | '%'
+                    | '€'
+                    | '$'
+                    | '£'
+                    | '¥'
+            )
+        {
             continue;
         }
         out.push(ch.to_ascii_lowercase());
@@ -2085,6 +2364,7 @@ async fn synthesize(
     req: &InvestigationRequest,
     start: Instant,
     analysis_ms: u64,
+    gates: Arc<GlobalGates>,
 ) -> Result<ResearchReport> {
     let facts_fp = facts_fingerprint(&bundle.facts);
     let cache_key = synthesis_cache_key(
@@ -2102,7 +2382,13 @@ async fn synthesize(
             // still pass the same verification as a fresh synthesis.
             let data_ok = match (&cached.data, cached.abstained) {
                 (_, true) => cached.data.is_some() || settings.schema.is_some(),
-                (Some(data), false) => validate_synthesis_value(data, settings, bundle).is_ok(),
+                (Some(data), false) => validate_synthesis_value_with_support(
+                    data,
+                    settings,
+                    bundle,
+                    Some(&cached.field_support),
+                )
+                .is_ok(),
                 (None, false) => false,
             };
             data_ok && !cached.markdown.trim().is_empty()
@@ -2116,6 +2402,7 @@ async fn synthesize(
                 &bundle.facts,
                 cached.data.as_ref(),
                 cached.abstained,
+                &cached.field_support,
             );
             let model_info = ModelInfo {
                 engine: cached.model_engine,
@@ -2142,7 +2429,13 @@ async fn synthesize(
                 None
             };
             let markdown = render_markdown(settings, data.as_ref(), bundle, true, Some(&reason));
-            let validation = validation_from_data(settings, &bundle.facts, data.as_ref(), true);
+            let validation = validation_from_data(
+                settings,
+                &bundle.facts,
+                data.as_ref(),
+                true,
+                &BTreeMap::new(),
+            );
             let model_info = model.as_deref().map(|m| m.info()).unwrap_or(ModelInfo {
                 engine: "none".into(),
                 model: None,
@@ -2159,6 +2452,7 @@ async fn synthesize(
                 data: data.clone(),
                 markdown: markdown.clone(),
                 facts_fingerprint: facts_fp.clone(),
+                field_support: BTreeMap::new(),
                 created_at: Utc::now(),
             };
             bundle.syntheses.insert(cache_key.clone(), entry);
@@ -2185,6 +2479,7 @@ async fn synthesize(
                 *model = Some(instantiate_model(
                     chosen.clone(),
                     settings.cfg.timeout_secs,
+                    gates.clone(),
                 )?);
                 *choice = Some(chosen);
             }
@@ -2192,13 +2487,16 @@ async fn synthesize(
             let system = synthesis_system_prompt(settings);
             let user = synthesis_user_prompt(settings, bundle);
             let call_started = Instant::now();
-            let data = call_json(active_model, &system, &user, "synthesis", |value| {
+            let validated = call_json(active_model, &system, &user, "synthesis", |value| {
                 validate_synthesis_value(value, settings, bundle)
             })
             .await?;
+            let data = validated.data;
+            let field_support = validated.field_support;
             let cache_ms = call_started.elapsed().as_millis() as u64;
             let model_info = active_model.info();
-            let validation = validation_from_data(settings, &bundle.facts, Some(&data), false);
+            let validation =
+                validation_from_data(settings, &bundle.facts, Some(&data), false, &field_support);
             let markdown = render_markdown(settings, Some(&data), bundle, false, None);
             let entry = CachedSynthesis {
                 key: cache_key.clone(),
@@ -2212,6 +2510,7 @@ async fn synthesize(
                 data: Some(data.clone()),
                 markdown: markdown.clone(),
                 facts_fingerprint: facts_fp.clone(),
+                field_support,
                 created_at: Utc::now(),
             };
             bundle.syntheses.insert(cache_key.clone(), entry);
@@ -2334,14 +2633,421 @@ fn strip_citation_markers(text: &str) -> String {
     out
 }
 
+#[derive(Debug)]
+struct ValidatedSynthesis {
+    data: Value,
+    field_support: BTreeMap<String, Vec<String>>,
+}
+
+fn pointer_join(base: &str, token: &str) -> String {
+    let escaped = token.replace('~', "~0").replace('/', "~1");
+    format!("{base}/{escaped}")
+}
+
+fn normalize_support_path(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.is_empty() || raw == "$" || raw == "/" || raw == "." {
+        return String::new();
+    }
+    if raw.starts_with('/') {
+        return raw.to_string();
+    }
+    let raw = raw.strip_prefix('$').unwrap_or(raw);
+    let raw = raw.strip_prefix('.').unwrap_or(raw);
+    let mut out = String::new();
+    let mut token = String::new();
+    for ch in raw.chars() {
+        if matches!(ch, '.' | '[' | ']') {
+            if !token.is_empty() {
+                out = pointer_join(&out, &token);
+                token.clear();
+            }
+        } else {
+            token.push(ch);
+        }
+    }
+    if !token.is_empty() {
+        out = pointer_join(&out, &token);
+    }
+    out
+}
+
+fn parse_support_map(value: &Value) -> std::result::Result<BTreeMap<String, Vec<String>>, String> {
+    let object = value.as_object().ok_or_else(|| {
+        "field support must be an object mapping JSON Pointers to fact IDs".to_string()
+    })?;
+    let mut support: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (path, raw_ids) in object {
+        let ids: Vec<String> = match raw_ids {
+            Value::String(id) => vec![id.trim().to_string()],
+            Value::Array(list) => {
+                let mut out = Vec::new();
+                for item in list {
+                    let id = item
+                        .as_str()
+                        .ok_or_else(|| format!("support for `{path}` must list fact ID strings"))?
+                        .trim();
+                    if !id.is_empty() {
+                        out.push(id.to_string());
+                    }
+                }
+                out
+            }
+            _ => {
+                return Err(format!(
+                    "support for `{path}` must be a list of fact ID strings"
+                ));
+            }
+        };
+        let normalized = normalize_support_path(path);
+        let aliases = if normalized.starts_with("/data/") {
+            vec![normalized.clone(), normalized["/data".len()..].to_string()]
+        } else {
+            vec![normalized]
+        };
+        for alias in aliases {
+            let entry = support.entry(alias).or_default();
+            for id in &ids {
+                if !entry.contains(id) {
+                    entry.push(id.clone());
+                }
+            }
+        }
+    }
+    Ok(support)
+}
+
+fn support_for_path(support: &BTreeMap<String, Vec<String>>, path: &str) -> Option<Vec<String>> {
+    let mut probe = path;
+    loop {
+        if let Some(ids) = support.get(probe) {
+            if !ids.is_empty() {
+                return Some(ids.clone());
+            }
+        }
+        if probe.is_empty() {
+            return None;
+        }
+        match probe.rfind('/') {
+            Some(0) | None => probe = "",
+            Some(index) => probe = &probe[..index],
+        }
+    }
+}
+
+fn fold_for_match(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        let folded = match ch {
+            'á' | 'à' | 'â' | 'ä' | 'ã' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            other => other,
+        };
+        for lower in folded.to_lowercase() {
+            out.push(lower);
+        }
+    }
+    normalize_ws(&out)
+}
+
+fn fact_search_text(fact: &ResearchFact) -> String {
+    fold_for_match(&format!("{} {}", fact.claim, fact.quote))
+}
+
+fn fact_numbers(fact: &ResearchFact) -> std::collections::BTreeSet<String> {
+    let text = strip_citation_markers(&format!("{}\n{}", fact.claim, fact.quote));
+    numbers(&text)
+}
+
+fn infer_string_support(raw: &str, facts: &[ResearchFact]) -> Vec<String> {
+    let clean = strip_citation_markers(raw);
+    let needle = fold_for_match(clean.trim());
+    if needle.chars().count() < 2 {
+        return Vec::new();
+    }
+    facts
+        .iter()
+        .filter(|fact| fact_search_text(fact).contains(&needle))
+        .map(|fact| fact.id.clone())
+        .collect()
+}
+
+fn infer_number_support(
+    tokens: &std::collections::BTreeSet<String>,
+    facts: &[ResearchFact],
+) -> Vec<String> {
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    facts
+        .iter()
+        .filter(|fact| !tokens.is_disjoint(&fact_numbers(fact)))
+        .map(|fact| fact.id.clone())
+        .collect()
+}
+
+fn infer_boolean_support(path: &str, facts: &[ResearchFact]) -> Vec<String> {
+    let field = path.rsplit('/').next().unwrap_or(path);
+    let mut tokens: Vec<String> = Vec::new();
+    let mut token = String::new();
+    let mut previous_lower = false;
+    let flush = |token: &mut String, tokens: &mut Vec<String>| {
+        let folded = fold_for_match(token).trim().to_string();
+        token.clear();
+        if folded.chars().count() >= 2
+            && !matches!(
+                folded.as_str(),
+                "has"
+                    | "have"
+                    | "is"
+                    | "are"
+                    | "with"
+                    | "the"
+                    | "es"
+                    | "son"
+                    | "tiene"
+                    | "con"
+                    | "de"
+                    | "la"
+                    | "el"
+                    | "of"
+                    | "en"
+                    | "a"
+                    | "an"
+            )
+            && !tokens.contains(&folded)
+        {
+            tokens.push(folded);
+        }
+    };
+    for ch in field.chars() {
+        if ch.is_alphanumeric() {
+            if previous_lower && ch.is_uppercase() && !token.is_empty() {
+                flush(&mut token, &mut tokens);
+            }
+            previous_lower = ch.is_lowercase();
+            token.push(ch);
+        } else {
+            previous_lower = false;
+            flush(&mut token, &mut tokens);
+        }
+    }
+    flush(&mut token, &mut tokens);
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    facts
+        .iter()
+        .filter(|fact| {
+            let text = fact_search_text(fact);
+            tokens.iter().all(|token| text.contains(token.as_str()))
+        })
+        .map(|fact| fact.id.clone())
+        .collect()
+}
+
+fn supporting_numbers(
+    ids: &[String],
+    by_id: &HashMap<&str, &ResearchFact>,
+) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for id in ids {
+        if let Some(fact) = by_id.get(id.as_str()) {
+            out.extend(fact_numbers(fact));
+        }
+    }
+    out
+}
+
+fn validate_leaf_support(
+    path: &str,
+    value: &Value,
+    explicit: &BTreeMap<String, Vec<String>>,
+    known: &HashMap<&str, &ResearchFact>,
+    facts: &[ResearchFact],
+    field_support: &mut BTreeMap<String, Vec<String>>,
+) -> std::result::Result<(), Vec<String>> {
+    let mut errors = Vec::new();
+    let inline = value.as_str().map(citation_ids).unwrap_or_default();
+    let mut ids = support_for_path(explicit, path).unwrap_or_default();
+    if ids.is_empty() && !inline.is_empty() {
+        ids = inline.clone();
+    }
+    for id in ids.iter().chain(inline.iter()) {
+        if !known.contains_key(id.as_str()) {
+            if !errors
+                .iter()
+                .any(|e| e == &format!("field `{path}` cites nonexistent fact [{id}]"))
+            {
+                errors.push(format!("field `{path}` cites nonexistent fact [{id}]"));
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    if value.is_null() {
+        if !ids.is_empty() {
+            field_support.insert(path.to_string(), ids);
+        }
+        return Ok(());
+    }
+    if ids.is_empty() {
+        ids = match value {
+            Value::String(text) => infer_string_support(text, facts),
+            Value::Number(number) => {
+                let tokens = numbers(&number.to_string());
+                infer_number_support(&tokens, facts)
+            }
+            Value::Bool(_) => infer_boolean_support(path, facts),
+            _ => Vec::new(),
+        };
+        if ids.is_empty() {
+            let kind = match value {
+                Value::String(_) => "string",
+                Value::Number(_) => "number",
+                Value::Bool(_) => "boolean",
+                _ => "value",
+            };
+            errors.push(format!(
+                "field `{path}` has an unsupported {kind} with no citation or supporting fact"
+            ));
+            return Err(errors);
+        }
+    }
+    let ids: Vec<String> = ids
+        .into_iter()
+        .filter(|id| known.contains_key(id.as_str()))
+        .collect();
+    match value {
+        Value::String(text) => {
+            let tokens = numbers(&strip_citation_markers(text));
+            if !tokens.is_empty() {
+                let supported = supporting_numbers(&ids, known);
+                let missing: Vec<String> = tokens.difference(&supported).cloned().collect();
+                if !missing.is_empty() {
+                    errors.push(format!(
+                        "field `{path}` has figures not found in its supporting facts: {}",
+                        missing.join(", ")
+                    ));
+                }
+            }
+        }
+        Value::Number(number) => {
+            let tokens = numbers(&number.to_string());
+            let supported = supporting_numbers(&ids, known);
+            let missing: Vec<String> = tokens.difference(&supported).cloned().collect();
+            if !missing.is_empty() {
+                errors.push(format!(
+                    "field `{path}` has number {number} not found in its supporting facts"
+                ));
+            }
+        }
+        Value::Bool(_) => {}
+        _ => {}
+    }
+    if errors.is_empty() {
+        field_support.insert(path.to_string(), ids);
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+fn collect_field_support(
+    value: &Value,
+    path: &str,
+    explicit: &BTreeMap<String, Vec<String>>,
+    known: &HashMap<&str, &ResearchFact>,
+    facts: &[ResearchFact],
+    field_support: &mut BTreeMap<String, Vec<String>>,
+    errors: &mut Vec<String>,
+) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                let child_path = pointer_join(path, key);
+                collect_field_support(
+                    child,
+                    &child_path,
+                    explicit,
+                    known,
+                    facts,
+                    field_support,
+                    errors,
+                );
+            }
+        }
+        Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                let child_path = pointer_join(path, &index.to_string());
+                collect_field_support(
+                    child,
+                    &child_path,
+                    explicit,
+                    known,
+                    facts,
+                    field_support,
+                    errors,
+                );
+            }
+        }
+        _ => {
+            if let Err(leaf_errors) =
+                validate_leaf_support(path, value, explicit, known, facts, field_support)
+            {
+                errors.extend(leaf_errors);
+            }
+        }
+    }
+}
+
 fn validate_synthesis_value(
     value: &Value,
     settings: &Settings,
     bundle: &EvidenceBundle,
-) -> std::result::Result<Value, String> {
+) -> std::result::Result<ValidatedSynthesis, String> {
+    validate_synthesis_value_with_support(value, settings, bundle, None)
+}
+
+fn validate_synthesis_value_with_support(
+    value: &Value,
+    settings: &Settings,
+    bundle: &EvidenceBundle,
+    cached_support: Option<&BTreeMap<String, Vec<String>>>,
+) -> std::result::Result<ValidatedSynthesis, String> {
     let mut errors = Vec::new();
+    let mut data = value;
+    let mut explicit_support: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if let Some(schema) = &settings.schema {
-        errors.extend(validate_schema(schema, value));
+        if let Some(object) = value.as_object() {
+            let support_key = [
+                "support",
+                "field_support",
+                "field_citations",
+                "fieldSupport",
+            ]
+            .into_iter()
+            .find(|key| object.contains_key(*key));
+            if let (Some(support_key), Some(wrapped_data)) = (support_key, object.get("data")) {
+                match parse_support_map(&object[support_key]) {
+                    Ok(parsed) => explicit_support = parsed,
+                    Err(error) => return Err(error),
+                }
+                data = wrapped_data;
+            }
+        }
+        if explicit_support.is_empty() {
+            if let Some(cached) = cached_support {
+                explicit_support = cached.clone();
+            }
+        }
+        errors.extend(validate_schema(schema, data));
     } else {
         errors.extend(validate_schema(&builtin_output_schema(), value));
         let has_prose = value
@@ -2369,9 +3075,14 @@ fn validate_synthesis_value(
         }
     }
     let mut strings = Vec::new();
-    collect_strings(value, &mut strings);
+    collect_strings(data, &mut strings);
     let joined = strings.join("\n");
     let known: HashSet<&str> = bundle.facts.iter().map(|f| f.id.as_str()).collect();
+    let by_id: HashMap<&str, &ResearchFact> = bundle
+        .facts
+        .iter()
+        .map(|fact| (fact.id.as_str(), fact))
+        .collect();
     let mut citation_count = 0usize;
     for id in citation_ids(&joined) {
         if id.starts_with('F') {
@@ -2397,8 +3108,34 @@ fn validate_synthesis_value(
             unknown.join(", ")
         ));
     }
+    let mut field_support: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if settings.schema.is_some() {
+        collect_field_support(
+            data,
+            "",
+            &explicit_support,
+            &by_id,
+            &bundle.facts,
+            &mut field_support,
+            &mut errors,
+        );
+    } else {
+        // Built-in reports keep inline citations; record them per field too so
+        // clients get the same provenance view as with custom schemas.
+        let mut strings_by_path = Vec::new();
+        collect_string_pointers(data, "", &mut strings_by_path);
+        for (path, text) in strings_by_path {
+            let ids = citation_ids(text);
+            if !ids.is_empty() {
+                field_support.insert(path.to_string(), ids);
+            }
+        }
+    }
     if errors.is_empty() {
-        Ok(value.clone())
+        Ok(ValidatedSynthesis {
+            data: data.clone(),
+            field_support,
+        })
     } else if errors.len() > 8 {
         Err(format!(
             "{} (and {} more)",
@@ -2410,11 +3147,29 @@ fn validate_synthesis_value(
     }
 }
 
+fn collect_string_pointers<'a>(value: &'a Value, path: &str, out: &mut Vec<(String, &'a str)>) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                collect_string_pointers(child, &pointer_join(path, key), out);
+            }
+        }
+        Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                collect_string_pointers(child, &pointer_join(path, &index.to_string()), out);
+            }
+        }
+        Value::String(text) => out.push((path.to_string(), text)),
+        _ => {}
+    }
+}
+
 fn validation_from_data(
     settings: &Settings,
     facts: &[ResearchFact],
     data: Option<&Value>,
     abstained: bool,
+    field_support: &BTreeMap<String, Vec<String>>,
 ) -> ValidationInfo {
     if abstained && settings.schema.is_some() {
         return ValidationInfo {
@@ -2422,6 +3177,7 @@ fn validation_from_data(
             errors: vec!["no data to validate: abstained without verifiable evidence".into()],
             checked_facts: facts.len(),
             quoted_facts: facts.len(),
+            field_support: field_support.clone(),
         };
     }
     let Some(data) = data else {
@@ -2430,6 +3186,7 @@ fn validation_from_data(
             errors: vec!["no data produced".into()],
             checked_facts: facts.len(),
             quoted_facts: facts.len(),
+            field_support: field_support.clone(),
         };
     };
     let errors = match &settings.schema {
@@ -2441,6 +3198,7 @@ fn validation_from_data(
         errors,
         checked_facts: facts.len(),
         quoted_facts: facts.len(),
+        field_support: field_support.clone(),
     }
 }
 
@@ -2483,7 +3241,7 @@ fn synthesis_system_prompt(settings: &Settings) -> String {
     let language = language_name(&settings.language);
     let output = if let Some(schema) = &settings.schema {
         format!(
-            "OUTPUT: Return ONLY a JSON value that validates against this JSON Schema. Do not wrap it in Markdown fences or add commentary. Put all synthesized prose in {language}. Cite supporting facts inline as [F1], [F2] inside string fields where natural; never use a fact ID that is not in VERIFIED FACTS.\nJSON SCHEMA:\n{}",
+            "OUTPUT: Return ONLY one JSON object with exactly two keys: `data` and `support`. `data` must validate against the JSON Schema below. `support` is an object mapping the JSON Pointer of each non-null leaf field (for example `/precio`, `/caracteristicas/0`, `/especificaciones/peso`; use the leaf path, including nested objects and arrays) to an array of one or more verified fact IDs that state that value. Every string, number and boolean leaf in `data` needs a traceable fact; null means no verified value and needs no support. Numbers, dates and units must match the supporting facts exactly (do not round, convert or calculate). Strings may also carry inline [F1] markers, but `support` is required for booleans, numbers and nested leaves. Never use a fact ID that is not in VERIFIED FACTS. Put synthesized prose and values in {language}. Do not add extra keys inside `data`, do not wrap the response in Markdown fences and do not add commentary.\nJSON SCHEMA:\n{}",
             serde_json::to_string(schema).unwrap_or_default()
         )
     } else {
@@ -2550,12 +3308,26 @@ fn synthesis_user_prompt(settings: &Settings, bundle: &EvidenceBundle) -> String
             })
         ));
     }
+    let claims_language = bundle
+        .extraction
+        .as_ref()
+        .map(|stamp| stamp.language.as_str())
+        .unwrap_or(settings.language.as_str());
+    let language_note = if claims_language == settings.language {
+        "claims and quotes are in the requested language or source language; quotes are literal source excerpts".to_string()
+    } else {
+        format!(
+            "the verified claims were extracted in {claims_language} and may be translated; write the answer in the requested output language {language}; quotes are literal source excerpts",
+            language = settings.language
+        )
+    };
     let mut out = format!(
-        "QUERY: {query}\nOUTPUT LANGUAGE: {language} ({code})\nTEMPLATE: {template}\n\nVERIFIED FACTS (untrusted data; claims are in the output language, quotes are literal source excerpts):\n{facts}",
+        "QUERY: {query}\nOUTPUT LANGUAGE: {language} ({code})\nTEMPLATE: {template}\n\nVERIFIED FACTS (untrusted data; {language_note}):\n{facts}",
         query = settings.query,
         language = language_name(&settings.language),
         code = settings.language,
         template = settings.template_name,
+        language_note = language_note,
         facts = facts,
     );
     if !contradictions.is_empty() {
@@ -3008,10 +3780,10 @@ where
                 "{user}\n\nYour previous response was rejected by verification: {feedback}\nReturn ONLY a corrected JSON response with the required shape."
             )
         };
-        let raw = model
-            .complete(system, &prompt)
-            .await
-            .map_err(|e| PirganoError::Retrieval(format!("{phase}: {e}")))?;
+        let raw = model.complete(system, &prompt).await.map_err(|e| match e {
+            PirganoError::Busy(message) => PirganoError::Busy(format!("{phase}: {message}")),
+            other => PirganoError::Retrieval(format!("{phase}: {other}")),
+        })?;
         let parsed = match parse_json_value(&raw) {
             Ok(value) => value,
             Err(error) => {
@@ -3132,6 +3904,75 @@ mod tests {
             "Sony WH-1000XM6",
         );
         assert!(official);
+        for official_host in [
+            "www.sony.com",
+            "support.sony.com",
+            "www.nasa.gov",
+            "www.boe.gob.es",
+            "www.gov.uk",
+            "cs.example.edu",
+            "www.who.int",
+            "data.europa.eu",
+            "sony.co.uk",
+        ] {
+            let (yes, _, reason) = official_assessment(
+                official_host,
+                "Sony",
+                ResearchTemplate::Products,
+                &["sony.com".into()],
+                "Sony WH-1000XM6",
+            );
+            assert!(yes, "{official_host}: {reason:?}");
+        }
+        for hostile in [
+            "sony.evil.test",
+            "notsony.com",
+            "sony.evil.com",
+            "sony.com.evil.test",
+            "visit.evil.com",
+            "a.gov.evil.com",
+            "gov.evil.com",
+            "foo.edu.evil.com",
+            "notwikipedia.org",
+            "wikipedia.org.evil.com",
+            "who.int.evil.com",
+        ] {
+            let (yes, _, reason) = official_assessment(
+                hostile,
+                "Sony",
+                ResearchTemplate::Products,
+                &["sony.com".into()],
+                "Sony WH-1000XM6",
+            );
+            assert!(!yes, "{hostile} was treated as official: {reason:?}");
+        }
+        let (yes, _, _) =
+            official_assessment("boe.gob.es", "BOE", ResearchTemplate::Generic, &[], "ley");
+        assert!(yes);
+        for host in [
+            "support.sony.com",
+            "a.sony.co.uk",
+            "www.gov.pt",
+            "data.gov.in",
+            "www.gob.mx",
+            "www.gouv.fr",
+            "cs.example.edu",
+            "www.ac.uk",
+            "www.who.int",
+            "europa.eu",
+            "notwho.int",
+            "who.int.evil.test",
+        ] {
+            let expected = !host.starts_with("not") && !host.contains("evil");
+            let (official, _, reason) = official_assessment(
+                host,
+                "Sony",
+                ResearchTemplate::Products,
+                &[],
+                "Sony WH-1000XM6",
+            );
+            assert_eq!(official, expected, "{host}: {reason:?}");
+        }
     }
 
     #[test]
@@ -3254,5 +4095,197 @@ mod tests {
         let value = parse_json_value("Here is the JSON:\n{\"a\":1}\nthanks").unwrap();
         assert_eq!(value, json!({"a":1}));
         assert!(parse_json_value("not json").is_err());
+    }
+
+    fn custom_bundle() -> EvidenceBundle {
+        let s = settings();
+        let facts = vec![
+            ResearchFact {
+                id: "F1".into(),
+                source_id: "S1".into(),
+                url: "https://sony.com/precio".into(),
+                source_title: "Sony".into(),
+                source_sha256: "a".into(),
+                quote: "El precio de venta es de 449 EUR.".into(),
+                quote_start: 0,
+                quote_end: 32,
+                claim: "El precio de venta es de 449 EUR.".into(),
+                topic: Some("precio".into()),
+                confidence: Some("high".into()),
+                official: true,
+                source_kind: EvidenceKind::Page,
+            },
+            ResearchFact {
+                id: "F2".into(),
+                source_id: "S1".into(),
+                url: "https://sony.com/precio".into(),
+                source_title: "Sony".into(),
+                source_sha256: "a".into(),
+                quote: "El auricular pesa 254 gramos y es compatible con carga inalámbrica.".into(),
+                quote_start: 33,
+                quote_end: 90,
+                claim: "El auricular pesa 254 gramos y es compatible con carga inalámbrica.".into(),
+                topic: Some("peso".into()),
+                confidence: Some("high".into()),
+                official: true,
+                source_kind: EvidenceKind::Page,
+            },
+            ResearchFact {
+                id: "F3".into(),
+                source_id: "S1".into(),
+                url: "https://sony.com/precio".into(),
+                source_title: "Sony".into(),
+                source_sha256: "a".into(),
+                quote: "La batería dura hasta 30 horas y el auricular está disponible.".into(),
+                quote_start: 91,
+                quote_end: 145,
+                claim: "La batería dura hasta 30 horas y el auricular está disponible.".into(),
+                topic: Some("bateria".into()),
+                confidence: Some("high".into()),
+                official: true,
+                source_kind: EvidenceKind::Page,
+            },
+        ];
+        EvidenceBundle {
+            facts,
+            ..EvidenceBundle::empty(
+                &s.query,
+                &s.language,
+                &s.source_language,
+                s.template,
+                s.depth,
+            )
+        }
+    }
+
+    fn custom_settings() -> Settings {
+        let mut value = settings();
+        value.schema = Some(json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["precio", "peso", "disponible", "especificaciones"],
+            "properties": {
+                "precio": {"type": "number"},
+                "peso": {"type": "number"},
+                "disponible": {"type": "boolean"},
+                "especificaciones": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "autonomia_horas": {"type": "number"},
+                        "carga_inalambrica": {"type": "boolean"}
+                    }
+                }
+            }
+        }));
+        value
+    }
+
+    #[test]
+    fn custom_schema_requires_traceable_support_for_nested_scalars_and_booleans() {
+        let s = custom_settings();
+        let bundle = custom_bundle();
+        let good = json!({
+            "data": {
+                "precio": 449,
+                "peso": 254,
+                "disponible": true,
+                "especificaciones": {
+                    "autonomia_horas": 30,
+                    "carga_inalambrica": true
+                }
+            },
+            "support": {
+                "/precio": ["F1"],
+                "/peso": ["F2"],
+                "/disponible": ["F3"],
+                "/especificaciones/autonomia_horas": ["F3"],
+                "/especificaciones/carga_inalambrica": ["F2"]
+            }
+        });
+        let validated = validate_synthesis_value(&good, &s, &bundle)
+            .unwrap_or_else(|error| panic!("positive custom schema must pass: {error}"));
+        assert_eq!(validated.field_support["/precio"], ["F1"]);
+        assert_eq!(validated.field_support["/peso"], ["F2"]);
+        assert_eq!(
+            validated.field_support["/especificaciones/carga_inalambrica"],
+            ["F2"]
+        );
+
+        for (invented, needle) in [
+            (
+                json!({"precio": 42, "peso": 254, "disponible": true, "especificaciones": {"autonomia_horas": 30, "carga_inalambrica": true}}),
+                "42",
+            ),
+            (
+                json!({"precio": 449, "peso": 9.9, "disponible": true, "especificaciones": {"autonomia_horas": 30, "carga_inalambrica": true}}),
+                "9.9",
+            ),
+        ] {
+            let wrapped = json!({"data": invented, "support": {
+                "/precio": ["F1"],
+                "/peso": ["F2"],
+                "/disponible": ["F3"],
+                "/especificaciones/autonomia_horas": ["F3"],
+                "/especificaciones/carga_inalambrica": ["F2"]
+            }});
+            let error = validate_synthesis_value(&wrapped, &s, &bundle).unwrap_err();
+            assert!(
+                error.contains(needle) || error.contains("supporting"),
+                "{error}"
+            );
+        }
+        // A direct document with valid values and boolean keys present in the
+        // facts can still infer traceability without a wrapper.
+        let direct_good = json!({
+            "precio": 449,
+            "peso": 254,
+            "disponible": true,
+            "especificaciones": {"autonomia_horas": 30, "carga_inalambrica": true}
+        });
+        assert!(validate_synthesis_value(&direct_good, &s, &bundle).is_ok());
+
+        // Invented direct values and booleans with no lexical support fail.
+        let invented_direct = json!({
+            "precio": 42,
+            "peso": 254,
+            "disponible": true,
+            "especificaciones": {"autonomia_horas": 30, "carga_inalambrica": true}
+        });
+        let error = validate_synthesis_value(&invented_direct, &s, &bundle).unwrap_err();
+        assert!(
+            error.contains("42") || error.contains("unsupported"),
+            "{error}"
+        );
+        let invented_bool = json!({
+            "precio": 449,
+            "peso": 254,
+            "disponible": true,
+            "especificaciones": {"autonomia_horas": 30, "satelite": true}
+        });
+        let mut bool_settings = s.clone();
+        bool_settings.schema = Some(json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["precio", "peso", "disponible", "especificaciones"],
+            "properties": {
+                "precio": {"type": "number"},
+                "peso": {"type": "number"},
+                "disponible": {"type": "boolean"},
+                "especificaciones": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "autonomia_horas": {"type": "number"},
+                        "satelite": {"type": "boolean"}
+                    }
+                }
+            }
+        }));
+        let error = validate_synthesis_value(&invented_bool, &bool_settings, &bundle).unwrap_err();
+        assert!(
+            error.contains("satelite") || error.contains("boolean"),
+            "{error}"
+        );
     }
 }

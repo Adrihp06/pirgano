@@ -136,23 +136,47 @@ async fn api_research(
     Json(st.engine.research(&req).await)
 }
 
+fn investigate_error(
+    status: axum::http::StatusCode,
+    kind: &str,
+    error: impl std::fmt::Display,
+) -> (axum::http::StatusCode, Json<serde_json::Value>) {
+    (
+        status,
+        Json(serde_json::json!({"error": error.to_string(), "kind": kind})),
+    )
+}
+
 async fn api_investigate(
     State(st): State<AppState>,
-    Json(req): Json<InvestigationRequest>,
+    payload: Result<Json<InvestigationRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<InvestigationResponse>, (axum::http::StatusCode, Json<serde_json::Value>)> {
+    let Json(req) = payload.map_err(|err| {
+        investigate_error(axum::http::StatusCode::BAD_REQUEST, "invalid_request", err)
+    })?;
+    req.reject_server_overrides().map_err(|err| {
+        investigate_error(axum::http::StatusCode::BAD_REQUEST, "invalid_request", err)
+    })?;
     req.validate().map_err(|err| {
-        (
-            axum::http::StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": err.to_string()})),
-        )
+        investigate_error(axum::http::StatusCode::BAD_REQUEST, "invalid_request", err)
     })?;
     let acquire_only = req.acquire_only;
-    let run = st.engine.research_guided(req).await.map_err(|err| {
-        (
-            axum::http::StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": err.to_string()})),
-        )
-    })?;
+    let run = st
+        .engine
+        .research_guided(req)
+        .await
+        .map_err(|err| match err {
+            pirgano_core::PirganoError::Busy(message) => investigate_error(
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                "saturated",
+                message,
+            ),
+            other => investigate_error(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                other,
+            ),
+        })?;
     Ok(Json(InvestigationResponse {
         report: if acquire_only { None } else { run.report },
         evidence: if acquire_only {

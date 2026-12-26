@@ -1262,8 +1262,13 @@ pub struct ResearchConfig {
     pub timeout_secs: u64,
     /// Concurrent page reads for guided research (bounded).
     pub max_concurrent_reads: usize,
-    /// Concurrent model extraction calls (bounded).
+    /// Concurrent model calls: per-run extraction worker cap and process-wide
+    /// shared limit across every guided research run.
     pub max_concurrent_models: usize,
+    /// Process-wide concurrent guided research runs (HTTP/MCP/CLI share it).
+    pub max_concurrent_runs: usize,
+    /// Process-wide concurrent child processes spawned for research models/Pi.
+    pub max_concurrent_processes: usize,
     /// Maximum source characters stored and sent for extraction per page
     /// (depth gives smaller defaults when this is zero).
     pub max_source_chars: usize,
@@ -1288,6 +1293,8 @@ impl Default for ResearchConfig {
             timeout_secs: 120,
             max_concurrent_reads: 4,
             max_concurrent_models: 2,
+            max_concurrent_runs: 2,
+            max_concurrent_processes: 2,
             max_source_chars: 0,
             official_domains: Vec::new(),
             default_language: String::new(),

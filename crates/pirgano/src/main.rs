@@ -995,21 +995,16 @@ async fn run(mut args: Args) -> Result<()> {
     }
     if let Some(guided) = take_guided_research(&mut args.command)? {
         let format = guided.format;
+        let save_path = guided.save_evidence.as_deref();
         let run = if guided.request.evidence.is_some() {
-            pirgano_retrieval::research_guided_offline(cfg, guided.request).await?
+            pirgano_retrieval::research_guided_offline_saving(cfg, guided.request, save_path)
+                .await?
         } else {
             let engine = build_engine(cfg)?;
-            engine.research_guided(guided.request).await?
+            engine
+                .research_guided_saving(guided.request, save_path)
+                .await?
         };
-        if let Some(path) = &guided.save_evidence {
-            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(
-                path,
-                format!("{}\n", serde_json::to_string_pretty(&run.evidence)?),
-            )?;
-        }
         if guided.request_wants_acquisition_only {
             if format == pirgano_core::ResearchFormat::Json {
                 println!("{}", serde_json::to_string_pretty(&run.evidence)?);
