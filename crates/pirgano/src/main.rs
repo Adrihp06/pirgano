@@ -474,6 +474,20 @@ fn build_engine(cfg: Arc<PirganoConfig>) -> Result<ResearchEngine> {
 
 fn main() -> Result<()> {
     pirgano_fetch::init_process();
+    // Clap's generated parser and the async state machine can use close to the
+    // default main-thread stack, which is only 1 MB on Windows. Parse and run on
+    // an explicit 8 MB stack, the same size used for isolated page readers.
+    let worker = std::thread::Builder::new()
+        .name("pirgano-main".into())
+        .stack_size(8 << 20)
+        .spawn(real_main)?;
+    match worker.join() {
+        Ok(result) => result,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
+fn real_main() -> Result<()> {
     // Parse first, so `--help` and `--version` exit without starting a runtime.
     let args = Args::parse();
     // Searches wait on the network, not the CPU: a few workers are enough, and spawning one per
