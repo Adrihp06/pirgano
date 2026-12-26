@@ -16,6 +16,7 @@ pub struct PirganoConfig {
     pub server: ServerConfig,
     pub documents: DocumentsConfig,
     pub places_batch: PlacesBatchConfig,
+    pub research: ResearchConfig,
 }
 
 /// `pirgano places-batch --sources`.
@@ -1227,6 +1228,76 @@ impl Default for RetrievalConfig {
             chunk_overlap_tokens: 40,
             mmr_lambda: 0.72,
             max_chunks_per_domain: 3,
+        }
+    }
+}
+
+/// Guided research (`pirgano research` with guide options, `web_investigate`).
+/// No credentials are stored here: Pi uses its own external configuration and
+/// local Cauce-compatible servers are normally keyless; an optional bearer
+/// token is read only from the named environment variable.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ResearchConfig {
+    /// `auto`, `pi`, `cauce` or `none`. `auto` picks Cauce when a local endpoint
+    /// and model are configured, else Pi when a model is configured.
+    pub engine: String,
+    /// Pi model identifier (e.g. the configured DeepSeek or Qwen entry). Empty
+    /// keeps Pi's own default only when `engine = "pi"` is explicit.
+    pub model: String,
+    /// Optional second Pi model tried when the first call fails.
+    pub fallback_model: String,
+    /// Pi compatible executable on PATH.
+    pub pi_command: String,
+    /// Pi reasoning level: off, minimal, low, medium or high.
+    pub thinking: String,
+    /// OpenAI-compatible local Cauce endpoint base URL (e.g. http://127.0.0.1:8080/v1).
+    pub cauce_base_url: String,
+    /// Local Cauce model identifier.
+    pub cauce_model: String,
+    /// Name of an environment variable holding an optional Cauce bearer token.
+    /// The value itself is never read from or written to the config file.
+    pub cauce_api_key_env: String,
+    /// Per-request model timeout in seconds.
+    pub timeout_secs: u64,
+    /// Concurrent page reads for guided research (bounded).
+    pub max_concurrent_reads: usize,
+    /// Concurrent model calls: per-run extraction worker cap and process-wide
+    /// shared limit across every guided research run.
+    pub max_concurrent_models: usize,
+    /// Process-wide concurrent guided research runs (HTTP/MCP/CLI share it).
+    pub max_concurrent_runs: usize,
+    /// Process-wide concurrent child processes spawned for research models/Pi.
+    pub max_concurrent_processes: usize,
+    /// Maximum source characters stored and sent for extraction per page
+    /// (depth gives smaller defaults when this is zero).
+    pub max_source_chars: usize,
+    /// Extra official hosts preferred during source selection.
+    pub official_domains: Vec<String>,
+    /// Default output language when neither the request nor the schema/query
+    /// supplies one; empty detects it.
+    pub default_language: String,
+}
+
+impl Default for ResearchConfig {
+    fn default() -> Self {
+        Self {
+            engine: "auto".into(),
+            model: String::new(),
+            fallback_model: String::new(),
+            pi_command: "pi".into(),
+            thinking: "low".into(),
+            cauce_base_url: String::new(),
+            cauce_model: String::new(),
+            cauce_api_key_env: String::new(),
+            timeout_secs: 120,
+            max_concurrent_reads: 4,
+            max_concurrent_models: 2,
+            max_concurrent_runs: 2,
+            max_concurrent_processes: 2,
+            max_source_chars: 0,
+            official_domains: Vec::new(),
+            default_language: String::new(),
         }
     }
 }

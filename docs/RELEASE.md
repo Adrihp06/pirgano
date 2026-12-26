@@ -1,7 +1,7 @@
 # Releasing pirgano
 
 Releases are built by `.github/workflows/release.yml`. The GitHub-only
-distribution uses numeric tags such as `0.2.3`. Tags prefixed with `v`
+distribution uses numeric tags such as `0.4.0`. Tags prefixed with `v`
 also trigger PyPI and npm publication and require the registry setup below.
 
 ## GitHub-only releases
@@ -20,7 +20,7 @@ Release using the numeric tag on the tested commit.
 1. Set `version` in `Cargo.toml` (`[workspace.package]`), refresh `Cargo.lock` with `cargo check` and commit both. Run the release workflow manually first to check all platforms without publishing. The npm launcher's
    `version` and `optionalDependencies` are rewritten from `Cargo.toml` at publish time, so they
    do not need a manual edit.
-2. Push a tag matching the version, for example `git tag v0.2.3 && git push origin v0.2.3`.
+2. Push a tag matching the version, for example `git tag v0.4.0 && git push origin v0.4.0`.
    The workflow refuses to build if the tag and `Cargo.toml` disagree.
 3. Watch the `release` run. `workflow_dispatch` builds and smoke-tests the same artifacts but
    never publishes, so you can dry-run a change.

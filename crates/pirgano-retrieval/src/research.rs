@@ -239,6 +239,25 @@ impl ResearchEngine {
         resp
     }
 
+    /// Guided research: serializable evidence acquisition, verified cited
+    /// facts, contradiction reporting and synthesis in the requested language.
+    pub async fn research_guided(
+        &self,
+        req: pirgano_core::InvestigationRequest,
+    ) -> pirgano_core::Result<pirgano_core::ResearchRun> {
+        crate::research_guided::run(Some(self), self.config(), req, None).await
+    }
+
+    /// Guided research that atomically saves acquired/analysed evidence as it
+    /// becomes available, so a later synthesis or provider failure preserves it.
+    pub async fn research_guided_saving(
+        &self,
+        req: pirgano_core::InvestigationRequest,
+        save_path: Option<&std::path::Path>,
+    ) -> pirgano_core::Result<pirgano_core::ResearchRun> {
+        crate::research_guided::run(Some(self), self.config(), req, save_path).await
+    }
+
     /// Full AI-first research pipeline with:
     /// - Automatic direct fetch for any URLs embedded in `req.queries`
     /// - Speculative Pipelined Fetch across federated search providers

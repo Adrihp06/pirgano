@@ -13,24 +13,25 @@ while a procurement bot reads notices and PDFs from known URLs. Each profile run
 its own process with a separate cache. Search queries go to the selected providers.
 
 [Build from source](#quick-start) · [Connect an agent](docs/INTEGRATIONS.md) ·
-[Choose a profile](docs/PROFILES.md) · [Extract documents](docs/DOCUMENTS.md)
+[Choose a profile](docs/PROFILES.md) · [Extract documents](docs/DOCUMENTS.md) ·
+[Guided research](docs/RESEARCH.md)
 
-## Install Pírgano 0.3.0
+## Install Pírgano 0.4.0
 
 With [uv](https://docs.astral.sh/uv/), install the matching executable directly from GitHub.
 
 ```sh
-uv tool install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.3.0 pirgano-search==0.3.0
+uv tool install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.4.0 pirgano-search==0.4.0
 ```
 
 If the command is missing from your PATH, run `uv tool update-shell` and reopen the terminal.
 For pip, use an active virtual environment.
 
 ```sh
-python -m pip install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.3.0 pirgano-search==0.3.0
+python -m pip install --no-index --find-links https://github.com/Adrihp06/pirgano/releases/expanded_assets/0.4.0 pirgano-search==0.4.0
 ```
 
-You can also [download a standalone executable](https://github.com/Adrihp06/pirgano/releases/tag/0.3.0)
+You can also [download a standalone executable](https://github.com/Adrihp06/pirgano/releases/tag/0.4.0)
 for Linux (glibc 2.28+, x64 or ARM64), macOS (Intel or Apple Silicon) or Windows x64.
 Extract the archive and place the executable on your PATH. See the [verification guide](docs/RELEASE.md#verifying-a-download)
 for SHA-256 checksums. This version is distributed through GitHub Releases.
@@ -88,7 +89,7 @@ cover tool selection, JSON examples and partial results.
 | Server | Search input | Fetch input | Additional tools |
 |---|---|---|---|
 | `pirgano mcp` | `query`, optional `fetch_top` | `url` | `pirgano_config` |
-| `pirgano mcp --full` | `queries` array | `urls` array | Research, maps, images, capabilities and structured scraping |
+| `pirgano mcp --full` | `queries` array | `urls` array | Guided research (`web_investigate`), passage research, maps, images, capabilities and structured scraping |
 | `pirgano --profile web mcp` | `query`, snippets only | — | — |
 | `pirgano --profile pdf mcp` | — | `url` | `web_scrape` with inline recipe |
 
@@ -176,6 +177,54 @@ content. Use the original URL when citing the source. When `web_fetch`
 combines several pages, `content_sources` maps each passage to its origin
 using half-open byte ranges in the returned content. These hashes let a
 reader check the quoted text. Source accuracy still requires review.
+
+### Guided research with verified evidence
+
+Use the guided research mode when you need a cited report rather than raw passages:
+it searches in the source language, prefers official sources, reads a bounded
+number of pages in parallel, extracts facts with literal quotes, verifies quotes
+and figures in code, reports contradictions and synthesizes developed paragraphs
+in the requested language. Sources are treated as untrusted data.
+
+```bash
+pirgano research "Historia del Imperio Romano" --language es --depth thorough --format markdown
+pirgano research "Sony WH-1000XM6" --schema producto.json --format json
+```
+
+Search and evidence acquisition need no model or credentials. Select a model with
+`[research]` in the config: Pi models such as the configured DeepSeek/Qwen entries
+(`engine = "pi"`), or a local OpenAI-compatible Cauce endpoint (`engine = "cauce"`).
+No secret belongs in the config; Pi uses its own configuration and an optional Cauce
+token is read from an environment variable named by `cauce_api_key_env`. Plain
+`--json` without guide options keeps the original passage-ranking `research`
+response, and `search`/`fetch`/`scrape` still need no model.
+
+Built-in templates are `generic` (default), `places`, `products` and `companies`;
+`--schema FILE` validates a custom JSON Schema subset and returns validated data in
+the report envelope. Custom-schema output uses `{data, support}` with JSON-Pointer
+field support to existing facts (including nested numbers and booleans), and
+`validation.field_support` records the provenance; unsupported or invented values such
+as a price or weight absent from the facts are rejected. Numeric/unit/date/negation
+checks are conservative structural checks, not a guarantee of semantic entailment.
+Evidence is serializable and reusable:
+
+```bash
+pirgano research "Sony WH-1000XM6" --acquire-only --save-evidence sony.evidence.json
+pirgano research "Sony WH-1000XM6" --evidence sony.evidence.json --schema producto.json --format json
+```
+
+Reusing evidence skips every search and page read; a repeated synthesis for the same
+language/template is served from the bundle without the model or network, while
+changing only the output language or compatible template skips extraction and
+contradiction model calls. `--save-evidence` writes atomically as evidence is acquired,
+so acquired evidence survives later synthesis/provider failures. HTTP and full MCP
+reject client-supplied `engine`/`model` overrides and use server `[research]` settings;
+shared process-wide run/model/process limits return HTTP 429 or MCP saturation errors
+instead of overloading, with invalid requests and internal failures distinguished.
+Agents get the same pipeline from `web_investigate` and `POST /v1/investigate`.
+See [the guided research guide](docs/RESEARCH.md),
+[the examples](examples/research/README.md) and the
+[0.4.0 performance and memory report](docs/PERFORMANCE_0.4.0.md).
 
 ## Connect it to your agent
 
@@ -325,8 +374,12 @@ pirgano search "Hola Coffee Madrid" --category places --json
 # Clean Markdown / PDF extraction (with optional query-focused reranking)
 pirgano fetch 'https://en.wikipedia.org/wiki/Rust_(programming_language)' --query "ownership model" --max-tokens 1500
 
-# Full AI research pipeline (search + speculative fetch + rerank + token packing)
+# Passage context (search + speculative fetch + rerank + token packing)
 pirgano research "quantum error correction breakthroughs" --max-tokens 4000 --rerank balanced
+
+# Guided research with verified facts and a cited report
+pirgano research "Historia del Imperio Romano" --language es --depth thorough --format markdown
+pirgano research "Sony WH-1000XM6" --schema examples/research/producto.json --format json
 
 # Image search with source and license metadata
 pirgano images "Kyoto temple autumn" --orientation landscape --commercial-only
@@ -358,6 +411,7 @@ pirgano serve --bind 127.0.0.1:8080
 #   POST /v1/fetch
 #   POST /v1/research
 #   POST /v1/research/stream  (SSE)
+#   POST /v1/investigate
 #   POST /v1/map
 #   POST /v1/images
 #   POST /mcp                 (MCP Streamable HTTP)
@@ -367,7 +421,7 @@ pirgano serve --bind 127.0.0.1:8080
 
 ## Find profiles, pages or discussions on one domain (experimental)
 
-The 0.3.0 downloads include these experimental providers. Coverage depends on the public
+The 0.4.0 downloads include these experimental providers. Coverage depends on the public
 indexes and can be sparse, especially for profiles described by topic.
 
 Use the web profile and specify one host without a scheme or path. The search
@@ -424,8 +478,8 @@ conclusions about identity, activity or interest.
 
 For a complete description, public metrics, embedded comments or timed evidence,
 use the [optional social and media extension](extensions/social/README.md)
-in **0.3.0**. Download a separate `pirgano-social-` archive from
-[GitHub Releases](https://github.com/Adrihp06/pirgano/releases/tag/0.3.0)
+in **0.4.0**. Download a separate `pirgano-social-` archive from
+[GitHub Releases](https://github.com/Adrihp06/pirgano/releases/tag/0.4.0)
 or build with `--features social-extract`. This experimental extension
 keeps search results compact. Its CLI, media tools and model adapters are
 outside the default build. The extension can also read a local copy offline.

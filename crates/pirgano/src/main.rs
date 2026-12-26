@@ -173,20 +173,25 @@ enum Command {
         json: bool,
     },
 
-    /// Full AI research pipeline: search + speculative fetch + rerank + token packing
+    /// Research a topic: state cited evidence, verify facts, report contradictions and synthesize
+    /// in the requested language. With guide options it acquires reusable evidence once; plain
+    /// `--json` keeps the original passage-ranking response.
     Research {
         #[arg(required = true)]
         queries: Vec<String>,
         #[arg(long, default_value = "auto", ignore_case = true, value_parser = ["auto","general","places","tech","news","academic","travel","all"])]
         category: String,
+        /// Passage mode: optional search language. Guided mode: source language alias.
         #[arg(long)]
         lang: Option<String>,
         #[arg(long, default_value = "any", ignore_case = true, value_parser = ["any","day","week","month","1d","1w","1m"])]
         freshness: String,
+        /// Passage mode: total token budget across returned context chunks.
         #[arg(long, default_value_t = 4000)]
         max_tokens: usize,
-        #[arg(long, default_value_t = 6)]
-        max_pages: usize,
+        /// Page budget. Passage mode default 6; guided mode defaults by depth (3/6/10, max 15).
+        #[arg(long)]
+        max_pages: Option<usize>,
         /// Follow up to three relevant outgoing links within the same page budget.
         #[arg(long, default_value_t = 0)]
         follow_links: usize,
@@ -211,6 +216,42 @@ enum Command {
         /// Radius in km for `near` geo-filtering (default: 10.0)
         #[arg(long, default_value_t = 10.0)]
         radius_km: f64,
+        /// Guided mode: requested output language (two-letter code, e.g. es).
+        #[arg(long)]
+        language: Option<String>,
+        /// Guided mode: language of the subject and search queries (defaults to the query language).
+        #[arg(long)]
+        source_language: Option<String>,
+        /// Guided mode: quick, standard or thorough.
+        #[arg(long, ignore_case = true, value_parser = ["quick","standard","thorough"])]
+        depth: Option<String>,
+        /// Guided mode: generic, places, products or companies.
+        #[arg(long)]
+        template: Option<String>,
+        /// Guided mode: markdown or json (default markdown; json with --schema).
+        #[arg(long)]
+        format: Option<String>,
+        /// Guided mode: custom JSON Schema file; validated data is returned in the report envelope.
+        #[arg(long)]
+        schema: Option<PathBuf>,
+        /// Guided mode: reuse a saved EvidenceBundle without any search or page read.
+        #[arg(long)]
+        evidence: Option<PathBuf>,
+        /// Guided mode: write the EvidenceBundle for later reuse.
+        #[arg(long)]
+        save_evidence: Option<PathBuf>,
+        /// Guided mode: only acquire and save evidence; no model is called.
+        #[arg(long)]
+        acquire_only: bool,
+        /// Guided mode: auto, pi, cauce or none.
+        #[arg(long)]
+        engine: Option<String>,
+        /// Guided mode: model identifier overriding config for the selected engine.
+        #[arg(long)]
+        model: Option<String>,
+        /// Guided mode: extra official host(s) preferred during source selection.
+        #[arg(long)]
+        official_domain: Vec<String>,
         #[arg(long)]
         json: bool,
     },
@@ -402,6 +443,32 @@ fn init_tracing(json: bool, stderr_only: bool) {
     }
 }
 
+fn read_json_file(path: &std::path::Path, what: &str, max_bytes: u64) -> Result<serde_json::Value> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| anyhow::anyhow!("reading {what} {}: {e}", path.display()))?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= max_bytes,
+        "{what} file {} is larger than {} bytes",
+        path.display(),
+        max_bytes
+    );
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .map_err(|e| anyhow::anyhow!("parsing {what} {}: {e}", path.display()))
+}
+
+fn read_evidence_file(path: &std::path::Path) -> Result<pirgano_core::EvidenceBundle> {
+    const MAX_EVIDENCE_BYTES: u64 = 64 * 1024 * 1024;
+    let bytes = std::fs::read(path)
+        .map_err(|e| anyhow::anyhow!("reading evidence {}: {e}", path.display()))?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= MAX_EVIDENCE_BYTES,
+        "evidence file {} is larger than {MAX_EVIDENCE_BYTES} bytes",
+        path.display()
+    );
+    serde_json::from_slice::<pirgano_core::EvidenceBundle>(&bytes)
+        .map_err(|e| anyhow::anyhow!("parsing evidence {}: {e}", path.display()))
+}
+
 fn open_cache(cfg: &PirganoConfig) -> Result<CacheStore> {
     let cache_dir = cfg.resolved_cache_dir();
     Ok(CacheStore::open(&cache_dir).or_else(|err| {
@@ -420,6 +487,27 @@ fn build_engine(cfg: Arc<PirganoConfig>) -> Result<ResearchEngine> {
 
 fn main() -> Result<()> {
     pirgano_fetch::init_process();
+    // Clap's generated parser and the async state machine can exceed the
+    // default main-thread stack, which is only 1 MB on Windows. Only Windows
+    // pays for an explicit 8 MB thread; Unix main threads already have room.
+    #[cfg(windows)]
+    {
+        let worker = std::thread::Builder::new()
+            .name("pirgano-main".into())
+            .stack_size(8 << 20)
+            .spawn(real_main)?;
+        match worker.join() {
+            Ok(result) => result,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        real_main()
+    }
+}
+
+fn real_main() -> Result<()> {
     // Parse first, so `--help` and `--version` exit without starting a runtime.
     let args = Args::parse();
     // Searches wait on the network, not the CPU: a few workers are enough, and spawning one per
@@ -446,7 +534,123 @@ fn main() -> Result<()> {
     result
 }
 
-async fn run(args: Args) -> Result<()> {
+struct GuidedCli {
+    request: pirgano_core::InvestigationRequest,
+    format: pirgano_core::ResearchFormat,
+    save_evidence: Option<PathBuf>,
+    request_wants_acquisition_only: bool,
+}
+
+/// Remove guided-research options from a `Research` command. Returning `None`
+/// leaves the original passage-ranking command untouched.
+fn take_guided_research(command: &mut Command) -> Result<Option<GuidedCli>> {
+    let Command::Research {
+        queries,
+        lang,
+        freshness,
+        max_pages,
+        allow_domain,
+        deny_domain,
+        provider,
+        exclude_provider,
+        language,
+        source_language,
+        depth,
+        template,
+        format,
+        schema,
+        evidence,
+        save_evidence,
+        acquire_only,
+        engine: research_engine,
+        model: research_model,
+        official_domain,
+        json,
+        ..
+    } = command
+    else {
+        return Ok(None);
+    };
+    let guided = language.is_some()
+        || source_language.is_some()
+        || depth.is_some()
+        || template.is_some()
+        || format.is_some()
+        || schema.is_some()
+        || evidence.is_some()
+        || save_evidence.is_some()
+        || *acquire_only
+        || research_engine.is_some()
+        || research_model.is_some()
+        || !official_domain.is_empty();
+    if !guided {
+        return Ok(None);
+    }
+    let schema_value = match schema.take() {
+        Some(path) => Some(read_json_file(&path, "schema", 1024 * 1024)?),
+        None => None,
+    };
+    let evidence_value = match evidence.take() {
+        Some(path) => Some(read_evidence_file(&path)?),
+        None => None,
+    };
+    let depth_value = depth.as_deref().map(str::to_ascii_lowercase);
+    let parsed_depth = match depth_value.as_deref().unwrap_or("standard") {
+        "quick" => pirgano_core::ResearchDepth::Quick,
+        "standard" => pirgano_core::ResearchDepth::Standard,
+        "thorough" => pirgano_core::ResearchDepth::Thorough,
+        other => anyhow::bail!("unknown --depth `{other}`; use quick, standard or thorough"),
+    };
+    let parsed_template = match template.as_deref() {
+        Some(raw) => pirgano_core::ResearchTemplate::parse(raw).ok_or_else(|| {
+            anyhow::anyhow!(
+                "unknown --template `{raw}`; use generic, places, products or companies"
+            )
+        })?,
+        None => pirgano_core::ResearchTemplate::Generic,
+    };
+    let format_value = format.as_deref().map(str::to_ascii_lowercase);
+    let parsed_format = match format_value.as_deref() {
+        Some("markdown") | Some("md") => pirgano_core::ResearchFormat::Markdown,
+        Some("json") => pirgano_core::ResearchFormat::Json,
+        Some(other) => anyhow::bail!("unknown --format `{other}`; use markdown or json"),
+        None => {
+            if *json || schema_value.is_some() {
+                pirgano_core::ResearchFormat::Json
+            } else {
+                pirgano_core::ResearchFormat::Markdown
+            }
+        }
+    };
+    let request = pirgano_core::InvestigationRequest {
+        query: std::mem::take(queries).join(" "),
+        language: language.take(),
+        source_language: source_language.take().or_else(|| lang.take()),
+        depth: parsed_depth,
+        template: parsed_template,
+        format: parsed_format,
+        schema: schema_value,
+        engine: research_engine.take(),
+        model: research_model.take(),
+        max_pages: max_pages.take(),
+        freshness: cli::parse_freshness(&std::mem::take(freshness)),
+        allow_domains: std::mem::take(allow_domain),
+        deny_domains: std::mem::take(deny_domain),
+        providers: std::mem::take(provider),
+        exclude_providers: std::mem::take(exclude_provider),
+        official_domains: std::mem::take(official_domain),
+        evidence: evidence_value,
+        acquire_only: *acquire_only,
+    };
+    Ok(Some(GuidedCli {
+        request,
+        format: parsed_format,
+        save_evidence: save_evidence.take(),
+        request_wants_acquisition_only: *acquire_only,
+    }))
+}
+
+async fn run(mut args: Args) -> Result<()> {
     let is_stdio_mcp = matches!(&args.command, Command::Mcp { http: None, .. });
     init_tracing(args.log_json, is_stdio_mcp || true);
 
@@ -789,6 +993,44 @@ async fn run(args: Args) -> Result<()> {
         let cache = open_cache(&cfg)?;
         return places_sources::run((*cfg).clone(), cache, output).await;
     }
+    if let Some(guided) = take_guided_research(&mut args.command)? {
+        let format = guided.format;
+        let save_path = guided.save_evidence.as_deref();
+        let run = if guided.request.evidence.is_some() {
+            pirgano_retrieval::research_guided_offline_saving(cfg, guided.request, save_path)
+                .await?
+        } else {
+            let engine = build_engine(cfg)?;
+            engine
+                .research_guided_saving(guided.request, save_path)
+                .await?
+        };
+        if guided.request_wants_acquisition_only {
+            if format == pirgano_core::ResearchFormat::Json {
+                println!("{}", serde_json::to_string_pretty(&run.evidence)?);
+            } else {
+                println!(
+                    "# Evidence acquired for {:?}\n\nSources: {} · facts: {}\n",
+                    run.evidence.query,
+                    run.evidence.sources.len(),
+                    run.evidence.facts.len()
+                );
+                for source in &run.evidence.sources {
+                    println!("- [{}] {} <{}>", source.id, source.title, source.url);
+                }
+            }
+        } else {
+            let report = run
+                .report
+                .ok_or_else(|| anyhow::anyhow!("guided research produced no report"))?;
+            if format == pirgano_core::ResearchFormat::Json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("{}", report.markdown);
+            }
+        }
+        return Ok(());
+    }
     let engine = build_engine(cfg.clone())?;
 
     match args.command {
@@ -844,6 +1086,7 @@ async fn run(args: Args) -> Result<()> {
             lon,
             radius_km,
             json,
+            ..
         } => {
             let near = match (lat, lon) {
                 (Some(la), Some(lo)) => Some(GeoNear {
@@ -859,7 +1102,7 @@ async fn run(args: Args) -> Result<()> {
                 lang,
                 freshness: cli::parse_freshness(&freshness),
                 max_tokens,
-                max_pages,
+                max_pages: max_pages.unwrap_or(6),
                 rerank: cli::parse_rerank(&rerank),
                 include_answer,
                 allow_domains: allow_domain,

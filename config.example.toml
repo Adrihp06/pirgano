@@ -282,6 +282,43 @@ enabled = false
 # model = "llama3.2"
 # api_key = ""
 
+[research]
+# Guided research (`pirgano research` with guide options and MCP `web_investigate`).
+# Search and evidence acquisition need no model or credentials. Synthesis is
+# selectable: Pi uses its own external configuration for models such as the
+# DeepSeek/Qwen entries; Cauce is a local OpenAI-compatible endpoint.
+# auto | pi | cauce | none
+engine = "auto"
+# Pi model id (set explicitly for pi; no keys or credentials live in this file).
+model = ""
+# Optional second Pi model tried if the first fails.
+fallback_model = ""
+pi_command = "pi"
+# off | minimal | low | medium | high
+thinking = "low"
+# Local Cauce-compatible base URL, e.g. "http://127.0.0.1:8080/v1".
+cauce_base_url = ""
+cauce_model = ""
+# Optional: name of an environment variable holding a Cauce bearer token.
+cauce_api_key_env = ""
+timeout_secs = 120
+# Per-run page read workers (the process-wide HTML/PDF reader pools also cap children).
+max_concurrent_reads = 4
+# Per-run extraction workers and process-wide shared cap on concurrent model
+# calls across CLI/HTTP/MCP runs (1..=8).
+max_concurrent_models = 2
+# Process-wide concurrent guided research runs shared by CLI/HTTP/MCP. Extra
+# requests fail with HTTP 429 / MCP saturated instead of starting unbounded work.
+max_concurrent_runs = 2
+# Process-wide concurrent child processes spawned for research models (Pi),
+# including fallback attempts (1..=16).
+max_concurrent_processes = 2
+# Zero uses the depth-specific source cap (quick 6000, standard 10000, thorough 16000).
+max_source_chars = 0
+official_domains = []
+# Empty detects the output language from the query or custom schema.
+default_language = ""
+
 [server]
 bind = "127.0.0.1:8080"
 enable_metrics = true

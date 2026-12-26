@@ -47,6 +47,10 @@ pub enum PirganoError {
     #[error("config error: {0}")]
     Config(String),
 
+    /// Process-wide concurrency limit reached; callers may retry later.
+    #[error("saturated: {0}")]
+    Busy(String),
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }

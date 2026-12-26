@@ -116,19 +116,21 @@ impl Mcp {
         Ok(())
     }
     fn schema(&mut self, expected: &[&str]) -> Result<V> {
-        self.schema_accepting_documents(expected, false)
+        self.schema_accepting_documents(expected, false, false)
     }
 
-    // Keep the 0.2.3 snapshot comparable: validate the additive tool separately and
+    // Keep the 0.2.3 snapshot comparable: validate additive tools separately and
     // digest the unchanged legacy surface. Profiles must still reject any new tools.
     fn schema_accepting_documents(
         &mut self,
         expected: &[&str],
         documents_allowed: bool,
+        research_allowed: bool,
     ) -> Result<V> {
         let msg = self.rpc("tools/list", json!({}))?;
         let mut schemas = json!({});
         let mut documents = false;
+        let mut research = false;
         for tool in msg["result"]["tools"].as_array().context("missing tools")? {
             let name = tool["name"].as_str().context("bad name")?;
             if documents_allowed && name == "web_documents" {
@@ -137,6 +139,16 @@ impl Mcp {
                     "invalid public document schema"
                 );
                 documents = true;
+                continue;
+            }
+            if research_allowed && name == "web_investigate" {
+                ensure!(
+                    !research
+                        && tool["inputSchema"]["properties"]["query"].is_object()
+                        && tool["inputSchema"]["required"] == json!(["query"]),
+                    "invalid guided research schema"
+                );
+                research = true;
                 continue;
             }
             ensure!(
@@ -150,6 +162,10 @@ impl Mcp {
         ensure!(
             schemas.as_object().unwrap().len() == expected.len(),
             "missing tools"
+        );
+        ensure!(
+            research_allowed == research,
+            "guided research tool presence changed"
         );
         schemas.sort_all_objects();
         if documents {
@@ -170,8 +186,11 @@ impl Mcp {
 pub fn run(runner: &Runner, report: &mut V) -> Result<()> {
     report["inputs"]["contracts"] = json!(1);
     let mut lite = Mcp::start(runner, &["mcp"])?;
-    let schema =
-        lite.schema_accepting_documents(&["web_search", "web_fetch", "pirgano_config"], true)?;
+    let schema = lite.schema_accepting_documents(
+        &["web_search", "web_fetch", "pirgano_config"],
+        true,
+        false,
+    )?;
     ensure!(
         schema["web_search"]["inputSchema"]["required"] == json!(["query"])
             && schema["web_fetch"]["inputSchema"]["required"] == json!(["url"])
@@ -217,6 +236,7 @@ pub fn run(runner: &Runner, report: &mut V) -> Result<()> {
             "web_images",
             "web_capabilities",
         ],
+        true,
         true,
     )?;
     for (name, field) in [

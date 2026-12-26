@@ -195,6 +195,7 @@ fn full_contract_and_validation_errors() {
         "web_map",
         "web_documents",
         "web_research",
+        "web_investigate",
         "web_images",
         "web_capabilities",
     ]

@@ -1,11 +1,13 @@
 use crate::lazy::LazyEngine;
 use pirgano_core::{
     CapabilitiesResponse, FetchRequest, FetchResponse, ImageSearchRequest, ImageSearchResponse,
-    MapRequest, MapResponse, ResearchRequest, ResearchResponse, SearchRequest, SearchResponse,
+    InvestigationRequest, InvestigationResponse, MapRequest, MapResponse, ResearchRequest,
+    ResearchResponse, SearchRequest, SearchResponse,
 };
 use rmcp::ErrorData;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::{Json, Parameters};
+use rmcp::model::ErrorCode;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 
@@ -101,6 +103,55 @@ impl PirganoMcp {
             ));
         }
         Ok(Json(self.engine().await?.research(&req).await))
+    }
+
+    #[tool(
+        name = "web_investigate",
+        description = "Guided research on any topic: search in the source language, prefer official sources, read bounded pages in parallel, verify literal quotes/figures, report contradictions and synthesize developed paragraphs in the requested language. Evidence is reusable without new searches or reads; acquire_only needs no model."
+    )]
+    async fn web_investigate(
+        &self,
+        Parameters(req): Parameters<InvestigationRequest>,
+    ) -> Result<Json<InvestigationResponse>, ErrorData> {
+        if req.query.trim().is_empty() {
+            return Err(ErrorData::invalid_params(
+                "query must be a non-empty string",
+                None,
+            ));
+        }
+        req.reject_server_overrides().map_err(|e| {
+            ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({"kind": "invalid_request"})),
+            )
+        })?;
+        req.validate().map_err(|e| {
+            ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({"kind": "invalid_request"})),
+            )
+        })?;
+        let acquire_only = req.acquire_only;
+        let engine = self.engine().await?;
+        let run = engine.research_guided(req).await.map_err(|e| match e {
+            pirgano_core::PirganoError::Busy(message) => ErrorData::new(
+                ErrorCode(-32001),
+                format!("saturated: {message}"),
+                Some(serde_json::json!({"kind": "saturated", "retryable": true})),
+            ),
+            other => ErrorData::internal_error(
+                other.to_string(),
+                Some(serde_json::json!({"kind": "internal"})),
+            ),
+        })?;
+        Ok(Json(InvestigationResponse {
+            report: if acquire_only { None } else { run.report },
+            evidence: if acquire_only {
+                Some(run.evidence)
+            } else {
+                None
+            },
+        }))
     }
 
     #[tool(

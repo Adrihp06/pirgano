@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ficha de producto",
+  "description": "Datos verificables de un producto; las citas y enlaces van en el sobre del informe.",
+  "type": "object",
+  "required": ["producto", "fabricante", "descripcion", "caracteristicas", "precio"],
+  "additionalProperties": false,
+  "properties": {
+    "producto": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Nombre comercial exacto del producto."
+    },
+    "fabricante": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Empresa fabricante según la documentación oficial."
+    },
+    "descripcion": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Párrafo desarrollado en el idioma pedido, con citas [F1] cuando corresponda."
+    },
+    "caracteristicas": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Características concretas respaldadas por hechos verificados."
+    },
+    "precio": {
+      "type": ["string", "null"],
+      "description": "Precio o rango si la evidencia lo da; null si no consta."
+    }
+  },
+  "x-official-domains": ["sony.com"]
+}

@@ -2833,7 +2833,7 @@ checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
 
 [[package]]
 name = "pirgano"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2867,10 +2867,11 @@ dependencies = [
 
 [[package]]
 name = "pirgano-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "directories",
+ "regex",
  "schemars",
  "serde",
  "serde_json",
@@ -2884,7 +2885,7 @@ dependencies = [
 
 [[package]]
 name = "pirgano-doc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2901,7 +2902,7 @@ dependencies = [
 
 [[package]]
 name = "pirgano-eval"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2917,7 +2918,7 @@ dependencies = [
 
 [[package]]
 name = "pirgano-fetch"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "dom_query",
@@ -2950,7 +2951,7 @@ dependencies = [
 
 [[package]]
 name = "pirgano-providers"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2977,7 +2978,7 @@ dependencies = [
 
 [[package]]
 name = "pirgano-retrieval"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3002,7 +3003,7 @@ dependencies = [
 
 [[package]]
 name = "pirgano-scrape"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -3021,7 +3022,7 @@ dependencies = [
 
 [[package]]
 name = "pirgano-social"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",

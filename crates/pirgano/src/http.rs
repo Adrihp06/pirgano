@@ -8,7 +8,8 @@ use futures::stream::{self, Stream, StreamExt};
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use pirgano_core::{
     CapabilitiesResponse, FetchRequest, FetchResponse, ImageSearchRequest, ImageSearchResponse,
-    MapRequest, MapResponse, ResearchRequest, ResearchResponse, SearchRequest, SearchResponse,
+    InvestigationRequest, InvestigationResponse, MapRequest, MapResponse, ResearchRequest,
+    ResearchResponse, SearchRequest, SearchResponse,
 };
 use pirgano_retrieval::ResearchEngine;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -61,6 +62,7 @@ pub fn build_router(engine: ResearchEngine, enable_metrics: bool) -> Router {
         )
         .route("/v1/research", post(api_research))
         .route("/v1/research/stream", post(api_research_stream))
+        .route("/v1/investigate", post(api_investigate))
         .route("/v1/map", post(api_map))
         .route("/v1/images", post(api_images))
         .nest_service("/mcp", mcp_service)
@@ -79,7 +81,7 @@ pub async fn serve_http(
     let listener = TcpListener::bind(bind).await?;
     info!("pirgano HTTP + MCP Streamable HTTP server listening on http://{bind}");
     info!(
-        "endpoints: /v1/capabilities, /v1/search, /v1/fetch, /v1/research, /v1/research/stream (SSE), /v1/map, /v1/images, /mcp, /metrics, /health"
+        "endpoints: /v1/capabilities, /v1/search, /v1/fetch, /v1/research, /v1/research/stream (SSE), /v1/investigate, /v1/map, /v1/images, /mcp, /metrics, /health"
     );
     axum::serve(listener, app).await?;
     Ok(())
@@ -132,6 +134,57 @@ async fn api_research(
     Json(req): Json<ResearchRequest>,
 ) -> Json<ResearchResponse> {
     Json(st.engine.research(&req).await)
+}
+
+fn investigate_error(
+    status: axum::http::StatusCode,
+    kind: &str,
+    error: impl std::fmt::Display,
+) -> (axum::http::StatusCode, Json<serde_json::Value>) {
+    (
+        status,
+        Json(serde_json::json!({"error": error.to_string(), "kind": kind})),
+    )
+}
+
+async fn api_investigate(
+    State(st): State<AppState>,
+    payload: Result<Json<InvestigationRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<InvestigationResponse>, (axum::http::StatusCode, Json<serde_json::Value>)> {
+    let Json(req) = payload.map_err(|err| {
+        investigate_error(axum::http::StatusCode::BAD_REQUEST, "invalid_request", err)
+    })?;
+    req.reject_server_overrides().map_err(|err| {
+        investigate_error(axum::http::StatusCode::BAD_REQUEST, "invalid_request", err)
+    })?;
+    req.validate().map_err(|err| {
+        investigate_error(axum::http::StatusCode::BAD_REQUEST, "invalid_request", err)
+    })?;
+    let acquire_only = req.acquire_only;
+    let run = st
+        .engine
+        .research_guided(req)
+        .await
+        .map_err(|err| match err {
+            pirgano_core::PirganoError::Busy(message) => investigate_error(
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                "saturated",
+                message,
+            ),
+            other => investigate_error(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                other,
+            ),
+        })?;
+    Ok(Json(InvestigationResponse {
+        report: if acquire_only { None } else { run.report },
+        evidence: if acquire_only {
+            Some(run.evidence)
+        } else {
+            None
+        },
+    }))
 }
 
 async fn api_map(State(st): State<AppState>, Json(req): Json<MapRequest>) -> Json<MapResponse> {
